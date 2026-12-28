@@ -271,12 +271,12 @@ func (m *Manager) connectOrSpawn(ctx context.Context) (*Client, error) {
 		return nil, fmt.Errorf("edge: connect endpoint %s failed", ep.Address)
 	}
 
-	bin, _, err := m.resolveBinaryAndHash()
+	bin, hash, err := m.resolveBinaryAndHash()
 	if err != nil {
 		return nil, err
 	}
 
-	args := make([]string, 0, 10)
+	args := make([]string, 0, 12)
 	if strings.TrimSpace(m.cfg.DataDir) != "" {
 		args = append(args, "-data-dir", m.cfg.DataDir)
 	}
@@ -284,6 +284,9 @@ func (m *Manager) connectOrSpawn(ctx context.Context) (*Client, error) {
 		args = append(args, "-pipe", ep.Address)
 	} else if ep.Kind == ipc.TransportUnixSocket {
 		args = append(args, "-socket", ep.Address)
+	}
+	if hash != "" {
+		args = append(args, "-binary-hash", hash)
 	}
 	if m.cfg.IdleTimeout > 0 {
 		args = append(args, "-idle-timeout", m.cfg.IdleTimeout.String())
@@ -300,6 +303,8 @@ func (m *Manager) connectOrSpawn(ctx context.Context) (*Client, error) {
 	go func() { _ = cmd.Wait() }()
 
 	deadline := time.Now().Add(5 * time.Second)
+	backoff := 5 * time.Millisecond
+	const maxBackoff = 40 * time.Millisecond
 	var lastErr error
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
@@ -310,12 +315,15 @@ func (m *Manager) connectOrSpawn(ctx context.Context) (*Client, error) {
 			return cli, nil
 		}
 		lastErr = derr
-		timer := time.NewTimer(40 * time.Millisecond)
+		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, ctx.Err()
 		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff = min(backoff*2, maxBackoff)
 		}
 	}
 	return nil, fmt.Errorf("edge: dial spawned host %s: %w", ep.Address, lastErr)

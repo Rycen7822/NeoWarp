@@ -21,7 +21,52 @@ const (
 	DefaultMaxLineBytes = 16 << 20
 	// DefaultSalvagePrefixBytes retains the start of an oversized line for header recovery.
 	DefaultSalvagePrefixBytes = 4096
+	maxPooledPeerWriteBufCap  = 256 << 10
 )
+
+var peerWriteBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+type rpcNotifyNoParams struct {
+	JSONRPC string `json:"jsonrpc,omitempty"`
+	Method  string `json:"method"`
+}
+
+type rpcNotifyWithParams struct {
+	JSONRPC string `json:"jsonrpc,omitempty"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type rpcCallNoParams struct {
+	JSONRPC string `json:"jsonrpc,omitempty"`
+	ID      int64  `json:"id"`
+	Method  string `json:"method"`
+}
+
+type rpcCallWithParams struct {
+	JSONRPC string `json:"jsonrpc,omitempty"`
+	ID      int64  `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type rpcRespResult struct {
+	JSONRPC string          `json:"jsonrpc,omitempty"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result"`
+}
+
+type rpcRespError struct {
+	JSONRPC string          `json:"jsonrpc,omitempty"`
+	ID      json.RawMessage `json:"id"`
+	Error   *RPCError       `json:"error"`
+}
+
+var emptyJSONObject = struct{}{}
 
 var (
 	ErrPeerClosed = errors.New("jsonlrpc: peer is closed")
@@ -187,13 +232,38 @@ func (p *Peer) Err() error {
 	return p.readErr
 }
 
+func (p *Peer) jsonrpcVersion() string {
+	if p.cfg.OmitJSONRPCVersion {
+		return ""
+	}
+	return "2.0"
+}
+
 // SendRaw marshals v as compact JSON and writes a single newline-delimited frame.
 func (p *Peer) SendRaw(v any) error {
-	raw, err := json.Marshal(v)
-	if err != nil {
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return ErrPeerClosed
+	}
+	buf := peerWriteBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledPeerWriteBufCap {
+			buf.Reset()
+			peerWriteBufPool.Put(buf)
+		}
+	}()
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
 		return err
 	}
-	return p.SendBytes(raw)
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	if _, err := p.w.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("%w: %w", ErrPeerClosed, err)
+	}
+	return nil
 }
 
 // SendBytes writes a single newline-delimited JSON line atomically.
@@ -204,26 +274,31 @@ func (p *Peer) SendBytes(raw []byte) error {
 	if closed {
 		return ErrPeerClosed
 	}
-	line := make([]byte, len(raw)+1)
-	copy(line, raw)
-	line[len(raw)] = '\n'
+	buf := peerWriteBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledPeerWriteBufCap {
+			buf.Reset()
+			peerWriteBufPool.Put(buf)
+		}
+	}()
+	buf.Grow(len(raw) + 1)
+	_, _ = buf.Write(raw)
+	_ = buf.WriteByte('\n')
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	if _, err := p.w.Write(line); err != nil {
+	if _, err := p.w.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("%w: %w", ErrPeerClosed, err)
 	}
 	return nil
 }
 
 func (p *Peer) Notify(method string, params any) error {
-	msg := map[string]any{"method": method}
-	if !p.cfg.OmitJSONRPCVersion {
-		msg["jsonrpc"] = "2.0"
+	ver := p.jsonrpcVersion()
+	if params == nil {
+		return p.SendRaw(rpcNotifyNoParams{JSONRPC: ver, Method: method})
 	}
-	if params != nil {
-		msg["params"] = params
-	}
-	return p.SendRaw(msg)
+	return p.SendRaw(rpcNotifyWithParams{JSONRPC: ver, Method: method, Params: params})
 }
 
 func (p *Peer) Call(ctx context.Context, method string, params any, out any) error {
@@ -245,12 +320,12 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 	p.pending[idKey] = ch
 	p.mu.Unlock()
 
-	msg := map[string]any{"id": id, "method": method}
-	if !p.cfg.OmitJSONRPCVersion {
-		msg["jsonrpc"] = "2.0"
-	}
-	if params != nil {
-		msg["params"] = params
+	ver := p.jsonrpcVersion()
+	var msg any
+	if params == nil {
+		msg = rpcCallNoParams{JSONRPC: ver, ID: id, Method: method}
+	} else {
+		msg = rpcCallWithParams{JSONRPC: ver, ID: id, Method: method, Params: params}
 	}
 	if err := p.SendRaw(msg); err != nil {
 		p.removePending(idKey)
@@ -446,17 +521,15 @@ func (p *Peer) dispatchInboundRequest(rawID json.RawMessage, method string, para
 		} else {
 			rpcErr = &RPCError{Code: -32601, Message: "method not found: " + method}
 		}
-		resp := map[string]any{"id": idCopy}
-		if !p.cfg.OmitJSONRPCVersion {
-			resp["jsonrpc"] = "2.0"
-		}
+		ver := p.jsonrpcVersion()
+		var resp any
 		if rpcErr != nil {
-			resp["error"] = rpcErr
+			resp = rpcRespError{JSONRPC: ver, ID: idCopy, Error: rpcErr}
 		} else {
 			if res == nil {
-				res = map[string]any{}
+				res = emptyJSONObject
 			}
-			resp["result"] = res
+			resp = rpcRespResult{JSONRPC: ver, ID: idCopy, Result: res}
 		}
 		_ = p.SendRaw(resp)
 	}()

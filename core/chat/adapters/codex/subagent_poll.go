@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -10,13 +11,17 @@ import (
 )
 
 const (
-	codexSubagentPollInterval = 500 * time.Millisecond
-	codexSubagentIdleTicks    = 120
+	codexSubagentPollInterval    = 500 * time.Millisecond
+	codexSubagentMaxPollInterval = 2 * time.Second
+	codexSubagentIdleTicks       = 120
+	codexSubagentMaxIdleDuration = 60 * time.Second
 )
 
 type codexSubagentPoller struct {
-	watcher *adapters.SubagentWatcher
-	session *Session
+	watcher         *adapters.SubagentWatcher
+	session         *Session
+	pollInterval    time.Duration
+	maxPollInterval time.Duration
 }
 
 func newCodexSubagentPoller(sess *Session) *codexSubagentPoller {
@@ -62,50 +67,99 @@ func (p *codexSubagentPoller) ensureWatching(childThreadID string) {
 }
 
 func (p *codexSubagentPoller) runPoll(ctx context.Context, childThreadID string) {
-	ticker := time.NewTicker(codexSubagentPollInterval)
-	defer ticker.Stop()
-
+	baseInterval := p.pollInterval
+	if baseInterval <= 0 {
+		baseInterval = codexSubagentPollInterval
+	}
+	maxInterval := p.maxPollInterval
+	if maxInterval <= 0 {
+		maxInterval = codexSubagentMaxPollInterval
+	}
+	if maxInterval < baseInterval {
+		maxInterval = baseInterval
+	}
 	emittedText := make(map[string]string)
 	emittedToolState := make(map[string]string)
-	idleTicks := 0
+	var (
+		lastRawResp    json.RawMessage
+		lastActiveTurn bool
+		doneTurnItems  []int
+		idleTicks      int
+		idleSince      time.Time
+		pollInterval   = baseInterval
+	)
 
 	step := func() bool {
 		callCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		var resp map[string]any
+		var rawResp json.RawMessage
 		err := p.session.peer.Call(callCtx, "thread/read", map[string]any{
 			"threadId":     childThreadID,
 			"includeTurns": true,
-		}, &resp)
+		}, &rawResp)
 		cancel()
 		if err != nil {
 			idleTicks++
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			}
+			if idleTicks >= 3 && pollInterval < maxInterval {
+				pollInterval = min(pollInterval*2, maxInterval)
+			}
 			return idleTicks < 20
 		}
-		threadObj, _ := resp["thread"].(map[string]any)
-		if threadObj == nil {
-			threadObj = resp
+		var progressed, activeTurn bool
+		if len(lastRawResp) > 0 && bytes.Equal(rawResp, lastRawResp) {
+			activeTurn = lastActiveTurn
+		} else {
+			var resp map[string]any
+			if json.Unmarshal(rawResp, &resp) != nil {
+				idleTicks++
+				return idleTicks < 20
+			}
+			threadObj, _ := resp["thread"].(map[string]any)
+			if threadObj == nil {
+				threadObj = resp
+			}
+			progressed, activeTurn, doneTurnItems = p.applyChildThreadSnapshotState(
+				childThreadID, threadObj, emittedText, emittedToolState, doneTurnItems,
+			)
+			lastRawResp = rawResp
+			lastActiveTurn = activeTurn
 		}
-		progressed, activeTurn := p.applyChildThreadSnapshot(childThreadID, threadObj, emittedText, emittedToolState)
 		if progressed {
 			idleTicks = 0
+			idleSince = time.Time{}
+			pollInterval = baseInterval
 		} else {
 			idleTicks++
+			if idleSince.IsZero() {
+				idleSince = time.Now()
+			}
+			if idleTicks >= 3 && pollInterval < maxInterval {
+				pollInterval = min(pollInterval*2, maxInterval)
+			}
 		}
 		if !activeTurn && idleTicks >= 4 {
 			return false
 		}
-		return idleTicks < codexSubagentIdleTicks
+		return idleTicks < codexSubagentIdleTicks &&
+			(idleSince.IsZero() || time.Since(idleSince) < codexSubagentMaxIdleDuration)
 	}
 
-	step()
+	if !step() {
+		return
+	}
+	timer := time.NewTimer(pollInterval)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			if !step() {
 				return
 			}
+			timer.Reset(pollInterval)
 		}
 	}
 }
@@ -116,20 +170,54 @@ func (p *codexSubagentPoller) applyChildThreadSnapshot(
 	emittedText map[string]string,
 	emittedToolState map[string]string,
 ) (progressed bool, activeTurn bool) {
+	progressed, activeTurn, _ = p.applyChildThreadSnapshotState(
+		childThreadID, threadObj, emittedText, emittedToolState, nil,
+	)
+	return progressed, activeTurn
+}
+
+func (p *codexSubagentPoller) applyChildThreadSnapshotState(
+	childThreadID string,
+	threadObj map[string]any,
+	emittedText map[string]string,
+	emittedToolState map[string]string,
+	doneTurnItems []int,
+) (progressed bool, activeTurn bool, nextDone []int) {
 	turns, _ := threadObj["turns"].([]any)
 	emit := p.session.cfg.OnEvent
 	if emit == nil {
-		return false, false
+		return false, false, doneTurnItems
 	}
 	sessID := p.session.SessionID()
-	for _, rawTurn := range turns {
-		turn, ok := rawTurn.(map[string]any)
+	prefixDone := 0
+	for prefixDone < len(doneTurnItems) && prefixDone < len(turns) {
+		turn, ok := turns[prefixDone].(map[string]any)
 		if !ok {
-			continue
+			break
 		}
 		status := strings.ToLower(strings.TrimSpace(firstCodexString(turn, "status")))
 		if status == "" || status == "inprogress" || status == "running" {
+			break
+		}
+		items, _ := turn["items"].([]any)
+		if len(items) != doneTurnItems[prefixDone] {
+			break
+		}
+		prefixDone++
+	}
+	nextDone = doneTurnItems[:prefixDone]
+	stillContiguousDone := true
+	for turnIdx := prefixDone; turnIdx < len(turns); turnIdx++ {
+		turn, ok := turns[turnIdx].(map[string]any)
+		if !ok {
+			stillContiguousDone = false
+			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(firstCodexString(turn, "status")))
+		isActive := status == "" || status == "inprogress" || status == "running"
+		if isActive {
 			activeTurn = true
+			stillContiguousDone = false
 		}
 		items, _ := turn["items"].([]any)
 		for _, rawItem := range items {
@@ -168,16 +256,19 @@ func (p *codexSubagentPoller) applyChildThreadSnapshot(
 			case "userMessage", "plan", "enteredReviewMode", "exitedReviewMode", "contextCompaction":
 				continue
 			default:
-				payload := map[string]any{"item": item}
-				id, toolName, isTool := parseCodexToolItem(payload)
-				if !isTool || id == "" {
-					continue
-				}
 				st := strings.ToLower(strings.TrimSpace(firstCodexString(item, "status")))
 				terminal := st == "completed" || st == "failed" || st == "declined" || st == "interrupted"
 				stateKey := "running"
 				if terminal {
 					stateKey = "done:" + st
+				}
+				if emittedToolState[itemID] == stateKey {
+					continue
+				}
+				payload := map[string]any{"item": item}
+				id, toolName, isTool := parseCodexToolItem(payload)
+				if !isTool || id == "" {
+					continue
 				}
 				if emittedToolState[id] == stateKey {
 					continue
@@ -196,8 +287,11 @@ func (p *codexSubagentPoller) applyChildThreadSnapshot(
 				progressed = true
 			}
 		}
+		if stillContiguousDone && !isActive {
+			nextDone = append(nextDone, len(items))
+		}
 	}
-	return progressed, activeTurn
+	return progressed, activeTurn, nextDone
 }
 
 func extractCodexReceiverThreadIDs(item map[string]any) []string {

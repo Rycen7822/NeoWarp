@@ -117,6 +117,11 @@ type edgeMCPGateway struct {
 	proxyAuthToken string
 	retryBackoffs  []time.Duration
 	externalRawTok string
+
+	primaryMu      sync.Mutex
+	primaryCli     *ipc.Client
+	primaryCliAddr string
+	closed         bool
 }
 
 func newEdgeMCPGateway(
@@ -256,7 +261,19 @@ func (g *edgeMCPGateway) info(ensureStart bool) (rpcv1.EdgeMCPInfoResult, error)
 }
 
 func (g *edgeMCPGateway) close() {
-	if g != nil && g.gateway != nil {
+	if g == nil {
+		return
+	}
+	g.primaryMu.Lock()
+	g.closed = true
+	cli := g.primaryCli
+	g.primaryCli = nil
+	g.primaryCliAddr = ""
+	g.primaryMu.Unlock()
+	if cli != nil {
+		_ = cli.Close()
+	}
+	if g.gateway != nil {
 		_ = g.gateway.Close()
 	}
 }
@@ -330,6 +347,83 @@ func (g *edgeMCPGateway) proxyControlOp(
 	return nil, lastErr
 }
 
+func (g *edgeMCPGateway) getPrimaryClient(ctx context.Context, ep ipc.Endpoint) (*ipc.Client, error) {
+	addr := strings.TrimSpace(ep.Address)
+	var stale *ipc.Client
+	g.primaryMu.Lock()
+	if g.closed {
+		g.primaryMu.Unlock()
+		return nil, ipc.ErrClientClosed
+	}
+	if g.primaryCli != nil {
+		if !g.primaryCli.Closed() && g.primaryCliAddr == addr {
+			cli := g.primaryCli
+			g.primaryMu.Unlock()
+			return cli, nil
+		}
+		stale = g.primaryCli
+		g.primaryCli = nil
+		g.primaryCliAddr = ""
+	}
+	g.primaryMu.Unlock()
+	if stale != nil {
+		_ = stale.Close()
+	}
+
+	dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	cli, err := ipc.Dial(dialCtx, ep, ipc.ClientConfig{})
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+
+	var toClose *ipc.Client
+	g.primaryMu.Lock()
+	if g.closed {
+		g.primaryMu.Unlock()
+		_ = cli.Close()
+		return nil, ipc.ErrClientClosed
+	}
+	if g.primaryCli != nil && !g.primaryCli.Closed() && g.primaryCliAddr == addr {
+		cur := g.primaryCli
+		g.primaryMu.Unlock()
+		_ = cli.Close()
+		return cur, nil
+	}
+	toClose = g.primaryCli
+	g.primaryCli = cli
+	g.primaryCliAddr = addr
+	g.primaryMu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+	return cli, nil
+}
+
+func (g *edgeMCPGateway) dropPrimaryClient(cli *ipc.Client) {
+	if cli == nil {
+		return
+	}
+	g.primaryMu.Lock()
+	if g.primaryCli == cli {
+		g.primaryCli = nil
+		g.primaryCliAddr = ""
+	}
+	g.primaryMu.Unlock()
+	_ = cli.Close()
+}
+
+func (g *edgeMCPGateway) resetPrimaryClient() {
+	g.primaryMu.Lock()
+	cli := g.primaryCli
+	g.primaryCli = nil
+	g.primaryCliAddr = ""
+	g.primaryMu.Unlock()
+	if cli != nil {
+		_ = cli.Close()
+	}
+}
+
 func (g *edgeMCPGateway) callPrimaryOnce(
 	ctx context.Context,
 	ep ipc.Endpoint,
@@ -337,14 +431,15 @@ func (g *edgeMCPGateway) callPrimaryOnce(
 	params any,
 	out any,
 ) error {
-	dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	cli, err := ipc.Dial(dialCtx, ep, ipc.ClientConfig{})
-	cancel()
+	cli, err := g.getPrimaryClient(ctx, ep)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = cli.Close() }()
-	return cli.Call(ctx, method, params, out)
+	err = cli.Call(ctx, method, params, out)
+	if err != nil && (cli.Closed() || errors.Is(err, ipc.ErrClientClosed) || isRetryableProxyError(err)) {
+		g.dropPrimaryClient(cli)
+	}
+	return err
 }
 
 func isRetryableProxyError(err error) bool {
@@ -416,9 +511,14 @@ func (s *edgeServer) handleEdgeMCPConfigure(_ context.Context, raw json.RawMessa
 				kind = ipc.TransportUnixSocket
 			}
 		}
+		nextAddr := strings.TrimSpace(params.PrimaryEndpoint)
 		s.mcp.mu.Lock()
-		s.mcp.primaryEP = ipc.Endpoint{Kind: kind, Address: strings.TrimSpace(params.PrimaryEndpoint)}
+		changed := s.mcp.primaryEP.Address != nextAddr || s.mcp.primaryEP.Kind != kind
+		s.mcp.primaryEP = ipc.Endpoint{Kind: kind, Address: nextAddr}
 		s.mcp.mu.Unlock()
+		if changed {
+			s.mcp.resetPrimaryClient()
+		}
 	}
 	if params.BotToolsUpstream != nil {
 		s.mcp.botProxy.SetUpstream(*params.BotToolsUpstream)

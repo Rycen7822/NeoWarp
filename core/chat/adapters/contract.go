@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -463,4 +467,103 @@ func parseSemverParts(raw string) [3]int {
 		out[i], _ = strconv.Atoi(parts[i])
 	}
 	return out
+}
+
+const (
+	cliVersionCacheMaxEntries = 64
+	cliWSLVersionCacheTTL     = 2 * time.Minute
+)
+
+type cliVersionKey struct {
+	resolvedPath string
+	mtimeNano    int64
+	size         int64
+}
+
+type cliWSLVersionEntry struct {
+	version   string
+	expiresAt time.Time
+}
+
+var (
+	cliVersionMu     sync.RWMutex
+	cliVersionCache  = make(map[cliVersionKey]string)
+	cliWSLVersionMap = make(map[string]cliWSLVersionEntry)
+)
+
+func resolveCLIVersionKey(cmdName string) (cliVersionKey, bool) {
+	trimmed := strings.TrimSpace(cmdName)
+	if trimmed == "" {
+		return cliVersionKey{}, false
+	}
+	resolved, err := exec.LookPath(trimmed)
+	if err != nil {
+		resolved = trimmed
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
+	}
+	if realPath, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = realPath
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || info.IsDir() {
+		return cliVersionKey{}, false
+	}
+	return cliVersionKey{
+		resolvedPath: filepath.Clean(resolved),
+		mtimeNano:    info.ModTime().UnixNano(),
+		size:         info.Size(),
+	}, true
+}
+
+// CachedCLIVersion caches CLI --version probes by resolved binary path, mtime, and size.
+func CachedCLIVersion(cmdName, wslDistro string, probeFn func() string) string {
+	if probeFn == nil {
+		return ""
+	}
+	distro := strings.TrimSpace(wslDistro)
+	if distro != "" {
+		wslKey := distro + "\x00" + strings.TrimSpace(cmdName)
+		now := time.Now()
+		cliVersionMu.RLock()
+		ent, ok := cliWSLVersionMap[wslKey]
+		cliVersionMu.RUnlock()
+		if ok && now.Before(ent.expiresAt) {
+			return ent.version
+		}
+		ver := strings.TrimSpace(probeFn())
+		if ver != "" {
+			cliVersionMu.Lock()
+			if len(cliWSLVersionMap) >= cliVersionCacheMaxEntries {
+				clear(cliWSLVersionMap)
+			}
+			cliWSLVersionMap[wslKey] = cliWSLVersionEntry{
+				version:   ver,
+				expiresAt: time.Now().Add(cliWSLVersionCacheTTL),
+			}
+			cliVersionMu.Unlock()
+		}
+		return ver
+	}
+	key, ok := resolveCLIVersionKey(cmdName)
+	if !ok {
+		return strings.TrimSpace(probeFn())
+	}
+	cliVersionMu.RLock()
+	cached, hit := cliVersionCache[key]
+	cliVersionMu.RUnlock()
+	if hit {
+		return cached
+	}
+	ver := strings.TrimSpace(probeFn())
+	if ver != "" {
+		cliVersionMu.Lock()
+		if len(cliVersionCache) >= cliVersionCacheMaxEntries {
+			clear(cliVersionCache)
+		}
+		cliVersionCache[key] = ver
+		cliVersionMu.Unlock()
+	}
+	return ver
 }

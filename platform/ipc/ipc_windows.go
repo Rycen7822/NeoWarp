@@ -467,10 +467,12 @@ type winPipeConn struct {
 	readDeadline  atomic.Int64
 	writeDeadline atomic.Int64
 
-	readMu  sync.Mutex
-	writeMu sync.Mutex
-	readOv  *windows.Overlapped
-	writeOv *windows.Overlapped
+	readMu      sync.Mutex
+	writeMu     sync.Mutex
+	readOv      *windows.Overlapped
+	writeOv     *windows.Overlapped
+	readEvents  [2]windows.Handle
+	writeEvents [2]windows.Handle
 }
 
 func newWinPipeConn(h windows.Handle, pipeName string, serverSide bool) (*winPipeConn, error) {
@@ -493,23 +495,25 @@ func newWinPipeConn(h windows.Handle, pipeName string, serverSide bool) (*winPip
 		return nil, err
 	}
 	return &winPipeConn{
-		handle:     h,
-		pipeName:   pipeName,
-		serverSide: serverSide,
-		closeEvent: closeEv,
-		readEvent:  readEv,
-		writeEvent: writeEv,
-		readOv:     &windows.Overlapped{HEvent: readEv},
-		writeOv:    &windows.Overlapped{HEvent: writeEv},
+		handle:      h,
+		pipeName:    pipeName,
+		serverSide:  serverSide,
+		closeEvent:  closeEv,
+		readEvent:   readEv,
+		writeEvent:  writeEv,
+		readOv:      &windows.Overlapped{HEvent: readEv},
+		writeOv:     &windows.Overlapped{HEvent: writeEv},
+		readEvents:  [2]windows.Handle{readEv, closeEv},
+		writeEvents: [2]windows.Handle{writeEv, closeEv},
 	}, nil
 }
 
 func (c *winPipeConn) Read(p []byte) (int, error) {
-	return c.doOverlappedIO(&c.readMu, &c.readDeadline, c.readEvent, c.readOv, p, true, windows.ReadFile)
+	return c.doOverlappedIO(&c.readMu, &c.readDeadline, c.readEvent, c.readOv, c.readEvents[:], p, true, windows.ReadFile)
 }
 
 func (c *winPipeConn) Write(p []byte) (int, error) {
-	return c.doOverlappedIO(&c.writeMu, &c.writeDeadline, c.writeEvent, c.writeOv, p, false, windows.WriteFile)
+	return c.doOverlappedIO(&c.writeMu, &c.writeDeadline, c.writeEvent, c.writeOv, c.writeEvents[:], p, false, windows.WriteFile)
 }
 
 func (c *winPipeConn) doOverlappedIO(
@@ -517,6 +521,7 @@ func (c *winPipeConn) doOverlappedIO(
 	deadline *atomic.Int64,
 	ioEvent windows.Handle,
 	ov *windows.Overlapped,
+	waitHandles []windows.Handle,
 	p []byte,
 	isRead bool,
 	ioFn func(windows.Handle, []byte, *uint32, *windows.Overlapped) error,
@@ -543,7 +548,7 @@ func (c *winPipeConn) doOverlappedIO(
 	defer pinner.Unpin()
 	var n uint32
 	err := ioFn(c.handle, p, &n, ov)
-	return c.finishOverlapped(ov, ioEvent, n, err, timeoutMs, isRead)
+	return c.finishOverlapped(ov, waitHandles, n, err, timeoutMs, isRead)
 }
 
 func cancelOverlapped(h windows.Handle, ov *windows.Overlapped) (uint32, error) {
@@ -555,7 +560,7 @@ func cancelOverlapped(h windows.Handle, ov *windows.Overlapped) (uint32, error) 
 
 func (c *winPipeConn) finishOverlapped(
 	ov *windows.Overlapped,
-	ioEvent windows.Handle,
+	waitHandles []windows.Handle,
 	immediate uint32,
 	ioErr error,
 	timeoutMs uint32,
@@ -574,9 +579,7 @@ func (c *winPipeConn) finishOverlapped(
 		return int(immediate), ioErr
 	}
 
-	ev, werr := windows.WaitForMultipleObjects(
-		[]windows.Handle{ioEvent, c.closeEvent}, false, timeoutMs,
-	)
+	ev, werr := windows.WaitForMultipleObjects(waitHandles, false, timeoutMs)
 	if werr != nil {
 		n, _ := cancelOverlapped(c.handle, ov)
 		return int(n), werr

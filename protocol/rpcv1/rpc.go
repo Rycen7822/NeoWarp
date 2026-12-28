@@ -260,23 +260,80 @@ func NewErrorResponse(id *ID, code int, message string, data any) (Response, err
 	}, nil
 }
 
-// WriteMessage writes one newline-delimited JSON-RPC frame bounded by MaxControlMessageBytes.
-func WriteMessage(w io.Writer, msg any) error {
-	return WriteMessageBounded(w, msg, MaxControlMessageBytes)
+type wireRequestNoParams struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      *ID    `json:"id,omitempty"`
+	Method  string `json:"method"`
 }
 
-func WriteMessageBounded(w io.Writer, msg any, maxBytes int) error {
+type wireRequestWithParams struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      *ID    `json:"id,omitempty"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type wireResultResponse struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      *ID    `json:"id"`
+	Result  any    `json:"result"`
+}
+
+type wireErrorNoData struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type wireErrorWithData struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data"`
+}
+
+type wireErrorResponse struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      *ID    `json:"id"`
+	Error   any    `json:"error"`
+}
+
+func isAbsentRaw(v any) bool {
+	if v == nil {
+		return true
+	}
+	if raw, ok := v.(json.RawMessage); ok && len(raw) == 0 {
+		return true
+	}
+	return false
+}
+
+func buildWireRequest(id *ID, method string, params any) (any, error) {
+	if strings.TrimSpace(method) == "" {
+		return nil, fmt.Errorf("%w: empty method", ErrInvalidEnvelope)
+	}
+	if isAbsentRaw(params) {
+		return wireRequestNoParams{JSONRPC: JSONRPCVersion, ID: id, Method: method}, nil
+	}
+	return wireRequestWithParams{JSONRPC: JSONRPCVersion, ID: id, Method: method, Params: params}, nil
+}
+
+func getWriteBuf() *bytes.Buffer {
+	buf := writeBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putWriteBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= maxPooledWriteBufCap {
+		buf.Reset()
+		writeBufPool.Put(buf)
+	}
+}
+
+func encodeMessageToBuf(buf *bytes.Buffer, msg any, maxBytes int) error {
 	if maxBytes <= 0 {
 		maxBytes = MaxControlMessageBytes
 	}
-	buf := writeBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	defer func() {
-		if buf.Cap() <= maxPooledWriteBufCap {
-			buf.Reset()
-			writeBufPool.Put(buf)
-		}
-	}()
 	if err := json.NewEncoder(buf).Encode(msg); err != nil {
 		return err
 	}
@@ -287,7 +344,100 @@ func WriteMessageBounded(w io.Writer, msg any, maxBytes int) error {
 	if payloadLen > maxBytes {
 		return fmt.Errorf("%w: %d > %d", ErrMessageTooLarge, payloadLen, maxBytes)
 	}
+	return nil
+}
+
+// WriteMessage writes one newline-delimited JSON-RPC frame bounded by MaxControlMessageBytes.
+func WriteMessage(w io.Writer, msg any) error {
+	return WriteMessageBounded(w, msg, MaxControlMessageBytes)
+}
+
+func WriteMessageBounded(w io.Writer, msg any, maxBytes int) error {
+	buf := getWriteBuf()
+	defer putWriteBuf(buf)
+	if err := encodeMessageToBuf(buf, msg, maxBytes); err != nil {
+		return err
+	}
 	_, err := w.Write(buf.Bytes())
+	return err
+}
+
+// EncodeNotificationBounded encodes a JSON-RPC 2.0 notification frame in one pass.
+func EncodeNotificationBounded(method string, params any, maxBytes int) ([]byte, error) {
+	msg, err := buildWireRequest(nil, method, params)
+	if err != nil {
+		return nil, err
+	}
+	buf := getWriteBuf()
+	defer putWriteBuf(buf)
+	if err := encodeMessageToBuf(buf, msg, maxBytes); err != nil {
+		return nil, err
+	}
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	return out, nil
+}
+
+// WriteRequestBounded encodes and writes a JSON-RPC 2.0 request frame in one pass.
+func WriteRequestBounded(w io.Writer, id ID, method string, params any, maxBytes int) error {
+	if !id.IsSet() {
+		return fmt.Errorf("%w: request requires id", ErrInvalidID)
+	}
+	msg, err := buildWireRequest(&id, method, params)
+	if err != nil {
+		return err
+	}
+	return WriteMessageBounded(w, msg, maxBytes)
+}
+
+// WriteNotificationBounded encodes and writes a JSON-RPC 2.0 notification frame in one pass.
+func WriteNotificationBounded(w io.Writer, method string, params any, maxBytes int) error {
+	msg, err := buildWireRequest(nil, method, params)
+	if err != nil {
+		return err
+	}
+	return WriteMessageBounded(w, msg, maxBytes)
+}
+
+// WriteResultResponseBounded encodes and writes a JSON-RPC 2.0 result response in one pass.
+func WriteResultResponseBounded(w io.Writer, id ID, result any, maxBytes int) error {
+	if isAbsentRaw(result) {
+		result = nil
+	}
+	return WriteMessageBounded(w, wireResultResponse{
+		JSONRPC: JSONRPCVersion,
+		ID:      &id,
+		Result:  result,
+	}, maxBytes)
+}
+
+// WriteErrorResponseBounded encodes and writes a JSON-RPC 2.0 error response in one pass.
+func WriteErrorResponseBounded(w io.Writer, id *ID, code int, message string, data any, maxBytes int) error {
+	buf := getWriteBuf()
+	defer putWriteBuf(buf)
+	var errObj any
+	hasData := !isAbsentRaw(data)
+	if hasData {
+		errObj = wireErrorWithData{Code: code, Message: message, Data: data}
+	} else {
+		errObj = wireErrorNoData{Code: code, Message: message}
+	}
+	err := encodeMessageToBuf(buf, wireErrorResponse{
+		JSONRPC: JSONRPCVersion,
+		ID:      id,
+		Error:   errObj,
+	}, maxBytes)
+	if err != nil && hasData && !errors.Is(err, ErrMessageTooLarge) {
+		err = encodeMessageToBuf(buf, wireErrorResponse{
+			JSONRPC: JSONRPCVersion,
+			ID:      id,
+			Error:   wireErrorNoData{Code: code, Message: message},
+		}, maxBytes)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(buf.Bytes())
 	return err
 }
 

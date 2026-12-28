@@ -3568,3 +3568,38 @@ func TestAntigravityTranscriptRootDiscovery(t *testing.T) {
 		t.Fatalf("WSL GEMINI_DIR env resolution = %q, want %q", got, wslTranscript)
 	}
 }
+
+func TestAntigravityTranscriptPeekAndLookupBackoff(t *testing.T) {
+	nestedTool := []byte(`{"step_index":1,"content":"{\"type\":\"PLANNER_RESPONSE\"}","type":"TOOL_RESULT","media":[{}]}`)
+	if typ, ok := peekTopLevelJSONString(nestedTool, "type"); !ok || typ != "TOOL_RESULT" {
+		t.Fatalf("peekTopLevelJSONString(nested) = (%q, %v), want (TOOL_RESULT, true)", typ, ok)
+	}
+	planner := []byte(`{"step_index":2,"type":"PLANNER_RESPONSE","input_tokens":100,"content":"` + strings.Repeat("x", 4096) + `"}`)
+	if typ, ok := peekTopLevelJSONString(planner, "type"); !ok || typ != "PLANNER_RESPONSE" {
+		t.Fatalf("peekTopLevelJSONString(planner) = (%q, %v), want (PLANNER_RESPONSE, true)", typ, ok)
+	}
+
+	appData := t.TempDir()
+	const sid = "agy-backoff-test"
+	tracker := newAgyTranscriptUsageTracker(adapters.SessionConfig{AppDataDir: appData}, sid)
+	if evs, _ := tracker.drainEventsWithLookup(false, false); len(evs) != 0 {
+		t.Fatalf("expected 0 events before file exists, got %d", len(evs))
+	}
+
+	logDir := filepath.Join(appData, "brain", sid, ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatalf("mkdir logDir: %v", err)
+	}
+	trPath := filepath.Join(logDir, "transcript.jsonl")
+	line := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":1000,"output_tokens":50}` + "\n"
+	if err := os.WriteFile(trPath, []byte(line), 0o600); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	if evs, _ := tracker.drainEventsWithLookup(false, false); len(evs) != 0 {
+		t.Fatalf("non-forced lookup must respect backoff window, got %d events", len(evs))
+	}
+	if evs, _ := tracker.drainEventsWithLookup(false, true); len(evs) != 1 || evs[0].Step.Input != 1000 {
+		t.Fatalf("forced lookup must bypass backoff and read new transcript, got %+v", evs)
+	}
+}

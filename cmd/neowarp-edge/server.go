@@ -103,6 +103,7 @@ func newEdgeServer(cfg edgeServerConfig) *edgeServer {
 	s.registerMCPMethods()
 	s.registerLSPMethods()
 	s.registerStatelessProjectMethods()
+	s.scheduleIdleCheck()
 	return s
 }
 

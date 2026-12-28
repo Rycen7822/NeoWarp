@@ -24,6 +24,8 @@ const (
 	defaultIdleDuration  = 30 * time.Second
 	defaultMaxRingEvents = 2048
 	defaultMaxRingBytes  = 8 << 20
+	idleMaxRingEvents    = 64
+	idleMaxRingBytes     = 512 << 10
 	maxAttachInlineBytes = 2 << 20
 	defaultNotifyQueue   = 4096
 	serverCallTimeout    = 5 * time.Minute
@@ -156,6 +158,11 @@ func (hs *hostedSession) snapshotPendingInboundLocked() []adapters.InboundReques
 	return out
 }
 
+type keyedOpenLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Server hosts live chat CLI adapter sessions over local JSON-RPC 2.0 IPC.
 type Server struct {
 	cfg       ServerConfig
@@ -163,7 +170,7 @@ type Server struct {
 	mu        sync.Mutex
 	sessions  map[string]*hostedSession
 	byKey     map[string]string
-	openLocks map[string]*sync.Mutex
+	openLocks map[string]*keyedOpenLock
 	connIndex map[*ipc.Conn]map[string]struct{}
 	hooks     []ReloadHook
 	idleTimer *time.Timer
@@ -189,7 +196,7 @@ func NewServer(cfg ServerConfig) *Server {
 		cfg:       cfg,
 		sessions:  make(map[string]*hostedSession),
 		byKey:     make(map[string]string),
-		openLocks: make(map[string]*sync.Mutex),
+		openLocks: make(map[string]*keyedOpenLock),
 		connIndex: make(map[*ipc.Conn]map[string]struct{}),
 		hooks:     append([]ReloadHook(nil), cfg.ReloadHooks...),
 	}
@@ -279,15 +286,26 @@ func (s *Server) newHostedID() string {
 	return "agt-" + hex.EncodeToString(raw[:])
 }
 
-func (s *Server) getOpenLock(key string) *sync.Mutex {
+func (s *Server) acquireOpenLock(key string) func() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	lk := s.openLocks[key]
-	if lk == nil {
-		lk = &sync.Mutex{}
-		s.openLocks[key] = lk
+	entry := s.openLocks[key]
+	if entry == nil {
+		entry = &keyedOpenLock{}
+		s.openLocks[key] = entry
 	}
-	return lk
+	entry.refs++
+	s.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && s.openLocks[key] == entry {
+			delete(s.openLocks, key)
+		}
+		s.mu.Unlock()
+	}
 }
 
 func canonicalProvider(provider string) string {
@@ -366,9 +384,8 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 	key := strings.TrimSpace(p.SessionKey)
 
 	if key != "" {
-		lk := s.getOpenLock(key)
-		lk.Lock()
-		defer lk.Unlock()
+		unlock := s.acquireOpenLock(key)
+		defer unlock()
 	}
 
 	if key != "" && !p.ForceNew {
@@ -525,6 +542,48 @@ func estimateEventBytes(ev adapters.SessionEvent) int {
 	return n
 }
 
+func (hs *hostedSession) trimRingLocked(maxEvents, maxBytes int, shrink bool) {
+	if maxEvents <= 0 {
+		maxEvents = 1
+	}
+	drop := 0
+	for len(hs.ring)-drop > maxEvents || (len(hs.ring)-drop > 1 && hs.ringBytes > maxBytes) {
+		hs.ringBytes -= hs.ring[drop].bytes
+		hs.ring[drop] = ringItem{}
+		drop++
+		hs.ringTruncated = true
+	}
+	if drop > 0 {
+		rem := len(hs.ring) - drop
+		if shrink || cap(hs.ring) > max(maxEvents, rem*2) {
+			compacted := make([]ringItem, rem)
+			copy(compacted, hs.ring[drop:])
+			hs.ring = compacted
+		} else {
+			copy(hs.ring, hs.ring[drop:])
+			clear(hs.ring[rem:])
+			hs.ring = hs.ring[:rem]
+		}
+		return
+	}
+	if shrink && len(hs.ring) > 0 && cap(hs.ring) > max(len(hs.ring)*2, maxEvents) {
+		compacted := make([]ringItem, len(hs.ring))
+		copy(compacted, hs.ring)
+		hs.ring = compacted
+	}
+}
+
+func (s *Server) compactIdleRingLocked(hs *hostedSession) {
+	if hs.isBusyLocked() || len(hs.attached) == 0 {
+		return
+	}
+	hs.trimRingLocked(
+		min(s.cfg.MaxRingEvents, idleMaxRingEvents),
+		min(s.cfg.MaxRingBytes, idleMaxRingBytes),
+		true,
+	)
+}
+
 func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 	hs.mu.Lock()
 	if hs.closed || (hs.lost && ev.Kind != adapters.EventSessionLost) {
@@ -560,17 +619,8 @@ func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 	sz := estimateEventBytes(ev)
 	hs.ring = append(hs.ring, ringItem{buffered: buffered, bytes: sz})
 	hs.ringBytes += sz
-	for len(hs.ring) > s.cfg.MaxRingEvents || (len(hs.ring) > 1 && hs.ringBytes > s.cfg.MaxRingBytes) {
-		hs.ringBytes -= hs.ring[0].bytes
-		hs.ring[0] = ringItem{}
-		hs.ring = hs.ring[1:]
-		hs.ringTruncated = true
-	}
-	if cap(hs.ring) > s.cfg.MaxRingEvents*2 && len(hs.ring) <= s.cfg.MaxRingEvents {
-		compacted := make([]ringItem, len(hs.ring), s.cfg.MaxRingEvents)
-		copy(compacted, hs.ring)
-		hs.ring = compacted
-	}
+	hs.trimRingLocked(s.cfg.MaxRingEvents, s.cfg.MaxRingBytes, false)
+	s.compactIdleRingLocked(hs)
 
 	targets := make([]*ipc.Conn, 0, len(hs.attached))
 	for conn, minSeq := range hs.attached {
@@ -732,6 +782,9 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		ProtocolVersion:   ProtocolVersion,
 		BinaryHash:        s.cfg.BinaryHash,
 	}
+	if !hasMore {
+		s.compactIdleRingLocked(hs)
+	}
 	hs.mu.Unlock()
 
 	if !hasMore {
@@ -883,6 +936,9 @@ func (s *Server) handleSend(ctx context.Context, raw json.RawMessage) (any, erro
 		closed := hs.closed
 		lost := hs.lost
 		pid := hs.providerSessionID
+		if !closed {
+			s.compactIdleRingLocked(hs)
+		}
 		hs.mu.Unlock()
 
 		if transportBroken && !closed {
@@ -1212,6 +1268,9 @@ func (s *Server) closeHostedSession(hs *hostedSession, reason string) {
 		pending = append(pending, it)
 	}
 	clear(hs.pendingInbound)
+	clear(hs.ring)
+	hs.ring = nil
+	hs.ringBytes = 0
 	hs.mu.Unlock()
 
 	if hs.sessionStop != nil {

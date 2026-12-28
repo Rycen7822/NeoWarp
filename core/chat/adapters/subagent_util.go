@@ -77,6 +77,12 @@ func (w *SubagentWatcher) StopAll() {
 	}
 }
 
+var tailerBufReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, 64*1024)
+	},
+}
+
 // JSONLTailer incrementally reads newline-terminated JSONL lines without advancing past partial lines.
 type JSONLTailer struct {
 	Offset       int64
@@ -85,15 +91,15 @@ type JSONLTailer struct {
 }
 
 func (t *JSONLTailer) ReadNewLines(path string, onLine func(lineIdx int, trimmed []byte)) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() <= t.Offset {
+		return false, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || info.Size() <= t.Offset {
-		return false, err
-	}
 	if _, err := f.Seek(t.Offset, io.SeekStart); err != nil {
 		return false, err
 	}
@@ -101,7 +107,12 @@ func (t *JSONLTailer) ReadNewLines(path string, onLine func(lineIdx int, trimmed
 	if maxBytes <= 0 {
 		maxBytes = 4 << 20
 	}
-	r := bufio.NewReaderSize(f, 64*1024)
+	r := tailerBufReaderPool.Get().(*bufio.Reader)
+	r.Reset(f)
+	defer func() {
+		r.Reset(nil)
+		tailerBufReaderPool.Put(r)
+	}()
 	progressed := false
 	for {
 		line, rerr := r.ReadBytes('\n')

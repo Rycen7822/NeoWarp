@@ -447,13 +447,12 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 				s.sendErrorWithData(sc, r.ID, code, msg, data)
 				return
 			}
-			resp, err := rpcv1.NewResultResponse(*r.ID, res)
-			if err != nil {
-				s.sendError(sc, r.ID, rpcv1.CodeInternalError, err.Error())
-				return
-			}
-			if err := s.writeMessage(sc, resp); errors.Is(err, rpcv1.ErrMessageTooLarge) {
-				s.sendCompactTooLarge(sc, r.ID)
+			if err := s.writeResultResponse(sc, *r.ID, res); err != nil {
+				if errors.Is(err, rpcv1.ErrMessageTooLarge) {
+					s.sendCompactTooLarge(sc, r.ID)
+				} else if isJSONMarshalError(err) {
+					s.sendError(sc, r.ID, rpcv1.CodeInternalError, err.Error())
+				}
 			}
 		}(req, entry.fn, callCtx, cancel, idNum, isIntID, idStr)
 	}
@@ -479,10 +478,6 @@ func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params
 	}
 	reqNum := conn.nextCallID.Add(1)
 	id := rpcv1.IntID(reqNum)
-	req, err := rpcv1.NewRequest(id, method, params)
-	if err != nil {
-		return err
-	}
 
 	respCh := respChanPool.Get().(chan rpcv1.Response)
 	if !conn.addPendingCall(reqNum, respCh) {
@@ -490,7 +485,7 @@ func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params
 		return ErrClientClosed
 	}
 
-	if err := s.writeMessageCtx(conn, ctx, req); err != nil {
+	if err := s.writeRequestCtx(conn, ctx, id, method, params); err != nil {
 		conn.removePendingCall(reqNum)
 		if conn.isClosed() {
 			return ErrClientClosed
@@ -498,7 +493,9 @@ func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, rpcv1.ErrMessageTooLarge) {
+		if errors.Is(err, rpcv1.ErrMessageTooLarge) ||
+			errors.Is(err, rpcv1.ErrInvalidEnvelope) ||
+			isJSONMarshalError(err) {
 			return err
 		}
 		conn.close()
@@ -661,6 +658,21 @@ func (s *Server) EventSeq() uint64 {
 	return s.eventSeq.Load()
 }
 
+type wireEventEnvelope struct {
+	Seq       uint64    `json:"seq"`
+	Topic     string    `json:"topic"`
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"ts"`
+	Payload   any       `json:"payload"`
+}
+
+type wireEventEnvelopeNoPayload struct {
+	Seq       uint64    `json:"seq"`
+	Topic     string    `json:"topic"`
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"ts"`
+}
+
 // PublishEvent sends a monotonically sequenced EventEnvelope to topic and EventTopicAll subscribers.
 // Order is preserved per subscriber; overflowing bounded queues fail-fast by closing the slow connection.
 func (s *Server) PublishEvent(topic, eventType string, payload any) (uint64, error) {
@@ -672,27 +684,30 @@ func (s *Server) PublishEvent(topic, eventType string, payload any) (uint64, err
 	if eventType == "" {
 		return 0, ErrEmptyEventType
 	}
-	var rawPayload json.RawMessage
-	if payload != nil {
-		if raw, ok := payload.(json.RawMessage); ok {
-			rawPayload = raw
-		} else {
-			b, err := json.Marshal(payload)
-			if err != nil {
-				return 0, err
-			}
-			rawPayload = b
-		}
+	hasPayload := payload != nil
+	if raw, ok := payload.(json.RawMessage); ok && len(raw) == 0 {
+		hasPayload = false
 	}
 
 	s.eventMu.Lock()
 	seq := s.eventSeq.Load() + 1
-	env := EventEnvelope{
-		Seq:       seq,
-		Topic:     topic,
-		Type:      eventType,
-		Timestamp: time.Now().UTC(),
-		Payload:   rawPayload,
+	ts := time.Now().UTC()
+	var env any
+	if hasPayload {
+		env = wireEventEnvelope{
+			Seq:       seq,
+			Topic:     topic,
+			Type:      eventType,
+			Timestamp: ts,
+			Payload:   payload,
+		}
+	} else {
+		env = wireEventEnvelopeNoPayload{
+			Seq:       seq,
+			Topic:     topic,
+			Type:      eventType,
+			Timestamp: ts,
+		}
 	}
 	frame, err := s.encodeNotification(rpcv1.MethodEventNotify, env)
 	if err != nil {
@@ -955,47 +970,26 @@ func (s *Server) sendError(sc *Conn, id *rpcv1.ID, code int, message string) {
 }
 
 func (s *Server) sendErrorWithData(sc *Conn, id *rpcv1.ID, code int, message string, data any) {
-	resp, err := rpcv1.NewErrorResponse(id, code, message, data)
-	if err != nil {
-		resp, err = rpcv1.NewErrorResponse(id, code, message, nil)
-		if err != nil {
-			return
-		}
-	}
-	if werr := s.writeMessage(sc, resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+	if werr := s.writeErrorFrame(sc, id, code, message, data); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
 		s.sendCompactTooLarge(sc, id)
 	}
 }
 
 func (s *Server) sendCompactTooLarge(sc *Conn, id *rpcv1.ID) {
-	writeCompactTooLarge(func(msg any) error { return s.writeMessage(sc, msg) }, id)
+	writeCompactTooLarge(func(errID *rpcv1.ID, code int, msg string, data any) error {
+		return s.writeErrorFrame(sc, errID, code, msg, data)
+	}, id)
 }
 
-func writeCompactTooLarge(writeFn func(any) error, id *rpcv1.ID) {
-	resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, rpcv1.ErrMessageTooLarge.Error(), nil)
-	if err == nil {
-		if werr := writeFn(resp); !errors.Is(werr, rpcv1.ErrMessageTooLarge) {
-			return
-		}
+func writeCompactTooLarge(writeErrFn func(*rpcv1.ID, int, string, any) error, id *rpcv1.ID) {
+	if werr := writeErrFn(id, rpcv1.CodeMessageTooLarge, rpcv1.ErrMessageTooLarge.Error(), nil); !errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+		return
 	}
-	if resp, err := rpcv1.NewErrorResponse(id, rpcv1.CodeMessageTooLarge, "too large", nil); err == nil {
-		_ = writeFn(resp)
-	}
+	_ = writeErrFn(id, rpcv1.CodeMessageTooLarge, "too large", nil)
 }
 
 func (s *Server) encodeNotification(method string, params any) ([]byte, error) {
-	note, err := rpcv1.NewNotification(method, params)
-	if err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(note)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > s.cfg.MaxMessageBytes {
-		return nil, fmt.Errorf("%w: %d > %d", rpcv1.ErrMessageTooLarge, len(data), s.cfg.MaxMessageBytes)
-	}
-	return append(data, '\n'), nil
+	return rpcv1.EncodeNotificationBounded(method, params, s.cfg.MaxMessageBytes)
 }
 
 func (s *Server) runConnWriter(sc *Conn) {
@@ -1075,14 +1069,32 @@ func (s *Server) writeRawFrame(sc *Conn, frame []byte) error {
 	})
 }
 
-func (s *Server) writeMessage(sc *Conn, msg any) error {
-	return s.writeMessageCtx(sc, nil, msg)
+func (s *Server) writeRequestCtx(sc *Conn, ctx context.Context, id rpcv1.ID, method string, params any) error {
+	return s.withWriteDeadline(sc, ctx, func() error {
+		return rpcv1.WriteRequestBounded(sc.rw, id, method, params, s.cfg.MaxMessageBytes)
+	})
 }
 
-func (s *Server) writeMessageCtx(sc *Conn, ctx context.Context, msg any) error {
-	return s.withWriteDeadline(sc, ctx, func() error {
-		return rpcv1.WriteMessageBounded(sc.rw, msg, s.cfg.MaxMessageBytes)
+func (s *Server) writeResultResponse(sc *Conn, id rpcv1.ID, result any) error {
+	return s.withWriteDeadline(sc, nil, func() error {
+		return rpcv1.WriteResultResponseBounded(sc.rw, id, result, s.cfg.MaxMessageBytes)
 	})
+}
+
+func (s *Server) writeErrorFrame(sc *Conn, id *rpcv1.ID, code int, msg string, data any) error {
+	return s.withWriteDeadline(sc, nil, func() error {
+		return rpcv1.WriteErrorResponseBounded(sc.rw, id, code, msg, data, s.cfg.MaxMessageBytes)
+	})
+}
+
+func isJSONMarshalError(err error) bool {
+	var (
+		mErr  *json.MarshalerError
+		utErr *json.UnsupportedTypeError
+		uvErr *json.UnsupportedValueError
+		sErr  *json.SyntaxError
+	)
+	return errors.As(err, &mErr) || errors.As(err, &utErr) || errors.As(err, &uvErr) || errors.As(err, &sErr)
 }
 
 func mapRPCError(err error, mapper func(error) *rpcv1.Error) (int, string, any) {

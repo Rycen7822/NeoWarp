@@ -458,21 +458,23 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 }
 
 func probeClaudeCLIVersion(ctx context.Context, cmdName, wslDistro string) string {
-	vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	var out bytes.Buffer
-	jp, err := procspawn.Start(vCtx, procspawn.LaunchSpec{
-		Program:   cmdName,
-		Args:      []string{"--version"},
-		WSLDistro: wslDistro,
-		Stdout:    &out,
+	return adapters.CachedCLIVersion(cmdName, wslDistro, func() string {
+		vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var out bytes.Buffer
+		jp, err := procspawn.Start(vCtx, procspawn.LaunchSpec{
+			Program:   cmdName,
+			Args:      []string{"--version"},
+			WSLDistro: wslDistro,
+			Stdout:    &out,
+		})
+		if err != nil {
+			return ""
+		}
+		_ = jp.Wait()
+		_ = jp.Close()
+		return adapters.ExtractVersion(out.String())
 	})
-	if err != nil {
-		return ""
-	}
-	_ = jp.Wait()
-	_ = jp.Close()
-	return adapters.ExtractVersion(out.String())
 }
 
 func OpenWithStream(

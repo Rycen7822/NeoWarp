@@ -105,6 +105,21 @@ func (h *edgeLSPHost) recordDiagnostics(key wslsp.ServerKey, uri string, diagnos
 	h.mu.Unlock()
 }
 
+func (h *edgeLSPHost) clearDiagnosticsURI(key wslsp.ServerKey, uri string) {
+	clean := strings.TrimSpace(uri)
+	if clean == "" {
+		return
+	}
+	h.mu.Lock()
+	if byURI := h.diagnostics[key]; byURI != nil {
+		delete(byURI, clean)
+		if len(byURI) == 0 {
+			delete(h.diagnostics, key)
+		}
+	}
+	h.mu.Unlock()
+}
+
 func (h *edgeLSPHost) activeCount() int {
 	if h == nil || h.mgr == nil {
 		return 0
@@ -358,6 +373,15 @@ func (s *edgeServer) handleLSPNotify(ctx context.Context, raw json.RawMessage) (
 	}
 	if method == "textDocument/publishDiagnostics" && len(params.Params) > 0 {
 		s.lsp.handleNotification(key, method, params.Params)
+	} else if method == "textDocument/didClose" && len(params.Params) > 0 {
+		var doc struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+		}
+		if json.Unmarshal(params.Params, &doc) == nil {
+			s.lsp.clearDiagnosticsURI(key, doc.TextDocument.URI)
+		}
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -444,7 +468,7 @@ func (s *edgeServer) handleLSPClose(ctx context.Context, raw json.RawMessage) (a
 	if strings.TrimSpace(params.Language) == "" {
 		params.Language = wslsp.LanguageForPath(uri)
 	}
-	conn, _, err := s.lsp.resolveConn(ctx, params.LeaseID, params.LSPTarget, false)
+	conn, key, err := s.lsp.resolveConn(ctx, params.LeaseID, params.LSPTarget, false)
 	if err != nil {
 		return nil, err
 	}
@@ -453,6 +477,7 @@ func (s *edgeServer) handleLSPClose(ctx context.Context, raw json.RawMessage) (a
 	}); err != nil {
 		return nil, mapLSPError(err)
 	}
+	s.lsp.clearDiagnosticsURI(key, uri)
 	return map[string]any{"ok": true, "uri": uri}, nil
 }
 

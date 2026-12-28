@@ -1061,3 +1061,116 @@ func TestCodexSubagentUsageFilterCompactionLifecycleAndCacheWrite(t *testing.T) 
 		t.Fatalf("failed contextCompaction must emit error EventCompaction, got %+v", events)
 	}
 }
+
+func TestCodexSubagentPollerContinuesAfterProgressAndIdleBackoff(t *testing.T) {
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() {
+		_ = c2sR.Close()
+		_ = c2sW.Close()
+		_ = s2cR.Close()
+		_ = s2cW.Close()
+	}()
+
+	var polls atomic.Int32
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			if method != "thread/read" {
+				return map[string]any{}, nil
+			}
+			n := polls.Add(1)
+			switch {
+			case n <= 4:
+				return map[string]any{
+					"thread": map[string]any{
+						"turns": []any{
+							map[string]any{
+								"status": "inProgress",
+								"items": []any{
+									map[string]any{"type": "agentMessage", "id": "m1", "text": "part 1"},
+								},
+							},
+						},
+					},
+				}, nil
+			case n == 5:
+				return map[string]any{
+					"thread": map[string]any{
+						"turns": []any{
+							map[string]any{
+								"status": "completed",
+								"items": []any{
+									map[string]any{"type": "agentMessage", "id": "m1", "text": "part 1 + part 2"},
+								},
+							},
+						},
+					},
+				}, nil
+			default:
+				return map[string]any{
+					"thread": map[string]any{
+						"turns": []any{
+							map[string]any{
+								"status": "completed",
+								"items": []any{
+									map[string]any{"type": "agentMessage", "id": "m1", "text": "part 1 + part 2"},
+								},
+							},
+						},
+					},
+				}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	cli := jsonlrpc.NewPeer(s2cR, c2sW, pipeCloser{r: s2cR, w: c2sW}, jsonlrpc.Config{})
+	defer func() { _ = cli.Close() }()
+
+	var mu sync.Mutex
+	var deltas []string
+	sess := &Session{
+		id:   "th-parent",
+		peer: cli,
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventTextDelta {
+					mu.Lock()
+					deltas = append(deltas, ev.Delta)
+					mu.Unlock()
+				}
+			},
+		},
+	}
+	poller := newCodexSubagentPoller(sess)
+	poller.pollInterval = 10 * time.Millisecond
+	poller.maxPollInterval = 40 * time.Millisecond
+	defer poller.stopAll()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		poller.runPoll(ctx, "th-child-progress")
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatalf("runPoll did not finish after completed turn (polls=%d)", polls.Load())
+	}
+
+	mu.Lock()
+	got := strings.Join(deltas, "")
+	nDeltas := len(deltas)
+	mu.Unlock()
+	if got != "part 1 + part 2" || nDeltas != 2 {
+		t.Fatalf("expected 2 incremental deltas totaling %q, got %d (%q), polls=%d",
+			"part 1 + part 2", nDeltas, got, polls.Load())
+	}
+	if polls.Load() < 9 {
+		t.Fatalf("expected poller to continue through progress + 4 completed idle ticks, got %d polls", polls.Load())
+	}
+}

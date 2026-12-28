@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +30,7 @@ type hostConfig struct {
 	DataDir      string
 	Pipe         string
 	Socket       string
+	BinaryHash   string
 	ConPTYDLL    string
 	IdleTimeout  time.Duration
 	GraceTimeout time.Duration
@@ -55,6 +57,28 @@ func effectiveVersion() string {
 		}
 	}
 	return buildinfo.Version
+}
+
+func resolveBinaryHash(explicit string) string {
+	trimmed := strings.TrimSpace(explicit)
+	if len(trimmed) == 64 {
+		if _, err := hex.DecodeString(trimmed); err == nil {
+			return strings.ToLower(trimmed)
+		}
+	}
+	return executableSHA256()
+}
+
+func applyDefaultHostRuntimeConfig() {
+	if _, set := os.LookupEnv("GOGC"); !set {
+		debug.SetGCPercent(35)
+	}
+	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+		debug.SetMemoryLimit(128 << 20)
+	}
+	if _, set := os.LookupEnv("GOMAXPROCS"); !set {
+		runtime.GOMAXPROCS(min(runtime.NumCPU(), 4))
+	}
 }
 
 func executableSHA256() string {
@@ -134,6 +158,7 @@ func parseFlags(args []string, stderr io.Writer) (hostConfig, error) {
 	fs.StringVar(&cfg.DataDir, "data-dir", "", "persistent data directory")
 	fs.StringVar(&cfg.Pipe, "pipe", "", "Windows named pipe path override")
 	fs.StringVar(&cfg.Socket, "socket", "", "Unix domain socket path override")
+	fs.StringVar(&cfg.BinaryHash, "binary-hash", "", "precomputed executable SHA-256 hex digest")
 	fs.StringVar(&cfg.ConPTYDLL, "conpty-dll", "", "explicit ConPTY DLL path")
 	fs.DurationVar(&cfg.IdleTimeout, "idle-timeout", 30*time.Second, "idle exit timeout when zero sessions remain")
 	fs.DurationVar(&cfg.GraceTimeout, "grace-timeout", 30*time.Second, "detached session orphan grace timeout")
@@ -144,6 +169,7 @@ func parseFlags(args []string, stderr io.Writer) (hostConfig, error) {
 }
 
 func main() {
+	applyDefaultHostRuntimeConfig()
 	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -156,7 +182,12 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stdout, "neowarp-pty %s\n", effectiveVersion())
 		return 0
 	}
-	binHash := executableSHA256()
+	var binHash string
+	if cfg.Check {
+		binHash = executableSHA256()
+	} else {
+		binHash = resolveBinaryHash(cfg.BinaryHash)
+	}
 	dataDir, err := resolveDataDir(cfg.DataDir)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "neowarp-pty: %v\n", err)

@@ -571,7 +571,7 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		}
 	}
 	mirror, err := hs.session.NewMirror(core.MirrorOptions{
-		MaxQueueBytes:  16 << 20,
+		MaxQueueBytes:  4 << 20,
 		MaxQueueFrames: 256,
 	})
 	if err != nil {

@@ -195,14 +195,15 @@ func (m *Manager) EnsureDefaultClient(ctx context.Context) (*Client, error) {
 	if cli, dialErr := m.dialEndpoint(ctx, ep); dialErr == nil {
 		return cli, nil
 	}
-	if _, err := m.resolveBinaryAndHash(); err != nil {
+	hash, err := m.resolveBinaryAndHash()
+	if err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
 	bin := m.binaryPath
 	m.mu.Unlock()
 
-	args := make([]string, 0, 8)
+	args := make([]string, 0, 10)
 	if strings.TrimSpace(m.cfg.DataDir) != "" {
 		args = append(args, "-data-dir", m.cfg.DataDir)
 	}
@@ -210,6 +211,9 @@ func (m *Manager) EnsureDefaultClient(ctx context.Context) (*Client, error) {
 		args = append(args, "-pipe", ep.Address)
 	} else if ep.Kind == ipc.TransportUnixSocket {
 		args = append(args, "-socket", ep.Address)
+	}
+	if hash != "" {
+		args = append(args, "-binary-hash", hash)
 	}
 	if strings.TrimSpace(m.cfg.ConPTYDLL) != "" {
 		args = append(args, "-conpty-dll", m.cfg.ConPTYDLL)
@@ -222,6 +226,8 @@ func (m *Manager) EnsureDefaultClient(ctx context.Context) (*Client, error) {
 	go func() { _ = cmd.Wait() }()
 
 	deadline := time.Now().Add(5 * time.Second)
+	backoff := 5 * time.Millisecond
+	const maxBackoff = 40 * time.Millisecond
 	var lastErr error
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
@@ -232,7 +238,16 @@ func (m *Manager) EnsureDefaultClient(ctx context.Context) (*Client, error) {
 			return cli, nil
 		}
 		lastErr = derr
-		time.Sleep(40 * time.Millisecond)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff = min(backoff*2, maxBackoff)
+		}
 	}
 	return nil, fmt.Errorf("ptyhost: dial spawned host %s: %w", ep.Address, lastErr)
 }

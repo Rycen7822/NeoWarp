@@ -292,12 +292,20 @@ func TestEdgeMCPProxySurvivesPrimaryDaemonRestartAndPersistsPortAndTokens(t *tes
 	}
 
 	var callCount atomic.Int32
+	var primaryV1Conns atomic.Int32
 	startPrimary := func(tag string) func() {
 		ln, lerr := ipc.Listen(primaryEP)
 		if lerr != nil {
 			t.Fatalf("listen primary %s: %v", tag, lerr)
 		}
-		srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-" + tag})
+		srv := ipc.NewServer(ipc.ServerConfig{
+			ServerName: "neowarpd-" + tag,
+			OnClientChange: func(n int) {
+				if tag == "daemon-v1" && n > 0 {
+					primaryV1Conns.Add(1)
+				}
+			},
+		})
 		srv.Register(rpcv1.MethodControlExecute, func(_ context.Context, raw json.RawMessage) (any, error) {
 			var p map[string]any
 			_ = json.Unmarshal(raw, &p)
@@ -401,6 +409,13 @@ func TestEdgeMCPProxySurvivesPrimaryDaemonRestartAndPersistsPortAndTokens(t *tes
 	code1, body1 := postMCP(cfgRes.URL, mintRes.Token)
 	if code1 != http.StatusOK || !strings.Contains(body1, "daemon-v1") {
 		t.Fatalf("first MCP call failed: status=%d body=%s", code1, body1)
+	}
+	code1b, body1b := postMCP(cfgRes.URL, mintRes.Token)
+	if code1b != http.StatusOK || !strings.Contains(body1b, "daemon-v1") {
+		t.Fatalf("second MCP call failed: status=%d body=%s", code1b, body1b)
+	}
+	if gotConns := primaryV1Conns.Load(); gotConns != 1 {
+		t.Fatalf("expected pooled persistent primary IPC client across 2 MCP calls, got %d connections", gotConns)
 	}
 
 	stopPrimary1()
@@ -657,6 +672,14 @@ func TestEdgeLSPRPCEndToEndLifecycle(t *testing.T) {
 		t.Fatalf("lsp.close: %v", err)
 	}
 
+	var afterCloseDiag rpcv1.LSPDiagnosticsResult
+	if err := cli.Call(ctx, rpcv1.MethodLSPDiagnostics, rpcv1.LSPDiagnosticsParams{
+		LSPTarget: target,
+		URI:       uri,
+	}, &afterCloseDiag); err != nil || string(afterCloseDiag.Diagnostics) != "[]" {
+		t.Fatalf("expected pruned diagnostics [] after lsp.close, got res=%+v err=%v", afterCloseDiag, err)
+	}
+
 	var shutRes rpcv1.LSPShutdownResult
 	if err := cli.Call(ctx, rpcv1.MethodLSPShutdown, rpcv1.LSPShutdownParams{
 		Language:    "go",
@@ -819,5 +842,26 @@ func TestEdgeDeterministicBuildAndCLICheck(t *testing.T) {
 	}
 	if !rep.OK || rep.Role != "edge" || rep.BinaryHash != h1 {
 		t.Fatalf("unexpected -check report: %+v (want hash %s)", rep, h1)
+	}
+}
+
+func TestEdgeFlagsIdleTimeoutDefaultZeroDisableAndBinaryHash(t *testing.T) {
+	var errBuf bytes.Buffer
+	defCfg, err := parseFlags(nil, &errBuf)
+	if err != nil {
+		t.Fatalf("parseFlags(default): %v", err)
+	}
+	if defCfg.IdleTimeout != 30*time.Second {
+		t.Fatalf("default -idle-timeout = %v, want 30s", defCfg.IdleTimeout)
+	}
+	zeroCfg, err := parseFlags([]string{"-idle-timeout=0", "-binary-hash", strings.Repeat("a", 64)}, &errBuf)
+	if err != nil {
+		t.Fatalf("parseFlags(zero): %v", err)
+	}
+	if zeroCfg.IdleTimeout != 0 {
+		t.Fatalf("explicit -idle-timeout=0 = %v, want 0", zeroCfg.IdleTimeout)
+	}
+	if got := resolveBinaryHash(zeroCfg.BinaryHash); got != strings.Repeat("a", 64) {
+		t.Fatalf("resolveBinaryHash = %q, want 64x 'a'", got)
 	}
 }

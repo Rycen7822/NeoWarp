@@ -1656,3 +1656,80 @@ func TestAgentSendOutlivesServerDefaultCallTimeout(t *testing.T) {
 		t.Fatalf("long-running Send must outlive server CallTimeout: %v", err)
 	}
 }
+
+func TestAgentIdleRingCompactionAndOpenLocksPruned(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	srv, ep, cleanup := startInProcessHost(t, "agent-compact-ring", ServerConfig{
+		GraceTimeout: 10 * time.Second,
+		IdleTimeout:  10 * time.Second,
+		AdapterFactory: func(provider string) (adapters.Adapter, error) {
+			return &funcAdapter{
+				provider: provider,
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					return &fakeLiveSession{
+						id:  "compact-1",
+						cfg: cfg,
+						sendFn: func(_ context.Context, fs *fakeLiveSession, _ adapters.PromptRequest) error {
+							fs.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: fs.id})
+							bigDelta := string(make([]byte, 8192))
+							for i := 0; i < 120; i++ {
+								fs.cfg.OnEvent(adapters.SessionEvent{
+									Kind:      adapters.EventTextDelta,
+									SessionID: fs.id,
+									Delta:     bigDelta,
+								})
+							}
+							fs.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: fs.id})
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	defer cleanup()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	rs, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-compact-ring",
+		Provider:   "codex",
+		Config:     adapters.SessionConfig{CWD: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach: %v", err)
+	}
+
+	srv.mu.Lock()
+	openLocksAfterOpen := len(srv.openLocks)
+	hs := srv.sessions[rs.HostedID()]
+	srv.mu.Unlock()
+	if openLocksAfterOpen != 0 {
+		t.Fatalf("openLocks leaked after handleOpen completed: len=%d", openLocksAfterOpen)
+	}
+
+	if err := rs.Send(ctx, adapters.PromptRequest{Text: "burst"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	hs.mu.Lock()
+	ringLen := len(hs.ring)
+	ringCap := cap(hs.ring)
+	ringBytes := hs.ringBytes
+	hs.mu.Unlock()
+
+	if ringLen > idleMaxRingEvents || ringBytes > idleMaxRingBytes {
+		t.Fatalf("idle ring not compacted: len=%d bytes=%d (max %d / %d)",
+			ringLen, ringBytes, idleMaxRingEvents, idleMaxRingBytes)
+	}
+	if ringCap > idleMaxRingEvents*2 {
+		t.Fatalf("idle ring backing array leaked capacity: cap=%d len=%d", ringCap, ringLen)
+	}
+
+	if err := rs.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}

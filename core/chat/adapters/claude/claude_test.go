@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1104,5 +1106,29 @@ func TestClaudeAssistantMessageDoesNotRegressDeltaOutputTokens(t *testing.T) {
 	}
 	if last := usages[2]; last.OutputTokens != 420 || last.UsageKey != "claude-msg:m-1" {
 		t.Fatalf("assistant event regressed delta OutputTokens: %+v", last)
+	}
+}
+
+func TestCachedCLIVersionHitsAndInvalidatesOnStatChange(t *testing.T) {
+	binPath := filepath.Join(t.TempDir(), "fake-cli")
+	if err := os.WriteFile(binPath, []byte("v1"), 0o755); err != nil {
+		t.Fatalf("write fake-cli v1: %v", err)
+	}
+	calls := 0
+	probe := func() string {
+		calls++
+		return fmt.Sprintf("2.1.%d", calls)
+	}
+	v1 := adapters.CachedCLIVersion(binPath, "", probe)
+	v2 := adapters.CachedCLIVersion(binPath, "", probe)
+	if v1 != "2.1.1" || v2 != "2.1.1" || calls != 1 {
+		t.Fatalf("expected cached hit on unchanged binary: v1=%q v2=%q calls=%d", v1, v2, calls)
+	}
+	if err := os.WriteFile(binPath, []byte("v2-larger-binary"), 0o755); err != nil {
+		t.Fatalf("write fake-cli v2: %v", err)
+	}
+	v3 := adapters.CachedCLIVersion(binPath, "", probe)
+	if v3 != "2.1.2" || calls != 2 {
+		t.Fatalf("expected cache invalidation on size/mtime change: v3=%q calls=%d", v3, calls)
 	}
 }

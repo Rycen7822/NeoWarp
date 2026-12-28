@@ -22,6 +22,8 @@ import (
 
 const (
 	agyUsagePollInterval       = 200 * time.Millisecond
+	agyLookupMinBackoff        = 400 * time.Millisecond
+	agyLookupMaxBackoff        = 5 * time.Second
 	agyCompactFlushWait        = 400 * time.Millisecond
 	agyCompactFlushPoll        = 25 * time.Millisecond
 	agyAutoCompactStepOverhead = 256
@@ -89,11 +91,31 @@ func (r agyTranscriptRecord) usageTotals() agyUsageTotals {
 	}
 }
 
+type agyPlannerRecord struct {
+	StepIndex        int    `json:"step_index"`
+	Status           string `json:"status"`
+	InputTokens      int64  `json:"input_tokens"`
+	CacheReadTokens  int64  `json:"cache_read_tokens"`
+	CacheWriteTokens int64  `json:"cache_write_tokens"`
+	OutputTokens     int64  `json:"output_tokens"`
+}
+
+func (r agyPlannerRecord) usageTotals() agyUsageTotals {
+	return agyUsageTotals{
+		Input:      max(r.InputTokens, 0),
+		CacheRead:  max(r.CacheReadTokens, 0),
+		CacheWrite: max(r.CacheWriteTokens, 0),
+		Output:     max(r.OutputTokens, 0),
+	}
+}
+
 type agyTranscriptUsageTracker struct {
 	mu                       sync.Mutex
 	cfg                      adapters.SessionConfig
 	sessionID                string
 	path                     string
+	nextLookupAt             time.Time
+	lookupBackoff            time.Duration
 	tailer                   adapters.JSONLTailer
 	seenSteps                map[agyStepKey]bool
 	seenPromptSteps          map[int]bool
@@ -153,16 +175,36 @@ func (t *agyTranscriptUsageTracker) turnCheckpointUsage() (saw bool, convTok int
 	return t.turnSawCheckpoint, t.turnCheckpointConvTokens, t.sessionTotals, t.instructionsTokens
 }
 
+func (t *agyTranscriptUsageTracker) resolvePathLocked(force bool) string {
+	if t.path != "" || t.sessionID == "" {
+		return t.path
+	}
+	now := time.Now()
+	if !force && !t.nextLookupAt.IsZero() && now.Before(t.nextLookupAt) {
+		return ""
+	}
+	t.path = resolveAntigravityTranscriptPath(t.cfg, t.sessionID)
+	if t.path != "" {
+		t.lookupBackoff = 0
+		t.nextLookupAt = time.Time{}
+		return t.path
+	}
+	if t.lookupBackoff <= 0 {
+		t.lookupBackoff = agyLookupMinBackoff
+	} else if t.lookupBackoff < agyLookupMaxBackoff {
+		t.lookupBackoff = min(t.lookupBackoff*2, agyLookupMaxBackoff)
+	}
+	t.nextLookupAt = now.Add(t.lookupBackoff)
+	return ""
+}
+
 func (t *agyTranscriptUsageTracker) hasTranscriptFile() bool {
 	if t == nil {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.path == "" && t.sessionID != "" {
-		t.path = resolveAntigravityTranscriptPath(t.cfg, t.sessionID)
-	}
-	return t.path != ""
+	return t.resolvePathLocked(true) != ""
 }
 
 func (t *agyTranscriptUsageTracker) currentTotals() (sess, turn agyUsageTotals, instr int64) {
@@ -220,7 +262,143 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 	return steps, instr
 }
 
+func skipJSONWS(data []byte, i int) int {
+	for i < len(data) {
+		switch data[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func scanJSONString(data []byte, start int) (valStart, valEnd, next int, escaped, ok bool) {
+	if start >= len(data) || data[start] != '"' {
+		return 0, 0, 0, false, false
+	}
+	for j := start + 1; j < len(data); j++ {
+		switch data[j] {
+		case '\\':
+			escaped = true
+			j++
+		case '"':
+			return start + 1, j, j + 1, escaped, true
+		}
+	}
+	return 0, 0, 0, false, false
+}
+
+func skipJSONValue(data []byte, start int) (int, bool) {
+	if start >= len(data) {
+		return 0, false
+	}
+	switch data[start] {
+	case '"':
+		_, _, next, _, ok := scanJSONString(data, start)
+		return next, ok
+	case '{', '[':
+		depth := 0
+		for j := start; j < len(data); j++ {
+			switch data[j] {
+			case '"':
+				_, _, next, _, ok := scanJSONString(data, j)
+				if !ok {
+					return 0, false
+				}
+				j = next - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return j + 1, true
+				}
+			}
+		}
+		return 0, false
+	default:
+		j := start
+		for j < len(data) {
+			switch data[j] {
+			case ' ', '\t', '\r', '\n', ',', '}', ']':
+				return j, j > start
+			default:
+				j++
+			}
+		}
+		return j, j > start
+	}
+}
+
+func peekTopLevelJSONString(data []byte, wantKey string) (string, bool) {
+	i := skipJSONWS(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		return "", false
+	}
+	i++
+	for i < len(data) {
+		i = skipJSONWS(data, i)
+		if i >= len(data) || data[i] == '}' {
+			return "", false
+		}
+		if data[i] == ',' {
+			i = skipJSONWS(data, i+1)
+		}
+		if i >= len(data) || data[i] != '"' {
+			return "", false
+		}
+		kStart, kEnd, next, kEsc, ok := scanJSONString(data, i)
+		if !ok {
+			return "", false
+		}
+		i = skipJSONWS(data, next)
+		if i >= len(data) || data[i] != ':' {
+			return "", false
+		}
+		i = skipJSONWS(data, i+1)
+		if i >= len(data) {
+			return "", false
+		}
+		matched := !kEsc && len(wantKey) == kEnd-kStart && string(data[kStart:kEnd]) == wantKey
+		if kEsc {
+			var decodedKey string
+			if json.Unmarshal(data[kStart-1:kEnd+1], &decodedKey) == nil && decodedKey == wantKey {
+				matched = true
+			}
+		}
+		if matched {
+			if data[i] != '"' {
+				return "", false
+			}
+			vStart, vEnd, _, vEsc, ok := scanJSONString(data, i)
+			if !ok {
+				return "", false
+			}
+			if !vEsc {
+				return string(data[vStart:vEnd]), true
+			}
+			var decodedVal string
+			if json.Unmarshal(data[vStart-1:vEnd+1], &decodedVal) != nil {
+				return "", false
+			}
+			return decodedVal, true
+		}
+		next, ok = skipJSONValue(data, i)
+		if !ok {
+			return "", false
+		}
+		i = next
+	}
+	return "", false
+}
+
 func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEvent, int64) {
+	return t.drainEventsWithLookup(silent, true)
+}
+
+func (t *agyTranscriptUsageTracker) drainEventsWithLookup(silent, forceLookup bool) ([]agyTranscriptEvent, int64) {
 	if t == nil {
 		return nil, 0
 	}
@@ -229,21 +407,22 @@ func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEve
 	if t.sessionID == "" {
 		return nil, t.instructionsTokens
 	}
-	if t.path == "" {
-		t.path = resolveAntigravityTranscriptPath(t.cfg, t.sessionID)
-		if t.path == "" {
-			return nil, t.instructionsTokens
-		}
+	if t.resolvePathLocked(forceLookup) == "" {
+		return nil, t.instructionsTokens
 	}
 	var newEvents []agyTranscriptEvent
 	_, err := t.tailer.ReadNewLines(t.path, func(_ int, trimmed []byte) {
-		var rec agyTranscriptRecord
-		if json.Unmarshal(trimmed, &rec) != nil {
+		recType, ok := peekTopLevelJSONString(trimmed, "type")
+		if !ok {
 			return
 		}
-		switch rec.Type {
+		switch recType {
 		case "USER_INPUT", "SYSTEM_MESSAGE":
-			if t.sawFirstPlanner || t.seenPromptSteps[rec.StepIndex] {
+			if t.sawFirstPlanner {
+				return
+			}
+			var rec agyTranscriptRecord
+			if json.Unmarshal(trimmed, &rec) != nil || t.seenPromptSteps[rec.StepIndex] {
 				return
 			}
 			t.seenPromptSteps[rec.StepIndex] = true
@@ -257,9 +436,13 @@ func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEve
 			t.prePlannerMedia += len(rec.Media)
 			t.hasPrePlanner = true
 		case "CHECKPOINT":
+			var rec agyTranscriptRecord
+			if json.Unmarshal(trimmed, &rec) != nil {
+				return
+			}
 			stepTot := rec.usageTotals()
 			status := strings.ToUpper(strings.TrimSpace(rec.Status))
-			key := agyStepKey{stepIndex: rec.StepIndex, recType: rec.Type, status: status}
+			key := agyStepKey{stepIndex: rec.StepIndex, recType: recType, status: status}
 			hasContent := strings.TrimSpace(rec.Content) != ""
 			if ((stepTot == agyUsageTotals{}) && (!hasContent || status != "DONE")) || t.seenSteps[key] {
 				return
@@ -292,9 +475,13 @@ func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEve
 				})
 			}
 		case "PLANNER_RESPONSE":
+			var rec agyPlannerRecord
+			if json.Unmarshal(trimmed, &rec) != nil {
+				return
+			}
 			stepTot := rec.usageTotals()
 			status := strings.ToUpper(strings.TrimSpace(rec.Status))
-			key := agyStepKey{stepIndex: rec.StepIndex, recType: rec.Type, status: status}
+			key := agyStepKey{stepIndex: rec.StepIndex, recType: recType, status: status}
 			if (stepTot == agyUsageTotals{}) || t.seenSteps[key] {
 				return
 			}
@@ -399,21 +586,25 @@ func readTranscriptFullContentByStep(transcriptPath string, stepIndex int, wantT
 	for {
 		line, rerr := r.ReadBytes('\n')
 		if len(line) > 0 && len(line) <= agyFullLineMaxBytes {
-			var rec struct {
-				StepIndex int    `json:"step_index"`
-				Type      string `json:"type"`
-				Content   string `json:"content"`
-			}
-			if json.Unmarshal(line, &rec) == nil {
-				matchType := isAgyPromptRecordType(rec.Type)
+			typ, ok := peekTopLevelJSONString(line, "type")
+			if ok {
+				matchType := isAgyPromptRecordType(typ)
 				if wantType != "" {
-					matchType = rec.Type == wantType
+					matchType = typ == wantType
 				}
-				if rec.StepIndex == stepIndex && matchType && rec.Content != "" {
-					return rec.Content, true
-				}
-				if !tailScan && rec.StepIndex > stepIndex {
-					return "", false
+				if matchType {
+					var rec struct {
+						StepIndex int    `json:"step_index"`
+						Content   string `json:"content"`
+					}
+					if json.Unmarshal(line, &rec) == nil {
+						if rec.StepIndex == stepIndex && rec.Content != "" {
+							return rec.Content, true
+						}
+						if !tailScan && rec.StepIndex > stepIndex {
+							return "", false
+						}
+					}
 				}
 			}
 		}

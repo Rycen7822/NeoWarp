@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	maxMirrorQueueBytes   = 16 << 20
+	maxMirrorQueueBytes   = 4 << 20
 	activeProcsCacheTTL   = 2 * time.Second
 	maxAutoRedialAttempts = 3
 	autoRedialDialTimeout = 800 * time.Millisecond
@@ -511,7 +511,7 @@ func (m *MirrorConn) pushFrame(fn FrameNotification) {
 	var assembled []byte
 	if chunkCnt == 1 {
 		m.asm.reset()
-		assembled = append([]byte(nil), fn.Payload...)
+		assembled = fn.Payload
 	} else {
 		sameFrame := m.asm.active && m.asm.epoch == fn.Epoch && m.asm.seq == fn.Sequence && m.asm.total == chunkCnt
 		if !sameFrame {

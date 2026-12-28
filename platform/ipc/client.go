@@ -32,7 +32,7 @@ var closedClientDone = func() chan struct{} {
 	return ch
 }()
 
-const ipcReadBufSize = 128 << 10
+const ipcReadBufSize = 32 << 10
 
 var respChanPool = sync.Pool{
 	New: func() any {
@@ -101,10 +101,6 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	}
 	reqNum := c.nextID.Add(1)
 	id := rpcv1.IntID(reqNum)
-	req, err := rpcv1.NewRequest(id, method, params)
-	if err != nil {
-		return err
-	}
 
 	respCh := respChanPool.Get().(chan rpcv1.Response)
 
@@ -117,7 +113,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	c.pendingInt[reqNum] = respCh
 	c.mu.Unlock()
 
-	if err := c.writeMsg(req); err != nil {
+	if err := c.writeRequest(id, method, params); err != nil {
 		c.removePending(reqNum)
 		return err
 	}
@@ -131,9 +127,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 		return decodeCallResponse(method, resp, out)
 	case <-ctx.Done():
 		c.removePending(reqNum)
-		if note, nerr := rpcv1.NewNotification(rpcv1.MethodCancelRequest, rpcv1.CancelRequestParams{ID: id}); nerr == nil {
-			_ = c.writeMsg(note)
-		}
+		_ = c.writeNotification(rpcv1.MethodCancelRequest, rpcv1.CancelRequestParams{ID: id})
 		return ctx.Err()
 	case <-c.done:
 		select {
@@ -169,11 +163,7 @@ func (c *Client) Notify(ctx context.Context, method string, params any) error {
 	if c.Closed() {
 		return c.closedError()
 	}
-	note, err := rpcv1.NewNotification(method, params)
-	if err != nil {
-		return err
-	}
-	return c.writeMsg(note)
+	return c.writeNotification(method, params)
 }
 
 // Done returns a channel closed when the read loop exits or Close is called.
@@ -252,25 +242,45 @@ func (c *Client) markDone() {
 	})
 }
 
-func (c *Client) writeMsg(msg any) error {
+func (c *Client) writeRequest(id rpcv1.ID, method string, params any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.Closed() {
 		return c.closedError()
 	}
-	return rpcv1.WriteMessageBounded(c.rw, msg, c.cfg.MaxMessageBytes)
+	return rpcv1.WriteRequestBounded(c.rw, id, method, params, c.cfg.MaxMessageBytes)
+}
+
+func (c *Client) writeNotification(method string, params any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.Closed() {
+		return c.closedError()
+	}
+	return rpcv1.WriteNotificationBounded(c.rw, method, params, c.cfg.MaxMessageBytes)
+}
+
+func (c *Client) writeResultResponse(id rpcv1.ID, result any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.Closed() {
+		return c.closedError()
+	}
+	return rpcv1.WriteResultResponseBounded(c.rw, id, result, c.cfg.MaxMessageBytes)
+}
+
+func (c *Client) writeErrorFrame(id *rpcv1.ID, code int, msg string, data any) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.Closed() {
+		return c.closedError()
+	}
+	return rpcv1.WriteErrorResponseBounded(c.rw, id, code, msg, data, c.cfg.MaxMessageBytes)
 }
 
 func (c *Client) writeErrorResponse(id *rpcv1.ID, code int, msg string, data any) {
-	resp, err := rpcv1.NewErrorResponse(id, code, msg, data)
-	if err != nil {
-		resp, err = rpcv1.NewErrorResponse(id, code, msg, nil)
-		if err != nil {
-			return
-		}
-	}
-	if werr := c.writeMsg(resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
-		writeCompactTooLarge(c.writeMsg, id)
+	if werr := c.writeErrorFrame(id, code, msg, data); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+		writeCompactTooLarge(c.writeErrorFrame, id)
 	}
 }
 
@@ -316,13 +326,12 @@ func (c *Client) dispatchRequest(req rpcv1.Request) {
 			c.writeErrorResponse(req.ID, code, msg, data)
 			return
 		}
-		resp, respErr := rpcv1.NewResultResponse(*req.ID, res)
-		if respErr != nil {
-			c.writeErrorResponse(req.ID, rpcv1.CodeInternalError, respErr.Error(), nil)
-			return
-		}
-		if werr := c.writeMsg(resp); errors.Is(werr, rpcv1.ErrMessageTooLarge) {
-			writeCompactTooLarge(c.writeMsg, req.ID)
+		if werr := c.writeResultResponse(*req.ID, res); werr != nil {
+			if errors.Is(werr, rpcv1.ErrMessageTooLarge) {
+				writeCompactTooLarge(c.writeErrorFrame, req.ID)
+			} else if isJSONMarshalError(werr) {
+				c.writeErrorResponse(req.ID, rpcv1.CodeInternalError, werr.Error(), nil)
+			}
 		}
 	}()
 }

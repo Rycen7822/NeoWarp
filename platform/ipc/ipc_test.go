@@ -2182,3 +2182,79 @@ func TestServerRegisterWithNoCallTimeoutOutlivesDefaultAndHonorsCancel(t *testin
 	_ = cli.Close()
 	<-serveDone
 }
+
+func TestLargeFramesDecodeCleanlyOver32KiBReadBuffer(t *testing.T) {
+	srv := NewServer(ServerConfig{ServerName: "large-frame-test"})
+	srv.Register("test.big", func(_ context.Context, raw json.RawMessage) (any, error) {
+		var in struct {
+			Blob string `json:"blob"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
+		return map[string]any{"len": len(in.Blob), "blob": in.Blob}, nil
+	})
+	srv.Register("test.sub", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		return map[string]bool{"ok": true}, srv.SubscribeConn(ctx, "big")
+	})
+	srv.Register("test.empty_raw", func(_ context.Context, _ json.RawMessage) (any, error) {
+		return json.RawMessage{}, nil
+	})
+
+	srvSide, cliSide := newInMemoryStreamPair()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeConn(ctx, srvSide) }()
+
+	gotNote := make(chan int, 1)
+	cli := NewClient(cliSide, ClientConfig{
+		OnNotification: func(_ string, raw json.RawMessage) {
+			var env EventEnvelope
+			if json.Unmarshal(raw, &env) == nil {
+				var p struct {
+					Blob string `json:"blob"`
+				}
+				if json.Unmarshal(env.Payload, &p) == nil {
+					gotNote <- len(p.Blob)
+				}
+			}
+		},
+	})
+	defer cli.Close()
+
+	if err := cli.Call(ctx, "test.sub", nil, nil); err != nil {
+		t.Fatalf("sub: %v", err)
+	}
+	var emptyOut json.RawMessage
+	if err := cli.Call(ctx, "test.empty_raw", nil, &emptyOut); err != nil || string(emptyOut) != "null" {
+		t.Fatalf("empty json.RawMessage result = (%q, %v), want (\"null\", nil)", string(emptyOut), err)
+	}
+
+	blob := strings.Repeat("Z", 160<<10)
+	var out struct {
+		Len  int    `json:"len"`
+		Blob string `json:"blob"`
+	}
+	if err := cli.Call(ctx, "test.big", map[string]string{"blob": blob}, &out); err != nil {
+		t.Fatalf("big Call: %v", err)
+	}
+	if out.Len != len(blob) || out.Blob != blob {
+		t.Fatalf("big Call roundtrip mismatch: got len=%d/%d want %d", out.Len, len(out.Blob), len(blob))
+	}
+
+	if _, err := srv.PublishEvent("big", "payload", map[string]string{"blob": blob}); err != nil {
+		t.Fatalf("PublishEvent big: %v", err)
+	}
+	select {
+	case n := <-gotNote:
+		if n != len(blob) {
+			t.Fatalf("big notification len = %d, want %d", n, len(blob))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for large notification")
+	}
+
+	_ = cli.Close()
+	<-done
+}

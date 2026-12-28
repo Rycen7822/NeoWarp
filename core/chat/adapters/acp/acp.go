@@ -129,6 +129,12 @@ func (t acpTurnTracker) isCompacting() bool {
 	return t.isManualCompact || t.explicitCompacting || t.autoCompacting
 }
 
+type agyPendingUsageHint struct {
+	pending bool
+	used    *int64
+	size    int64
+}
+
 type Session struct {
 	spec               LaunchSpec
 	peer               *jsonlrpc.Peer
@@ -159,7 +165,10 @@ type Session struct {
 	inFlightPrompts    int
 	turn               acpTurnTracker
 	agyUsage           *agyTranscriptUsageTracker
+	agyDrainCh         chan struct{}
+	agyPendingHint     agyPendingUsageHint
 	agyPollCancel      context.CancelFunc
+	agyPollDone        chan struct{}
 	subTail            *acpSubagentTailer
 	closedOnce         sync.Once
 }
@@ -675,6 +684,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	firstPrompt := s.inFlightPrompts == 1
 	if firstPrompt {
 		s.turn = acpTurnTracker{isManualCompact: isCompact}
+		s.agyPendingHint = agyPendingUsageHint{}
 		if isCompact {
 			s.turn.preCompactTokens = s.lastContextTokens
 		} else if s.agyUsage != nil {
@@ -722,13 +732,13 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	}
 	s.mu.Unlock()
 	if remaining == 0 {
-		s.stopAgyUsagePoll()
+		s.stopAgyUsagePoll(true)
 	}
 	if err == nil && agyTracker != nil {
 		if isCompact {
 			s.drainAgyManualCompactCheckpoint(ctx, agyTracker)
 		} else {
-			s.drainAgyTranscriptUsage(nil, 0)
+			s.runAgyCoalescedDrain(true)
 		}
 	}
 	if remaining == 0 {
@@ -738,6 +748,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	turnSnap := s.turn
 	if remaining == 0 {
 		s.turn = acpTurnTracker{}
+		s.agyPendingHint = agyPendingUsageHint{}
 	}
 	s.mu.Unlock()
 	if err == nil {
@@ -1019,7 +1030,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 // Close closes the ACP peer, terminates the child process tree, and removes any temp directory.
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
-	s.stopAgyUsagePoll()
+	s.stopAgyUsagePoll(false)
 	if s.subTail != nil {
 		s.subTail.stopAll()
 	}
@@ -1048,7 +1059,7 @@ func (s *Session) emitSessionLost(detail string) {
 }
 
 func (s *Session) onPeerClose(err error) {
-	s.stopAgyUsagePoll()
+	s.stopAgyUsagePoll(false)
 	if s.subTail != nil {
 		s.subTail.stopAll()
 	}
@@ -1137,7 +1148,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		}
 		s.mu.Unlock()
 		if shouldDrain {
-			s.drainAgyTranscriptUsage(nil, 0)
+			s.scheduleAgyUsageDrain()
 		}
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
@@ -1158,21 +1169,8 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			return
 		}
 		if hasAgyTracker && u.Usage == nil && !u.acpUsagePayload.hasAny() {
-			s.mu.Lock()
-			prevWin := s.contextWindow
-			s.mu.Unlock()
-			if s.drainAgyTranscriptUsage(u.Used, u.Size) {
-				return
-			}
-			normSize := s.normalizeContextWindow(u.Size)
-			s.mu.Lock()
-			sameCtx := s.turn.sawStepUsage &&
-				(u.Used == nil || *u.Used <= 0 || *u.Used == s.lastContextTokens) &&
-				(normSize <= 0 || normSize == prevWin)
-			s.mu.Unlock()
-			if sameCtx {
-				return
-			}
+			s.enqueueAgyUsageHint(u.Used, u.Size)
+			return
 		}
 		if usage := s.enrichACPUsage(buildUsageFromACP(u, isACPDisjointInputAgent(s.spec.Agent))); usage != nil {
 			if usage.TotalTokens > 0 {
@@ -1421,31 +1419,133 @@ func (s *Session) startAgyUsagePoll() {
 		s.mu.Unlock()
 		return
 	}
+	if s.agyDrainCh == nil {
+		s.agyDrainCh = make(chan struct{}, 1)
+	}
 	pollCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	s.agyPollCancel = cancel
+	s.agyPollDone = done
+	drainCh := s.agyDrainCh
 	s.mu.Unlock()
 
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(agyUsagePollInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-pollCtx.Done():
 				return
+			case <-drainCh:
+				s.runAgyCoalescedDrain(false)
 			case <-ticker.C:
-				s.drainAgyTranscriptUsage(nil, 0)
+				s.runAgyCoalescedDrain(false)
 			}
 		}
 	}()
 }
 
-func (s *Session) stopAgyUsagePoll() {
+func (s *Session) stopAgyUsagePoll(wait bool) {
 	s.mu.Lock()
 	cancel := s.agyPollCancel
+	done := s.agyPollDone
 	s.agyPollCancel = nil
+	s.agyPollDone = nil
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
+		if wait && done != nil {
+			<-done
+		}
+	}
+}
+
+func (s *Session) scheduleAgyUsageDrain() {
+	s.mu.Lock()
+	ch := s.agyDrainCh
+	active := s.agyPollCancel != nil
+	s.mu.Unlock()
+	if !active || ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) enqueueAgyUsageHint(used *int64, size int64) {
+	s.mu.Lock()
+	s.agyPendingHint = agyPendingUsageHint{
+		pending: true,
+		used:    used,
+		size:    size,
+	}
+	ch := s.agyDrainCh
+	active := s.agyPollCancel != nil
+	s.mu.Unlock()
+	if !active || ch == nil {
+		s.runAgyCoalescedDrain(true)
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) runAgyCoalescedDrain(forceLookup bool) {
+	s.mu.Lock()
+	hint := s.agyPendingHint
+	s.agyPendingHint = agyPendingUsageHint{}
+	s.mu.Unlock()
+
+	var used *int64
+	var size int64
+	if hint.pending {
+		used = hint.used
+		size = hint.size
+		forceLookup = true
+	}
+	drained, prevWin := s.drainAgyTranscriptUsage(used, size, forceLookup)
+	if hint.pending && !drained {
+		normSize := s.normalizeContextWindow(hint.size)
+		s.mu.Lock()
+		sameCtx := s.turn.sawStepUsage &&
+			(hint.used == nil || *hint.used <= 0 || *hint.used == s.lastContextTokens) &&
+			(normSize <= 0 || normSize == prevWin)
+		compacting := s.turn.isCompacting()
+		s.mu.Unlock()
+		if !sameCtx {
+			usage := s.enrichACPUsage(buildUsageFromACP(
+				acpUpdatePayload{Used: hint.used, Size: hint.size},
+				isACPDisjointInputAgent(s.spec.Agent),
+			))
+			if usage != nil {
+				if usage.TotalTokens > 0 {
+					s.mu.Lock()
+					if compacting {
+						s.turn.lastContextTokens = usage.TotalTokens
+					} else {
+						s.lastContextTokens = usage.TotalTokens
+					}
+					s.mu.Unlock()
+				}
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventUsage,
+					SessionID: s.SessionID(),
+					Usage:     usage,
+				})
+			}
+		}
+	}
+	s.mu.Lock()
+	shouldPredict := s.agyUsage != nil && !s.turn.isManualCompact &&
+		len(s.toolCalls) == 0 && s.turn.pendingToolTokens > 0
+	s.mu.Unlock()
+	if shouldPredict {
+		s.maybeStartAgyAutoCompaction()
 	}
 }
 
@@ -1574,29 +1674,32 @@ func (s *Session) settleAutoCompactionBeforeOutput(messageID string) {
 		s.turn.pendingToolTokens = 0
 		clear(s.turn.countedToolIDs)
 	}
-	needDrain := s.turn.autoCompacting || newMsg
+	autoCompacting := s.turn.autoCompacting
 	s.mu.Unlock()
-	if needDrain {
-		s.drainAgyTranscriptUsage(nil, 0)
+	if autoCompacting {
+		_, _ = s.drainAgyTranscriptUsage(nil, 0, true)
+	} else if newMsg {
+		s.scheduleAgyUsageDrain()
 	}
 	s.cancelPredictedAutoCompaction()
 }
 
-func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int64) bool {
+func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int64, forceLookup bool) (bool, int64) {
 	s.agyDrainMu.Lock()
 	defer s.agyDrainMu.Unlock()
 	s.mu.Lock()
 	tracker := s.agyUsage
 	manualCompact := s.turn.isManualCompact
+	prevWin := s.contextWindow
 	s.mu.Unlock()
 	if tracker == nil || s.loading.Load() {
-		return false
+		return false, prevWin
 	}
 	if manualCompact {
-		_, _ = tracker.drain(true)
-		return false
+		_, _ = tracker.drainEventsWithLookup(true, forceLookup)
+		return false, prevWin
 	}
-	evs, instr := tracker.drainEvents(false)
+	evs, instr := tracker.drainEventsWithLookup(false, forceLookup)
 	s.mu.Lock()
 	if instr > 0 {
 		s.instructionsTokens = instr
@@ -1610,7 +1713,7 @@ func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int6
 	sessID := s.sessionID
 	s.mu.Unlock()
 	if len(evs) == 0 {
-		return false
+		return false, prevWin
 	}
 	singlePlannerOnly := len(evs) == 1 && !evs[0].IsCheckpoint
 	for _, ev := range evs {
@@ -1667,7 +1770,7 @@ func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int6
 			Usage:     u,
 		})
 	}
-	return true
+	return true, prevWin
 }
 
 func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) {
@@ -1786,16 +1889,6 @@ func (s *Session) observeCompletedToolForAgyAutoCompact(toolCallID string, outBy
 		s.mu.Unlock()
 		return
 	}
-	openTools := len(s.toolCalls)
-	s.mu.Unlock()
-	if openTools == 0 {
-		s.drainAgyTranscriptUsage(nil, 0)
-	}
-	s.mu.Lock()
-	if s.agyUsage == nil || s.turn.isManualCompact {
-		s.mu.Unlock()
-		return
-	}
 	if toolCallID == "" || !s.turn.countedToolIDs[toolCallID] {
 		if toolCallID != "" {
 			if s.turn.countedToolIDs == nil {
@@ -1809,6 +1902,7 @@ func (s *Session) observeCompletedToolForAgyAutoCompact(toolCallID string, outBy
 	s.mu.Unlock()
 	if ready {
 		s.maybeStartAgyAutoCompaction()
+		s.scheduleAgyUsageDrain()
 	}
 }
 
