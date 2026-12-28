@@ -2740,19 +2740,15 @@ func (sh *Shell) hasProjectBoundTab() bool {
 	if sh == nil {
 		return false
 	}
-	if sh.chatTabs != nil {
-		for _, c := range sh.chatTabs.Peek() {
-			if strings.TrimSpace(c.ProjectID) != "" {
-				return true
-			}
-		}
+	if sh.chatTabs != nil && slices.ContainsFunc(sh.chatTabs.Peek(), func(c chatTabEntry) bool {
+		return strings.TrimSpace(c.ProjectID) != ""
+	}) {
+		return true
 	}
-	if sh.blankTabs != nil {
-		for _, b := range sh.blankTabs.Peek() {
-			if strings.TrimSpace(b.ProjectID) != "" {
-				return true
-			}
-		}
+	if sh.blankTabs != nil && slices.ContainsFunc(sh.blankTabs.Peek(), func(b blankTabEntry) bool {
+		return strings.TrimSpace(b.ProjectID) != ""
+	}) {
+		return true
 	}
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()

@@ -2779,19 +2779,8 @@ func TestHotSwapPreservesProjectTabAccentBarWithSidebarClosed(t *testing.T) {
 		t.Fatalf("expected rendered top project accent stripe on active tab, got only %d purple pixels", purpleTopPixels)
 	}
 
-	var rawLegacy map[string]any
-	if err := json.Unmarshal(rawManifest, &rawLegacy); err != nil {
-		t.Fatalf("unmarshal legacy map: %v", err)
-	}
-	delete(rawLegacy, "projects_catalog")
-	legacyBytes, err := json.Marshal(rawLegacy)
-	if err != nil {
-		t.Fatalf("marshal legacy manifest: %v", err)
-	}
-	var legacyManifest HotSwapManifest
-	if err := json.Unmarshal(legacyBytes, &legacyManifest); err != nil {
-		t.Fatalf("unmarshal legacy manifest: %v", err)
-	}
+	legacyManifest := m
+	legacyManifest.ProjectsCatalog = nil
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	defer srvCancel()

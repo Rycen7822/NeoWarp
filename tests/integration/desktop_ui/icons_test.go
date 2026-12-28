@@ -258,25 +258,33 @@ func TestRenderReturnsMyGoIconWithSizeAndTextColorInheritance(t *testing.T) {
 	}
 }
 
-func TestProviderCodexBlossomSilhouette(t *testing.T) {
-	svg, ok := icons.Lookup(icons.ProviderCodex)
+func renderMonochromeProvider64(t *testing.T, name string) *image.RGBA {
+	t.Helper()
+	svg, ok := icons.Lookup(name)
 	if !ok || svg == nil {
-		t.Fatal("ProviderCodex not registered")
+		t.Fatalf("%s not registered", name)
 	}
 	img := svg.Image(64, 64, color.NRGBA{R: 0x9A, G: 0x9A, B: 0xA2, A: 0xFF})
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			c := img.RGBAAt(x, y)
+			if c.A > 0 && (absInt(int(c.R)-int(c.G)) > 2 || absInt(int(c.B)-int(c.R)) > 10) {
+				t.Fatalf("%s expected pure monochrome tint at (%d,%d), got %+v", name, x, y, c)
+			}
+		}
+	}
+	return img
+}
+
+func TestProviderCodexBlossomSilhouette(t *testing.T) {
+	img := renderMonochromeProvider64(t, icons.ProviderCodex)
 	if img.RGBAAt(32, 32).A > 16 {
 		t.Fatalf("expected hollow center hexagon at (32,32), got alpha=%d", img.RGBAAt(32, 32).A)
 	}
 	filled := 0
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
-			c := img.RGBAAt(x, y)
-			if c.A > 128 {
-				filled++
-			}
-			if c.A > 0 && (absInt(int(c.R)-int(c.G)) > 2 || absInt(int(c.B)-int(c.R)) > 10) {
-				t.Fatalf("expected pure monochrome tint at (%d,%d), got %+v", x, y, c)
-			}
+	for i := 3; i < len(img.Pix); i += 4 {
+		if img.Pix[i] > 128 {
+			filled++
 		}
 	}
 	if filled < 700 || filled > 2200 {
@@ -285,11 +293,7 @@ func TestProviderCodexBlossomSilhouette(t *testing.T) {
 }
 
 func TestProviderAntigravitySolidSilhouetteAndSymmetry(t *testing.T) {
-	svg, ok := icons.Lookup(icons.ProviderAntigravity)
-	if !ok || svg == nil {
-		t.Fatal("ProviderAntigravity not registered")
-	}
-	img := svg.Image(64, 64, color.NRGBA{R: 0x9A, G: 0x9A, B: 0xA2, A: 0xFF})
+	img := renderMonochromeProvider64(t, icons.ProviderAntigravity)
 	if img.RGBAAt(32, 20).A < 200 {
 		t.Fatalf("expected solid upper dome at (32,20), got alpha=%d", img.RGBAAt(32, 20).A)
 	}
@@ -299,17 +303,6 @@ func TestProviderAntigravitySolidSilhouetteAndSymmetry(t *testing.T) {
 	if img.RGBAAt(8, 54).A < 100 || img.RGBAAt(55, 54).A < 100 {
 		t.Fatalf("expected flared lower feet filled, got left=%d right=%d",
 			img.RGBAAt(8, 54).A, img.RGBAAt(55, 54).A)
-	}
-	for y := 0; y < 64; y++ {
-		for x := 0; x < 64; x++ {
-			c := img.RGBAAt(x, y)
-			if c.A == 0 {
-				continue
-			}
-			if absInt(int(c.R)-int(c.G)) > 2 || absInt(int(c.B)-int(c.R)) > 10 {
-				t.Fatalf("expected pure monochrome tint at (%d,%d), got %+v", x, y, c)
-			}
-		}
 	}
 }
 
