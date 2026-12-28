@@ -223,9 +223,11 @@ type HotSwapManifest struct {
 	BoardDock        boards.DockSnapshot   `json:"board_dock,omitempty"`
 	DeclarativeView  *viewsv1.ViewEnvelope `json:"declarative_view,omitempty"`
 
-	DrainingDaemons []DrainingDaemonInfo                     `json:"draining_daemons,omitempty"`
-	ChatSessions    map[string]chatui.SessionHandoffSnapshot `json:"chat_sessions,omitempty"`
-	Livestream      livestream.RegistrySnapshot              `json:"livestream,omitempty"`
+	DrainingDaemons    []DrainingDaemonInfo                     `json:"draining_daemons,omitempty"`
+	ChatSessions       map[string]chatui.SessionHandoffSnapshot `json:"chat_sessions,omitempty"`
+	ProjectsCatalog    *rpcv1.CatalogSnapshot                   `json:"projects_catalog,omitempty"`
+	ProjectsShowHidden bool                                     `json:"projects_show_hidden,omitempty"`
+	Livestream         livestream.RegistrySnapshot              `json:"livestream,omitempty"`
 }
 
 type swapAuthRequest struct {
@@ -2271,6 +2273,17 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 				}
 			}
 		}
+		if sh.wb.projectsState != nil {
+			if sh.wb.projectsState.ShowHidden != nil {
+				m.ProjectsShowHidden = sh.wb.projectsState.ShowHidden.Peek()
+			}
+			if sh.wb.projectsState.Catalog != nil {
+				snap := sh.wb.projectsState.Catalog.Peek()
+				if len(snap.Projects) > 0 || len(snap.Workspaces) > 0 || len(snap.Environments) > 0 {
+					m.ProjectsCatalog = &snap
+				}
+			}
+		}
 		if sh.wb.ade != nil {
 			m.DrainingDaemons = sh.wb.ade.ExportDrainingDaemons()
 			if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil && mod.State.SelectedBotID != nil {
@@ -2387,6 +2400,15 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 	}
 	sh.mu.Unlock()
 
+	if sh.wb != nil && sh.wb.projectsState != nil {
+		if m.ProjectsShowHidden && sh.wb.projectsState.ShowHidden != nil {
+			sh.wb.projectsState.ShowHidden.Set(true)
+		}
+		if m.ProjectsCatalog != nil {
+			sh.wb.projectsState.SetCatalog(*m.ProjectsCatalog)
+		}
+	}
+
 	if sh.wb != nil && sh.wb.ade != nil {
 		if len(m.ChatTabs) > 0 && sh.chatTabs != nil {
 			entries := make([]chatTabEntry, 0, len(m.ChatTabs))
@@ -2430,6 +2452,7 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 				})
 			}
 			sh.chatTabs.Set(entries)
+			sh.syncOpenChatsToSidebar()
 		}
 		if m.SplitChatID != "" {
 			sess := sh.openConfiguredChatSessionWithOptions(m.SplitChatID, sh.T(i18n.KeyChatTitle), chatOpenOptions{SkipProbe: true})
@@ -2690,9 +2713,14 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 	sh.bumpTabs()
 	sh.syncActiveTabMetadata()
 
-	if sh.wb != nil && sh.wb.ade != nil && (sh.wb.ade.HasDaemonDemand() || len(m.DrainingDaemons) > 0) {
+	hasBoundProjects := sh.hasProjectBoundTab()
+	needProjectsRefresh := sh.wb != nil && sh.wb.projectsState != nil &&
+		(m.ProjectsCatalog != nil || hasBoundProjects || (m.LeftOpen && m.LeftPane != LeftFiles))
+	if sh.wb != nil && sh.wb.ade != nil &&
+		(sh.wb.ade.HasDaemonDemand() || len(m.DrainingDaemons) > 0 || (hasBoundProjects && m.ProjectsCatalog == nil)) {
 		drainingSnaps := slices.Clone(m.DrainingDaemons)
 		dataDir := strings.TrimSpace(sh.cfg.DataDir)
+		showHidden := m.ProjectsShowHidden
 		go func() {
 			connCtx, cancel := context.WithTimeout(sh.lifecycleCtx(), 6*time.Second)
 			defer cancel()
@@ -2700,9 +2728,40 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 			if client, err := sh.wb.ade.ConnectDaemon(connCtx, nil); err == nil && client != nil {
 				sh.refreshBoardsAndWarehouseOnConnect(client)
 				sh.rehydrateOpenChatSessionsOnReconnect()
+				if needProjectsRefresh {
+					sh.refreshProjectsCatalog(showHidden, false)
+				}
 			}
 		}()
 	}
+}
+
+func (sh *Shell) hasProjectBoundTab() bool {
+	if sh == nil {
+		return false
+	}
+	if sh.chatTabs != nil {
+		for _, c := range sh.chatTabs.Peek() {
+			if strings.TrimSpace(c.ProjectID) != "" {
+				return true
+			}
+		}
+	}
+	if sh.blankTabs != nil {
+		for _, b := range sh.blankTabs.Peek() {
+			if strings.TrimSpace(b.ProjectID) != "" {
+				return true
+			}
+		}
+	}
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	for _, b := range sh.tabWorkspace {
+		if strings.TrimSpace(b.ProjectID) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (sh *Shell) restoreDrainingDaemonsAsync(ctx context.Context, manifestDraining []DrainingDaemonInfo, dataDir string) {
@@ -2924,6 +2983,7 @@ func (sh *Shell) handleDaemonReconnect(_ *ipc.Client) {
 			if projectsActive ||
 				sh.wb.projectsLoaded.Load() ||
 				hasPersisted ||
+				sh.hasProjectBoundTab() ||
 				strings.TrimSpace(sh.wb.projectsState.Error.Peek()) != "" ||
 				leftWorkspaceOpen {
 				sh.RefreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek())

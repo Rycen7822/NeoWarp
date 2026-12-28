@@ -2661,3 +2661,184 @@ func TestProjectsCatalogRetriesTransientDisconnectAndRecoversOnDaemonReconnect(t
 			got, sh.ProjectsState().Error.Peek())
 	}
 }
+
+func TestHotSwapPreservesProjectTabAccentBarWithSidebarClosed(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	proj := rpcv1.Project{
+		ID:          "proj-neowarp",
+		DisplayName: "NeoWarp",
+		BadgeColor:  "#7C6BF0",
+	}
+	ws := rpcv1.Workspace{
+		ID:          "ws-main",
+		ProjectID:   proj.ID,
+		EnvID:       "env-local",
+		Path:        t.TempDir(),
+		Branch:      "main",
+		IsMain:      true,
+		DisplayName: "main",
+	}
+	env := rpcv1.Environment{ID: "env-local", Kind: "local", Label: "Local"}
+	snap := rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{env},
+		Projects:     []rpcv1.Project{proj},
+		Workspaces:   []rpcv1.Workspace{ws},
+	}
+
+	sh1, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		TerminalDir: ws.Path,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh1: %v", err)
+	}
+	defer func() { _ = sh1.Close() }()
+
+	sh1.ProjectsState().SetCatalog(snap)
+	sh1.wb.leftSidebar.SetOpen(false)
+	termTabID, err := sh1.OpenTerminalTabForWorkspace(proj, ws, env, "")
+	if err != nil {
+		t.Fatalf("OpenTerminalTabForWorkspace: %v", err)
+	}
+	chatTabID := sh1.OpenChatTabForWorkspace(proj, ws, env, "codex", "", "", "")
+	if chatTabID == "" {
+		t.Fatal("OpenChatTabForWorkspace returned empty tab ID")
+	}
+
+	checkAccent := func(label string, sh *Shell) {
+		t.Helper()
+		var gotChat, gotTerm bool
+		for _, tab := range sh.titleBarTabs() {
+			if tab.ID == chatTabID {
+				gotChat = true
+				if tab.GroupID != proj.ID || tab.GroupLabel != proj.DisplayName || tab.GroupColor != proj.BadgeColor {
+					t.Fatalf("%s: chat tab group = (%q, %q, %q), want (%q, %q, %q)",
+						label, tab.GroupID, tab.GroupLabel, tab.GroupColor, proj.ID, proj.DisplayName, proj.BadgeColor)
+				}
+			}
+			if tab.GroupID == proj.ID && tab.ID != chatTabID {
+				gotTerm = true
+				if tab.GroupLabel != proj.DisplayName || tab.GroupColor != proj.BadgeColor {
+					t.Fatalf("%s: term tab group = (%q, %q), want (%q, %q)",
+						label, tab.GroupLabel, tab.GroupColor, proj.DisplayName, proj.BadgeColor)
+				}
+			}
+		}
+		if !gotChat || !gotTerm {
+			t.Fatalf("%s: missing project-bound tabs (chat=%v term=%v) in %+v (origTerm=%s)",
+				label, gotChat, gotTerm, sh.titleBarTabs(), termTabID)
+		}
+	}
+	checkAccent("v1-before-swap", sh1)
+
+	rawManifest, err := json.Marshal(sh1.captureHotSwapManifest())
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	var m HotSwapManifest
+	if err := json.Unmarshal(rawManifest, &m); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		AppVersion:   "1.1.0",
+		DataDir:      t.TempDir(),
+		TerminalDir:  ws.Path,
+		ConnFactory:  pipeConnFactory,
+		incomingSwap: &incomingHotSwap{manifest: m},
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh2: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+
+	if sh2.wb.leftSidebar.IsOpen() {
+		t.Fatal("expected left sidebar to remain closed after hot-swap")
+	}
+	checkAccent("v2-manifest-frame1", sh2)
+
+	tt2 := ui.NewTester(sh2.View, 1280, 720)
+	defer tt2.Close()
+	tt2.Frame()
+	tabRect, ok := tt2.Find("NeoWarp · main")
+	if !ok {
+		t.Fatalf("chat tab not found in rendered title bar")
+	}
+	img := tt2.Image()
+	purpleTopPixels := 0
+	for x := int(tabRect.X) + 4; x < int(tabRect.X+tabRect.W)-4; x++ {
+		c := img.RGBAAt(x, int(tabRect.Y))
+		if int(c.B) > int(c.G)+60 && int(c.R) > 70 {
+			purpleTopPixels++
+		}
+	}
+	if purpleTopPixels < 20 {
+		t.Fatalf("expected rendered top project accent stripe on active tab, got only %d purple pixels", purpleTopPixels)
+	}
+
+	var rawLegacy map[string]any
+	if err := json.Unmarshal(rawManifest, &rawLegacy); err != nil {
+		t.Fatalf("unmarshal legacy map: %v", err)
+	}
+	delete(rawLegacy, "projects_catalog")
+	legacyBytes, err := json.Marshal(rawLegacy)
+	if err != nil {
+		t.Fatalf("marshal legacy manifest: %v", err)
+	}
+	var legacyManifest HotSwapManifest
+	if err := json.Unmarshal(legacyBytes, &legacyManifest); err != nil {
+		t.Fatalf("unmarshal legacy manifest: %v", err)
+	}
+
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	var catalogCalls atomic.Int32
+	sh3, err := NewShell(ShellConfig{
+		AppVersion:   "1.1.0",
+		DataDir:      t.TempDir(),
+		TerminalDir:  ws.Path,
+		ConnFactory:  pipeConnFactory,
+		incomingSwap: &incomingHotSwap{manifest: legacyManifest},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-hotswap-projects", Version: "1.1.0"})
+			srv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+				return map[string]any{"ok": true}, nil
+			})
+			srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+				return map[string]any{"ok": true}, nil
+			})
+			srv.Register(rpcv1.MethodProjectCatalog, func(_ context.Context, _ json.RawMessage) (any, error) {
+				catalogCalls.Add(1)
+				return snap, nil
+			})
+			srv.Register(rpcv1.MethodEnvList, func(_ context.Context, _ json.RawMessage) (any, error) {
+				return rpcv1.EnvListResult{Environments: snap.Environments}, nil
+			})
+			cSide, sSide := net.Pipe()
+			go func() { _ = srv.ServeConn(srvCtx, sSide) }()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh3: %v", err)
+	}
+	defer func() { _ = sh3.Close() }()
+
+	tt3 := ui.NewTester(sh3.View, 1280, 720)
+	defer tt3.Close()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		tt3.Frame()
+		if len(sh3.ProjectsState().Catalog.Peek().Projects) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if catalogCalls.Load() == 0 {
+		t.Fatal("expected legacy hot-swap with project-bound tabs to refresh project.catalog automatically")
+	}
+	checkAccent("v2-legacy-daemon-heal", sh3)
+}

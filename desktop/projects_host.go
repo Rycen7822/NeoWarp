@@ -187,7 +187,7 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 			if isTransientDaemonRPCError(dialErr) {
 				sh.wb.ade.TriggerReconnectWake()
 			}
-			sh.postUI(func() {
+			sh.postSurfaceUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsCatalogSeq.Load() == seq {
 					sh.wb.projectsState.Error.Set(sh.T(i18n.KeyShellProjectsDaemonUnavailable) + dialErr.Error())
 				}
@@ -201,7 +201,7 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 			if isTransientDaemonRPCError(catErr) {
 				sh.wb.ade.TriggerReconnectWake()
 			}
-			sh.postUI(func() {
+			sh.postSurfaceUI(func() {
 				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsCatalogSeq.Load() == seq {
 					sh.wb.projectsState.Error.Set(catErr.Error())
 				}
@@ -214,7 +214,7 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 		}
 		sh.syncPersistedProjectsMarker(hasProjects)
 		sh.wb.projectsLoaded.Store(true)
-		sh.postUI(func() {
+		sh.postSurfaceUI(func() {
 			if sh.wb == nil || sh.wb.projectsState == nil || sh.wb.projectsCatalogSeq.Load() != seq {
 				return
 			}
