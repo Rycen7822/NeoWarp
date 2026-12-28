@@ -67,6 +67,7 @@ const (
 	ShieldCheck         = "shield-check"
 	ShieldAlert         = "shield-alert"
 	ListChecks          = "list-checks"
+	TodoList            = "todo-list"
 	Eye                 = "eye"
 	Skill               = "skill"
 	Zap                 = "zap"
@@ -493,6 +494,28 @@ var canonicalSVGs = map[string]string{
 			`<path d="M2.5 11L3.75 12.25L6.25 9.75"/>` +
 			`<line x1="8.5" y1="5" x2="13.5" y2="5"/>` +
 			`<line x1="8.5" y1="11" x2="13.5" y2="11"/>`,
+	),
+
+	TodoList: linearSVG(
+		`<g transform="scale(0.25)">` +
+			`<g stroke-width="2.65">` +
+			`<path d="M23 14 H14 L11 17 V53 L14 56 H50 L53 53 V17 L50 14 H41"/>` +
+			`<rect x="23" y="9" width="18" height="7" rx="1.2"/>` +
+			`<line x1="20" y1="35" x2="40" y2="35"/>` +
+			`</g>` +
+			`<g stroke-width="1.9" opacity="0.62">` +
+			`<path d="M18.5 25 L20.8 27.3 L25 22.5"/>` +
+			`<line x1="28" y1="25" x2="44" y2="25"/>` +
+			`<rect x="18.5" y="42.5" width="5" height="5" rx="0.8"/>` +
+			`<line x1="27" y1="45" x2="40" y2="45"/>` +
+			`</g>` +
+			`<polygon points="44.8,32.2 47.6,35 44.8,37.8 42,35" fill="currentColor" stroke="none"/>` +
+			`<g stroke-width="1.2" opacity="0.42">` +
+			`<line x1="27" y1="12" x2="37" y2="12"/>` +
+			`<path d="M15 21 V18 H18 M49 21 V18 H46"/>` +
+			`<path d="M43 50 L46 47 L49 50"/>` +
+			`</g>` +
+			`</g>`,
 	),
 
 	Eye: linearSVG(

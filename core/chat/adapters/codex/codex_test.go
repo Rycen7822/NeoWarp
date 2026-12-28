@@ -1174,3 +1174,35 @@ func TestCodexSubagentPollerContinuesAfterProgressAndIdleBackoff(t *testing.T) {
 		t.Fatalf("expected poller to continue through progress + 4 completed idle ticks, got %d polls", polls.Load())
 	}
 }
+
+func TestCodexTurnPlanUpdatedEmitsEventPlan(t *testing.T) {
+	var plans [][]adapters.PlanStep
+	sess := &Session{
+		id:     "th-plan",
+		turnID: "turn-plan-1",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventPlan {
+					plans = append(plans, ev.Plan)
+				}
+			},
+		},
+	}
+	sess.handleNotification("turn/plan/updated", json.RawMessage(`{
+		"threadId": "th-plan",
+		"turnId": "turn-plan-1",
+		"plan": [
+			{"step": "Read files", "status": "completed"},
+			{"step": "Patch handler", "status": "inProgress"},
+			{"step": "Run tests", "status": "pending"}
+		]
+	}`))
+	if len(plans) != 1 || len(plans[0]) != 3 {
+		t.Fatalf("expected 1 plan with 3 steps, got %+v", plans)
+	}
+	if plans[0][0].Content != "Read files" || plans[0][0].Status != "completed" ||
+		plans[0][1].Content != "Patch handler" || plans[0][1].Status != "in_progress" ||
+		plans[0][2].Status != "pending" {
+		t.Fatalf("unexpected codex plan normalization: %+v", plans[0])
+	}
+}

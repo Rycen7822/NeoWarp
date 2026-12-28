@@ -271,6 +271,12 @@ const (
 	KeyChatVerbSpawnedSubagent      Key = "chat.verb_spawned_subagent"
 	KeyChatVerbKillingSubagent      Key = "chat.verb_killing_subagent"
 	KeyChatVerbKilledSubagent       Key = "chat.verb_killed_subagent"
+	KeyChatVerbUpdatingTasks        Key = "chat.verb_updating_tasks"
+	KeyChatVerbUpdatedTasks         Key = "chat.verb_updated_tasks"
+	KeyChatVerbReadingTasks         Key = "chat.verb_reading_tasks"
+	KeyChatVerbReadTasks            Key = "chat.verb_read_tasks"
+	KeyChatVerbCheckingTask         Key = "chat.verb_checking_task"
+	KeyChatVerbTask                 Key = "chat.verb_task"
 	KeyChatWorkerCountPlural        Key = "chat.worker_count_plural"
 	KeyChatWorkerCountSingular      Key = "chat.worker_count_singular"
 
@@ -674,6 +680,12 @@ func init() {
 		KeyChatVerbSpawnedSubagent:        {en: "Spawned subagent", zh: "已启动子代理"},
 		KeyChatVerbKillingSubagent:        {en: "Killing subagent", zh: "正在终止子代理"},
 		KeyChatVerbKilledSubagent:         {en: "Killed subagent", zh: "已终止子代理"},
+		KeyChatVerbUpdatingTasks:          {en: "Updating tasks", zh: "正在更新任务清单"},
+		KeyChatVerbUpdatedTasks:           {en: "Updated tasks", zh: "已更新任务清单"},
+		KeyChatVerbReadingTasks:           {en: "Reading tasks", zh: "正在读取任务清单"},
+		KeyChatVerbReadTasks:              {en: "Read tasks", zh: "已读取任务清单"},
+		KeyChatVerbCheckingTask:           {en: "Checking task", zh: "正在检查后台任务"},
+		KeyChatVerbTask:                   {en: "Task", zh: "后台任务"},
 		KeyChatWorkerCountPlural:          {en: "%d workers", zh: "%d 个子代理"},
 		KeyChatWorkerCountSingular:        {en: "1 worker", zh: "1 个子代理"},
 		KeyChatMathRender:                 {en: "Render", zh: "渲染"},

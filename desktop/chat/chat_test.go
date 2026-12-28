@@ -3092,4 +3092,71 @@ func TestChatUIPerfInvariantsFoldToolsUsageThumbAndStepCap(t *testing.T) {
 		}
 		assertReactiveClean(t, tt)
 	})
+
+	t.Run("todo-step-renders-checklist-drawer-and-tray-counts-completed", func(t *testing.T) {
+		zhToks := testChatTokens()
+		zhToks.Locale = config.LocaleZhCN
+		todoJSON := `[{"title":"Inspect parser","status":"completed"},` +
+			`{"title":"Render checklist","status":"in_progress"},` +
+			`{"title":"Run tests","status":"pending"}]`
+		todoBlk := ToolBlock{
+			ID:            "tb-todo",
+			Kind:          "tool",
+			Name:          "update_steps",
+			Summary:       "1/3 \u00b7 Render checklist",
+			Status:        ToolStatusDone,
+			TodoStepsJSON: todoJSON,
+		}
+		pres := resolveToolBlockPresentation(zhToks, todoBlk)
+		if pres.iconName != icons.TodoList || pres.displayVerb != "已更新任务清单" {
+			t.Fatalf("update_steps presentation = %+v, want TodoList + 已更新任务清单", pres)
+		}
+		mtBlk := ToolBlock{
+			ID:      "tb-mt",
+			Kind:    "tool",
+			Name:    "manage_task",
+			Summary: "status \u00b7 task-4300",
+			Status:  ToolStatusDone,
+		}
+		mtPres := resolveToolBlockPresentation(zhToks, mtBlk)
+		if mtPres.iconName != icons.Terminal || mtPres.displayVerb != "后台任务" {
+			t.Fatalf("manage_task presentation = %+v, want Terminal + 后台任务", mtPres)
+		}
+
+		st := NewSessionState("s-todo-ui", "Todo UI")
+		st.PlanSteps.Set([]PlanStep{
+			{Title: "Tray Done", Status: "completed"},
+			{Title: "Tray Active", Status: "in_progress"},
+			{Title: "Tray Queued", Status: "pending"},
+		})
+		row := NewMessageRow("m-todo", "t1", RoleTool, "", false)
+		row.SetTools([]ToolBlock{todoBlk, mtBlk})
+		st.AppendRow(row)
+		st.ExpandedToolRuns.Add("m-todo:run:tb-todo")
+
+		tt := ui.NewTester(func() {
+			ChatView(ChatViewProps{Tokens: zhToks, State: st})
+		}, 900, 720)
+		defer tt.Close()
+		tt.Frame()
+
+		if !tt.HasText("1/3") || !tt.HasText("Tray Active") {
+			t.Fatalf("expected composer tray 1/3 and collapsed active preview, texts=%v", tt.Texts())
+		}
+		if !tt.HasText("已更新任务清单") || !tt.HasText("1/3 \u00b7 Render checklist") {
+			t.Fatalf("expected inline todo step header, texts=%v", tt.Texts())
+		}
+		if !tt.HasText("后台任务") || !tt.HasText("status \u00b7 task-4300") {
+			t.Fatalf("expected manage_task step row, texts=%v", tt.Texts())
+		}
+		if err := tt.Click("Updated tasks 1/3 \u00b7 Render checklist"); err != nil {
+			t.Fatalf("click todo step drawer: %v (texts=%v)", err, tt.Texts())
+		}
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+		if !tt.HasText("Inspect parser") || !tt.HasText("Run tests") {
+			t.Fatalf("expected expanded checklist items inside todo drawer, texts=%v", tt.Texts())
+		}
+		assertReactiveClean(t, tt)
+	})
 }

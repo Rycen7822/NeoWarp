@@ -3603,3 +3603,97 @@ func TestAntigravityTranscriptPeekAndLookupBackoff(t *testing.T) {
 		t.Fatalf("forced lookup must bypass backoff and read new transcript, got %+v", evs)
 	}
 }
+
+func TestAntigravityUpdateStepsAndPlanUpdateNormalization(t *testing.T) {
+	var mu sync.Mutex
+	var got []adapters.SessionEvent
+	sess := &Session{
+		spec:      LaunchSpec{Agent: "antigravity"},
+		sessionID: "11111111-1111-1111-1111-111111111111",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				mu.Lock()
+				got = append(got, ev)
+				mu.Unlock()
+			},
+		},
+	}
+	send := func(update map[string]any) {
+		raw, err := json.Marshal(map[string]any{"sessionId": sess.sessionID, "update": update})
+		if err != nil {
+			t.Fatalf("marshal update: %v", err)
+		}
+		sess.handleNotification("session/update", raw)
+	}
+
+	steps := []map[string]any{
+		{"title": "Inspect parser", "status": "done"},
+		{"title": "Fix rendering", "status": "in_progress"},
+		{"title": "Verify tests", "status": "pending"},
+	}
+	send(map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "tc-steps-1",
+		"title":         "Run update_steps",
+		"kind":          "other",
+		"status":        "in_progress",
+		"rawInput":      map[string]any{"steps": steps},
+	})
+	send(map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    "tc-steps-1",
+		"status":        "completed",
+		"rawInput":      map[string]any{"steps": steps},
+	})
+	send(map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "22222222-2222-2222-2222-222222222222:tc-child-1",
+		"title":         "Run update_steps",
+		"status":        "completed",
+		"rawInput":      map[string]any{"steps": []map[string]any{{"title": "Child step", "status": "in_progress"}}},
+	})
+	send(map[string]any{
+		"sessionUpdate": "tool_call",
+		"toolCallId":    "tc-steps-str",
+		"title":         "Run update_steps",
+		"status":        "completed",
+		"rawInput":      map[string]any{"steps": `[{"title":"Stringified step","status":"done"}]`},
+	})
+	send(map[string]any{
+		"sessionUpdate": "plan_update",
+		"plan":          map[string]any{"planId": "doc-1", "type": "markdown"},
+	})
+	send(map[string]any{
+		"sessionUpdate": "plan_removed",
+		"planId":        "doc-1",
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	var plans [][]adapters.PlanStep
+	var toolNames []string
+	for _, ev := range got {
+		if ev.Kind == adapters.EventPlan {
+			plans = append(plans, ev.Plan)
+		}
+		if ev.Kind == adapters.EventToolStart || ev.Kind == adapters.EventToolEnd {
+			toolNames = append(toolNames, ev.ToolName)
+		}
+	}
+	if len(toolNames) == 0 || toolNames[0] != "update_steps" {
+		t.Fatalf("Run update_steps title must normalize to update_steps, got %v", toolNames)
+	}
+	if len(plans) != 3 {
+		t.Fatalf("expected 3 EventPlan emissions (deduped main, stringified, removed), got %d: %+v", len(plans), plans)
+	}
+	if len(plans[0]) != 3 || plans[0][0].Content != "Inspect parser" || plans[0][0].Status != "completed" ||
+		plans[0][1].Status != "in_progress" || plans[0][2].Status != "pending" {
+		t.Fatalf("unexpected first plan: %+v", plans[0])
+	}
+	if len(plans[1]) != 1 || plans[1][0].Content != "Stringified step" || plans[1][0].Status != "completed" {
+		t.Fatalf("stringified steps not extracted: %+v", plans[1])
+	}
+	if len(plans[2]) != 0 {
+		t.Fatalf("plan_removed should emit empty plan, got %+v", plans[2])
+	}
+}

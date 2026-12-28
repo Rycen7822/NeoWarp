@@ -122,6 +122,7 @@ type acpToolCache struct {
 	filePath    string
 	rawInput    json.RawMessage
 	emittedText string
+	planKey     string
 }
 
 type acpDiffContent struct {
@@ -206,12 +207,16 @@ func parseACPContentBlock(raw json.RawMessage, out *acpParsedContent) {
 	}
 }
 
-func buildPlanSteps(u acpUpdatePayload) []adapters.PlanStep {
+func buildPlanSteps(u acpUpdatePayload) ([]adapters.PlanStep, bool) {
 	if u.SessionUpdate == "plan_removed" {
-		return []adapters.PlanStep{}
+		return []adapters.PlanStep{}, true
 	}
 	entries := u.Entries
 	if len(entries) == 0 && u.Plan != nil {
+		planType := strings.ToLower(strings.TrimSpace(u.Plan.Type))
+		if planType != "" && planType != "items" && len(u.Plan.Entries) == 0 {
+			return nil, false
+		}
 		entries = u.Plan.Entries
 	}
 	steps := make([]adapters.PlanStep, 0, len(entries))
@@ -222,11 +227,11 @@ func buildPlanSteps(u acpUpdatePayload) []adapters.PlanStep {
 		}
 		steps = append(steps, adapters.PlanStep{
 			Content:  content,
-			Status:   strings.TrimSpace(e.Status),
+			Status:   adapters.NormalizePlanStepStatus(e.Status),
 			Priority: strings.TrimSpace(e.Priority),
 		})
 	}
-	return steps
+	return steps, true
 }
 
 func buildUsageFromACP(u acpUpdatePayload, disjointInput bool) *adapters.TokenUsage {
@@ -402,17 +407,55 @@ func enrichInputWithLocation(rawInput json.RawMessage, locs []acpLocation) json.
 	return b
 }
 
+func normalizeACPToolTitleName(title string) string {
+	trimmed := strings.TrimSpace(title)
+	if len(trimmed) > 4 && strings.EqualFold(trimmed[:4], "run ") {
+		rest := strings.TrimSpace(trimmed[4:])
+		switch strings.ToLower(rest) {
+		case "update_steps":
+			return "update_steps"
+		case "manage_task":
+			return "manage_task"
+		case "todowrite", "todo_write":
+			return "todowrite"
+		case "update_plan":
+			return "update_plan"
+		}
+	}
+	return trimmed
+}
+
 func resolveACPToolName(u acpUpdatePayload, cachedName string) string {
-	if name := strings.TrimSpace(u.Name); name != "" {
+	if name := normalizeACPToolTitleName(u.Name); name != "" {
 		return name
 	}
-	if cached := strings.TrimSpace(cachedName); cached != "" {
+	if cached := normalizeACPToolTitleName(cachedName); cached != "" {
 		return cached
 	}
-	if title := strings.TrimSpace(u.Title); title != "" {
+	if title := normalizeACPToolTitleName(u.Title); title != "" {
 		return title
 	}
 	return strings.TrimSpace(u.Kind)
+}
+
+func isACPChildToolCallID(toolCallID, sessionID string) bool {
+	sep := strings.IndexByte(toolCallID, ':')
+	if sep < 32 || sep >= len(toolCallID)-1 {
+		return false
+	}
+	prefix := strings.TrimSpace(toolCallID[:sep])
+	if prefix == "" || strings.EqualFold(prefix, strings.TrimSpace(sessionID)) {
+		return false
+	}
+	return strings.Count(prefix, "-") == 4 && len(prefix) == 36
+}
+
+func planStepsFingerprint(steps []adapters.PlanStep) string {
+	b, err := json.Marshal(steps)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 func buildDiffFromACPBlocks(diffs []acpDiffContent) (filePath, patch string, added, removed int) {

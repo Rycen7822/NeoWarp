@@ -563,11 +563,11 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		return chatui.ToolBlock{}, nil, false
 	}
 
-	name := firstNonEmptyString(toolName, it.Text, "tool")
+	name := normalizeWireToolName(firstNonEmptyString(toolName, it.Text, "tool"))
 	lifecycle := firstNonEmptyString(it.LifecycleState, tp.Lifecycle, tp.Status)
 	output := firstNonEmptyString(it.OutputHead, tp.Output, formatRawToolOutput(rawOut))
 
-	var command, summary, thenRunCmd, thenRunStatus string
+	var command, summary, thenRunCmd, thenRunStatus, todoStepsJSON string
 	var inMap map[string]any
 	if len(rawIn) > 0 {
 		if json.Unmarshal(rawIn, &inMap) == nil {
@@ -585,11 +585,6 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 				"title", "Title", "pattern", "Pattern", "query", "Query",
 				"url", "Url", "action", "Action", "prompt", "Prompt",
 			)
-			if summary == "" {
-				if steps, ok := inMap["steps"].([]any); ok && len(steps) > 0 {
-					summary = fmt.Sprintf("%d steps", len(steps))
-				}
-			}
 			if diffPatch == "" {
 				diffPatch = firstJSONString(inMap, "diff_patch", "diff", "patch")
 			}
@@ -626,6 +621,14 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 				}
 			}
 		}
+	}
+	if todoJSON, todoSum := extractWireTodoToolDisplay(name, inMap, outMap); todoJSON != "" || todoSum != "" {
+		todoStepsJSON = todoJSON
+		if todoSum != "" {
+			summary = todoSum
+		}
+	} else if taskSum := formatWireManageTaskSummary(name, inMap); taskSum != "" {
+		summary = taskSum
 	}
 	isErr := it.IsError || tp.IsError || tp.IsErrorCC ||
 		strings.EqualFold(lifecycle, "failed") ||
@@ -683,6 +686,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		DiffPatch:      diffPatch,
 		Additions:      added,
 		Deletions:      removed,
+		TodoStepsJSON:  todoStepsJSON,
 	}
 	var subInv *subagentInvocation
 	if !suppressSubagentCard {
@@ -1449,6 +1453,160 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	}
 }
 
+func normalizeWireToolName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if len(trimmed) > 4 && strings.EqualFold(trimmed[:4], "run ") {
+		rest := strings.TrimSpace(trimmed[4:])
+		switch strings.ToLower(rest) {
+		case "update_steps":
+			return "update_steps"
+		case "manage_task":
+			return "manage_task"
+		case "todowrite", "todo_write":
+			return "todowrite"
+		case "update_plan":
+			return "update_plan"
+		}
+	}
+	return trimmed
+}
+
+func decodeWirePlanEntries(raw any, primaryKey string) []chatui.PlanStep {
+	if raw == nil {
+		return nil
+	}
+	if str, ok := raw.(string); ok {
+		trimmed := strings.TrimSpace(str)
+		if trimmed == "" {
+			return nil
+		}
+		var parsed []any
+		if json.Unmarshal([]byte(trimmed), &parsed) != nil {
+			return nil
+		}
+		raw = parsed
+	}
+	list, ok := raw.([]any)
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	steps := make([]chatui.PlanStep, 0, len(list))
+	for _, item := range list {
+		em, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		title := firstJSONString(em, primaryKey, "title", "content", "step", "subject")
+		if title == "" {
+			continue
+		}
+		steps = append(steps, chatui.PlanStep{
+			Title:  title,
+			Status: chatui.NormalizePlanStatus(firstJSONString(em, "status")),
+		})
+	}
+	return steps
+}
+
+func marshalWirePlanSteps(steps []chatui.PlanStep) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	type wireStep struct {
+		Title  string `json:"title"`
+		Status string `json:"status"`
+	}
+	payload := make([]wireStep, len(steps))
+	for i, st := range steps {
+		payload[i] = wireStep{Title: st.Title, Status: chatui.NormalizePlanStatus(st.Status)}
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func extractWireTodoToolDisplay(name string, inMap, outMap map[string]any) (string, string) {
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch low {
+	case "update_steps":
+		if inMap == nil {
+			return "", ""
+		}
+		steps := decodeWirePlanEntries(inMap["steps"], "title")
+		return marshalWirePlanSteps(steps), chatui.SummarizePlanSteps(steps)
+	case "todowrite", "todo_write":
+		if inMap == nil {
+			return "", ""
+		}
+		steps := decodeWirePlanEntries(inMap["todos"], "content")
+		return marshalWirePlanSteps(steps), chatui.SummarizePlanSteps(steps)
+	case "update_plan":
+		if inMap == nil {
+			return "", ""
+		}
+		steps := decodeWirePlanEntries(inMap["plan"], "step")
+		if len(steps) == 0 {
+			steps = decodeWirePlanEntries(inMap["steps"], "title")
+		}
+		return marshalWirePlanSteps(steps), chatui.SummarizePlanSteps(steps)
+	case "taskcreate", "task_create":
+		subj := ""
+		if outMap != nil {
+			if tm, ok := outMap["task"].(map[string]any); ok {
+				subj = firstJSONString(tm, "subject", "title")
+			}
+		}
+		if subj == "" && inMap != nil {
+			subj = firstJSONString(inMap, "subject", "title")
+		}
+		return "", subj
+	case "taskupdate", "task_update":
+		if inMap == nil {
+			return "", ""
+		}
+		id := firstJSONString(inMap, "taskId", "id")
+		subj := firstJSONString(inMap, "subject", "title")
+		st := firstJSONString(inMap, "status")
+		label := subj
+		if label == "" && id != "" {
+			label = "#" + id
+		}
+		if label != "" && st != "" {
+			return "", label + " \u00b7 " + st
+		}
+		return "", firstNonEmptyString(label, st)
+	case "tasklist", "task_list":
+		if outMap == nil {
+			return "", ""
+		}
+		steps := decodeWirePlanEntries(outMap["tasks"], "subject")
+		return marshalWirePlanSteps(steps), chatui.SummarizePlanSteps(steps)
+	default:
+		return "", ""
+	}
+}
+
+func formatWireManageTaskSummary(name string, inMap map[string]any) string {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low != "manage_task" && low != "managetask" {
+		return ""
+	}
+	if inMap == nil {
+		return ""
+	}
+	action := strings.ToLower(firstJSONString(inMap, "action", "Action"))
+	taskID := firstJSONString(inMap, "task_id", "taskId", "TaskId")
+	if idx := strings.LastIndexAny(taskID, `/\`); idx >= 0 && idx+1 < len(taskID) {
+		taskID = strings.TrimSpace(taskID[idx+1:])
+	}
+	if action != "" && taskID != "" {
+		return action + " \u00b7 " + taskID
+	}
+	return firstNonEmptyString(taskID, action)
+}
+
 func parseWirePlanSteps(raw string) ([]chatui.PlanStep, bool) {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
@@ -1470,7 +1628,7 @@ func parseWirePlanSteps(raw string) ([]chatui.PlanStep, bool) {
 		}
 		out = append(out, chatui.PlanStep{
 			Title:  title,
-			Status: strings.TrimSpace(st.Status),
+			Status: chatui.NormalizePlanStatus(st.Status),
 		})
 	}
 	return out, true
@@ -1537,6 +1695,9 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		}
 		if inc.Output == "" && prev.Output != "" {
 			inc.Output = prev.Output
+		}
+		if inc.TodoStepsJSON == "" && prev.TodoStepsJSON != "" {
+			inc.TodoStepsJSON = prev.TodoStepsJSON
 		}
 		if inc.Additions == 0 && inc.Deletions == 0 {
 			inc.Additions = prev.Additions

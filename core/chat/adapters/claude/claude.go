@@ -343,6 +343,230 @@ type claudeStreamScope struct {
 	toolNames        map[string]string
 }
 
+type claudePendingTaskTool struct {
+	name  string
+	input json.RawMessage
+}
+
+type claudeTaskTracker struct {
+	order       []string
+	byID        map[string]adapters.PlanStep
+	pending     map[string]claudePendingTaskTool
+	emittedTodo map[string]string
+}
+
+func (tr *claudeTaskTracker) reset() {
+	tr.order = nil
+	clear(tr.byID)
+	clear(tr.pending)
+	clear(tr.emittedTodo)
+}
+
+func (tr *claudeTaskTracker) snapshot() []adapters.PlanStep {
+	out := make([]adapters.PlanStep, 0, len(tr.order))
+	for _, id := range tr.order {
+		if st, ok := tr.byID[id]; ok {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func (tr *claudeTaskTracker) setOrdered(id string, step adapters.PlanStep) {
+	if tr.byID == nil {
+		tr.byID = make(map[string]adapters.PlanStep)
+	}
+	if _, exists := tr.byID[id]; !exists {
+		tr.order = append(tr.order, id)
+	}
+	tr.byID[id] = step
+}
+
+func (tr *claudeTaskTracker) deleteID(id string) {
+	if _, exists := tr.byID[id]; !exists {
+		return
+	}
+	delete(tr.byID, id)
+	for i, cur := range tr.order {
+		if cur == id {
+			tr.order = append(tr.order[:i], tr.order[i+1:]...)
+			break
+		}
+	}
+}
+
+func (tr *claudeTaskTracker) observeToolUse(toolID, name string, rawIn json.RawMessage) ([]adapters.PlanStep, bool) {
+	switch name {
+	case "TodoWrite", "todo_write":
+		steps, ok := adapters.ExtractPlanStepsFromTool(name, rawIn)
+		if !ok {
+			return nil, false
+		}
+		fpBytes, _ := json.Marshal(steps)
+		fp := string(fpBytes)
+		if tr.emittedTodo == nil {
+			tr.emittedTodo = make(map[string]string)
+		}
+		if toolID != "" && tr.emittedTodo[toolID] == fp {
+			return nil, false
+		}
+		if toolID != "" {
+			tr.emittedTodo[toolID] = fp
+		}
+		tr.order = tr.order[:0]
+		clear(tr.byID)
+		for i, st := range steps {
+			tr.setOrdered(fmt.Sprintf("todo:%d", i), st)
+		}
+		return tr.snapshot(), true
+	case "TaskCreate", "TaskUpdate", "TaskList":
+		if toolID != "" {
+			if tr.pending == nil {
+				tr.pending = make(map[string]claudePendingTaskTool)
+			}
+			tr.pending[toolID] = claudePendingTaskTool{name: name, input: bytes.Clone(rawIn)}
+		}
+	}
+	return nil, false
+}
+
+func (tr *claudeTaskTracker) observeToolResult(
+	toolID string,
+	isErr bool,
+	resultText string,
+	rawResult json.RawMessage,
+) ([]adapters.PlanStep, bool) {
+	call, ok := tr.pending[toolID]
+	if !ok {
+		return nil, false
+	}
+	delete(tr.pending, toolID)
+	if isErr {
+		return nil, false
+	}
+	var inMap, resMap map[string]any
+	if len(call.input) > 0 {
+		_ = json.Unmarshal(call.input, &inMap)
+	}
+	if len(bytes.TrimSpace(rawResult)) > 0 {
+		_ = json.Unmarshal(rawResult, &resMap)
+	}
+	if okFlag, exists := resMap["success"].(bool); exists && !okFlag {
+		return nil, false
+	}
+	switch call.name {
+	case "TaskCreate":
+		var id, subject string
+		if tm, ok := resMap["task"].(map[string]any); ok {
+			id = firstClaudeString(tm, "id")
+			subject = firstClaudeString(tm, "subject")
+		}
+		if id == "" {
+			id = firstClaudeString(resMap, "taskId", "id")
+		}
+		if id == "" || subject == "" {
+			if pID, pSub, ok := parseClaudeTaskCreatedText(resultText); ok {
+				if id == "" {
+					id = pID
+				}
+				if subject == "" {
+					subject = pSub
+				}
+			}
+		}
+		if subject == "" {
+			subject = firstClaudeString(inMap, "subject", "title")
+		}
+		if id == "" || subject == "" {
+			return nil, false
+		}
+		tr.setOrdered(id, adapters.PlanStep{Content: subject, Status: "pending"})
+		return tr.snapshot(), true
+	case "TaskUpdate":
+		id := firstClaudeString(inMap, "taskId", "id")
+		if id == "" {
+			id = firstClaudeString(resMap, "taskId", "id")
+		}
+		cur, exists := tr.byID[id]
+		if id == "" || !exists {
+			return nil, false
+		}
+		rawStatus := firstClaudeString(inMap, "status")
+		if rawStatus == "" {
+			if sc, ok := resMap["statusChange"].(map[string]any); ok {
+				rawStatus = firstClaudeString(sc, "to")
+			}
+		}
+		if strings.EqualFold(rawStatus, "deleted") {
+			tr.deleteID(id)
+			return tr.snapshot(), true
+		}
+		if subj := firstClaudeString(inMap, "subject", "title"); subj != "" {
+			cur.Content = subj
+		}
+		if rawStatus != "" {
+			cur.Status = adapters.NormalizePlanStepStatus(rawStatus)
+		}
+		tr.byID[id] = cur
+		return tr.snapshot(), true
+	case "TaskList":
+		rawTasks, ok := resMap["tasks"].([]any)
+		if !ok {
+			return nil, false
+		}
+		tr.order = tr.order[:0]
+		clear(tr.byID)
+		for _, item := range rawTasks {
+			tm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			id := firstClaudeString(tm, "id", "taskId")
+			subj := firstClaudeString(tm, "subject", "content", "title")
+			rawSt := firstClaudeString(tm, "status")
+			if id == "" || subj == "" || strings.EqualFold(rawSt, "deleted") {
+				continue
+			}
+			tr.setOrdered(id, adapters.PlanStep{
+				Content: subj,
+				Status:  adapters.NormalizePlanStepStatus(rawSt),
+			})
+		}
+		return tr.snapshot(), true
+	}
+	return nil, false
+}
+
+func firstClaudeString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func parseClaudeTaskCreatedText(text string) (string, string, bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "Task #") {
+		return "", "", false
+	}
+	rest := trimmed[len("Task #"):]
+	const marker = " created successfully: "
+	idx := strings.Index(rest, marker)
+	if idx <= 0 {
+		return "", "", false
+	}
+	id := strings.TrimSpace(rest[:idx])
+	subj := strings.TrimSpace(rest[idx+len(marker):])
+	if id == "" || subj == "" {
+		return "", "", false
+	}
+	return id, subj, true
+}
+
 type Session struct {
 	peer          *jsonlrpc.Peer
 	proc          *procutil.JobProcess
@@ -373,6 +597,7 @@ type Session struct {
 	mainScope         claudeStreamScope
 	subScopes         map[string]*claudeStreamScope
 	commands          []adapters.SlashCommand
+	tasks             claudeTaskTracker
 }
 
 func (sc *claudeStreamScope) ensureMaps() {
@@ -822,6 +1047,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 		Response              json.RawMessage `json:"response"`
 		Event                 json.RawMessage `json:"event"`
 		Message               json.RawMessage `json:"message"`
+		ToolUseResult         json.RawMessage `json:"tool_use_result"`
+		ToolUseResultCamel    json.RawMessage `json:"toolUseResult"`
 		Subtype               string          `json:"subtype"`
 		Status                string          `json:"status"`
 		CompactResult         string          `json:"compact_result"`
@@ -1016,7 +1243,11 @@ func (s *Session) handleRawLine(line []byte) bool {
 	case "assistant":
 		s.handleAssistantMessage(env.Message, strings.TrimSpace(env.ParentToolUseID))
 	case "user":
-		s.handleUserMessage(env.Message, strings.TrimSpace(env.ParentToolUseID))
+		res := env.ToolUseResult
+		if len(bytes.TrimSpace(res)) == 0 {
+			res = env.ToolUseResultCamel
+		}
+		s.handleUserMessage(env.Message, res, strings.TrimSpace(env.ParentToolUseID))
 	case "result":
 		if strings.TrimSpace(env.ParentToolUseID) != "" {
 			return true
@@ -1321,6 +1552,19 @@ func (s *Session) handleStreamEvent(raw json.RawMessage, parentID string) {
 					RawInput:        rawIn,
 					FilePath:        extractClaudeFilePath(rawIn),
 				})
+				if !isSub {
+					s.mu.Lock()
+					steps, emitPlan := s.tasks.observeToolUse(blk.id, blk.name, rawIn)
+					s.mu.Unlock()
+					if emitPlan {
+						s.emit(adapters.SessionEvent{
+							Kind:      adapters.EventPlan,
+							SessionID: s.SessionID(),
+							TurnID:    curTID,
+							Plan:      steps,
+						})
+					}
+				}
 			}
 		}
 	case "message_delta":
@@ -1437,6 +1681,19 @@ func (s *Session) handleAssistantMessage(raw json.RawMessage, parentID string) {
 				RawInput:        rawIn,
 				FilePath:        extractClaudeFilePath(rawIn),
 			})
+			if !isSub {
+				s.mu.Lock()
+				steps, emitPlan := s.tasks.observeToolUse(blk.ID, blk.Name, rawIn)
+				s.mu.Unlock()
+				if emitPlan {
+					s.emit(adapters.SessionEvent{
+						Kind:      adapters.EventPlan,
+						SessionID: s.SessionID(),
+						TurnID:    tid,
+						Plan:      steps,
+					})
+				}
+			}
 		case "text":
 			s.mu.Lock()
 			alreadyStreamed := s.scopeLocked(parentID).streamedText
@@ -1585,7 +1842,7 @@ func extractClaudeLocalCommandOutput(raw string) string {
 	return ""
 }
 
-func (s *Session) handleUserMessage(raw json.RawMessage, parentID string) {
+func (s *Session) handleUserMessage(raw, toolUseResult json.RawMessage, parentID string) {
 	if s.cfg.OnEvent == nil || len(bytes.TrimSpace(raw)) == 0 {
 		return
 	}
@@ -1639,7 +1896,9 @@ func (s *Session) handleUserMessage(raw json.RawMessage, parentID string) {
 
 		text := extractClaudeToolResultText(blk.Content)
 		rawOut := blk.Content
-		if text != "" {
+		if len(bytes.TrimSpace(toolUseResult)) > 0 && json.Valid(toolUseResult) {
+			rawOut = toolUseResult
+		} else if text != "" {
 			if b, err := json.Marshal(map[string]any{"output": text}); err == nil {
 				rawOut = b
 			}
@@ -1655,6 +1914,19 @@ func (s *Session) handleUserMessage(raw json.RawMessage, parentID string) {
 			RawOutput:       rawOut,
 			IsError:         blk.IsError,
 		})
+		if parentID == "" {
+			s.mu.Lock()
+			steps, emitPlan := s.tasks.observeToolResult(blk.ToolUseID, blk.IsError, text, toolUseResult)
+			s.mu.Unlock()
+			if emitPlan {
+				s.emit(adapters.SessionEvent{
+					Kind:      adapters.EventPlan,
+					SessionID: s.SessionID(),
+					TurnID:    tid,
+					Plan:      steps,
+				})
+			}
+		}
 	}
 }
 

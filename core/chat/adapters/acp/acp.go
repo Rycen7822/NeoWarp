@@ -1189,11 +1189,13 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		}
 	case "plan", "plan_update", "plan_removed":
-		s.emit(adapters.SessionEvent{
-			Kind:      adapters.EventPlan,
-			SessionID: s.SessionID(),
-			Plan:      buildPlanSteps(u),
-		})
+		if steps, ok := buildPlanSteps(u); ok {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventPlan,
+				SessionID: s.SessionID(),
+				Plan:      steps,
+			})
+		}
 	case "compaction_update":
 		s.handleACPCompactionUpdate(u.CompactionID, u.Status, u.Summary, u.Error)
 	case "session_info_update":
@@ -1792,13 +1794,14 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 		s.toolCalls = make(map[string]*acpToolCache)
 	}
 	cache := s.toolCalls[u.ToolCallID]
-	var cachedName, cachedPath, prevText string
+	var cachedName, cachedPath, prevText, prevPlanKey string
 	var cachedIn json.RawMessage
 	if cache != nil {
 		cachedName = cache.name
 		cachedPath = cache.filePath
 		cachedIn = cache.rawInput
 		prevText = cache.emittedText
+		prevPlanKey = cache.planKey
 	}
 	if isEmptyJSONObject(rawIn) && len(cachedIn) > 0 {
 		rawIn = cachedIn
@@ -1825,6 +1828,23 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 		}
 	}
 
+	exitCode, outErr := extractExitCodeAndError(rawOut)
+	isErr := statusFailed || outErr
+
+	var planSteps []adapters.PlanStep
+	emitPlan := false
+	nextPlanKey := prevPlanKey
+	if !isErr && !isACPChildToolCallID(u.ToolCallID, s.sessionID) {
+		if steps, ok := adapters.ExtractPlanStepsFromTool(toolName, rawIn); ok {
+			key := planStepsFingerprint(steps)
+			if key != prevPlanKey {
+				planSteps = steps
+				emitPlan = true
+				nextPlanKey = key
+			}
+		}
+	}
+
 	if u.ToolCallID != "" {
 		if terminal {
 			delete(s.toolCalls, u.ToolCallID)
@@ -1837,6 +1857,7 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 				filePath:    filePath,
 				rawInput:    rawIn,
 				emittedText: nextText,
+				planKey:     nextPlanKey,
 			}
 		}
 	}
@@ -1856,9 +1877,6 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 		filePath = diffPath
 	}
 
-	exitCode, outErr := extractExitCodeAndError(rawOut)
-	isErr := statusFailed || outErr
-
 	s.emit(adapters.SessionEvent{
 		Kind:          evKind,
 		SessionID:     s.SessionID(),
@@ -1875,6 +1893,13 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 		Removed:       removed,
 		ExitCode:      exitCode,
 	})
+	if emitPlan {
+		s.emit(adapters.SessionEvent{
+			Kind:      adapters.EventPlan,
+			SessionID: s.SessionID(),
+			Plan:      planSteps,
+		})
+	}
 	if s.subTail != nil {
 		s.subTail.observeTool(u.ToolCallID, toolName, rawOut)
 	}

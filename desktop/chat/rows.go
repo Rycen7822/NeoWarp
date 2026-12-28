@@ -3282,19 +3282,29 @@ func renderSingleToolBlock(
 	hasBlock := ui.NewMemo(func() bool {
 		return blkMemo.Get() != nil
 	})
+	hasTodoDrawer := ui.NewMemo(func() bool {
+		blk := blkMemo.Get()
+		return blk != nil && blk.TodoStepsJSON != ""
+	})
 	hasDrawer := ui.NewMemo(func() bool {
 		blk := blkMemo.Get()
 		if blk == nil {
 			return false
 		}
-		if blk.Output != "" || blk.Command != "" || blk.ThenRunCommand != "" {
+		if blk.TodoStepsJSON != "" || blk.Output != "" || blk.Command != "" || blk.ThenRunCommand != "" {
 			return true
 		}
 		return blk.DiffPatch != "" && !isGeminiArtifactPath(blk.Path)
 	})
 	hasOutputDrawer := ui.NewMemo(func() bool {
 		blk := blkMemo.Get()
-		return blk != nil && (blk.Command != "" || blk.Output != "" || blk.ThenRunCommand != "")
+		if blk == nil {
+			return false
+		}
+		if blk.TodoStepsJSON != "" && blk.Status != ToolStatusFailed {
+			return false
+		}
+		return blk.Command != "" || blk.Output != "" || blk.ThenRunCommand != ""
 	})
 	diffSpec := ui.NewMemo(func() [2]string {
 		blk := blkMemo.Get()
@@ -3313,6 +3323,31 @@ func renderSingleToolBlock(
 	})
 
 	renderDrawerBody := func() {
+		ui.Show(hasTodoDrawer, func() {
+			ui.Column().Role(ui.RoleList).Label("Task steps").Style(
+				s.Width(s.Fill),
+				s.MaxHeight(220),
+				s.Overflow(s.Scroll),
+				s.Padding(6, 10),
+				s.Gap(4),
+				s.Radius(ChatRadiusMD),
+				s.Background(baseCT.SubtleFill),
+				s.BorderWidth(baseCT.BorderWidth),
+				s.BorderColor(baseCT.HairlineSubtle),
+			).Children(func() {
+				ui.Dynamic(func() {
+					blk := blkMemo.Get()
+					if blk == nil || blk.TodoStepsJSON == "" {
+						return
+					}
+					steps := ParsePlanStepsJSON(blk.TodoStepsJSON)
+					if len(steps) == 0 {
+						return
+					}
+					renderPlanStepsList(resolveChatTokens(t, state.FontScale.Get()), steps, true)
+				})
+			})
+		})
 		ui.Show(hasOutputDrawer, func() {
 			renderReactiveToolOutputDrawer(t, state, openKey, blkMemo)
 		})

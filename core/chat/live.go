@@ -1002,6 +1002,7 @@ func (s *Service) runLiveDispatch(in liveDispatchInput, gen uint64) (*liveTurnSt
 		turn = s.getLiveTurn(sessID, in.Epoch)
 	} else {
 		turn = s.resetLiveTurn(sessID, in.Epoch, "turn-"+in.MessageID, in.MessageID, entry)
+		s.clearFinishedPlanOnNewTurn(ctx, sessID, in.Epoch, turn.clearGen)
 	}
 
 	needsHandoffContext := handoff.NeedsHarnessSwitchContext(in.Session.ProviderHandoffJSON)
@@ -2667,6 +2668,41 @@ func (s *Service) estimateTurn1BaselineConvTokens(ctx context.Context, sessionID
 		return 0, true
 	}
 	return max(totalBytes/4, 1), true
+}
+
+func (s *Service) clearFinishedPlanOnNewTurn(
+	ctx context.Context,
+	sessionID, epoch string,
+	clearGen uint64,
+) {
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	steps := s.getCachedPlanSteps(sessionID)
+	if len(steps) == 0 {
+		if opts := s.loadSessionOptions(ctx, sessionID); strings.TrimSpace(opts.PlanStepsJSON) != "" {
+			var parsed []adapters.PlanStep
+			if json.Unmarshal([]byte(opts.PlanStepsJSON), &parsed) == nil {
+				steps = parsed
+			}
+		}
+	}
+	if !adapters.ArePlanStepsAllFinished(steps) {
+		return
+	}
+	s.liveMu.Lock()
+	delete(s.sessionPlans, sessionID)
+	s.liveMu.Unlock()
+	_ = s.saveSessionPlanSteps(ctx, sessionID, "")
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != clearGen {
+		return
+	}
+	s.emitWireEventAtClearGen(sessionID, clearGen, chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		Epoch:       epoch,
+		TurnRunning: true,
+		PlanJSON:    "[]",
+	})
 }
 
 func (s *Service) handleLivePlanEvent(

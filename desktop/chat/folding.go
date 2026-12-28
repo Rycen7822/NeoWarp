@@ -119,6 +119,43 @@ func isSubagentBlock(b ToolBlock) bool {
 	return kind == "subagent" || kind == "agent"
 }
 
+func normalizeToolBaseName(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(lower, "run ") {
+		lower = strings.TrimSpace(lower[4:])
+	}
+	return lower
+}
+
+func isTodoReadToolName(name string) bool {
+	switch normalizeToolBaseName(name) {
+	case "todoread", "todo_read", "tasklist", "task_list":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTodoListToolName(name string) bool {
+	switch normalizeToolBaseName(name) {
+	case "update_steps", "todowrite", "todo_write", "update_plan", "todo_list",
+		"todoread", "todo_read", "taskcreate", "task_create",
+		"taskupdate", "task_update", "tasklist", "task_list":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBackgroundTaskManagerToolName(name string) bool {
+	switch normalizeToolBaseName(name) {
+	case "manage_task", "managetask":
+		return true
+	default:
+		return false
+	}
+}
+
 func toolBlockIcon(b ToolBlock) string {
 	if b.Status == ToolStatusFailed {
 		return icons.AlertTriangle
@@ -131,6 +168,12 @@ func toolBlockIcon(b ToolBlock) string {
 	}
 	if strings.TrimSpace(b.ViewedImage) != "" {
 		return icons.Image
+	}
+	if strings.TrimSpace(b.TodoStepsJSON) != "" || isTodoListToolName(b.Name) {
+		return icons.TodoList
+	}
+	if isBackgroundTaskManagerToolName(b.Name) {
+		return icons.Terminal
 	}
 	lower := strings.ToLower(strings.TrimSpace(b.Name + " " + b.Kind))
 	switch {
@@ -174,8 +217,9 @@ func toolBlockIcon(b ToolBlock) string {
 		strings.Contains(lower, "wait_agent") || strings.Contains(lower, "list_agents") ||
 		strings.Contains(lower, "send_input"):
 		return icons.Agent
-	case strings.Contains(lower, "todo") || strings.Contains(lower, "task") ||
-		strings.Contains(lower, "plan") || strings.Contains(lower, "check"):
+	case strings.Contains(lower, "todo") || strings.Contains(lower, "plan"):
+		return icons.TodoList
+	case strings.Contains(lower, "check"):
 		return icons.CheckCircle
 	case strings.Contains(lower, "diff") || strings.Contains(lower, "git"):
 		return icons.GitDiff
@@ -200,12 +244,13 @@ func toolRunStats(blocks []ToolBlock) (failed, interrupted int, live bool, prima
 			interrupted++
 		}
 		ic := toolBlockIcon(ToolBlock{
-			Kind:        b.Kind,
-			Name:        b.Name,
-			Path:        b.Path,
-			Summary:     b.Summary,
-			Output:      b.Output,
-			ViewedImage: b.ViewedImage,
+			Kind:          b.Kind,
+			Name:          b.Name,
+			Path:          b.Path,
+			Summary:       b.Summary,
+			Output:        b.Output,
+			ViewedImage:   b.ViewedImage,
+			TodoStepsJSON: b.TodoStepsJSON,
 		})
 		counts[ic]++
 		if counts[ic] > bestCount {
@@ -275,6 +320,12 @@ func ToolVerb(name string, status ToolStatus) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	live := status == ToolStatusRunning
 	switch {
+	case isTodoReadToolName(name):
+		return pickVerb(live, "Reading tasks", "Read tasks")
+	case isTodoListToolName(name):
+		return pickVerb(live, "Updating tasks", "Updated tasks")
+	case isBackgroundTaskManagerToolName(name):
+		return pickVerb(live, "Checking task", "Task")
 	case strings.Contains(lower, "read") || strings.Contains(lower, "view"):
 		return pickVerb(live, "Reading", "Read")
 	case strings.Contains(lower, "edit") || strings.Contains(lower, "write") || strings.Contains(lower, "patch"):
@@ -320,6 +371,12 @@ var toolVerbKeys = map[string]i18n.Key{
 	"Spawned subagent":  i18n.KeyChatVerbSpawnedSubagent,
 	"Killing subagent":  i18n.KeyChatVerbKillingSubagent,
 	"Killed subagent":   i18n.KeyChatVerbKilledSubagent,
+	"Updating tasks":    i18n.KeyChatVerbUpdatingTasks,
+	"Updated tasks":     i18n.KeyChatVerbUpdatedTasks,
+	"Reading tasks":     i18n.KeyChatVerbReadingTasks,
+	"Read tasks":        i18n.KeyChatVerbReadTasks,
+	"Checking task":     i18n.KeyChatVerbCheckingTask,
+	"Task":              i18n.KeyChatVerbTask,
 	"Thinking":          i18n.KeyChatThinking,
 	"Thought":           i18n.KeyChatThought,
 }

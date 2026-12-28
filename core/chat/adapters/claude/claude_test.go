@@ -1132,3 +1132,68 @@ func TestCachedCLIVersionHitsAndInvalidatesOnStatChange(t *testing.T) {
 		t.Fatalf("expected cache invalidation on size/mtime change: v3=%q calls=%d", v3, calls)
 	}
 }
+
+func TestClaudeTodoWriteAndTaskToolsEmitEventPlan(t *testing.T) {
+	var plans [][]adapters.PlanStep
+	sess := &Session{
+		sessionID: "cl-plan",
+		cfg: adapters.SessionConfig{
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventPlan {
+					plans = append(plans, ev.Plan)
+				}
+			},
+		},
+	}
+	todoIn := `{"todos":[{"content":"Audit code","status":"completed"},{"content":"Write fix","status":"in_progress"}]}`
+	sess.handleRawLine([]byte(
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu-1","name":"TodoWrite","input":` + todoIn + `}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu-1","name":"TodoWrite","input":` + todoIn + `}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"assistant","parent_tool_use_id":"sub-1","message":{"id":"m-sub","content":[` +
+			`{"type":"tool_use","id":"tu-sub","name":"TodoWrite","input":{"todos":[{"content":"Sub","status":"pending"}]}}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"assistant","message":{"id":"m2","content":[` +
+			`{"type":"tool_use","id":"tu-tc","name":"TaskCreate","input":{"subject":"Add tests"}}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"user","tool_use_result":{"task":{"id":"t-1","subject":"Add tests"}},` +
+			`"message":{"content":[{"type":"tool_result","tool_use_id":"tu-tc","content":"Task #t-1 created successfully: Add tests"}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"assistant","message":{"id":"m3","content":[` +
+			`{"type":"tool_use","id":"tu-tu","name":"TaskUpdate","input":{"taskId":"t-1","status":"completed"}}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"user","tool_use_result":{"success":true,"taskId":"t-1"},` +
+			`"message":{"content":[{"type":"tool_result","tool_use_id":"tu-tu","content":"Updated task #t-1"}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"assistant","message":{"id":"m4","content":[` +
+			`{"type":"tool_use","id":"tu-tl","name":"TaskList","input":{}}]}}`,
+	))
+	sess.handleRawLine([]byte(
+		`{"type":"user","tool_use_result":{"tasks":[{"id":"t-2","subject":"Ship","status":"in_progress"}]},` +
+			`"message":{"content":[{"type":"tool_result","tool_use_id":"tu-tl","content":"ok"}]}}`,
+	))
+
+	if len(plans) != 4 {
+		t.Fatalf("expected 4 plan updates (TodoWrite deduped, TaskCreate, TaskUpdate, TaskList), got %d: %+v", len(plans), plans)
+	}
+	if len(plans[0]) != 2 || plans[0][0].Status != "completed" || plans[0][1].Status != "in_progress" {
+		t.Fatalf("unexpected TodoWrite plan: %+v", plans[0])
+	}
+	if len(plans[1]) != 3 || plans[1][2].Content != "Add tests" || plans[1][2].Status != "pending" {
+		t.Fatalf("unexpected TaskCreate plan: %+v", plans[1])
+	}
+	if len(plans[2]) != 3 || plans[2][2].Status != "completed" {
+		t.Fatalf("unexpected TaskUpdate plan: %+v", plans[2])
+	}
+	if len(plans[3]) != 1 || plans[3][0].Content != "Ship" || plans[3][0].Status != "in_progress" {
+		t.Fatalf("unexpected TaskList plan: %+v", plans[3])
+	}
+}

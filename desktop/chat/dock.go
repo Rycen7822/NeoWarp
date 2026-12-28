@@ -759,6 +759,47 @@ func renderTrayGoalSection(t kit.Tokens, state *SessionState, actions ChatAction
 	})
 }
 
+func renderPlanStepsList(ct chatTokens, steps []PlanStep, wrap bool) {
+	for _, st := range steps {
+		status := NormalizePlanStatus(st.Status)
+		iconName := icons.Circle
+		iconColor := ct.HintInk
+		textStyle := s.Of(ct.sansStyle(ct.UISize, s.Regular), s.TextColor(ct.BodyInk))
+		switch status {
+		case "completed":
+			iconName = icons.CheckCircle
+			iconColor = ct.SuccessInk
+			textStyle = s.Of(ct.sansStyle(ct.UISize, s.Regular), s.TextColor(ct.MutedInk), s.Strikethrough(true))
+		case "in_progress":
+			iconName = icons.Circle
+			iconColor = ct.StrongInk
+			textStyle = s.Of(ct.sansStyle(ct.UISize, s.Semibold), s.TextColor(ct.StrongInk))
+		case "failed":
+			iconName = icons.AlertTriangle
+			iconColor = ct.ErrorInk
+			textStyle = s.Of(ct.sansStyle(ct.UISize, s.Regular), s.TextColor(ct.ErrorInk))
+		case "skipped", "cancelled":
+			iconName = icons.Minus
+			iconColor = ct.HintInk
+			textStyle = s.Of(ct.sansStyle(ct.UISize, s.Regular), s.TextColor(ct.MutedInk), s.Strikethrough(true))
+		}
+		align := s.Center
+		iconPad := s.Padding(0)
+		textFlow := s.SingleLine(true)
+		if wrap {
+			align = s.Start
+			iconPad = s.Padding(3, 0, 0, 0)
+			textFlow = s.Of()
+		}
+		ui.Row().Style(s.Width(s.Fill), s.MinHeight(22), s.Align(align), s.Gap(7)).Children(func() {
+			ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true), iconPad).Children(func() {
+				icons.Render(iconName, 13)
+			})
+			ui.Text(st.Title).Style(textStyle, s.Grow(1), s.MinWidth(0), textFlow)
+		})
+	}
+}
+
 func renderTrayPlanSection(t kit.Tokens, state *SessionState, planOpen *ui.Signal[bool]) {
 	ct := dockChatTokensPeek(t, state)
 	co := ui.CollapsibleBase(planOpen)
@@ -772,23 +813,29 @@ func renderTrayPlanSection(t kit.Tokens, state *SessionState, planOpen *ui.Signa
 		s.Hover(s.Background(ct.HoverBG)),
 	).Children(func() {
 		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.ListChecks, 14)
+			icons.Render(icons.TodoList, 15)
 		})
 		ui.Text(ct.Tokens.T(i18n.KeyChatTasks)).Style(ct.sansStyle(ct.UISize, s.Medium), s.TextColor(ct.StrongInk), s.NoWrap(true))
-		ui.Spacer()
+		ui.Text(func() string {
+			if planOpen.Get() {
+				return ""
+			}
+			return ActivePlanStepTitle(state.PlanSteps.Get())
+		}).Style(
+			ct.sansStyle(ct.CaptionSize, s.Regular),
+			s.TextColor(ct.MutedInk),
+			s.Grow(1),
+			s.MinWidth(0),
+			s.SingleLine(true),
+		)
 		ui.Text(func() string {
 			steps := state.PlanSteps.Get()
-			doneCount := 0
-			for _, st := range steps {
-				if st.Status == "done" {
-					doneCount++
-				}
-			}
-			return fmt.Sprintf("%d/%d", doneCount, len(steps))
+			return fmt.Sprintf("%d/%d", CountCompletedPlanSteps(steps), len(steps))
 		}).Style(
 			ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 			s.TextColor(ct.MutedInk),
 			s.NoWrap(true),
+			s.NoShrink(true),
 		)
 		ui.Box().Style(
 			s.TextColor(ct.MutedInk),
@@ -814,30 +861,7 @@ func renderTrayPlanSection(t kit.Tokens, state *SessionState, planOpen *ui.Signa
 			kit.CollapseMotion(),
 		)
 		ui.Dynamic(func() {
-			steps := state.PlanSteps.Get()
-			dynCT := dockChatTokensGet(t, state)
-			for _, st := range steps {
-				status := strings.ToLower(strings.TrimSpace(st.Status))
-				iconName := icons.Circle
-				iconColor := dynCT.HintInk
-				textStyle := s.Of(dynCT.sansStyle(dynCT.UISize, s.Regular), s.TextColor(dynCT.BodyInk))
-				switch status {
-				case "done":
-					iconName = icons.CheckCircle
-					iconColor = dynCT.SuccessInk
-					textStyle = s.Of(dynCT.sansStyle(dynCT.UISize, s.Regular), s.TextColor(dynCT.MutedInk), s.Strikethrough(true))
-				case "in_progress", "in-progress":
-					iconName = icons.Circle
-					iconColor = dynCT.StrongInk
-					textStyle = s.Of(dynCT.sansStyle(dynCT.UISize, s.Semibold), s.TextColor(dynCT.StrongInk))
-				}
-				ui.Row().Style(s.Width(s.Fill), s.MinHeight(22), s.Align(s.Center), s.Gap(7)).Children(func() {
-					ui.Box().Style(s.TextColor(iconColor), s.NoShrink(true)).Children(func() {
-						icons.Render(iconName, 13)
-					})
-					ui.Text(st.Title).Style(textStyle, s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-				})
-			}
+			renderPlanStepsList(dockChatTokensGet(t, state), state.PlanSteps.Get(), false)
 		})
 	})
 }

@@ -250,6 +250,7 @@ type ToolBlock struct {
 	IsBackgroundTask bool
 	IsReceipt        bool
 	ViewedImage      string
+	TodoStepsJSON    string
 }
 
 type DiffFileSummary struct {
@@ -543,6 +544,94 @@ type QueuePauseState struct {
 type PlanStep struct {
 	Title  string
 	Status string
+}
+
+func NormalizePlanStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "done", "completed", "complete", "finished":
+		return "completed"
+	case "in_progress", "in-progress", "inprogress", "running", "active":
+		return "in_progress"
+	case "skipped":
+		return "skipped"
+	case "failed", "error":
+		return "failed"
+	case "cancelled", "canceled":
+		return "cancelled"
+	default:
+		return "pending"
+	}
+}
+
+func ParsePlanStepsJSON(raw string) []PlanStep {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return nil
+	}
+	var wire []struct {
+		Title   string `json:"title"`
+		Content string `json:"content"`
+		Status  string `json:"status"`
+	}
+	if json.Unmarshal([]byte(clean), &wire) != nil || len(wire) == 0 {
+		return nil
+	}
+	out := make([]PlanStep, 0, len(wire))
+	for _, st := range wire {
+		title := strings.TrimSpace(st.Title)
+		if title == "" {
+			title = strings.TrimSpace(st.Content)
+		}
+		if title == "" {
+			continue
+		}
+		out = append(out, PlanStep{
+			Title:  title,
+			Status: NormalizePlanStatus(st.Status),
+		})
+	}
+	return out
+}
+
+func CountCompletedPlanSteps(steps []PlanStep) int {
+	done := 0
+	for _, st := range steps {
+		if NormalizePlanStatus(st.Status) == "completed" {
+			done++
+		}
+	}
+	return done
+}
+
+func ActivePlanStepTitle(steps []PlanStep) string {
+	var firstPending string
+	for _, st := range steps {
+		title := strings.TrimSpace(st.Title)
+		if title == "" {
+			continue
+		}
+		switch NormalizePlanStatus(st.Status) {
+		case "in_progress":
+			return title
+		case "pending":
+			if firstPending == "" {
+				firstPending = title
+			}
+		}
+	}
+	return firstPending
+}
+
+func SummarizePlanSteps(steps []PlanStep) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	done := CountCompletedPlanSteps(steps)
+	active := ActivePlanStepTitle(steps)
+	if active != "" {
+		return fmt.Sprintf("%d/%d \u00b7 %s", done, len(steps), active)
+	}
+	return fmt.Sprintf("%d/%d", done, len(steps))
 }
 
 type ContextUsageCategory struct {
@@ -1294,7 +1383,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		Queue:                   ui.NewSignalFunc[[]QueuedMessage](nil, nil),
 		QueuePause:              ui.NewSignal(QueuePauseState{}),
 		QueueRevision:           ui.NewSignal(""),
-		PlanSteps:               ui.NewSignalFunc[[]PlanStep](nil, nil),
+		PlanSteps:               ui.NewSignalFunc[[]PlanStep](nil, slices.Equal),
 		ThreadGoal:              ui.NewSignal(""),
 		ActivePrompt:            ui.NewSignal[*PromptRequest](nil),
 		ContextUsage:            ui.NewSignalFunc[*ContextUsage](nil, contextUsageEqual),

@@ -5081,3 +5081,58 @@ func TestToolPayloadDedupBlobSpillPrunerTransientAndUsageThrottle(t *testing.T) 
 		}
 	}
 }
+
+func TestClearFinishedPlanOnNewTurnPreservesUnfinished(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	var wireMu sync.Mutex
+	var clearedPlanJSON string
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			if ev.PlanJSON != "" {
+				wireMu.Lock()
+				clearedPlanJSON = ev.PlanJSON
+				wireMu.Unlock()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-plan-clear", WorkspaceDir: t.TempDir(), ProviderKind: "antigravity",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	turn := svc.resetLiveTurn("s-plan-clear", "epoch-1", "turn-1", "m-1", nil)
+	svc.handleLivePlanEvent(ctx, "s-plan-clear", turn, []adapters.PlanStep{
+		{Content: "Step 1", Status: "completed"},
+		{Content: "Step 2", Status: "in_progress"},
+	})
+	svc.clearFinishedPlanOnNewTurn(ctx, "s-plan-clear", "epoch-1", turn.clearGen)
+	if got := svc.getCachedPlanSteps("s-plan-clear"); len(got) != 2 {
+		t.Fatalf("unfinished plan must not clear on new turn, got %+v", got)
+	}
+
+	svc.handleLivePlanEvent(ctx, "s-plan-clear", turn, []adapters.PlanStep{
+		{Content: "Step 1", Status: "completed"},
+		{Content: "Step 2", Status: "completed"},
+	})
+	svc.clearFinishedPlanOnNewTurn(ctx, "s-plan-clear", "epoch-1", turn.clearGen)
+	if got := svc.getCachedPlanSteps("s-plan-clear"); len(got) != 0 {
+		t.Fatalf("finished plan must clear on new turn, got %+v", got)
+	}
+	wireMu.Lock()
+	gotPlanJSON := clearedPlanJSON
+	wireMu.Unlock()
+	if gotPlanJSON != "[]" {
+		t.Fatalf("expected PlanJSON=\"[]\" broadcast on clear, got %q", gotPlanJSON)
+	}
+	if opts := svc.loadSessionOptions(ctx, "s-plan-clear"); opts.PlanStepsJSON != "" {
+		t.Fatalf("expected persisted plan_steps_json cleared, got %q", opts.PlanStepsJSON)
+	}
+}

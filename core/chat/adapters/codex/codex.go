@@ -1137,6 +1137,21 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			return
 		}
 		s.emitCodexCompletedFallback(payload, emit)
+	case "turn/plan/updated":
+		if steps, ok := extractCodexTurnPlan(params); ok {
+			s.mu.Lock()
+			turnID := strings.TrimSpace(str("turnId"))
+			if turnID == "" {
+				turnID = s.turnID
+			}
+			s.mu.Unlock()
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventPlan,
+				SessionID: s.SessionID(),
+				TurnID:    turnID,
+				Plan:      steps,
+			})
+		}
 	case "thread/tokenUsage/updated":
 		if usage := extractCodexTokenUsage(params); usage != nil {
 			cp := *usage
@@ -1150,6 +1165,37 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		}
 	}
+}
+
+func extractCodexTurnPlan(params json.RawMessage) ([]adapters.PlanStep, bool) {
+	if strings.TrimSpace(string(params)) == "" {
+		return nil, false
+	}
+	var body struct {
+		Plan []struct {
+			Step   string `json:"step"`
+			Title  string `json:"title"`
+			Status string `json:"status"`
+		} `json:"plan"`
+	}
+	if json.Unmarshal(params, &body) != nil || body.Plan == nil {
+		return nil, false
+	}
+	steps := make([]adapters.PlanStep, 0, len(body.Plan))
+	for _, entry := range body.Plan {
+		label := strings.TrimSpace(entry.Step)
+		if label == "" {
+			label = strings.TrimSpace(entry.Title)
+		}
+		if label == "" {
+			continue
+		}
+		steps = append(steps, adapters.PlanStep{
+			Content: label,
+			Status:  adapters.NormalizePlanStepStatus(entry.Status),
+		})
+	}
+	return steps, true
 }
 
 func (s *Session) emitCodexCompletedFallback(payload map[string]any, emit func(adapters.SessionEvent)) {

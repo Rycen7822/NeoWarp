@@ -8582,3 +8582,53 @@ func TestChatHostPerfTempCleanupSlashPruneFileLRUAndPatchDedup(t *testing.T) {
 			sess.Row("m-inplace"), updateRow.Text.Peek())
 	}
 }
+
+func TestWireTodoStepsAndManageTaskFormatting(t *testing.T) {
+	blk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID: "tc-steps", Kind: journal.ItemKindToolCall, Role: "tool",
+		ToolName:       "Run update_steps",
+		LifecycleState: "completed",
+		RawInput: json.RawMessage(`{"steps":[` +
+			`{"title":"Inspect parser","status":"done"},` +
+			`{"title":"Render checklist","status":"in_progress"},` +
+			`{"title":"Run tests","status":"pending"}]}`),
+	})
+	if !ok {
+		t.Fatal("buildWireToolBlock(update_steps) returned ok=false")
+	}
+	if blk.Name != "update_steps" {
+		t.Fatalf("Name = %q, want update_steps", blk.Name)
+	}
+	if blk.Summary != "1/3 \u00b7 Render checklist" {
+		t.Fatalf("Summary = %q, want %q", blk.Summary, "1/3 \u00b7 Render checklist")
+	}
+	parsed := chatui.ParsePlanStepsJSON(blk.TodoStepsJSON)
+	if len(parsed) != 3 || parsed[0].Status != "completed" || parsed[1].Status != "in_progress" {
+		t.Fatalf("TodoStepsJSON parsed = %+v", parsed)
+	}
+
+	strBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID: "tc-steps-str", Kind: journal.ItemKindToolCall, Role: "tool",
+		ToolName:       "update_steps",
+		LifecycleState: "completed",
+		RawInput:       json.RawMessage(`{"steps":"[{\"title\":\"All done\",\"status\":\"done\"}]"}`),
+	})
+	if !ok || strBlk.Summary != "1/1" || len(chatui.ParsePlanStepsJSON(strBlk.TodoStepsJSON)) != 1 {
+		t.Fatalf("stringified update_steps = %+v (ok=%v)", strBlk, ok)
+	}
+
+	mtBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID: "tc-mt", Kind: journal.ItemKindToolCall, Role: "tool",
+		ToolName:       "manage_task",
+		LifecycleState: "completed",
+		RawInput:       json.RawMessage(`{"Action":"status","TaskId":"e814496e/task-4300"}`),
+	})
+	if !ok || mtBlk.Summary != "status \u00b7 task-4300" {
+		t.Fatalf("manage_task summary = %q (ok=%v), want %q", mtBlk.Summary, ok, "status \u00b7 task-4300")
+	}
+
+	plan, planOK := parseWirePlanSteps(`[{"content":"Step A","status":"done"},{"content":"Step B","status":"inProgress"}]`)
+	if !planOK || len(plan) != 2 || plan[0].Status != "completed" || plan[1].Status != "in_progress" {
+		t.Fatalf("parseWirePlanSteps normalization = %+v (ok=%v)", plan, planOK)
+	}
+}
