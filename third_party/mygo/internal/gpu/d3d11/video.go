@@ -75,6 +75,7 @@ func (r *Renderer) surfaceView(img *scene.Image, s *scene.Surface) uintptr {
 		t.ver = img.Version()
 	}
 	t.lastFrame = r.frame
+	t.lastUsedAt = r.now()
 	return t.srv
 }
 
@@ -132,6 +133,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 		v.acquired = append(v.acquired, t.mutex)
 	}
 	t.lastFrame = r.frame
+	t.lastUsedAt = r.now()
 	return t.srv
 }
 

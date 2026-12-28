@@ -286,10 +286,11 @@ type texture struct {
 	rtv      uintptr // of a texture drawn into
 	// chroma is the texture of the chroma of a frame of video in NV12,
 	// whose luma this is (see video.go), or nil.
-	chroma    *texture
-	w, h      int
-	gen, ver  uint64
-	lastFrame uint64
+	chroma     *texture
+	w, h       int
+	gen, ver   uint64
+	lastFrame  uint64
+	lastUsedAt time.Time
 	// source belongs to uploads of RGBA images. Holding it weakly lets
 	// an idle renderer recognize textures that cannot be used again.
 	source weak.Pointer[scene.Image]
@@ -417,11 +418,15 @@ type Renderer struct {
 	instBuf        uintptr
 	instCap        int
 
-	mask, color texture
-	images      map[uint64]*texture
-	video       videoState
-	frame       uint64
-	swept       uint64 // the frame of the last sweep
+	mask, color    texture
+	images         map[uint64]*texture
+	video          videoState
+	frame          uint64
+	swept          uint64 // the frame of the last sweep
+	frameTime      time.Time
+	lastBackdropAt time.Time
+	lastBlurAt     time.Time
+	lastSweepAt    time.Time
 	// canvases are the textures canvases are drawn into, and drawing the
 	// render target drawn into now: the back buffer's, or a canvas's.
 	canvases map[uint64]*canvasTexture
@@ -1078,6 +1083,7 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
 		}
 	}
 	t.lastFrame = r.frame
+	t.lastUsedAt = r.now()
 	return t.srv
 }
 
@@ -1197,6 +1203,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	defer r.releaseShared()
 	r.frame++
 	r.used = 0
+	r.frameTime = time.Now()
 	if err := r.resize(s.Width, s.Height); err != nil {
 		return false, err
 	}
@@ -1739,6 +1746,7 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	}
 	out := &r.blurred[r.used]
 	r.used++
+	r.lastBlurAt = r.now()
 	if key.image != 0 && out.key == key {
 		return out.srv
 	}
@@ -1820,6 +1828,9 @@ func (r *Renderer) pass(ps, src uintptr, dst *texture, w, h int, p gpu.Pass) {
 // fitBackdrop makes the textures of backdrops as large as the scene built
 // needs, and the texture the area read is copied to.
 func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
+	if len(b.Backdrops) > 0 {
+		r.lastBackdropAt = r.now()
+	}
 	w, h := b.BackdropSize()
 	aw, ah := 0, 0
 	for _, bk := range b.Backdrops {
@@ -2091,8 +2102,17 @@ func (r *Renderer) show(sync uintptr) error {
 		// present uncapped again (uncapped.go).
 		r.gaveUp = false
 	}
-	if r.frame-r.swept >= sweepEvery {
+	now := r.now()
+	if r.lastSweepAt.IsZero() {
+		r.lastSweepAt = now
+	}
+	dueSweep := r.frame-r.swept >= sweepEvery
+	if !dueSweep && now.Sub(r.lastSweepAt) >= idleTrimDelay && r.hasStaleTransients(now) {
+		dueSweep = true
+	}
+	if dueSweep {
 		r.swept = r.frame
+		r.lastSweepAt = now
 		r.sweep()
 		switch {
 		case !r.uncapped:
@@ -2179,8 +2199,36 @@ const sweepEvery = 120
 // is the longer idle threshold after which >=2048 glyph atlases shrink back.
 var (
 	idleTrimDelay        = 8 * time.Second
+	idleImageTTL         = 15 * time.Second
 	idleAtlasShrinkDelay = 30 * time.Second
 )
+
+func (r *Renderer) now() time.Time {
+	if !r.frameTime.IsZero() {
+		return r.frameTime
+	}
+	return time.Now()
+}
+
+func (r *Renderer) hasStaleTransients(now time.Time) bool {
+	if (r.backdrop[0].tex != 0 || r.backdrop[1].tex != 0 || r.grab.tex != 0) &&
+		(r.lastBackdropAt.IsZero() || now.Sub(r.lastBackdropAt) >= idleTrimDelay) {
+		return true
+	}
+	if (len(r.blurred) > 0 || r.blurTmp[0].tex != 0 || r.blurTmp[1].tex != 0) &&
+		(r.lastBlurAt.IsZero() || now.Sub(r.lastBlurAt) >= idleTrimDelay) {
+		return true
+	}
+	for _, t := range r.images {
+		if t.chroma == nil && t.source.Value() == nil {
+			return true
+		}
+		if t.lastFrame != r.frame && !t.lastUsedAt.IsZero() && now.Sub(t.lastUsedAt) >= idleImageTTL {
+			return true
+		}
+	}
+	return false
+}
 
 const atlasShrinkMinSide = 2048
 
@@ -2438,10 +2486,15 @@ func (r *Renderer) SetOccluded(occluded bool) {
 // sweep frees the textures of images no frame drew for a while, and
 // those of canvases gone, or transient and not drawn this frame.
 func (r *Renderer) sweep() {
+	now := r.now()
+	freed := false
 	for id, t := range r.images {
-		if r.frame-t.lastFrame > 240 {
+		staleTime := t.lastFrame != r.frame && !t.lastUsedAt.IsZero() && now.Sub(t.lastUsedAt) >= idleImageTTL
+		collected := t.chroma == nil && t.source.Value() == nil
+		if r.frame-t.lastFrame > 240 || staleTime || collected {
 			freeTexture(t)
 			delete(r.images, id)
+			freed = true
 		}
 	}
 	r.sweepShared(false)
@@ -2449,7 +2502,39 @@ func (r *Renderer) sweep() {
 		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
 			freeCanvas(t)
 			delete(r.canvases, id)
+			freed = true
 		}
+	}
+	if (r.backdrop[0].tex != 0 || r.backdrop[1].tex != 0 || r.grab.tex != 0) &&
+		(r.lastBackdropAt.IsZero() || now.Sub(r.lastBackdropAt) >= idleTrimDelay) {
+		for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1]} {
+			free(&t.rtv)
+			free(&t.srv)
+			free(&t.tex)
+			*t = texture{}
+		}
+		freed = true
+	}
+	if (len(r.blurred) > 0 || r.blurTmp[0].tex != 0 || r.blurTmp[1].tex != 0) &&
+		(r.lastBlurAt.IsZero() || now.Sub(r.lastBlurAt) >= idleTrimDelay) {
+		for i := range r.blurred {
+			t := &r.blurred[i]
+			free(&t.rtv)
+			free(&t.srv)
+			free(&t.tex)
+		}
+		r.blurred = nil
+		r.used = 0
+		for _, t := range []*texture{&r.blurTmp[0], &r.blurTmp[1]} {
+			free(&t.rtv)
+			free(&t.srv)
+			free(&t.tex)
+			*t = texture{}
+		}
+		freed = true
+	}
+	if freed {
+		r.trimDriver()
 	}
 }
 

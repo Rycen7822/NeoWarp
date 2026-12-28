@@ -23,9 +23,9 @@ import (
 
 const (
 	DefaultImageLRUCapacity          = 64
-	DefaultImageLRUBytes     int64   = 28 << 20
+	DefaultImageLRUBytes     int64   = 16 << 20
 	maxOversizedImageEntries         = 2
-	maxOversizedTotalBytes   int64   = 32 << 20
+	maxOversizedTotalBytes   int64   = 16 << 20
 	markdownImageMaxHeightPX float32 = 384
 )
 

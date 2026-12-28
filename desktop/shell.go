@@ -263,11 +263,47 @@ type Shell struct {
 	unsubWinLife        []func()
 	reclaimMu           sync.Mutex
 	reclaimTimer        *time.Timer
+	startupTrimTimer    *time.Timer
+	pendingForceWSTrim  bool
+	lastWSTrim          time.Time
 }
 
-const memoryReclaimDebounce = 2 * time.Second
+const (
+	memoryReclaimDebounce      = 2 * time.Second
+	workingSetTrimCooldown     = 30 * time.Second
+	startupWorkingSetTrimDelay = 12 * time.Second
+)
+
+func (sh *Shell) reclaimMemory() {
+	if sh.closed.Load() {
+		return
+	}
+	sh.reclaimMu.Lock()
+	forceTrimWS := sh.pendingForceWSTrim
+	sh.pendingForceWSTrim = false
+	sh.reclaimMu.Unlock()
+	runtime.GC()
+	debug.FreeOSMemory()
+	sh.reclaimMu.Lock()
+	shouldTrim := forceTrimWS || sh.lastWSTrim.IsZero() || time.Since(sh.lastWSTrim) >= workingSetTrimCooldown
+	if shouldTrim {
+		sh.lastWSTrim = time.Now()
+	}
+	sh.reclaimMu.Unlock()
+	if shouldTrim {
+		trimProcessWorkingSet()
+	}
+}
 
 func (sh *Shell) scheduleMemoryReclaim() {
+	sh.scheduleMemoryReclaimMode(false)
+}
+
+func (sh *Shell) scheduleBackgroundMemoryReclaim() {
+	sh.scheduleMemoryReclaimMode(true)
+}
+
+func (sh *Shell) scheduleMemoryReclaimMode(forceTrimWS bool) {
 	if sh.closed.Load() {
 		return
 	}
@@ -276,16 +312,33 @@ func (sh *Shell) scheduleMemoryReclaim() {
 	if sh.closed.Load() {
 		return
 	}
+	if forceTrimWS {
+		sh.pendingForceWSTrim = true
+	}
 	if sh.reclaimTimer != nil {
 		sh.reclaimTimer.Reset(memoryReclaimDebounce)
 		return
 	}
-	sh.reclaimTimer = time.AfterFunc(memoryReclaimDebounce, func() {
+	sh.reclaimTimer = time.AfterFunc(memoryReclaimDebounce, sh.reclaimMemory)
+}
+
+func (sh *Shell) scheduleStartupWorkingSetTrim() {
+	if sh.closed.Load() {
+		return
+	}
+	sh.reclaimMu.Lock()
+	defer sh.reclaimMu.Unlock()
+	if sh.closed.Load() || sh.startupTrimTimer != nil {
+		return
+	}
+	sh.startupTrimTimer = time.AfterFunc(startupWorkingSetTrimDelay, func() {
 		if sh.closed.Load() {
 			return
 		}
-		runtime.GC()
-		debug.FreeOSMemory()
+		sh.reclaimMu.Lock()
+		sh.lastWSTrim = time.Now()
+		sh.reclaimMu.Unlock()
+		trimProcessWorkingSet()
 	})
 }
 
@@ -293,9 +346,14 @@ func (sh *Shell) stopMemoryReclaim() {
 	sh.reclaimMu.Lock()
 	tm := sh.reclaimTimer
 	sh.reclaimTimer = nil
+	stm := sh.startupTrimTimer
+	sh.startupTrimTimer = nil
 	sh.reclaimMu.Unlock()
 	if tm != nil {
 		tm.Stop()
+	}
+	if stm != nil {
+		stm.Stop()
 	}
 }
 
@@ -2088,7 +2146,11 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 	})
 	setWinPaused := func(paused bool) {
 		sh.postWindowPausedUI(paused)
+		if paused {
+			sh.scheduleBackgroundMemoryReclaim()
+		}
 	}
+	sh.scheduleStartupWorkingSetTrim()
 	if win.IsMinimized() {
 		setWinPaused(true)
 	}

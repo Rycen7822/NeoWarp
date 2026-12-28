@@ -241,3 +241,71 @@ func TestVisibleLongIdleShrinksLargeAtlas(t *testing.T) {
 		t.Fatalf("SetOccluded(true) did not shrink MaskAtlas: %dx%d", sys.MaskAtlas.W, sys.MaskAtlas.H)
 	}
 }
+
+func TestSweepReclaimsStaleTargetsAndOffscreenImagesDuringLowRateRepaints(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prevTrim, prevImg := idleTrimDelay, idleImageTTL
+	idleTrimDelay = 20 * time.Millisecond
+	idleImageTTL = 25 * time.Millisecond
+	t.Cleanup(func() {
+		idleTrimDelay = prevTrim
+		idleImageTTL = prevImg
+	})
+
+	r, err := New(hiddenWindow(t, 64, 64))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	if err := r.newTarget(&r.grab, 32, 32, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.backdrop[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.blurTmp[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	r.lastBackdropAt = time.Now()
+	r.lastBlurAt = time.Now()
+
+	img := scene.NewImageRGBA(16, 16, make([]byte, 16*16*4))
+	imgID := img.ID()
+	sWithImg := &scene.Scene{
+		Width:  64,
+		Height: 64,
+		Clear:  scene.Color{R: 255, G: 255, B: 255, A: 255},
+		Ops: []scene.Op{{
+			Kind:  scene.OpImage,
+			Rect:  scene.Rect{W: 16, H: 16},
+			Src:   scene.Rect{W: 16, H: 16},
+			Image: img,
+		}},
+	}
+	if err := r.Render(sWithImg); err != nil {
+		t.Fatal(err)
+	}
+	if r.images[imgID] == nil {
+		t.Fatal("expected image uploaded on first render")
+	}
+
+	time.Sleep(35 * time.Millisecond)
+	sNoImg := &scene.Scene{
+		Width:  64,
+		Height: 64,
+		Clear:  scene.Color{R: 10, G: 20, B: 30, A: 255},
+	}
+	if err := r.Render(sNoImg); err != nil {
+		t.Fatal(err)
+	}
+	if r.grab.tex != 0 || r.backdrop[0].tex != 0 || r.blurTmp[0].tex != 0 {
+		t.Fatalf("stale transient targets survived timed sweep: grab=%v backdrop=%v blur=%v",
+			r.grab.tex, r.backdrop[0].tex, r.blurTmp[0].tex)
+	}
+	if r.images[imgID] != nil {
+		t.Fatal("offscreen image texture survived idleImageTTL sweep")
+	}
+	runtime.KeepAlive(img)
+}
