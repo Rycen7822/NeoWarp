@@ -899,8 +899,31 @@ func (sh *Shell) resolvedShortcuts(fromTerminal bool) []shellShortcut {
 			if _, dup := used[ck]; dup {
 				continue
 			}
+			if !fromTerminal && kb.Action == config.ActionSettings && mods == ui.Ctrl && key == ui.KeyComma {
+				baseRun := runner
+				runner = func(s *Shell) {
+					if s.stepActiveChatEffort(-1) {
+						return
+					}
+					baseRun(s)
+				}
+			}
 			used[ck] = struct{}{}
 			out = append(out, shellShortcut{mods: mods, key: key, run: runner})
+		}
+	}
+
+	if !fromTerminal {
+		for _, sc := range []shellShortcut{
+			{ui.Ctrl, ui.KeyComma, func(sh *Shell) { sh.stepActiveChatEffort(-1) }},
+			{ui.Ctrl, ui.KeyPeriod, func(sh *Shell) { sh.stepActiveChatEffort(1) }},
+		} {
+			ck := chordKey{mods: sc.mods, key: sc.key}
+			if _, dup := used[ck]; dup {
+				continue
+			}
+			used[ck] = struct{}{}
+			out = append(out, sc)
 		}
 	}
 

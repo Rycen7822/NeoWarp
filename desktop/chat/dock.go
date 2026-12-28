@@ -3181,6 +3181,54 @@ func resolveActiveEffort(efforts []string, current, defaultEff string) string {
 	return efforts[0]
 }
 
+// StepReasoningEffort moves the active model's reasoning effort by delta (-1 lower, +1 higher).
+func StepReasoningEffort(state *SessionState, actions ChatActions, delta int) (string, bool) {
+	if state == nil || delta == 0 || state.Models == nil || state.ModelID == nil || state.Effort == nil {
+		return "", false
+	}
+	activeModelID := strings.TrimSpace(state.ModelID.Peek())
+	if activeModelID == "" {
+		return "", false
+	}
+	curAgent := effectiveAgentID(state.AgentID.Peek())
+	models := state.Models.Peek()
+	if len(models) == 0 {
+		if actions != nil && (state.ModelsLoading == nil || !state.ModelsLoading.Peek()) {
+			actions.RefreshModels(curAgent, false)
+		}
+		return "", false
+	}
+	var efforts []string
+	defaultEffort := ""
+	for _, mc := range models {
+		mcAgent := CanonicalAgentID(mc.AgentID)
+		if mc.ModelID == activeModelID && (curAgent == "" || mcAgent == "" || mcAgent == curAgent) {
+			efforts = mc.Efforts
+			defaultEffort = mc.DefaultEffort
+			break
+		}
+	}
+	if len(efforts) < 2 {
+		return "", false
+	}
+	cur := resolveActiveEffort(efforts, state.Effort.Peek(), defaultEffort)
+	curIdx := findEffortIndex(efforts, cur)
+	if curIdx < 0 {
+		curIdx = 0
+	}
+	nextIdx := min(max(curIdx+delta, 0), len(efforts)-1)
+	if nextIdx == curIdx {
+		return efforts[curIdx], false
+	}
+	next := efforts[nextIdx]
+	if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSetModel != nil }) {
+		actions.SetModel(state.AgentID.Peek(), activeModelID, next, state.FastMode.Peek())
+	} else {
+		state.Effort.Set(next)
+	}
+	return next, true
+}
+
 func renderEffortSlider(
 	ct chatTokens,
 	efforts []string,

@@ -6647,3 +6647,84 @@ func TestMessageRailJumpListTracksHoveredTickAndStaysPinnedOnPanelEnter(t *testi
 	assertVisibleInPanel("u-1")
 	assertReactiveClean(t, tt)
 }
+
+func TestChatCtrlCommaPeriodStepsReasoningEffort(t *testing.T) {
+	state := NewSessionState("s-effort-keys", "Effort Keys")
+	state.AgentID.Set("codex")
+	state.ModelID.Set("gpt-5.4")
+	state.ModelLabel.Set("GPT-5.4")
+	state.Effort.Set("medium")
+	state.Models.Set([]ModelChoice{{
+		AgentID:       "codex",
+		ModelID:       "gpt-5.4",
+		ModelLabel:    "GPT-5.4",
+		Efforts:       []string{"low", "medium", "high", "xhigh"},
+		DefaultEffort: "medium",
+	}})
+	var calls []string
+	actions := &CallbackActions{
+		OnSetModel: func(_, _, effort string, _ bool) {
+			calls = append(calls, effort)
+			state.Effort.Set(effort)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 860, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Focus("Message input"); err != nil {
+		t.Fatalf("focus composer: %v", err)
+	}
+	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "high" {
+		t.Fatalf("Ctrl+. from medium = %q, want high", got)
+	}
+	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "xhigh" {
+		t.Fatalf("second Ctrl+. = %q, want xhigh", got)
+	}
+	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "xhigh" || len(calls) != 2 {
+		t.Fatalf("Ctrl+. at max effort changed state: got=%q calls=%v", got, calls)
+	}
+
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "high" {
+		t.Fatalf("Ctrl+, from xhigh = %q, want high", got)
+	}
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "low" {
+		t.Fatalf("Ctrl+, to min = %q, want low", got)
+	}
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "low" || len(calls) != 5 {
+		t.Fatalf("Ctrl+, at min effort changed state: got=%q calls=%v", got, calls)
+	}
+
+	if !tt.CodeDown(ui.Ctrl, ui.CodePeriod) {
+		t.Fatal("expected physical Ctrl+CodePeriod to be handled")
+	}
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "medium" {
+		t.Fatalf("physical CodePeriod from low = %q, want medium", got)
+	}
+	if !tt.CodeDown(ui.Ctrl, ui.CodeComma) {
+		t.Fatal("expected physical Ctrl+CodeComma to be handled")
+	}
+	tt.Frame()
+	if got := state.Effort.Peek(); got != "low" {
+		t.Fatalf("physical CodeComma from medium = %q, want low", got)
+	}
+	assertReactiveClean(t, tt)
+}

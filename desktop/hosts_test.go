@@ -8739,3 +8739,68 @@ func TestChatHydrateFullSessionOutlineAndJumpToUnloadedMessage(t *testing.T) {
 			sess.Row("u-1") != nil, sess.HasOlderHistory.Peek(), len(sess.Rows.Peek()))
 	}
 }
+
+func TestShellCtrlCommaPeriodStepsActiveChatEffortWithoutBreakingSettings(t *testing.T) {
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1100, 700)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Effort Shortcut Tab")
+	sess := sh.ChatSessionForTab(tabID)
+	sess.AgentID.Set("codex")
+	sess.ModelID.Set("gpt-5.4")
+	sess.ModelLabel.Set("GPT-5.4")
+	sess.Effort.Set("medium")
+	sess.Models.Set([]chatui.ModelChoice{{
+		AgentID:       "codex",
+		ModelID:       "gpt-5.4",
+		ModelLabel:    "GPT-5.4",
+		Efforts:       []string{"low", "medium", "high"},
+		DefaultEffort: "medium",
+	}})
+	tt.Frame()
+
+	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Frame()
+	if got := sess.Effort.Peek(); got != "high" {
+		t.Fatalf("shell Ctrl+. on active chat tab = %q, want high", got)
+	}
+	if sh.SettingsActive() {
+		t.Fatal("shell Ctrl+. must not open settings")
+	}
+
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	if got := sess.Effort.Peek(); got != "medium" {
+		t.Fatalf("shell Ctrl+, on active chat tab = %q, want medium", got)
+	}
+	if sh.SettingsActive() {
+		t.Fatal("shell Ctrl+, on active chat tab must step effort instead of opening settings")
+	}
+
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	if got := sess.Effort.Peek(); got != "low" || sh.SettingsActive() {
+		t.Fatalf("shell Ctrl+, clamped at low must stay in chat: effort=%q settings=%v", got, sh.SettingsActive())
+	}
+
+	sh.CloseChatTab(tabID)
+	tt.Frame()
+	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Frame()
+	if !sh.SettingsActive() {
+		t.Fatal("shell Ctrl+, outside chat tab must still open settings")
+	}
+}

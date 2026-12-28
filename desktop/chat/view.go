@@ -151,6 +151,20 @@ func ChatView(props ChatViewProps) ui.Element {
 			railJumpTrigger.Set(railJumpTrigger.Peek() + 1)
 			return true
 		}
+		if ev.Mods == ui.Ctrl {
+			switch {
+			case ev.Key == ui.KeyComma || ev.Code == ui.CodeComma:
+				if !lightboxOpen && !subagentOpen {
+					StepReasoningEffort(state, props.Actions, -1)
+				}
+				return true
+			case ev.Key == ui.KeyPeriod || ev.Code == ui.CodePeriod:
+				if !lightboxOpen && !subagentOpen {
+					StepReasoningEffort(state, props.Actions, 1)
+				}
+				return true
+			}
+		}
 		if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 && ev.Mods&ui.Alt == 0 {
 			switch {
 			case ev.Key == ui.KeyF:

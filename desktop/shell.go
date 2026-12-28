@@ -1967,6 +1967,15 @@ func (sh *Shell) activeChatSessionForShortcuts() *chatui.SessionState {
 	return nil
 }
 
+func (sh *Shell) stepActiveChatEffort(delta int) bool {
+	sess := sh.activeChatSessionForShortcuts()
+	if sess == nil {
+		return false
+	}
+	chatui.StepReasoningEffort(sess, sh.chatActionsFor(sess, ""), delta)
+	return true
+}
+
 func (sh *Shell) stepActiveFontSize(termDelta float32, chatDelta int, reset bool) {
 	if sess := sh.activeChatSessionForShortcuts(); sess != nil {
 		var next int
