@@ -148,9 +148,37 @@ func (sb *spanBuilder) colorLink(dest string) Color {
 
 // build makes the paragraph of block i, of base style s.
 func (sb *spanBuilder) build(p *para, base spanStyle) {
-	*p = para{resolvers: sb.resolvers, linkColor: sb.linkColor != nil, lines: sb.lines}
-	sb.p = p
 	sb.in = sb.d.Inlines(sb.block)
+	prevSpansLen := len(p.spans)
+	marks := p.marks[:0]
+	pieces := p.pieces[:0]
+	clear(p.links)
+	links := p.links[:0]
+	clear(p.objects)
+	objects := p.objects[:0]
+	refs := p.refs[:0]
+	clear(p.resolved)
+	resolved := p.resolved[:0]
+	clear(p.colored)
+	colored := p.colored[:0]
+	var spans []ui.Span
+	if capHint := max(prevSpansLen+4, len(sb.in)); capHint > 0 {
+		spans = make([]ui.Span, 0, capHint)
+	}
+	*p = para{
+		spans:     spans,
+		marks:     marks,
+		pieces:    pieces,
+		links:     links,
+		objects:   objects,
+		refs:      refs,
+		resolved:  resolved,
+		colored:   colored,
+		resolvers: sb.resolvers,
+		linkColor: sb.linkColor != nil,
+		lines:     sb.lines,
+	}
+	sb.p = p
 	sb.html = sb.html[:0]
 	sb.style = base
 	sb.cur, sb.curLink = nil, 0

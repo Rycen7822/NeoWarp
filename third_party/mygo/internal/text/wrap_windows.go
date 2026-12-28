@@ -191,6 +191,7 @@ func (e *dwrite) endFrame() {
 func (e *dwrite) releaseShaping() {
 	clear(e.wholes)
 	e.dropScratch()
+	e.dropWorkBufs()
 	if cap(e.scratch) > 64<<10 {
 		e.scratch = nil
 	}

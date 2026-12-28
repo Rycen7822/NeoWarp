@@ -167,10 +167,11 @@ type textNode struct {
 	spans []Span
 	// looks are the runs' styles resolved: their attributes, or those of
 	// the run elements of a RichText.
-	looks []cstyle
-	ends  []int
-	enc   string
-	links bool
+	looks    []cstyle
+	ends     []int
+	encSpans []text.Span
+	enc      string
+	links    bool
 	// shadows and strokes say runs cast shadows or stroke their glyphs.
 	shadows, strokes bool
 	// composed says the text is a RichText, made of the elements inside
@@ -271,8 +272,13 @@ func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
 	}
 	tn.spans, tn.runs, tn.looks = s, runs, looks
 	shadows, strokes := tn.runLooks()
+	totalBytes := 0
+	for i := range s {
+		totalBytes += len(s[i].Text)
+	}
 	var b strings.Builder
-	var rs []text.Span
+	b.Grow(totalBytes)
+	rs := tn.encSpans[:0]
 	fonts := false
 	for i := range s {
 		sp := &s[i]
@@ -290,6 +296,10 @@ func (tn *textNode) apply(s []Span, runs []nodeID, looks []cstyle) bool {
 		fonts = fonts || st.Font != "" || st.FontSize != 0 || st.FontWeight != 0 || st.Italic || run.Upright || run.SpacingSet ||
 			sp.ObjectWidth != 0 || st.BaselineShift != 0 || run.PaddingX > 0 || run.PaddingStart > 0
 	}
+	if len(rs) < cap(rs) {
+		clear(rs[len(rs):cap(rs)])
+	}
+	tn.encSpans = rs
 	enc := ""
 	if fonts {
 		enc = text.EncodeSpans(rs)

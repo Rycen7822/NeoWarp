@@ -3121,3 +3121,59 @@ func TestLayoutFromIgnoresOwnedLayout(t *testing.T) {
 	}
 }
 
+func TestLayoutFromAndIntoIncrementalPrefixEquivalence(t *testing.T) {
+	s := newSystem()
+	spans1 := EncodeSpans([]Span{
+		{End: 12, Weight: 700},
+		{End: 26, Family: "monospace", Size: 13},
+	})
+	spans2 := EncodeSpans([]Span{
+		{End: 12, Weight: 700},
+		{End: 26, Family: "monospace", Size: 13},
+		{End: 52, Italic: true},
+	})
+	spansEdited := EncodeSpans([]Span{
+		{End: 12, Italic: true},
+		{End: 26, Family: "monospace", Size: 13},
+		{End: 52, Italic: true},
+	})
+
+	steps := []struct {
+		name  string
+		text  string
+		spans string
+		align Align
+	}{
+		{"line1", "第一行中文 Alpha\n", spans1, Start},
+		{"append_line2", "第一行中文 Alpha\n第二行 `code_01`。\n", spans1, Start},
+		{"append_line3_partial", "第一行中文 Alpha\n第二行 `code_01`。\n第三行继续输出中", spans2, Start},
+		{"append_line3_done", "第一行中文 Alpha\n第二行 `code_01`。\n第三行继续输出中，完成！\n第四行", spans2, Start},
+		{"edit_prefix_span", "第一行中文 Alpha\n第二行 `code_01`。\n第三行继续输出中，完成！\n第四行", spansEdited, Start},
+		{"edit_middle_line", "第一行中文 Alpha\n已修改第二行\n第三行继续输出中，完成！\n第四行", spans2, Start},
+		{"center_line1", "Center one\n", "", Center},
+		{"center_line2", "Center one\nCenter two wider line\n", "", Center},
+	}
+
+	var prev *Layout
+	owned := &Layout{}
+	for _, st := range steps {
+		p := Params{
+			Text:   st.text,
+			Spans:  st.spans,
+			Style:  Style{Size: 14},
+			Width:  260,
+			Align:  st.align,
+			Indent: 8,
+		}
+		got := s.LayoutFrom(prev, p)
+		want := s.Shape(p)
+		if !sameLayout(got, want) {
+			t.Fatalf("%s: LayoutFrom incremental layout diverged from fresh Shape", st.name)
+		}
+		s.LayoutInto(owned, p)
+		if !sameLayout(owned, want) {
+			t.Fatalf("%s: LayoutInto incremental layout diverged from fresh Shape", st.name)
+		}
+		prev = got
+	}
+}

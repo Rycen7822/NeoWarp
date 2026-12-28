@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -271,7 +272,10 @@ func (sp Span) style(base Style) Style {
 // EncodeSpans writes spans for Params.Spans, which, as a string, keeps
 // Params a value layouts are cached by.
 func EncodeSpans(spans []Span) string {
-	var b []byte
+	if len(spans) == 0 {
+		return ""
+	}
+	b := make([]byte, 0, len(spans)*24)
 	str := func(s string) {
 		b = binary.AppendUvarint(b, uint64(len(s)))
 		b = append(b, s...)
@@ -339,37 +343,51 @@ func EncodeSpans(spans []Span) string {
 
 // DecodeSpans reads what EncodeSpans wrote.
 func DecodeSpans(s string) []Span {
-	b := []byte(s)
-	var out []Span
+	return decodeSpansInto(nil, s)
+}
+
+func decodeSpansInto(out []Span, s string) []Span {
+	out = out[:0]
+	pos := 0
 	uvarint := func() int {
-		v, n := binary.Uvarint(b)
-		if n <= 0 {
-			b = nil
-			return 0
+		var x uint64
+		var shift uint
+		for i := 0; i < binary.MaxVarintLen64 && pos < len(s); i++ {
+			b := s[pos]
+			pos++
+			if b < 0x80 {
+				if i == binary.MaxVarintLen64-1 && b > 1 {
+					pos = len(s) + 1
+					return 0
+				}
+				return int(x | uint64(b)<<shift)
+			}
+			x |= uint64(b&0x7f) << shift
+			shift += 7
 		}
-		b = b[n:]
-		return int(v)
+		pos = len(s) + 1
+		return 0
 	}
 	str := func() string {
 		n := uvarint()
-		if n > len(b) {
-			b = nil
+		if pos > len(s) || n < 0 || n > len(s)-pos {
+			pos = len(s) + 1
 			return ""
 		}
-		s := string(b[:n])
-		b = b[n:]
-		return s
-	}
-	f32 := func() float32 {
-		if len(b) < 4 {
-			b = nil
-			return 0
-		}
-		v := math.Float32frombits(binary.LittleEndian.Uint32(b))
-		b = b[4:]
+		v := s[pos : pos+n]
+		pos += n
 		return v
 	}
-	for len(b) > 0 {
+	f32 := func() float32 {
+		if pos+4 > len(s) {
+			pos = len(s) + 1
+			return 0
+		}
+		v := uint32(s[pos]) | uint32(s[pos+1])<<8 | uint32(s[pos+2])<<16 | uint32(s[pos+3])<<24
+		pos += 4
+		return math.Float32frombits(v)
+	}
+	for pos < len(s) {
 		var sp Span
 		sp.End = uvarint()
 		sp.Family = str()
@@ -377,9 +395,9 @@ func DecodeSpans(s string) []Span {
 		w := uvarint()
 		sp.Weight, sp.Upright = w>>1, w&1 != 0
 		var flags byte
-		if len(b) > 0 {
-			flags = b[0]
-			b = b[1:]
+		if pos < len(s) {
+			flags = s[pos]
+			pos++
 		}
 		sp.Italic = flags&1 != 0
 		sp.SpacingSet = flags&4 != 0
@@ -401,7 +419,7 @@ func DecodeSpans(s string) []Span {
 			sp.ObjectDescent = f32()
 		}
 		sp.Lang = str()
-		if b == nil {
+		if pos > len(s) {
 			break
 		}
 		out = append(out, sp)
@@ -412,7 +430,15 @@ func DecodeSpans(s string) []Span {
 // spansIn returns the spans of runes start to end of a text, with their
 // ends relative to start.
 func spansIn(spans []Span, start, end int) []Span {
-	var out []Span
+	return spansInInto(nil, spans, start, end)
+}
+
+func spansInInto(out []Span, spans []Span, start, end int) []Span {
+	clear(out)
+	out = out[:0]
+	if len(spans) == 0 || start >= end {
+		return out
+	}
 	from := 0
 	for _, sp := range spans {
 		s0 := from
@@ -606,9 +632,12 @@ type System struct {
 	rooms int
 	// Buffers layouts reuse: the first runes of clusters (line), and the
 	// advances and text of a line ending with an ellipsis (ellipsize).
-	starts     []int
-	advances   []float32
-	ellipsized []rune
+	starts       []int
+	advances     []float32
+	ellipsized   []rune
+	spansBuf     []Span
+	prevSpansBuf []Span
+	paraSpansBuf []Span
 	// marks caches the width of the ellipsis of each style.
 	marks map[markKey]float32
 	// justify is justifyLine once UseJustify was called, so that apps
@@ -1369,6 +1398,9 @@ func (s *System) TrimIdle() {
 	s.starts = nil
 	s.advances = nil
 	s.ellipsized = nil
+	s.spansBuf = nil
+	s.prevSpansBuf = nil
+	s.paraSpansBuf = nil
 	if s.eng != nil {
 		if k, ok := s.eng.(shapingKeeper); ok {
 			k.releaseShaping()
@@ -1445,6 +1477,27 @@ func (s *System) LayoutInto(dst *Layout, p Params) {
 	defer s.mu.Unlock()
 	s.takeAppFonts()
 	reuseRunes := dst.gen == uint32(s.gen) && dst.Params.Text == p.Text && len(dst.Runes) > 0
+	ex := dst.getExtra()
+	var reusedLines, cutRune int
+	if !reuseRunes && s.canReusePrefixParams(dst, p) {
+		prevSpans := s.prevSpansBuf[:0]
+		curSpans := s.spansBuf[:0]
+		if dst.Params.Spans != p.Spans {
+			prevSpans = decodeSpansInto(prevSpans, dst.Params.Spans)
+			curSpans = decodeSpansInto(curSpans, p.Spans)
+			s.prevSpansBuf, s.spansBuf = prevSpans, curSpans
+		}
+		if cut, nLines, ok := findReusablePrefixInPlace(dst, p, prevSpans, curSpans); ok {
+			reusedLines = nLines
+			cutRune = cut
+			dst.Runes = dst.Runes[:cutRune+1]
+			byteOff := prefixByteLen(dst.Params.Text, cutRune+1)
+			for _, r := range p.Text[byteOff:] {
+				dst.Runes = append(dst.Runes, r)
+			}
+			reuseRunes = true
+		}
+	}
 	if !reuseRunes {
 		dst.Runes = dst.Runes[:0]
 		for _, r := range p.Text {
@@ -1453,12 +1506,20 @@ func (s *System) LayoutInto(dst *Layout, p Params) {
 	}
 	dst.Params = p
 	dst.Width, dst.Height = 0, 0
-	ex := dst.getExtra()
 	ex.boundaries = nil
 	ex.caretPadding = nil
 	dst.Truncated = false
 	dst.owned = true
 	dst.gen = uint32(s.gen)
+	if reusedLines > 0 {
+		dst.Lines = dst.Lines[:reusedLines]
+		for i := range dst.Lines {
+			dst.Lines[i].caret = nil
+		}
+		ex.glyphBuf = ex.glyphBuf[:glyphBufPrefixEnd(ex.glyphBuf, dst.Lines)]
+		s.populateLayoutTail(dst, p, dst.Runes, &ex.glyphBuf, cutRune+1, reusedLines)
+		return
+	}
 	dst.Lines = dst.Lines[:0]
 	ex.glyphBuf = ex.glyphBuf[:0]
 	s.populateLayout(dst, p, dst.Runes, &ex.glyphBuf)
@@ -1511,7 +1572,7 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 			p.Text = strings.Clone(p.Text)
 		}
 		cloneParams(prev, &p)
-		c = s.layoutWithRunes(p, reuseRunes)
+		c = s.layoutWithRunesFrom(p, prev, reuseRunes)
 		c.bytes = int32(layoutBytes(c))
 	}
 	c.layout.gen = uint32(s.gen)
@@ -1840,21 +1901,236 @@ func (s *System) layout(p Params) *cached {
 }
 
 func (s *System) layoutWithRunes(p Params, runes []rune) *cached {
+	return s.layoutWithRunesFrom(p, nil, runes)
+}
+
+func (s *System) layoutWithRunesFrom(p Params, prev *Layout, runes []rune) *cached {
 	if runes == nil {
 		runes = []rune(p.Text)
 	}
 	c := &cached{layout: Layout{Params: p, Runes: runes}}
 	l := &c.layout
 	l.Lines = c.line[:0]
+	if s.canReusePrefixParams(prev, p) {
+		spans := decodeSpansInto(s.spansBuf[:0], p.Spans)
+		s.spansBuf = spans
+		prevSpans := spans
+		if prev.Params.Spans != p.Spans {
+			prevSpans = decodeSpansInto(s.prevSpansBuf[:0], prev.Params.Spans)
+			s.prevSpansBuf = prevSpans
+		}
+		if cutRune, reusedLines, ok := findReusablePrefix(prev, p, runes, prevSpans, spans); ok {
+			l.Lines = make([]Line, reusedLines, reusedLines+4)
+			copy(l.Lines, prev.Lines[:reusedLines])
+			for i := range l.Lines {
+				l.Lines[i].caret = nil
+			}
+			s.populateLayoutTail(l, p, runes, nil, cutRune+1, reusedLines)
+			return c
+		}
+	}
 	s.populateLayout(l, p, runes, nil)
 	return c
 }
 
+func (s *System) canReusePrefixParams(prev *Layout, p Params) bool {
+	if prev == nil || prev.gen != uint32(s.gen) || prev.Truncated || len(prev.Lines) == 0 || len(prev.Runes) == 0 {
+		return false
+	}
+	if p.MaxLines > 0 || p.Balance || p.Pretty || prev.Params.MaxLines > 0 || prev.Params.Balance || prev.Params.Pretty {
+		return false
+	}
+	if p.Width <= 0 && p.Align != Left {
+		return false
+	}
+	q := prev.Params
+	return q.Style == p.Style &&
+		q.Width == p.Width &&
+		q.NoWrap == p.NoWrap &&
+		q.Align == p.Align &&
+		q.RTL == p.RTL &&
+		q.KeepSpaces == p.KeepSpaces &&
+		q.NoBreakWords == p.NoBreakWords &&
+		q.BreakAll == p.BreakAll &&
+		q.Indent == p.Indent &&
+		q.Justify == p.Justify
+}
+
+func spansMatchLimit(a, b []Span, limit int) int {
+	from := 0
+	for i := 0; from < limit; i++ {
+		if i >= len(a) || i >= len(b) {
+			if i >= len(a) && i >= len(b) {
+				return limit
+			}
+			return from
+		}
+		sa, sb := a[i], b[i]
+		aEnd := max(sa.End, from)
+		bEnd := max(sb.End, from)
+		if aEnd < limit || bEnd < limit {
+			if sa != sb {
+				return from
+			}
+			from = aEnd
+			continue
+		}
+		saCmp, sbCmp := sa, sb
+		saCmp.End, sbCmp.End = 0, 0
+		if saCmp != sbCmp || (sa.Slice && sa.End != sb.End) {
+			return from
+		}
+		return limit
+	}
+	return limit
+}
+
+func findReusablePrefix(prev *Layout, p Params, runes []rune, prevSpans, spans []Span) (cutRune, lineCount int, ok bool) {
+	lastNL := -1
+	if len(prev.Runes) > 0 && prev.Runes[len(prev.Runes)-1] == '\n' && strings.HasPrefix(p.Text, prev.Params.Text) {
+		lastNL = len(prev.Runes) - 1
+	} else {
+		limit := min(len(prev.Runes), len(runes))
+		for i := 0; i < limit; i++ {
+			if prev.Runes[i] != runes[i] {
+				break
+			}
+			if runes[i] == '\n' {
+				lastNL = i
+			}
+		}
+	}
+	if lastNL < 0 {
+		return 0, 0, false
+	}
+	if prev.Params.Spans != p.Spans {
+		matchLim := spansMatchLimit(prevSpans, spans, lastNL)
+		if matchLim < lastNL {
+			lastNL = -1
+			for i := matchLim; i >= 0; i-- {
+				if prev.Runes[i] == '\n' {
+					lastNL = i
+					break
+				}
+			}
+			if lastNL < 0 {
+				return 0, 0, false
+			}
+		}
+	}
+	return matchPrefixLines(prev.Lines, lastNL)
+}
+
+func findReusablePrefixInPlace(prev *Layout, p Params, prevSpans, spans []Span) (cutRune, lineCount int, ok bool) {
+	lastNL := -1
+	if len(prev.Runes) > 0 && prev.Runes[len(prev.Runes)-1] == '\n' && strings.HasPrefix(p.Text, prev.Params.Text) {
+		lastNL = len(prev.Runes) - 1
+	} else {
+		a, b := prev.Params.Text, p.Text
+		n := min(len(a), len(b))
+		i := 0
+		lastByteNL := -1
+		for i < n && a[i] == b[i] {
+			if a[i] == '\n' {
+				lastByteNL = i
+			}
+			i++
+		}
+		if lastByteNL < 0 {
+			return 0, 0, false
+		}
+		bytePos := 0
+		for ri, r := range prev.Runes {
+			if bytePos == lastByteNL && r == '\n' {
+				lastNL = ri
+				break
+			}
+			bytePos += utf8.RuneLen(r)
+			if bytePos > lastByteNL {
+				break
+			}
+		}
+	}
+	if lastNL < 0 {
+		return 0, 0, false
+	}
+	if prev.Params.Spans != p.Spans {
+		matchLim := spansMatchLimit(prevSpans, spans, lastNL)
+		if matchLim < lastNL {
+			lastNL = -1
+			for i := matchLim; i >= 0; i-- {
+				if prev.Runes[i] == '\n' {
+					lastNL = i
+					break
+				}
+			}
+			if lastNL < 0 {
+				return 0, 0, false
+			}
+		}
+	}
+	return matchPrefixLines(prev.Lines, lastNL)
+}
+
+func matchPrefixLines(lines []Line, lastNL int) (cutRune, lineCount int, ok bool) {
+	for k := len(lines) - 1; k >= 0; k-- {
+		if lines[k].End == lastNL {
+			if k+1 == len(lines) || lines[k+1].Start == lastNL+1 {
+				return lastNL, k + 1, true
+			}
+			return 0, 0, false
+		}
+		if lines[k].End < lastNL {
+			return 0, 0, false
+		}
+	}
+	return 0, 0, false
+}
+
+func prefixByteLen(s string, runeCount int) int {
+	if runeCount <= 0 {
+		return 0
+	}
+	n := 0
+	for i := range s {
+		if n == runeCount {
+			return i
+		}
+		n++
+	}
+	return len(s)
+}
+
+func glyphBufPrefixEnd(buf []Glyph, lines []Line) int {
+	if cap(buf) == 0 || len(lines) == 0 {
+		return 0
+	}
+	base := uintptr(unsafe.Pointer(&buf[:1][0]))
+	endCap := base + uintptr(cap(buf))*unsafe.Sizeof(Glyph{})
+	for i := len(lines) - 1; i >= 0; i-- {
+		gs := lines[i].Glyphs
+		if len(gs) == 0 {
+			continue
+		}
+		p := uintptr(unsafe.Pointer(&gs[0]))
+		end := p + uintptr(len(gs))*unsafe.Sizeof(Glyph{})
+		if p >= base && end <= endCap {
+			return int((end - base) / unsafe.Sizeof(Glyph{}))
+		}
+	}
+	return 0
+}
+
 func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]Glyph) {
+	s.populateLayoutTail(l, p, runes, glyphBuf, 0, 0)
+}
+
+func (s *System) populateLayoutTail(l *Layout, p Params, runes []rune, glyphBuf *[]Glyph, startRune, reusedLines int) {
 	s.made++
 	s.engine().resetScratch()
 	m := metricsOf(s.font(p.Style), p.Style)
-	spans := DecodeSpans(p.Spans)
+	spans := decodeSpansInto(s.spansBuf[:0], p.Spans)
+	s.spansBuf = spans
 	// The layout keeps its parameters as they came; the engine shapes in
 	// the system's language where they name none.
 	if p.Style.Lang == "" {
@@ -1864,10 +2140,14 @@ func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]G
 		p.Style.tabStop = s.tabs(s, p.Style)
 	}
 	y := float32(0)
+	if reusedLines > 0 {
+		last := l.Lines[reusedLines-1]
+		y = last.Y + last.Height
+	}
 	// goesOn is set when the text's last line ends as wrapped before
 	// p.After.
 	goesOn := false
-	for start := 0; start <= len(runes); {
+	for start := startRune; start <= len(runes); {
 		end := start
 		for end < len(runes) && runes[end] != '\n' {
 			end++
@@ -1903,7 +2183,7 @@ func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]G
 		box = p.Width
 	}
 	justify, justified := p.Justify && p.Width > 0 && !p.NoWrap && s.justify != nil, false
-	for i := range l.Lines {
+	for i := reusedLines; i < len(l.Lines); i++ {
 		line := &l.Lines[i]
 		lo, hi := float32(0), box
 		if i == 0 {
@@ -1995,7 +2275,8 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 	}
 	rtl := isRTL(text, p.RTL)
 	all := spans
-	spans = spansIn(spans, start, start+len(text))
+	spans = spansInInto(s.paraSpansBuf[:0], spans, start, start+len(text))
+	s.paraSpansBuf = spans
 	var hy *hyphens
 	if slices.Contains(text, softHyphen) {
 		hy = &hyphens{e: s.engine(), style: p.Style, spans: spans}

@@ -86,12 +86,15 @@ type shapeScratch struct {
 
 // maxScratch is how many glyphs shapeScratch keeps room for between layouts:
 // a long text's room goes with it.
-const maxScratch = 4096
+const maxScratch = 16384
 
 func (s *shapeScratch) resetScratch() {
-	if cap(s.glyphs) > maxScratch {
+	if cap(s.glyphs) > maxScratch || cap(s.runs) > maxScratch {
 		s.glyphs, s.runs, s.lines = nil, nil, nil
 	}
+	clear(s.glyphs)
+	clear(s.runs)
+	clear(s.lines)
 	s.glyphs, s.runs, s.lines = s.glyphs[:0], s.runs[:0], s.lines[:0]
 }
 
@@ -108,6 +111,19 @@ func (s *shapeScratch) glyphRoom(n int) []Glyph {
 	k := len(s.glyphs)
 	s.glyphs = s.glyphs[:k+n]
 	return s.glyphs[k : k+n : k+n]
+}
+
+// runRoom returns room for n runs until the next layout.
+func (s *shapeScratch) runRoom(n int) []shapedRun {
+	if n <= 0 {
+		return nil
+	}
+	if cap(s.runs)-len(s.runs) < n {
+		s.runs = make([]shapedRun, 0, max(2*cap(s.runs), n, 64))
+	}
+	k := len(s.runs)
+	s.runs = s.runs[:k+n]
+	return s.runs[k : k+n : k+n]
 }
 
 // addRun adds a run after those taken since mark, the length of runs

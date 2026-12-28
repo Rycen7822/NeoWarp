@@ -115,16 +115,16 @@ func (ic inlineCode) fit(id nodeID, width float32) {
 		x.inline = st
 	}
 	src, srcSpans := e.texts[id], tn.enc
+	st.ids = ic.collect(st.ids[:0], id)
 	if !st.ok || src != st.src || srcSpans != st.srcSpans {
 		st.src, st.srcSpans, st.ok = src, srcSpans, false
 		st.base = nil
-		if srcSpans != "" {
-			st.base = text.DecodeSpans(srcSpans)
-		}
 		st.slots = append(st.slots[:0], tn.slots...)
 		st.n = runeCount(src)
 	}
-	st.ids = ic.collect(st.ids[:0], id)
+	if len(st.ids) > 0 && st.base == nil && st.srcSpans != "" {
+		st.base = text.DecodeSpans(st.srcSpans)
+	}
 	kids := st.next[:0]
 	for i, c := range st.ids {
 		k := inlineKid{id: c, at: st.n + i - len(st.slots), w: minObject}
@@ -198,6 +198,12 @@ func (ic inlineCode) measure(k *inlineKid, width float32) {
 // build makes the text and runs the text lays out with from its own and
 // its children's objects.
 func (ic inlineCode) build(st *inlineText) {
+	if len(st.kids) == 0 {
+		st.text = st.src
+		st.spans = st.srcSpans
+		st.ok = true
+		return
+	}
 	extra := 0
 	for _, k := range st.kids {
 		if k.at >= st.n {

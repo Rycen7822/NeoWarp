@@ -455,9 +455,9 @@ func (e *engine) shape(id nodeID, width float32) *text.Layout {
 		return e.shapeOwned(tc, &p, width, tsGen, ts.color, plain)
 	}
 	var prev *text.Layout
-	if !tc.owned && sameKey {
-		// The same text in the same font: its shaping is kept, only its
-		// lines break again.
+	if !tc.owned && tc.l != nil {
+		// Pass the previous layout so LayoutFrom can reuse unchanged lines
+		// on streaming appends as well as re-aligning identical text.
 		prev = tc.l
 	}
 	l := e.text.LayoutFrom(prev, p)

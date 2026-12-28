@@ -346,6 +346,12 @@ func call(obj uintptr, i int, args ...uintptr) uintptr {
 	return r
 }
 
+//go:uintptrescapes
+func call5(obj uintptr, i int, a0, a1, a2, a3, a4 uintptr) uintptr {
+	r, _, _ := syscall.SyscallN(vtable(obj, i), obj, a0, a1, a2, a3, a4)
+	return r
+}
+
 type methodKey struct {
 	fn uintptr
 	t  reflect.Type
@@ -463,6 +469,27 @@ type dwrite struct {
 	// firsts is room for the code unit starting the cluster of each glyph of
 	// a run (run).
 	firsts []uint32
+
+	fnCreateTextLayout func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr
+	layoutDrawVtbl     uintptr
+	fnLayoutDraw       func(this, context, renderer uintptr, x, y float32) uintptr
+
+	hitX, hitY   float32
+	hit          dwHitTestMetrics
+	u16Buf       []uint16
+	idxBuf       []int
+	metricsBuf   []dwLineMetrics
+	runsBuf      []dwRun
+	dwGlyphs     []uint16
+	dwAdvances   []float32
+	dwOffsets    []dwGlyphOffset
+	dwClusters   []uint16
+	lineEnds     []uint32
+	lineCounts   []int
+	runLine      []int
+	lineLefts    []float32
+	leftSlices   [][]float32
+	typesetUnits []uint32
 }
 
 // appFont is a font file the app registers: its own families, the
@@ -552,6 +579,8 @@ func newDWrite() (*dwrite, error) {
 	if hr := call(e.factory, factoryGetSystemFontCollection, uintptr(unsafe.Pointer(&e.system)), 0); failed(hr) {
 		return nil, fmt.Errorf("IDWriteFactory::GetSystemFontCollection failed (HRESULT %#08x)", uint32(hr))
 	}
+	e.fnCreateTextLayout = method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](
+		e.factory, factoryCreateTextLayout)
 	buf := make([]uint16, 85)
 	if n, _, _ := procUserLocaleName.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf))); n > 0 {
 		e.locale = buf[:n]
@@ -957,6 +986,10 @@ var (
 	rendererObj  struct{ vtbl *[10]uintptr }
 	drawMu       sync.Mutex
 	drawing      []dwRun
+	drawGlyphs   []uint16
+	drawAdvances []float32
+	drawOffsets  []dwGlyphOffset
+	drawClusters []uint16
 )
 
 func textRenderer() uintptr {
@@ -1033,20 +1066,32 @@ type dwRun struct {
 	advances []float32
 	offsets  []dwGlyphOffset
 	clusters []uint16 // the first glyph of the cluster of each code unit
+	gOff     uint32
+	gLen     uint32
+	oOff     uint32
+	oLen     uint32
+	cOff     uint32
+	cLen     uint32
 }
 
 func collect(run *dwGlyphRun, desc *dwGlyphRunDescription) {
 	n := int(run.glyphCount)
 	r := dwRun{face: run.fontFace, size: run.fontEmSize, rtl: run.bidiLevel&1 != 0, pos: desc.textPosition, n: desc.textLength}
 	if n > 0 {
-		r.glyphs = slices.Clone(unsafe.Slice(run.glyphIndices, n))
-		r.advances = slices.Clone(unsafe.Slice(run.glyphAdvances, n))
+		r.gOff = uint32(len(drawGlyphs))
+		r.gLen = uint32(n)
+		drawGlyphs = append(drawGlyphs, unsafe.Slice(run.glyphIndices, n)...)
+		drawAdvances = append(drawAdvances, unsafe.Slice(run.glyphAdvances, n)...)
 		if run.glyphOffsets != nil {
-			r.offsets = slices.Clone(unsafe.Slice(run.glyphOffsets, n))
+			r.oOff = uint32(len(drawOffsets))
+			r.oLen = uint32(n)
+			drawOffsets = append(drawOffsets, unsafe.Slice(run.glyphOffsets, n)...)
 		}
 	}
 	if desc.clusterMap != nil && desc.textLength > 0 {
-		r.clusters = slices.Clone(unsafe.Slice(desc.clusterMap, desc.textLength))
+		r.cOff = uint32(len(drawClusters))
+		r.cLen = desc.textLength
+		drawClusters = append(drawClusters, unsafe.Slice(desc.clusterMap, desc.textLength)...)
 	}
 	drawing = append(drawing, r)
 }
@@ -1069,7 +1114,8 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if format == 0 || len(text) == 0 {
 		return nil
 	}
-	u16, index := utf16Text(text)
+	e.u16Buf, e.idxBuf = appendUTF16(e.u16Buf[:0], e.idxBuf[:0], text)
+	u16, index := e.u16Buf, e.idxBuf
 	// A line as wide as the width fits it: the layout that gave the width
 	// summed the same advances, and may come out a rounding under them, which
 	// would wrap the line's last cluster (as canvas_js.go allows too).
@@ -1081,8 +1127,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	var objects layoutObjects
 	defer objects.unpin()
 	var layout uintptr
-	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.factory, factoryCreateTextLayout)(
-		e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &layout)
+	hr := e.fnCreateTextLayout(e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &layout)
 	if failed(hr) {
 		return nil
 	}
@@ -1111,25 +1156,56 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if hr := call(layout, layoutGetLineMetrics, 0, 0, uintptr(unsafe.Pointer(&count))); failed(hr) && uint32(hr) != errNotSufficientBuffer || count == 0 {
 		return nil
 	}
-	metrics := make([]dwLineMetrics, count)
+	e.metricsBuf = slices.Grow(e.metricsBuf[:0], int(count))[:count]
+	metrics := e.metricsBuf
 	if failed(call(layout, layoutGetLineMetrics, uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))) {
 		return nil
 	}
 	if count > 1 && keepsAnyWords(style.Lang, spans) {
-		if lines := e.keepWords(layout, text, style, spans, wrapAt, rtl, wholeWords, metrics, index); lines != nil {
+		if lines := e.keepWords(layout, text, style, spans, wrapAt, rtl, wholeWords, slices.Clone(metrics), slices.Clone(index)); lines != nil {
 			return lines
 		}
 	}
 
+	drawAddr := vtable(layout, layoutDraw)
+	if e.layoutDrawVtbl != drawAddr || e.fnLayoutDraw == nil {
+		e.fnLayoutDraw = method[func(this, context, renderer uintptr, x, y float32) uintptr](layout, layoutDraw)
+		e.layoutDrawVtbl = drawAddr
+	}
 	drawMu.Lock()
 	drawing = drawing[:0]
-	method[func(this, context, renderer uintptr, x, y float32) uintptr](layout, layoutDraw)(layout, 0, textRenderer(), 0, 0)
-	runs := slices.Clone(drawing)
+	drawGlyphs = drawGlyphs[:0]
+	drawAdvances = drawAdvances[:0]
+	drawOffsets = drawOffsets[:0]
+	drawClusters = drawClusters[:0]
+	e.fnLayoutDraw(layout, 0, textRenderer(), 0, 0)
+	e.runsBuf = append(e.runsBuf[:0], drawing...)
+	e.dwGlyphs = append(e.dwGlyphs[:0], drawGlyphs...)
+	e.dwAdvances = append(e.dwAdvances[:0], drawAdvances...)
+	e.dwOffsets = append(e.dwOffsets[:0], drawOffsets...)
+	e.dwClusters = append(e.dwClusters[:0], drawClusters...)
+	if cap(drawGlyphs) > 65536 {
+		drawing, drawGlyphs, drawAdvances, drawOffsets, drawClusters = nil, nil, nil, nil, nil
+	}
 	drawMu.Unlock()
-	runs = tabRuns(layout, u16, runs)
+	for i := range e.runsBuf {
+		r := &e.runsBuf[i]
+		if r.gLen > 0 {
+			r.glyphs = e.dwGlyphs[r.gOff : r.gOff+r.gLen]
+			r.advances = e.dwAdvances[r.gOff : r.gOff+r.gLen]
+		}
+		if r.oLen > 0 {
+			r.offsets = e.dwOffsets[r.oOff : r.oOff+r.oLen]
+		}
+		if r.cLen > 0 {
+			r.clusters = e.dwClusters[r.cOff : r.cOff+r.cLen]
+		}
+	}
+	runs := tabRuns(layout, u16, e.runsBuf)
 
 	lines := make([]shapedLine, len(metrics))
-	ends := make([]uint32, len(metrics)) // the code unit ending each line
+	e.lineEnds = slices.Grow(e.lineEnds[:0], len(metrics))[:len(metrics)]
+	ends := e.lineEnds
 	pos := uint32(0)
 	for i, m := range metrics {
 		lines[i].start = index[min(int(pos), len(u16))]
@@ -1137,10 +1213,37 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		ends[i] = pos
 		lines[i].end = index[min(int(pos), len(u16))]
 	}
-	lefts := make([][]float32, len(lines)) // the left of each run of a line
-	for _, r := range runs {
+	e.lineCounts = slices.Grow(e.lineCounts[:0], len(lines))[:len(lines)]
+	clear(e.lineCounts)
+	e.runLine = slices.Grow(e.runLine[:0], len(runs))[:len(runs)]
+	totalLineRuns := 0
+	for i, r := range runs {
 		li, _ := slices.BinarySearch(ends, r.pos+1)
 		if li >= len(lines) || int(r.pos+r.n) > len(u16) {
+			e.runLine[i] = -1
+			continue
+		}
+		e.runLine[i] = li
+		e.lineCounts[li]++
+		totalLineRuns++
+	}
+	flatRuns := e.runRoom(totalLineRuns)
+	e.lineLefts = slices.Grow(e.lineLefts[:0], totalLineRuns)[:totalLineRuns]
+	e.leftSlices = slices.Grow(e.leftSlices[:0], len(lines))[:len(lines)]
+	off := 0
+	for li, cnt := range e.lineCounts {
+		if cnt > 0 {
+			lines[li].runs = flatRuns[off : off : off+cnt]
+			e.leftSlices[li] = e.lineLefts[off : off : off+cnt]
+			off += cnt
+		} else {
+			e.leftSlices[li] = nil
+		}
+	}
+	lefts := e.leftSlices
+	for i, r := range runs {
+		li := e.runLine[i]
+		if li < 0 {
 			continue
 		}
 		// A left-to-right run starts where its first glyph's code unit
@@ -1149,10 +1252,12 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		if !r.rtl {
 			at += r.firstGlyphUnit()
 		}
-		var x, y float32
-		var hit dwHitTestMetrics
-		call(layout, layoutHitTestTextPosition, uintptr(at), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
-		run, left := e.run(layout, u16, r, x, index)
+		e.hitX, e.hitY = 0, 0
+		call5(layout, layoutHitTestTextPosition, uintptr(at), 0,
+			uintptr(unsafe.Pointer(&e.hitX)),
+			uintptr(unsafe.Pointer(&e.hitY)),
+			uintptr(unsafe.Pointer(&e.hit)))
+		run, left := e.run(layout, u16, r, e.hitX, index)
 		// The runs of a line go from left to right, whatever order
 		// DirectWrite draws them in: a line is few runs, nearly in order,
 		// insertion sorted.
@@ -1165,7 +1270,9 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		lefts[li], lines[li].runs = ls, rs
 	}
 	if len(objects.objects) > 0 {
-		units := make([]uint32, len(text)+1)
+		e.typesetUnits = slices.Grow(e.typesetUnits[:0], len(text)+1)[:len(text)+1]
+		units := e.typesetUnits
+		units[0] = 0
 		for i, r := range text {
 			units[i+1] = units[i] + 1
 			if r >= 0x10000 {
@@ -1354,7 +1461,9 @@ func distance(r dwRun, i uint32) uint32 {
 func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, spans []Span, text []rune) {
 	// The code unit of each rune, and a DWRITE_TEXT_RANGE of runes, passed
 	// in a register.
-	units := make([]uint32, len(text)+1)
+	e.typesetUnits = slices.Grow(e.typesetUnits[:0], len(text)+1)[:len(text)+1]
+	units := e.typesetUnits
+	units[0] = 0
 	for i, r := range text {
 		units[i+1] = units[i] + 1
 		if r >= 0x10000 {
@@ -2546,12 +2655,30 @@ func (e *dwrite) fontCount() int { return len(e.fonts) }
 // forgetFonts lets go of the Fonts made so far; the faces of the families
 // stay. The Fonts' references to their faces go with them, once nothing
 // refers to them (releaseFonts).
+func (e *dwrite) dropWorkBufs() {
+	e.u16Buf = nil
+	e.idxBuf = nil
+	e.metricsBuf = nil
+	e.runsBuf = nil
+	e.dwGlyphs = nil
+	e.dwAdvances = nil
+	e.dwOffsets = nil
+	e.dwClusters = nil
+	e.lineEnds = nil
+	e.lineCounts = nil
+	e.runLine = nil
+	e.lineLefts = nil
+	e.leftSlices = nil
+	e.typesetUnits = nil
+}
+
 func (e *dwrite) forgetFonts() {
 	clear(e.fonts)
 	clear(e.ascii)
 	clear(e.wholes)
 	clear(e.wrapFonts)
 	e.dropScratch()
+	e.dropWorkBufs()
 }
 
 // releaseFonts releases the faces of the Fonts nothing refers to.
