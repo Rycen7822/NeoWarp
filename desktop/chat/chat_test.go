@@ -2010,6 +2010,13 @@ func TestThinkingBrainIconKeyframesAndLiveStaticRendering(t *testing.T) {
 		t.Fatalf("Read X=%v != Thought text X=%v (trigger.X=%v indent=%v)",
 			readRect.X, wantThoughtTextX, thoughtTrig.X, stepRowTextIndent(ct))
 	}
+	toolBlk, okTB := alignTT.Find("Tool block b1")
+	if !okTB {
+		t.Fatal("missing Tool block b1 for right-edge alignment check")
+	}
+	if thoughtRight, toolRight := thoughtTrig.X+thoughtTrig.W, toolBlk.X+toolBlk.W; thoughtRight != toolRight {
+		t.Fatalf("Thought trigger right=%v != tool step right=%v", thoughtRight, toolRight)
+	}
 }
 
 func TestSearchLensIconKeyframesAndLiveStaticRendering(t *testing.T) {

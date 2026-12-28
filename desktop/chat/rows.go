@@ -1203,7 +1203,7 @@ func renderStreamingReasoningRow(
 		ct := resolveChatTokens(t, state.FontScale.Peek())
 		ui.Column().Role(ui.RoleGroup).Label("Reasoning " + key).Style(s.Width(s.Fill)).Children(func() {
 			co := ui.CollapsibleBase(open)
-			co.Trigger.Label(heading).Style(quietDisclosureTriggerAttrs(ct)...).OnClick(func() {
+			co.Trigger.Label(heading).Style(reasoningDisclosureTriggerAttrs(ct)...).OnClick(func() {
 				state.HoldPlace()
 				next := !open.Peek()
 				state.SetDisclosureOpenManual(key, next)
@@ -1225,6 +1225,7 @@ func renderStreamingReasoningRow(
 					return shimmerHighlightForTokens(resolveChatTokens(t, state.FontScale.Peek()))
 				})
 				renderReasoningTimerBadge(t, state, timerText)
+				ui.Spacer()
 				renderRotatingChevron(open, ct.HintInk)
 			})
 			co.Panel(func(panel ui.Element) {
@@ -1275,6 +1276,22 @@ func quietDisclosureTriggerAttrs(ct chatTokens) []s.Attr {
 		s.MinHeight(24),
 		s.Align(s.Center),
 		s.AlignSelf(s.Start),
+		s.Gap(stepRowIconGap),
+		s.Padding(2, 0),
+		s.Radius(ChatRadiusSM),
+		s.Background(s.Transparent),
+		s.TextColor(ct.MutedInk),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.TextColor(ct.BodyInk)),
+		ct.focusRingAttr(),
+	}
+}
+
+func reasoningDisclosureTriggerAttrs(ct chatTokens) []s.Attr {
+	return []s.Attr{
+		s.Width(s.Fill),
+		s.MinHeight(24),
+		s.Align(s.Center),
 		s.Gap(stepRowIconGap),
 		s.Padding(2, 0),
 		s.Radius(ChatRadiusSM),
@@ -2357,7 +2374,7 @@ func renderReasoningBlock(
 	ui.Column().Role(ui.RoleGroup).Label("Reasoning " + blkID).Style(s.Width(s.Fill)).Children(func() {
 		ui.Show(hasBody, func() {
 			co := ui.CollapsibleBase(open)
-			co.Trigger.Label(heading).Style(quietDisclosureTriggerAttrs(baseCT)...).OnClick(func() {
+			co.Trigger.Label(heading).Style(reasoningDisclosureTriggerAttrs(baseCT)...).OnClick(func() {
 				state.HoldPlace()
 				state.SetDisclosureOpenManual(openKey, !open.Peek())
 			}).Children(func() {
@@ -2378,6 +2395,7 @@ func renderReasoningBlock(
 					return shimmerHighlightForTokens(resolveChatTokens(t, state.FontScale.Peek()))
 				})
 				renderReasoningTimerBadge(t, state, showTimer)
+				ui.Spacer()
 				renderRotatingChevron(open, baseCT.HintInk)
 			})
 			co.Panel(func(panel ui.Element) {
