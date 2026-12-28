@@ -600,17 +600,7 @@ func hasRawModelID(rawModels []RawModelEntry, id string) bool {
 }
 
 func parseAntigravityLevelModelID(id string) (family string, sep byte, level string, ok bool) {
-	for _, candidateSep := range []byte{':', '-'} {
-		idx := strings.LastIndexByte(id, candidateSep)
-		if idx <= 0 || idx >= len(id)-1 {
-			continue
-		}
-		lvl := strings.ToLower(id[idx+1:])
-		if antigravityEffortSet[lvl] {
-			return id[:idx], candidateSep, lvl, true
-		}
-	}
-	return "", 0, "", false
+	return catalog.SplitEffortSuffix(id)
 }
 
 func stripFamilyLabel(name string, sep byte, lvl string) string {

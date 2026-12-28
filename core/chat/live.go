@@ -2179,9 +2179,6 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 	if merged.ContextWindow > 0 {
 		merged.ContextWindow = adapters.EffectiveProviderContextWindow(providerKind, merged.ContextWindow)
 	}
-	if hasPrevPersisted && prevPersisted.ContextWindow > 0 {
-		prevPersisted.ContextWindow = adapters.EffectiveProviderContextWindow(providerKind, prevPersisted.ContextWindow)
-	}
 
 	var turnID string
 	var liveRunning bool
@@ -2228,8 +2225,7 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 		}
 	}
 	if merged.ContextWindow > 0 {
-		entry.contextWindow = adapters.EffectiveProviderContextWindow(providerKind, merged.ContextWindow)
-		merged.ContextWindow = entry.contextWindow
+		entry.contextWindow = merged.ContextWindow
 	} else if entry.contextWindow > 0 {
 		entry.contextWindow = adapters.EffectiveProviderContextWindow(providerKind, entry.contextWindow)
 		merged.ContextWindow = entry.contextWindow
@@ -2257,12 +2253,7 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 		s.liveMu.Unlock()
 	}
 
-	if resetCtx {
-		merged.ContextReset = true
-		merged.InputTokens = 0
-		merged.OutputTokens = 0
-		merged.CacheReadTokens = 0
-		merged.CacheWriteTokens = 0
+	resolveResetInstr := func() int64 {
 		effectiveInstr := merged.InstructionsTokens
 		if effectiveInstr > 0 && sharedEntry {
 			s.liveMu.Lock()
@@ -2272,6 +2263,15 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 		if effectiveInstr <= 0 {
 			effectiveInstr = cachedInstr
 		}
+		return max(effectiveInstr, 0)
+	}
+	if resetCtx {
+		merged.ContextReset = true
+		merged.InputTokens = 0
+		merged.OutputTokens = 0
+		merged.CacheReadTokens = 0
+		merged.CacheWriteTokens = 0
+		effectiveInstr := resolveResetInstr()
 		if merged.TotalTokens > 0 {
 			if effectiveInstr > 0 {
 				merged.InstructionsTokens = min(effectiveInstr, merged.TotalTokens)
@@ -2285,37 +2285,19 @@ func (s *Service) applyAndPersistLiveUsageWithOpts(
 			merged.InstructionsTokens = effectiveInstr
 			merged.ConversationTokens = 0
 		} else {
-			merged.InstructionsTokens = max(effectiveInstr, 0)
+			merged.InstructionsTokens = effectiveInstr
 			merged.ConversationTokens = 0
 		}
 	} else if authCtx && merged.TotalTokens <= 0 {
-		effectiveInstr := merged.InstructionsTokens
-		if effectiveInstr > 0 && sharedEntry {
-			s.liveMu.Lock()
-			entry.instructionsTokens = effectiveInstr
-			s.liveMu.Unlock()
-		}
-		if effectiveInstr <= 0 {
-			effectiveInstr = cachedInstr
-		}
 		merged.ContextReset = true
-		merged.InstructionsTokens = max(effectiveInstr, 0)
+		merged.InstructionsTokens = resolveResetInstr()
 		merged.ConversationTokens = 0
 	} else if preserveCtx && merged.TotalTokens <= 0 {
-		effectiveInstr := merged.InstructionsTokens
-		if effectiveInstr > 0 && sharedEntry {
-			s.liveMu.Lock()
-			entry.instructionsTokens = effectiveInstr
-			s.liveMu.Unlock()
-		}
-		if effectiveInstr <= 0 {
-			effectiveInstr = cachedInstr
-		}
 		merged.InputTokens = 0
 		merged.OutputTokens = 0
 		merged.CacheReadTokens = 0
 		merged.CacheWriteTokens = 0
-		merged.InstructionsTokens = max(effectiveInstr, 0)
+		merged.InstructionsTokens = resolveResetInstr()
 		merged.ConversationTokens = 0
 	} else {
 		resolvedInstr := s.populateUsageBreakdown(ctx, sessionID, turn, &merged, cachedInstr)

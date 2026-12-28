@@ -1276,6 +1276,29 @@ func (s *Session) handleACPCompactionUpdate(compID, rawStatus, summary, errMsg s
 	}
 }
 
+func applyAgyCheckpointUsage(dst *adapters.TokenUsage, instrTok, convTok int64, sessTot agyUsageTotals) int64 {
+	var afterTok int64
+	if convTok > 0 {
+		afterTok = instrTok + convTok
+	}
+	if dst == nil {
+		return afterTok
+	}
+	if instrTok > 0 {
+		dst.InstructionsTokens = instrTok
+	}
+	if convTok > 0 {
+		dst.ConversationTokens = convTok
+	}
+	if sessTot != (agyUsageTotals{}) {
+		dst.SessionInputTokens = sessTot.Input
+		dst.SessionCacheReadTokens = sessTot.CacheRead
+		dst.SessionCacheWriteTokens = sessTot.CacheWrite
+		dst.SessionOutputTokens = sessTot.Output
+	}
+	return afterTok
+}
+
 func (s *Session) resolvePostCompactUsage(
 	sawContextUpdate bool,
 	lastCtx, preTok int64,
@@ -1294,23 +1317,7 @@ func (s *Session) resolvePostCompactUsage(
 				instrTok = s.instructionsTokens
 			}
 			s.mu.Unlock()
-			if convTok > 0 {
-				afterTok = instrTok + convTok
-			}
-			if compUsage != nil {
-				if instrTok > 0 {
-					compUsage.InstructionsTokens = instrTok
-				}
-				if convTok > 0 {
-					compUsage.ConversationTokens = convTok
-				}
-				if sessTot != (agyUsageTotals{}) {
-					compUsage.SessionInputTokens = sessTot.Input
-					compUsage.SessionCacheReadTokens = sessTot.CacheRead
-					compUsage.SessionCacheWriteTokens = sessTot.CacheWrite
-					compUsage.SessionOutputTokens = sessTot.Output
-				}
-			}
+			afterTok = applyAgyCheckpointUsage(compUsage, instrTok, convTok, sessTot)
 		}
 	}
 	if preTok <= 0 && s.spec.CompactionUsageIsStale && compUsage != nil {
@@ -1469,17 +1476,12 @@ func (s *Session) drainAgyManualCompactCheckpoint(ctx context.Context, tracker *
 }
 
 func (s *Session) agyAutoCompactThreshold() int64 {
-	if raw := lookupAgyEnv(s.cfg.Env, "AGY_CLI_AUTO_COMPACT_OVERRIDE"); raw != "" {
-		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-			return n
-		}
+	raw := lookupAgyEnv(s.cfg.Env, "AGY_CLI_AUTO_COMPACT_OVERRIDE")
+	if raw == "" && strings.TrimSpace(s.cfg.WSLDistro) == "" {
+		raw = strings.TrimSpace(os.Getenv("AGY_CLI_AUTO_COMPACT_OVERRIDE"))
 	}
-	if strings.TrimSpace(s.cfg.WSLDistro) == "" {
-		if raw := strings.TrimSpace(os.Getenv("AGY_CLI_AUTO_COMPACT_OVERRIDE")); raw != "" {
-			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
-				return n
-			}
-		}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+		return n
 	}
 	s.mu.Lock()
 	win := s.contextWindow
@@ -1613,19 +1615,16 @@ func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int6
 	singlePlannerOnly := len(evs) == 1 && !evs[0].IsCheckpoint
 	for _, ev := range evs {
 		if ev.IsCheckpoint {
-			s.mu.Lock()
-			preTok := s.turn.preCompactTokens
-			if ev.PreCompactTokens > preTok {
-				preTok = ev.PreCompactTokens
+			compUsage := &adapters.TokenUsage{ContextWindow: ctxWin, ResetContext: true}
+			afterTok := applyAgyCheckpointUsage(compUsage, instr, ev.PostCompactConv, ev.Session)
+			if afterTok <= 0 && instr > 0 {
+				afterTok = instr
 			}
+			compUsage.TotalTokens = afterTok
+			s.mu.Lock()
+			preTok := max(s.turn.preCompactTokens, ev.PreCompactTokens)
 			if preTok <= 0 {
 				preTok = ev.Step.Input + ev.Step.CacheRead + ev.Step.CacheWrite
-			}
-			afterTok := int64(0)
-			if ev.PostCompactConv > 0 {
-				afterTok = instr + ev.PostCompactConv
-			} else if instr > 0 {
-				afterTok = instr
 			}
 			s.turn.autoCompacting = false
 			s.turn.explicitCompacting = false
@@ -1637,17 +1636,6 @@ func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int6
 			s.everSawUsageUpdate = true
 			s.lastContextTokens = afterTok
 			s.mu.Unlock()
-			compUsage := &adapters.TokenUsage{
-				TotalTokens:             afterTok,
-				ContextWindow:           ctxWin,
-				InstructionsTokens:      instr,
-				ConversationTokens:      ev.PostCompactConv,
-				SessionInputTokens:      ev.Session.Input,
-				SessionCacheReadTokens:  ev.Session.CacheRead,
-				SessionCacheWriteTokens: ev.Session.CacheWrite,
-				SessionOutputTokens:     ev.Session.Output,
-				ResetContext:            true,
-			}
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventCompaction,
 				SessionID: sessID,

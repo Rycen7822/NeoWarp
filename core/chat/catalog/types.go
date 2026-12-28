@@ -139,3 +139,18 @@ func ExpiresOnClock(agentKind string) bool {
 func KeepsRicherListing(agentKind string) bool {
 	return canonicalCatalogAgent(agentKind) == "antigravity"
 }
+
+func SplitEffortSuffix(id string) (family string, sep byte, level string, ok bool) {
+	for _, candidateSep := range []byte{':', '-'} {
+		idx := strings.LastIndexByte(id, candidateSep)
+		if idx <= 0 || idx >= len(id)-1 {
+			continue
+		}
+		lvl := strings.ToLower(id[idx+1:])
+		switch lvl {
+		case "none", "off", "minimal", "low", "medium", "high", "xhigh", "max":
+			return id[:idx], candidateSep, lvl, true
+		}
+	}
+	return "", 0, "", false
+}

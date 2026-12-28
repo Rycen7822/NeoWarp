@@ -1258,6 +1258,34 @@ func workRunScrollColumnAttrs(baseCT chatTokens, bounded *ui.Memo[bool], state *
 	}
 }
 
+func newWorkRunExpandMemos(
+	state *SessionState,
+	runKey string,
+	autoExpandLive *ui.Memo[bool],
+) (isFullExpanded, bounded, autoFollowLive *ui.Memo[bool]) {
+	isFullExpanded = ui.NewMemo(func() bool {
+		return state != nil && state.FullExpandedToolRuns != nil && state.FullExpandedToolRuns.Has(runKey)
+	})
+	bounded = ui.NewMemo(func() bool {
+		return stateExpandLimits(state).WorkRunLive > 0 && !isFullExpanded.Get()
+	})
+	autoFollowLive = ui.NewMemo(func() bool {
+		return autoExpandLive.Get() && bounded.Get()
+	})
+	return isFullExpanded, bounded, autoFollowLive
+}
+
+func toggleWorkRunDisclosure(state *SessionState, runKey string, open *ui.Signal[bool]) {
+	state.HoldPlace()
+	next := !open.Peek()
+	state.markToolRunManual(runKey)
+	if !next && state.FullExpandedToolRuns != nil {
+		state.FullExpandedToolRuns.Delete(runKey)
+	}
+	open.Set(next)
+	state.ExpandedToolRuns.Set(runKey, next)
+}
+
 func renderWorkRunExpandAllFooter(
 	t kit.Tokens,
 	state *SessionState,
@@ -1677,15 +1705,7 @@ func renderCrossRowWorkRun(
 			open.Set(nowLive)
 		}
 	})
-	isFullExpanded := ui.NewMemo(func() bool {
-		return state != nil && state.FullExpandedToolRuns != nil && state.FullExpandedToolRuns.Has(runKey)
-	})
-	bounded := ui.NewMemo(func() bool {
-		return stateExpandLimits(state).WorkRunLive > 0 && !isFullExpanded.Get()
-	})
-	autoFollowLive := ui.NewMemo(func() bool {
-		return autoExpandLive.Get() && bounded.Get()
-	})
+	isFullExpanded, bounded, autoFollowLive := newWorkRunExpandMemos(state, runKey, autoExpandLive)
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
@@ -1727,14 +1747,7 @@ func renderCrossRowWorkRun(
 		stepGroupTriggerAttrs(baseCT)...,
 	).OnClick(func() {
 		skipInitialEnter = false
-		state.HoldPlace()
-		next := !open.Peek()
-		state.markToolRunManual(runKey)
-		if !next && state.FullExpandedToolRuns != nil {
-			state.FullExpandedToolRuns.Delete(runKey)
-		}
-		open.Set(next)
-		state.ExpandedToolRuns.Set(runKey, next)
+		toggleWorkRunDisclosure(state, runKey, open)
 	}).Children(func() {
 		renderStepGroupHeaderContent(t, state, open, headerMemo, timerText, true)
 	})
@@ -1880,15 +1893,7 @@ func renderGroupedToolRun(
 			open.Set(nowLive)
 		}
 	})
-	isFullExpanded := ui.NewMemo(func() bool {
-		return state != nil && state.FullExpandedToolRuns != nil && state.FullExpandedToolRuns.Has(runKey)
-	})
-	bounded := ui.NewMemo(func() bool {
-		return stateExpandLimits(state).WorkRunLive > 0 && !isFullExpanded.Get()
-	})
-	autoFollowLive := ui.NewMemo(func() bool {
-		return autoExpandLive.Get() && bounded.Get()
-	})
+	isFullExpanded, bounded, autoFollowLive := newWorkRunExpandMemos(state, runKey, autoExpandLive)
 	skipInitialEnter := initOpen
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 
@@ -1934,14 +1939,7 @@ func renderGroupedToolRun(
 		stepGroupTriggerAttrs(baseCT)...,
 	).OnClick(func() {
 		skipInitialEnter = false
-		state.HoldPlace()
-		next := !open.Peek()
-		state.markToolRunManual(runKey)
-		if !next && state.FullExpandedToolRuns != nil {
-			state.FullExpandedToolRuns.Delete(runKey)
-		}
-		open.Set(next)
-		state.ExpandedToolRuns.Set(runKey, next)
+		toggleWorkRunDisclosure(state, runKey, open)
 	}).Children(func() {
 		renderStepGroupHeaderContent(t, state, open, headerMemo, timerText, false)
 	})

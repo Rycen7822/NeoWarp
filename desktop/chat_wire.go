@@ -1354,6 +1354,9 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	if used <= 0 {
 		used = p.Used
 	}
+	if used <= 0 && p.ContextReset && p.InstructionsTokens > 0 {
+		used = int(p.InstructionsTokens)
+	}
 	window := int(p.ContextWindow)
 	if window <= 0 {
 		window = p.WindowTokens
@@ -1383,12 +1386,6 @@ func parseWireContextUsage(raw string) *chatui.ContextUsage {
 	outTok := int(p.SessionOutputTokens)
 	if outTok <= 0 {
 		outTok = int(p.OutputTokens)
-	}
-	if used <= 0 && p.ContextReset && p.InstructionsTokens > 0 {
-		used = int(p.InstructionsTokens)
-		if window > 0 {
-			pct = min(float32(used)*100/float32(window), 100)
-		}
 	}
 	if used <= 0 && window <= 0 && pct <= 0 && !p.ContextReset &&
 		inTok <= 0 && crTok <= 0 && cwTok <= 0 && outTok <= 0 {

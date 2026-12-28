@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +78,15 @@ type agyTranscriptRecord struct {
 	CacheReadTokens  int64             `json:"cache_read_tokens"`
 	CacheWriteTokens int64             `json:"cache_write_tokens"`
 	OutputTokens     int64             `json:"output_tokens"`
+}
+
+func (r agyTranscriptRecord) usageTotals() agyUsageTotals {
+	return agyUsageTotals{
+		Input:      max(r.InputTokens, 0),
+		CacheRead:  max(r.CacheReadTokens, 0),
+		CacheWrite: max(r.CacheWriteTokens, 0),
+		Output:     max(r.OutputTokens, 0),
+	}
 }
 
 type agyTranscriptUsageTracker struct {
@@ -247,12 +257,7 @@ func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEve
 			t.prePlannerMedia += len(rec.Media)
 			t.hasPrePlanner = true
 		case "CHECKPOINT":
-			stepTot := agyUsageTotals{
-				Input:      max(rec.InputTokens, 0),
-				CacheRead:  max(rec.CacheReadTokens, 0),
-				CacheWrite: max(rec.CacheWriteTokens, 0),
-				Output:     max(rec.OutputTokens, 0),
-			}
+			stepTot := rec.usageTotals()
 			status := strings.ToUpper(strings.TrimSpace(rec.Status))
 			key := agyStepKey{stepIndex: rec.StepIndex, recType: rec.Type, status: status}
 			hasContent := strings.TrimSpace(rec.Content) != ""
@@ -260,10 +265,7 @@ func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEve
 				return
 			}
 			t.seenSteps[key] = true
-			preTok := t.lastContextTokens
-			if cpIn := stepTot.Input + stepTot.CacheRead + stepTot.CacheWrite; cpIn > preTok {
-				preTok = cpIn
-			}
+			preTok := max(t.lastContextTokens, stepTot.Input+stepTot.CacheRead+stepTot.CacheWrite)
 			if stepTot != (agyUsageTotals{}) {
 				t.sessionTotals.add(stepTot)
 				if !silent {
@@ -273,10 +275,8 @@ func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEve
 			convTok := estimateAgyCheckpointConvTokens(t.path, rec)
 			t.turnSawCheckpoint = true
 			t.turnCheckpointConvTokens = convTok
-			if convTok > 0 {
+			if convTok > 0 || t.instructionsTokens > 0 {
 				t.lastContextTokens = t.instructionsTokens + convTok
-			} else if t.instructionsTokens > 0 {
-				t.lastContextTokens = t.instructionsTokens
 			}
 			if !silent {
 				newEvents = append(newEvents, agyTranscriptEvent{
@@ -292,12 +292,7 @@ func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEve
 				})
 			}
 		case "PLANNER_RESPONSE":
-			stepTot := agyUsageTotals{
-				Input:      max(rec.InputTokens, 0),
-				CacheRead:  max(rec.CacheReadTokens, 0),
-				CacheWrite: max(rec.CacheWriteTokens, 0),
-				Output:     max(rec.OutputTokens, 0),
-			}
+			stepTot := rec.usageTotals()
 			status := strings.ToUpper(strings.TrimSpace(rec.Status))
 			key := agyStepKey{stepIndex: rec.StepIndex, recType: rec.Type, status: status}
 			if (stepTot == agyUsageTotals{}) || t.seenSteps[key] {
@@ -368,18 +363,11 @@ func parseAgyTailTruncatedBytes(content string) int64 {
 	if after != "" && !strings.HasPrefix(after, "NOTE: The output was truncated") {
 		return 0
 	}
-	var n int64
-	for i := 0; i < end; i++ {
-		ch := rest[i]
-		if ch < '0' || ch > '9' {
-			return 0
-		}
-		n = n*10 + int64(ch-'0')
-		if n > agyFullTailScanBytes {
-			return agyFullTailScanBytes
-		}
+	n, err := strconv.ParseInt(rest[:end], 10, 64)
+	if err != nil || n <= 0 {
+		return 0
 	}
-	return n
+	return min(n, agyFullTailScanBytes)
 }
 
 func readTranscriptFullContentByStep(transcriptPath string, stepIndex int, wantType string) (string, bool) {

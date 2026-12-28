@@ -45,6 +45,14 @@ type LightboxImage struct {
 	fullRes      bool
 }
 
+func localLightboxImagePath(raw string) string {
+	p := normalizeChatFilePath(raw)
+	if p == "" || strings.Contains(p, "://") {
+		return ""
+	}
+	return p
+}
+
 func needsLightboxOriginalDecode(img *LightboxImage) bool {
 	if img == nil || img.fullRes {
 		return false
@@ -52,18 +60,14 @@ func needsLightboxOriginalDecode(img *LightboxImage) bool {
 	if _, isSVG := img.Source.(*ui.SVG); isSVG {
 		return false
 	}
-	if len(img.RawPNG) > 0 {
-		return true
-	}
-	p := normalizeChatFilePath(img.Path)
-	return p != "" && !strings.Contains(p, "://")
+	return len(img.RawPNG) > 0 || localLightboxImagePath(img.Path) != ""
 }
 
 func decodeLightboxOriginalBitmap(raw []byte, path string) (*ui.Bitmap, float32, float32) {
 	data := raw
 	if len(data) == 0 {
-		cleanPath := normalizeChatFilePath(path)
-		if cleanPath == "" || strings.Contains(cleanPath, "://") {
+		cleanPath := localLightboxImagePath(path)
+		if cleanPath == "" {
 			return nil, 0, 0
 		}
 		info, err := os.Stat(cleanPath)
@@ -502,15 +506,13 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		}
 		requestOriginalDecode(state.Lightbox.Peek())
 		ui.Watch(state.Lightbox.Get, func(cur, prev *LightboxImage) {
-			isUpgrade := cur != nil && prev != nil && cur.fullRes && !prev.fullRes && sameLightboxEntry(cur, prev)
-			if !isUpgrade {
-				resetTransient()
+			if cur != nil && prev != nil && cur.fullRes && !prev.fullRes && sameLightboxEntry(cur, prev) {
+				return
 			}
+			resetTransient()
 			if cur != nil && cur != prev {
-				if !isUpgrade {
-					overlay.Focus()
-					requestOriginalDecode(cur)
-				}
+				overlay.Focus()
+				requestOriginalDecode(cur)
 			}
 		})
 		if state.LightboxIndex != nil {

@@ -819,14 +819,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 			if curOpts.model == startOpts.model {
 				if m := strings.TrimSpace(snap.Model); m != "" {
 					sess.ModelID.Set(m)
-					lbl := strings.TrimSpace(snap.ModelLabel)
-					if mc := findModelChoice(sess.Models.Peek(), m); mc != nil && strings.TrimSpace(mc.ModelLabel) != "" {
-						lbl = mc.ModelLabel
-					}
-					if lbl == "" {
-						lbl = m
-					}
-					sess.ModelLabel.Set(lbl)
+					sess.ModelLabel.Set(resolveModelDisplayLabel(sess.Models.Peek(), m, snap.ModelLabel))
 				}
 			}
 			if curOpts.effort == startOpts.effort {
@@ -2252,17 +2245,19 @@ func (sh *Shell) fetchChatModelsAsyncWithOptions(
 			}
 			return true
 		}
+		failFetch := func(msg string) {
+			sess.ModelsLoading.Set(false)
+			if silent {
+				sess.ModelsAgent.Set("")
+				return
+			}
+			sess.ModelsError.Set(msg)
+		}
 		if err != nil {
 			sh.postChatUI(sess, func() {
-				if !matchesScope() {
-					return
+				if matchesScope() {
+					failFetch(sh.T(i18n.KeyShellDaemonUnavailable) + err.Error())
 				}
-				sess.ModelsLoading.Set(false)
-				if silent {
-					sess.ModelsAgent.Set("")
-					return
-				}
-				sess.ModelsError.Set(sh.T(i18n.KeyShellDaemonUnavailable) + err.Error())
 			})
 			return
 		}
@@ -2294,30 +2289,22 @@ func (sh *Shell) fetchChatModelsAsyncWithOptions(
 			if !matchesScope() {
 				return
 			}
-			sess.ModelsLoading.Set(false)
 			if callErr != nil {
-				if silent {
-					sess.ModelsAgent.Set("")
-					return
-				}
-				sess.ModelsError.Set(callErr.Error())
+				failFetch(callErr.Error())
 				return
 			}
 			agentLbl := chatui.AgentDisplayName(agent)
 			choices := modelChoicesFromCatalogEntry(agent, entry)
 			sess.Models.Set(choices)
 			if len(choices) == 0 {
-				if silent {
-					sess.ModelsAgent.Set("")
-					return
-				}
 				reason := firstNonEmptyString(entry.ErrorDetail, entry.UnavailableReason)
 				if reason == "" {
 					reason = sh.Tf(i18n.KeyShellNoModelsReturnedByS, agentLbl)
 				}
-				sess.ModelsError.Set(reason)
+				failFetch(reason)
 				return
 			}
+			sess.ModelsLoading.Set(false)
 			sess.ModelsError.Set("")
 			if chatui.CanonicalAgentID(sh.effectiveChatAgent(sess)) != agent {
 				return
@@ -2354,7 +2341,7 @@ func findModelChoice(choices []chatui.ModelChoice, id string) *chatui.ModelChoic
 			return &choices[i]
 		}
 	}
-	if fam := stripChoiceEffortSuffix(needle); fam != "" {
+	if fam, _, _, ok := catalog.SplitEffortSuffix(needle); ok {
 		for i := range choices {
 			ag := chatui.CanonicalAgentID(choices[i].AgentID)
 			if ag == "agy" && strings.EqualFold(choices[i].ModelID, fam) {
@@ -2365,18 +2352,14 @@ func findModelChoice(choices []chatui.ModelChoice, id string) *chatui.ModelChoic
 	return nil
 }
 
-func stripChoiceEffortSuffix(id string) string {
-	for _, sep := range []byte{':', '-'} {
-		idx := strings.LastIndexByte(id, sep)
-		if idx <= 0 || idx >= len(id)-1 {
-			continue
-		}
-		switch strings.ToLower(id[idx+1:]) {
-		case "none", "off", "minimal", "low", "medium", "high", "xhigh", "max":
-			return id[:idx]
-		}
+func resolveModelDisplayLabel(choices []chatui.ModelChoice, modelID, fallback string) string {
+	if mc := findModelChoice(choices, modelID); mc != nil && strings.TrimSpace(mc.ModelLabel) != "" {
+		return mc.ModelLabel
 	}
-	return ""
+	if lbl := strings.TrimSpace(fallback); lbl != "" {
+		return lbl
+	}
+	return strings.TrimSpace(modelID)
 }
 
 func (sh *Shell) syncChatSessionAgentAsync(

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -2064,16 +2065,9 @@ func (s *Service) lookupCachedModel(
 	canon := CanonicalProvider(rawProvider)
 	keys := make([]string, 0, 4)
 	addKey := func(k string) {
-		k = strings.TrimSpace(k)
-		if k == "" {
-			return
+		if k = strings.TrimSpace(k); k != "" && !slices.Contains(keys, k) {
+			keys = append(keys, k)
 		}
-		for _, prev := range keys {
-			if prev == k {
-				return
-			}
-		}
-		keys = append(keys, k)
 	}
 	addKey(rawProvider)
 	addKey(canon)
@@ -2128,7 +2122,7 @@ func matchCatalogModelInfo(models []catalog.ModelInfo, target, canonProvider str
 				}
 			}
 		}
-		if fam := stripModelEffortSuffix(target); fam != "" {
+		if fam, _, _, ok := catalog.SplitEffortSuffix(target); ok {
 			for _, m := range models {
 				if strings.EqualFold(m.ID, fam) || (m.Family != "" && strings.EqualFold(m.Family, fam)) {
 					return m, true
@@ -2142,20 +2136,6 @@ func matchCatalogModelInfo(models []catalog.ModelInfo, target, canonProvider str
 		}
 	}
 	return catalog.ModelInfo{}, false
-}
-
-func stripModelEffortSuffix(id string) string {
-	for _, sep := range []byte{':', '-'} {
-		idx := strings.LastIndexByte(id, sep)
-		if idx <= 0 || idx >= len(id)-1 {
-			continue
-		}
-		switch strings.ToLower(id[idx+1:]) {
-		case "none", "off", "minimal", "low", "medium", "high", "xhigh", "max":
-			return id[:idx]
-		}
-	}
-	return ""
 }
 
 func computeLocalAgentInputStamp(agentKind string) string {
