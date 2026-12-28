@@ -481,19 +481,21 @@ type Renderer struct {
 
 	released bool
 	occluded bool
+	quiet    bool
 	idle     idleState
 }
 
 // idleState tracks visible-window idle trimming for a Renderer.
-// armed, trimmed and lastRender are UI-thread only; mu protects timer and
-// stopped against the timer callback goroutine.
+// armed, trimmed, atlasShrunk and lastRender are UI-thread only; mu protects
+// timer and stopped against the timer callback goroutine.
 type idleState struct {
-	mu         sync.Mutex
-	timer      *time.Timer
-	stopped    bool
-	armed      bool
-	trimmed    bool
-	lastRender time.Time
+	mu          sync.Mutex
+	timer       *time.Timer
+	stopped     bool
+	armed       bool
+	trimmed     bool
+	atlasShrunk bool
+	lastRender  time.Time
 }
 
 // redrawn is how much of a frame was drawn.
@@ -877,9 +879,10 @@ const releaseWait = 2 * time.Second
 func (r *Renderer) Release() {
 	r.released = true
 	r.stopIdleTrim()
-	if r.occluded {
-		r.occluded = false
-		r.dev.releaseOccluded()
+	r.occluded = false
+	if r.quiet {
+		r.quiet = false
+		r.dev.releaseQuiet()
 	}
 	// The thread waiting for the display ends once its wait does.
 	r.refresher.stop()
@@ -2142,18 +2145,56 @@ func (r *Renderer) FrameInfo() string {
 const sweepEvery = 120
 
 // idleTrimDelay is how long a visible window stays idle before transient GPU
-// targets, DXGI driver heaps and idle text caches are reclaimed; tests shorten
-// it. atlasShrinkMinSide is the atlas dimension threshold for shrinking on
-// full occlusion.
-var idleTrimDelay = 8 * time.Second
+// targets, DXGI driver heaps and idle text caches are reclaimed; idleAtlasShrinkDelay
+// is the longer idle threshold after which >=2048 glyph atlases shrink back.
+var (
+	idleTrimDelay        = 8 * time.Second
+	idleAtlasShrinkDelay = 30 * time.Second
+)
 
 const atlasShrinkMinSide = 2048
+
+func (r *Renderer) setQuiet(now bool) bool {
+	was := r.quiet
+	r.quiet = now
+	return r.dev.setQuiet(was, now)
+}
+
+func (r *Renderer) hasLargeAtlas() bool {
+	if (r.mask.tex != 0 && (r.mask.w >= atlasShrinkMinSide || r.mask.h >= atlasShrinkMinSide)) ||
+		(r.color.tex != 0 && (r.color.w >= atlasShrinkMinSide || r.color.h >= atlasShrinkMinSide)) {
+		return true
+	}
+	sys := text.Shared()
+	return (sys.MaskAtlas != nil && (sys.MaskAtlas.W >= atlasShrinkMinSide || sys.MaskAtlas.H >= atlasShrinkMinSide)) ||
+		(sys.ColorAtlas != nil && (sys.ColorAtlas.W >= atlasShrinkMinSide || sys.ColorAtlas.H >= atlasShrinkMinSide))
+}
+
+func (r *Renderer) shrinkLargeAtlases() {
+	text.Shared().ShrinkAtlases(atlasShrinkMinSide)
+	if r.mask.tex != 0 && (r.mask.w >= atlasShrinkMinSide || r.mask.h >= atlasShrinkMinSide) {
+		free(&r.mask.srv)
+		free(&r.mask.tex)
+		r.mask = texture{}
+		r.held = false
+	}
+	if r.color.tex != 0 && (r.color.w >= atlasShrinkMinSide || r.color.h >= atlasShrinkMinSide) {
+		free(&r.color.srv)
+		free(&r.color.tex)
+		r.color = texture{}
+		r.held = false
+	}
+}
 
 // noteRendered records frame activity and ensures the one-shot idle trim timer
 // is armed once without taking any lock or resetting timers on active frames.
 func (r *Renderer) noteRendered() {
 	r.idle.lastRender = time.Now()
 	r.idle.trimmed = false
+	r.idle.atlasShrunk = false
+	if r.quiet && !r.occluded {
+		r.setQuiet(false)
+	}
 	if !r.idle.armed && r.post != nil && !r.released {
 		r.armIdleTrim(idleTrimDelay)
 	}
@@ -2217,21 +2258,42 @@ func (r *Renderer) trimIfIdle() {
 	if r.released {
 		return
 	}
-	if r.idle.trimmed {
-		r.idle.armed = false
-		return
-	}
 	if r.pending || r.aside != "" || r.unpresented {
 		r.armIdleTrim(idleTrimDelay)
 		return
 	}
-	if since := time.Since(r.idle.lastRender); since < idleTrimDelay {
-		r.armIdleTrim(idleTrimDelay - since)
+	since := time.Since(r.idle.lastRender)
+	if !r.idle.trimmed {
+		if since < idleTrimDelay {
+			r.armIdleTrim(idleTrimDelay - since)
+			return
+		}
+		r.idle.armed = false
+		r.idle.trimmed = true
+		r.trimIdle()
+		if r.hasLargeAtlas() {
+			rem := idleAtlasShrinkDelay - since
+			if rem < time.Millisecond {
+				rem = time.Millisecond
+			}
+			r.armIdleTrim(rem)
+		}
+		return
+	}
+	if r.idle.atlasShrunk || !r.hasLargeAtlas() {
+		r.idle.armed = false
+		return
+	}
+	if since < idleAtlasShrinkDelay {
+		r.armIdleTrim(idleAtlasShrinkDelay - since)
 		return
 	}
 	r.idle.armed = false
-	r.idle.trimmed = true
-	r.trimIdle()
+	r.idle.atlasShrunk = true
+	if r.setQuiet(true) && r.device != 0 && r.aside == "" {
+		r.shrinkLargeAtlases()
+		r.trimDriver()
+	}
 }
 
 // TrimIdleImages releases textures of collected images once the window
@@ -2306,29 +2368,17 @@ func (r *Renderer) SetOccluded(occluded bool) {
 	if r.released {
 		return
 	}
-	was := r.occluded
 	r.occluded = occluded
-	allOccluded := r.dev.setOccluded(was, occluded)
+	allQuiet := r.setQuiet(occluded || r.idle.atlasShrunk)
 	if !occluded || r.device == 0 || r.aside != "" {
 		return
 	}
 	r.disarmIdleTrim()
 	r.idle.trimmed = true
+	r.idle.atlasShrunk = true
 	r.trimGPU()
-	if allOccluded {
-		text.Shared().ShrinkAtlases(atlasShrinkMinSide)
-		if r.mask.tex != 0 && (r.mask.w >= atlasShrinkMinSide || r.mask.h >= atlasShrinkMinSide) {
-			free(&r.mask.srv)
-			free(&r.mask.tex)
-			r.mask = texture{}
-			r.held = false
-		}
-		if r.color.tex != 0 && (r.color.w >= atlasShrinkMinSide || r.color.h >= atlasShrinkMinSide) {
-			free(&r.color.srv)
-			free(&r.color.tex)
-			r.color = texture{}
-			r.held = false
-		}
+	if allQuiet {
+		r.shrinkLargeAtlases()
 	}
 	text.Shared().TrimIdle()
 	r.trimDriver()

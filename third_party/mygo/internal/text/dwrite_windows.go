@@ -1681,6 +1681,14 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 	return uintptr(m), uintptr(g)
 }
 
+// hidpiGrayscaleScale switches DirectWrite glyphs from 4B/px ClearType (ColorAtlas)
+// to 1B/px grayscale alpha (MaskAtlas) on HiDPI displays (>=150%).
+const hidpiGrayscaleScale float32 = 1.5
+
+func (e *dwrite) useClearType(scale float32) bool {
+	return e.clearType && scale < hidpiGrayscaleScale
+}
+
 // positions are those DirectWrite rasterizes glyphs at in their rendering
 // mode, the nearest to the pen: four a pixel for ClearType, eight in
 // natural, four in natural symmetric and two in downsampled rendering, and
@@ -1691,12 +1699,14 @@ func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
 	switch {
 	case mode == renderingModeAliased || mode == renderingModeGDIClassic || mode == renderingModeGDINatural:
 		return 1, true
-	case subpixel && e.clearType:
+	case subpixel && e.useClearType(scale):
+		return 4, true
+	case mode == renderingModeDownsampled:
+		return 2, true
+	case scale >= hidpiGrayscaleScale:
 		return 4, true
 	case mode == renderingModeNatural:
 		return 8, true
-	case mode == renderingModeDownsampled:
-		return 2, true
 	}
 	return 4, true
 }
@@ -1767,7 +1777,7 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 	if !hint && mode != renderingModeAliased {
 		gridFit = gridFitModeDisabled
 	}
-	subpixel = subpixel && e.clearType
+	subpixel = subpixel && e.useClearType(scale)
 	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
 		return bitmap{}

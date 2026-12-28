@@ -321,3 +321,31 @@ func TestTextDiffRange(t *testing.T) {
 		t.Errorf("a text color changed: %b, want paint and inherit", d)
 	}
 }
+
+func TestStyleTableSweepCompactsOversizedTail(t *testing.T) {
+	tbl := newStyleTable()
+	var stale []uint32
+	for i := 0; i < 4000; i++ {
+		id := tbl.styleID(style.Width(float32(i + 1)))
+		if i < 32 {
+			stale = append(stale, id)
+		}
+	}
+	peakCap := cap(tbl.list)
+	if peakCap <= 2*styleSweepAt {
+		t.Fatalf("expected oversized styleTable cap > %d, got %d", 2*styleSweepAt, peakCap)
+	}
+	tbl.sweep(func(func(uint32)) {})
+	if cap(tbl.list) >= peakCap {
+		t.Fatalf("styleTable tail was not compacted: cap stayed %d", cap(tbl.list))
+	}
+	// Stale IDs must remain invalid even after reallocating compacted slots.
+	for i := 0; i < 64; i++ {
+		tbl.styleID(style.Height(float32(i + 1)))
+	}
+	for _, id := range stale {
+		if tbl.valid(id) {
+			t.Fatalf("swept styleID %d became valid after tail compaction", id)
+		}
+	}
+}

@@ -511,7 +511,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		defer func() { h.framing = false }()
 		h.size()
 		again, n := h.deferred, h.presents
-		if (h.unshown || again) && h.last != nil && e.atlasesMoved() {
+		if h.last != nil && e.atlasesMoved() {
 			e.markAll(dirtyPaint)
 		}
 		e.frame(at)

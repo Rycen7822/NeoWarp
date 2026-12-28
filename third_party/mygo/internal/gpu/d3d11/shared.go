@@ -45,10 +45,10 @@ type sharedDevice struct {
 	device, ctx, ctx1, factory uintptr
 	warp                       bool
 	lease                      *device.Lease // nil for Frames, which own the native objects
-	// refs counts the renderers holding the device, and occluded counts how
-	// many of them are currently occluded.
-	refs     int
-	occluded int
+	// refs counts the renderers holding the device, and quiet counts how
+	// many of them are currently occluded or long-idle.
+	refs  int
+	quiet int
 
 	vs, ps, layout                             uintptr
 	blend, holeBlend, overBlend, overHoleBlend uintptr
@@ -269,31 +269,30 @@ func (d *sharedDevice) replaced() bool {
 	return devices.current != d || d.lease.Replaced()
 }
 
-// setOccluded updates the occluded renderer count on d and reports whether all
-// live renderers sharing d are currently occluded.
-func (d *sharedDevice) setOccluded(was, now bool) bool {
+// setQuiet updates the quiet (occluded or long-idle) renderer count on d and
+// reports whether all live renderers sharing d are currently quiet.
+func (d *sharedDevice) setQuiet(was, now bool) bool {
 	if d == nil {
 		return false
 	}
 	devices.Lock()
 	defer devices.Unlock()
 	if !was && now {
-		d.occluded++
-	} else if was && !now && d.occluded > 0 {
-		d.occluded--
+		d.quiet++
+	} else if was && !now && d.quiet > 0 {
+		d.quiet--
 	}
-	return d.refs > 0 && d.occluded >= d.refs
+	return d.refs > 0 && d.quiet >= d.refs
 }
 
-// releaseOccluded decrements the occluded count when an occluded renderer is
-// released.
-func (d *sharedDevice) releaseOccluded() {
+// releaseQuiet decrements the quiet count when a quiet renderer is released.
+func (d *sharedDevice) releaseQuiet() {
 	if d == nil {
 		return
 	}
 	devices.Lock()
-	if d.occluded > 0 {
-		d.occluded--
+	if d.quiet > 0 {
+		d.quiet--
 	}
 	devices.Unlock()
 }

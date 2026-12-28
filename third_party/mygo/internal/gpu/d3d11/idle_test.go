@@ -169,3 +169,65 @@ func TestSetOccludedShrinksLargeAtlas(t *testing.T) {
 		t.Fatalf("GPU color atlas width=%d, want %d", r.color.w, sys.ColorAtlas.W)
 	}
 }
+
+func TestVisibleLongIdleShrinksLargeAtlas(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prevTrim, prevShrink := idleTrimDelay, idleAtlasShrinkDelay
+	idleTrimDelay = 15 * time.Millisecond
+	idleAtlasShrinkDelay = 30 * time.Millisecond
+	t.Cleanup(func() {
+		idleTrimDelay = prevTrim
+		idleAtlasShrinkDelay = prevShrink
+	})
+
+	r, err := New(hiddenWindow(t, 64, 64))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	posted := make(chan func(), 16)
+	r.SetPost(func(fn func()) { posted <- fn })
+
+	sys := text.Shared()
+	for sys.ColorAtlas.W < atlasShrinkMinSide && sys.ColorAtlas.Grow() {
+	}
+	if sys.ColorAtlas.W < atlasShrinkMinSide {
+		t.Fatalf("ColorAtlas did not grow to %d: got %d", atlasShrinkMinSide, sys.ColorAtlas.W)
+	}
+	s := &scene.Scene{
+		Width: 64, Height: 64,
+		Clear:      scene.Color{R: 255, G: 255, B: 255, A: 255},
+		MaskAtlas:  sys.MaskAtlas,
+		ColorAtlas: sys.ColorAtlas,
+	}
+	if err := r.Render(s); err != nil {
+		t.Fatal(err)
+	}
+	if r.color.w < atlasShrinkMinSide {
+		t.Fatalf("expected large GPU color atlas, got %d", r.color.w)
+	}
+
+	deadline := time.After(2 * time.Second)
+	for !r.idle.atlasShrunk {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("timed out waiting for visible-window long-idle atlas shrink")
+		}
+	}
+	if sys.ColorAtlas.W >= atlasShrinkMinSide {
+		t.Fatalf("long idle did not shrink CPU ColorAtlas: %dx%d", sys.ColorAtlas.W, sys.ColorAtlas.H)
+	}
+	if r.color.tex != 0 {
+		t.Fatal("long idle did not release large GPU color atlas texture")
+	}
+	if err := r.Render(s); err != nil {
+		t.Fatalf("Render after long-idle atlas shrink failed: %v", err)
+	}
+	if r.color.w != sys.ColorAtlas.W {
+		t.Fatalf("GPU color atlas width=%d, want %d", r.color.w, sys.ColorAtlas.W)
+	}
+}

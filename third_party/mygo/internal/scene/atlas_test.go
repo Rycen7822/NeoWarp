@@ -153,3 +153,29 @@ func TestAtlasShrink(t *testing.T) {
 		t.Fatal("Alloc failed after Shrink")
 	}
 }
+
+func TestAtlasGrowStepsBy2xAt1024(t *testing.T) {
+	a := NewAtlas(4, 1024, 1024)
+	x, y, ok := a.Alloc(4, 4)
+	if !ok {
+		t.Fatal("Alloc failed")
+	}
+	a.Put(x, y, 2, 2, []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, 8)
+
+	if !a.Grow() {
+		t.Fatal("first Grow failed")
+	}
+	if a.W != 2048 || a.H != 1024 {
+		t.Fatalf("after first Grow: got %dx%d, want 2048x1024", a.W, a.H)
+	}
+	off := y*a.W*4 + x*4
+	if a.Pix[off] != 1 || a.Pix[off+3] != 4 {
+		t.Fatalf("pixels lost after non-square Grow: got %v", a.Pix[off:off+4])
+	}
+	if !a.Grow() {
+		t.Fatal("second Grow failed")
+	}
+	if a.W != 2048 || a.H != 2048 {
+		t.Fatalf("after second Grow: got %dx%d, want 2048x2048", a.W, a.H)
+	}
+}

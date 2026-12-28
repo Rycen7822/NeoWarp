@@ -715,7 +715,9 @@ func (t *styleTable) reserve() uint32 {
 	t.same = append(t.same, 0)
 	t.hashes = append(t.hashes, 0)
 	t.hashed = append(t.hashed, hashYoung)
-	t.gens = append(t.gens, 0)
+	if int(slot) >= len(t.gens) {
+		t.gens = append(t.gens, 0)
+	}
 	t.pinned = append(t.pinned, false)
 	return slot
 }
@@ -875,6 +877,7 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 		clear(t.attrCache[:])
 	}
 	n := 0
+	maxLive := 0
 	for slot := range t.list {
 		switch {
 		case free[slot]:
@@ -889,6 +892,7 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 			continue
 		}
 		n++
+		maxLive = slot
 		sa.EachState(t.list[slot].p(), func(at *unsafe.Pointer) { t.keepState((*cstyle)(*at)) })
 		switch t.hashed[slot] {
 		case hashYoung:
@@ -907,6 +911,23 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 		h := t.hashes[slot]
 		t.same[slot] = t.ids[h]
 		t.ids[h] = uint32(slot) | uint32(t.gens[slot])<<styleSlotBits + 1
+	}
+	if newLen := maxLive + 1; cap(t.list) > 2*styleSweepAt && newLen <= cap(t.list)/4 {
+		// Reclaim oversized tail slots while preserving t.gens so stale IDs stay invalid.
+		t.list = slices.Clone(t.list[:newLen])
+		t.meta = slices.Clone(t.meta[:newLen])
+		t.same = slices.Clone(t.same[:newLen])
+		t.hashes = slices.Clone(t.hashes[:newLen])
+		t.hashed = slices.Clone(t.hashed[:newLen])
+		t.pinned = slices.Clone(t.pinned[:newLen])
+		keptFree := t.free[:0]
+		for _, slot := range t.free {
+			if int(slot) < newLen {
+				keptFree = append(keptFree, slot)
+			}
+		}
+		t.free = slices.Clone(keptFree)
+		t.sweepLive, t.sweepFree = nil, nil
 	}
 	t.grown, t.next = 0, max(styleSweepAt, n)
 }
@@ -1086,7 +1107,7 @@ func (s *cstyle) hash() uint64 {
 func (t *styleTable) valid(id uint32) bool {
 	slot := id & styleSlotMask
 	// A slot swept takes its next generation as it is.
-	return slot < uint32(len(t.gens)) && uint32(t.gens[slot]) == id>>styleSlotBits
+	return slot < uint32(len(t.list)) && uint32(t.gens[slot]) == id>>styleSlotBits
 }
 
 // get returns the style of an id.

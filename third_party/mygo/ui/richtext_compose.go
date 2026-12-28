@@ -83,9 +83,9 @@ func (ic inlineCode) moved(parent nodeID) {
 // element, in order. It marks nothing: the paragraph lays out with them.
 func (tn *textNode) compose() {
 	e := tn.e
-	var spans []Span
-	var runs []nodeID
-	var looks []cstyle
+	spans := tn.spans[:0]
+	runs := tn.runs[:0]
+	looks := tn.looks[:0]
 	t := &e.styles
 	tn.slots = tn.slots[:0]
 	at := 0
@@ -119,9 +119,10 @@ func (tn *textNode) compose() {
 				}
 				if x != nil && x.run != nil && x.run.spans {
 					for _, sp := range x.run.list {
-						look := st
-						t.decodeConst(&look, sp.Style)
-						spans, runs, looks = append(spans, sp), append(runs, c), append(looks, look)
+						spans = append(spans, sp)
+						runs = append(runs, c)
+						looks = append(looks, st)
+						t.decodeConst(&looks[len(looks)-1], sp.Style)
 						at += runeCount(sp.Text)
 					}
 				} else {
@@ -142,6 +143,12 @@ func (tn *textNode) compose() {
 		}
 	}
 	walk(tn.id, nil)
+	if len(spans) < cap(spans) {
+		clear(spans[len(spans):cap(spans)])
+	}
+	if len(looks) < cap(looks) {
+		clear(looks[len(looks):cap(looks)])
+	}
 	id := tn.id
 	if x := e.ext[id]; x != nil && x.content != nil {
 		// A content transition from what it shows (ContentTransition).
