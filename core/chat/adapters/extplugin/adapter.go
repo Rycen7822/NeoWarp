@@ -215,7 +215,7 @@ func (a *Adapter) OpenSession(ctx context.Context, cfg adapters.SessionConfig) (
 		_ = piped.Stdout.Close()
 		stopJobProcess(piped.Process, job, a.effectiveShutdownTimeout())
 		cleanupTempDir(tempDir)
-		return nil, err
+		return nil, annotateStderr(err, stderrBuf)
 	}
 	return sess, nil
 }
@@ -509,7 +509,10 @@ func openWithStream(
 
 	initResp, err := performInitialize(ctx, s.peer)
 	if err != nil {
-		return nil, annotateStderr(err, stderrBuf)
+		if proc == nil {
+			return nil, annotateStderr(err, stderrBuf)
+		}
+		return nil, err
 	}
 	if len(initResp.Commands) > 0 {
 		s.mu.Lock()
@@ -536,7 +539,11 @@ func openWithStream(
 		MCPServers:     slices.Clone(cfg.MCPServers),
 	}, &openResp)
 	if err != nil {
-		return nil, annotateStderr(mapTransportErr(err), stderrBuf)
+		mapped := mapTransportErr(err)
+		if proc == nil {
+			return nil, annotateStderr(mapped, stderrBuf)
+		}
+		return nil, mapped
 	}
 
 	s.mu.Lock()

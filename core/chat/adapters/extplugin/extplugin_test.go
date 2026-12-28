@@ -813,7 +813,7 @@ func TestSubprocessBoundedShutdownReapsHungPlugin(t *testing.T) {
 		t.Fatalf("Close hung-ext took %v, expected bounded shutdown", elapsed)
 	}
 	if sess.proc == nil || sess.proc.Cmd == nil || sess.proc.Cmd.ProcessState == nil ||
-		!sess.proc.Cmd.ProcessState.Exited() {
+		sess.proc.Cmd.ProcessState.Success() {
 		t.Fatalf("expected hung subprocess to be terminated and waited, state=%v", sess.proc.Cmd.ProcessState)
 	}
 	if job != nil {

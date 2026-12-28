@@ -421,6 +421,9 @@ func resolveDaemonPipeName(explicitPipe, appRoot string) string {
 	}
 	clean := filepath.Clean(abs)
 	if runtime.GOOS == "windows" {
+		if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil && strings.TrimSpace(resolved) != "" {
+			clean = filepath.Clean(resolved)
+		}
 		clean = strings.ToLower(clean)
 	}
 	sum := sha256.Sum256([]byte(clean))

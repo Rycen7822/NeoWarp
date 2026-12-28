@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -125,17 +126,17 @@ func formatToolActivity(name string, args map[string]any) string {
 		return argStr("focus", "Focus")
 	case "read_file":
 		if p := argStr("Path", "path", "file_path"); p != "" {
-			return "Read " + filepath.Base(p)
+			return "Read " + crossPlatformBase(p)
 		}
 		return "Read file"
 	case "write_file":
 		if p := argStr("Path", "path", "file_path"); p != "" {
-			return "Write " + filepath.Base(p)
+			return "Write " + crossPlatformBase(p)
 		}
 		return "Write file"
 	case "edit_file":
 		if p := argStr("Path", "path", "file_path"); p != "" {
-			return "Edit " + filepath.Base(p)
+			return "Edit " + crossPlatformBase(p)
 		}
 		return "Edit file"
 	case "run_command":
@@ -215,4 +216,12 @@ func truncateRunes(s string, maxRunes int) string {
 		return s
 	}
 	return string(runes[:maxRunes-1]) + "…"
+}
+
+func crossPlatformBase(raw string) string {
+	norm := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
+	if norm == "" {
+		return ""
+	}
+	return path.Base(norm)
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -812,12 +813,16 @@ func TestFeedConnScopedDisconnectLeaseCleanup(t *testing.T) {
 	}
 	defer d.Close()
 
+	pullCmd := []string{"/bin/sh", "-c", "echo '{}'"}
+	if runtime.GOOS == "windows" {
+		pullCmd = []string{"cmd", "/c", "echo", "{}"}
+	}
 	sup := d.ensureFeedSupervisor()
 	spec := home.FeedSpec{
 		ID:         home.ScopedBoardKey("board-disc", "stat"),
 		Slug:       "stat",
 		Mode:       home.FeedModePull,
-		Command:    []string{"cmd", "/c", "echo", "{}"},
+		Command:    pullCmd,
 		IntervalMS: 60000,
 	}
 	if _, err := sup.Register("bot-1", feeds.ScopeBoard, "board-disc", spec); err != nil {

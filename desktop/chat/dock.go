@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -2191,11 +2192,15 @@ func renderComposerToolbar(
 				ui.Dynamic(func() {
 					dynCT := dockChatTokensGet(t, state)
 					iconSize := min(max(dynCT.UISize, 13), 18)
+					iconMargin := s.Margin(1, 0, 0, 0)
+					if runtime.GOOS == "linux" {
+						iconMargin = s.Margin(0, 0, 2, 0)
+					}
 					ui.Box().Style(
 						s.Size(iconSize),
 						s.Align(s.Center),
 						s.Justify(s.Center),
-						s.Margin(1, 0, 0, 0),
+						iconMargin,
 						s.TextColor(dynCT.MutedInk),
 						s.NoShrink(true),
 					).Children(func() {
@@ -2242,11 +2247,15 @@ func renderComposerToolbar(
 					s.MinWidth(0),
 					s.Shrink(1),
 				)
+				chevronMargin := s.Margin(1.5, 0, 0, 0)
+				if runtime.GOOS == "linux" {
+					chevronMargin = s.Margin(0, 0, 1, 0)
+				}
 				ui.Box().Style(
 					s.Size(13),
 					s.Align(s.Center),
 					s.Justify(s.Center),
-					s.Margin(1.5, 0, 0, 0),
+					chevronMargin,
 					s.TextColor(ct.MutedInk),
 					s.NoShrink(true),
 				).Children(func() {

@@ -217,6 +217,7 @@ func TestNativeCrashHandlerSmoke(t *testing.T) {
 			t.Fatal("expected active native handler after InstallNativeHandler on Windows")
 		}
 
+		growTestGoroutineStack(48)
 		recovered := false
 		func() {
 			defer func() {
@@ -477,4 +478,14 @@ func TestCrashReportContract(t *testing.T) {
 		decoded.MinidumpPath != orig.MinidumpPath || !decoded.Sanitized {
 		t.Fatalf("CrashReport JSON round-trip mismatch:\n got: %+v\nwant: %+v", decoded, orig)
 	}
+}
+
+func growTestGoroutineStack(depth int) {
+	if depth <= 0 {
+		return
+	}
+	var pad [1024]byte
+	pad[0] = byte(depth)
+	growTestGoroutineStack(depth - 1)
+	runtime.KeepAlive(&pad)
 }

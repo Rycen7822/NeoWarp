@@ -649,7 +649,7 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 					continue
 				}
 				sh.postUI(func() {
-					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil {
+					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil || sh.windowPausedAtomic.Load() {
 						return
 					}
 					if curRoot := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); curRoot != "" {

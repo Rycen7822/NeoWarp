@@ -1141,11 +1141,11 @@ func TestRemoteLinkNeverFallsBackToLocalFilesystem(t *testing.T) {
 	}
 
 	var extCalls atomic.Int64
-	if _, err := HandleClick(textLink, ui.Ctrl, WithExternalOpener(func(_ ResolvedLink) error {
+	if _, err := HandleClick(textLink, ui.Cmd, WithExternalOpener(func(_ ResolvedLink) error {
 		extCalls.Add(1)
 		return nil
 	})); !errors.Is(err, ErrRemoteNotLocal) {
-		t.Fatalf("HandleClick(remote Ctrl+Click) err = %v, want ErrRemoteNotLocal", err)
+		t.Fatalf("HandleClick(remote Cmd/Ctrl+Click) err = %v, want ErrRemoteNotLocal", err)
 	}
 	if extCalls.Load() != 0 {
 		t.Fatalf("ExternalOpener called %d times for remote link, want 0", extCalls.Load())

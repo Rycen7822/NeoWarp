@@ -58,6 +58,11 @@ func openDrainPipe(ctx context.Context, pipeName string) (drainPipeConn, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if !strings.HasPrefix(pipeName, "@") {
+		if _, statErr := os.Stat(pipeName); errors.Is(statErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %v", os.ErrNotExist, statErr)
+		}
+	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", pipeName)
 	if err != nil {

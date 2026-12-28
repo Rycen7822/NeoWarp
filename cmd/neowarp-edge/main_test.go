@@ -378,6 +378,9 @@ func TestEdgeMCPProxySurvivesPrimaryDaemonRestartAndPersistsPortAndTokens(t *tes
 		t.Fatalf("edge-mcp-state.json must never store raw tokens")
 	}
 
+	httpClient := &http.Client{Transport: &http.Transport{}}
+	defer httpClient.CloseIdleConnections()
+
 	postMCP := func(mcpURL, bearer string) (int, string) {
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"neowarp_terminal_list","arguments":{}}}`
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, mcpURL, strings.NewReader(body))
@@ -386,7 +389,7 @@ func TestEdgeMCPProxySurvivesPrimaryDaemonRestartAndPersistsPortAndTokens(t *tes
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+bearer)
-		resp, derr := http.DefaultClient.Do(req)
+		resp, derr := httpClient.Do(req)
 		if derr != nil {
 			t.Fatalf("POST %s: %v", mcpURL, derr)
 		}
@@ -437,7 +440,7 @@ func TestEdgeMCPProxySurvivesPrimaryDaemonRestartAndPersistsPortAndTokens(t *tes
 	if err != nil {
 		t.Fatalf("bot tool request: %v", err)
 	}
-	botResp, err := http.DefaultClient.Do(botReq)
+	botResp, err := httpClient.Do(botReq)
 	if err != nil {
 		t.Fatalf("bot tool POST: %v", err)
 	}
@@ -449,6 +452,7 @@ func TestEdgeMCPProxySurvivesPrimaryDaemonRestartAndPersistsPortAndTokens(t *tes
 
 	savedPort := cfgRes.Port
 	edgeSrv.mcp.close()
+	httpClient.CloseIdleConnections()
 
 	restartedGW := newEdgeMCPGateway(dataDir, "1.0.0-test", &primaryEP, 0)
 	defer restartedGW.close()

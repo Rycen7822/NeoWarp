@@ -59,7 +59,13 @@ func resolveCleanDataDir(dataDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("ipc: resolve data directory: %w", err)
 	}
-	return filepath.Clean(abs), nil
+	clean := filepath.Clean(abs)
+	if runtime.GOOS == "windows" {
+		if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil && strings.TrimSpace(resolved) != "" {
+			clean = filepath.Clean(resolved)
+		}
+	}
+	return clean, nil
 }
 
 // DataDirHash computes a deterministic 16-hex-char identifier for dataDir.

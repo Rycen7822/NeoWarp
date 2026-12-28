@@ -7075,6 +7075,12 @@ func TestWindowPausedAtomicMirrorPausesReviewPollerSafely(t *testing.T) {
 		t.Fatal("windowPausedAtomic must immediately reflect true")
 	}
 	tt.Frame()
+	waitUntilFrame(tt, 2*time.Second, func() bool {
+		sh.wb.gitRefreshMu.Lock()
+		inFlight := sh.wb.gitRefreshInFlight
+		sh.wb.gitRefreshMu.Unlock()
+		return !inFlight
+	})
 	pausedCount := gitSvc.callCount()
 	time.Sleep(80 * time.Millisecond)
 	tt.Frame()

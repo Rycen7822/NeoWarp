@@ -3451,7 +3451,23 @@ func TestCanvasDeleteSyncsCanonicalSessionScopedID(t *testing.T) {
 }
 
 func TestBotUpdatePartialCLIHomeOverridesAndAGUICredentials(t *testing.T) {
-	ctx, d := newWiringTestDaemon(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dataDir := t.TempDir()
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{
+			RelayConfig: &relay.RelayConfig{Store: relay.NewCredentialStore(dataDir, testAGUIMemSealer{})},
+		},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
 	cli := attachTestIPCClient(t, ctx, d, nil)
 
 	customCodex := filepath.Join(t.TempDir(), "codex-home")

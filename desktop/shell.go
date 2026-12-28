@@ -777,11 +777,14 @@ func resolvePaneGitDir(spec termcontract.SessionLaunchSpec, cwd string) (string,
 	if clean == "" {
 		return "", false
 	}
-	if spec.Host != termcontract.HostWSL && !strings.HasPrefix(clean, "/") {
-		return clean, true
+	if spec.Host != termcontract.HostWSL {
+		if runtime.GOOS != "windows" || !strings.HasPrefix(clean, "/") {
+			return clean, true
+		}
+		return "", false
 	}
 	if runtime.GOOS != "windows" {
-		return clean, true
+		return "", false
 	}
 	if len(clean) >= 6 && strings.HasPrefix(clean, "/mnt/") &&
 		((clean[5] >= 'a' && clean[5] <= 'z') || (clean[5] >= 'A' && clean[5] <= 'Z')) &&

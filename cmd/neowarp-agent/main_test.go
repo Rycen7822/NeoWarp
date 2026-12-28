@@ -62,8 +62,12 @@ func TestNeowarpAgentVersionAndCheckFlags(t *testing.T) {
 		rep.ProtocolVersion != agenthost.ProtocolVersion {
 		t.Fatalf("unexpected check report: %+v", rep)
 	}
-	if !strings.Contains(rep.EndpointAddr, "agent-") {
-		t.Fatalf("expected hash-scoped agent-* endpoint, got %q", rep.EndpointAddr)
+	wantEP, err := ipc.NamedEndpoint(dataDir, "agent-"+rep.BinaryHash[:12])
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	if rep.EndpointAddr != wantEP.Address {
+		t.Fatalf("expected hash-scoped agent-* endpoint %q, got %q", wantEP.Address, rep.EndpointAddr)
 	}
 }
 

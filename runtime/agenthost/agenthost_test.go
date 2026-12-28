@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1564,15 +1563,20 @@ func TestStaleHostRolloverIdleEvictBusyReattachAndCurrentJSON(t *testing.T) {
 	}
 	t.Setenv("NEOWARP_ADE_APP_ROOT", appRoot)
 
-	mgrPtr := NewManager(ManagerConfig{DataDir: filepath.Join(appRoot, "data")})
+	mgrDataDir := filepath.Join(appRoot, "data")
+	mgrPtr := NewManager(ManagerConfig{DataDir: mgrDataDir})
 	defer mgrPtr.Close()
 	h1, err := mgrPtr.BinaryHash()
 	if err != nil || h1 == "" {
 		t.Fatalf("BinaryHash v1 = (%q, %v)", h1, err)
 	}
+	wantEP1, err := ipc.NamedEndpoint(mgrDataDir, "agent-"+h1[:12])
+	if err != nil {
+		t.Fatalf("NamedEndpoint v1: %v", err)
+	}
 	ep1, err := mgrPtr.DefaultEndpoint()
-	if err != nil || !strings.Contains(ep1.Address, h1[:12]) {
-		t.Fatalf("DefaultEndpoint v1 = (%+v, %v)", ep1, err)
+	if err != nil || ep1 != wantEP1 {
+		t.Fatalf("DefaultEndpoint v1 = (%+v, %v), want %+v", ep1, err, wantEP1)
 	}
 	if mgrPtr.IsHostHashStale(h1) {
 		t.Fatal("v1 hash must not be stale when current.json points to v1")
@@ -1588,8 +1592,12 @@ func TestStaleHostRolloverIdleEvictBusyReattachAndCurrentJSON(t *testing.T) {
 	if !mgrPtr.IsHostHashStale(h1) || mgrPtr.IsHostHashStale(h2) {
 		t.Fatalf("expected h1 stale and h2 fresh after current.json flip")
 	}
+	wantEP2, err := ipc.NamedEndpoint(mgrDataDir, "agent-"+h2[:12])
+	if err != nil {
+		t.Fatalf("NamedEndpoint v2: %v", err)
+	}
 	ep2, err := mgrPtr.DefaultEndpoint()
-	if err != nil || !strings.Contains(ep2.Address, h2[:12]) {
-		t.Fatalf("DefaultEndpoint v2 = (%+v, %v)", ep2, err)
+	if err != nil || ep2 != wantEP2 || ep2.Address == ep1.Address {
+		t.Fatalf("DefaultEndpoint v2 = (%+v, %v), want %+v distinct from %+v", ep2, err, wantEP2, ep1)
 	}
 }
