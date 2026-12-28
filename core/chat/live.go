@@ -1440,12 +1440,16 @@ func (s *Service) openOrGetLiveSession(
 		}
 	}
 
-	if lister, ok := live.(adapters.CommandLister); ok {
+	if lister, ok := liveCapability[adapters.CommandLister](
+		live, func(c agenthost.SessionCapabilities) bool { return c.CommandLister },
+	); ok {
 		if cmds, cerr := lister.ListCommands(ctx); cerr == nil && len(cmds) > 0 {
 			s.handleLiveCommandsEvent(ctx, sessID, s.getLiveTurn(sessID, in.Epoch), cmds)
 		}
 	}
-	if ml, ok := live.(adapters.ModelLister); ok && s.catalog != nil {
+	if ml, ok := liveCapability[adapters.ModelLister](
+		live, func(c agenthost.SessionCapabilities) bool { return c.ModelLister },
+	); ok && s.catalog != nil {
 		if liveModels, merr := ml.ListModels(ctx); merr == nil && len(liveModels) > 0 {
 			scopeKind := strings.TrimSpace(in.Session.ProviderKind)
 			if scopeKind == "" {
@@ -3785,6 +3789,22 @@ func (s *Service) clearActiveTurnStateForTurn(ctx context.Context, sessionID, tu
 	return err
 }
 
+type turnReverter interface {
+	Revert(ctx context.Context, turnID string) error
+}
+
+func liveCapability[T any](
+	live adapters.LiveSession,
+	supports func(agenthost.SessionCapabilities) bool,
+) (T, bool) {
+	var zero T
+	if rs, ok := live.(*agenthost.RemoteSession); ok && !supports(rs.Capabilities()) {
+		return zero, false
+	}
+	v, ok := live.(T)
+	return v, ok
+}
+
 func (s *Service) revertProvider(
 	ctx context.Context,
 	rec checkpoints.RewindRecord,
@@ -3794,10 +3814,9 @@ func (s *Service) revertProvider(
 	}
 	live, _ := s.currentLiveSession(rec.SessionID)
 	if live != nil {
-		type turnReverter interface {
-			Revert(ctx context.Context, turnID string) error
-		}
-		if rev, ok := live.(turnReverter); ok {
+		if rev, ok := liveCapability[turnReverter](
+			live, func(c agenthost.SessionCapabilities) bool { return c.Reverter },
+		); ok {
 			s.cancelLiveDispatches(rec.SessionID, false)
 			var turnID string
 			_ = s.db.QueryRowContext(ctx, `
@@ -3808,9 +3827,12 @@ func (s *Service) revertProvider(
 				turnID = rec.ItemID
 			}
 			if err := rev.Revert(ctx, turnID); err != nil {
-				return checkpoints.RewindProviderOutcome{OK: false, OutcomeUnknown: true}, err
+				if !errors.Is(err, agenthost.ErrUnsupportedCapability) {
+					return checkpoints.RewindProviderOutcome{OK: false, OutcomeUnknown: true}, err
+				}
+			} else {
+				return checkpoints.RewindProviderOutcome{OK: true}, nil
 			}
-			return checkpoints.RewindProviderOutcome{OK: true}, nil
 		}
 	}
 	if detached := s.detachLiveSession(rec.SessionID, false); detached != nil {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
@@ -4639,4 +4640,261 @@ func (s *hostedRolloverSession) Close(context.Context) error {
 		s.closeFn()
 	}
 	return nil
+}
+
+type hostedCompactingSession struct {
+	hostedRolloverSession
+	compactFn      func(ctx context.Context, instructions string) error
+	listCommandsFn func(ctx context.Context) ([]adapters.SlashCommand, error)
+	listModelsFn   func(ctx context.Context) ([]catalog.ModelInfo, error)
+	revertFn       func(ctx context.Context, turnID string) error
+}
+
+func (s *hostedCompactingSession) Compact(ctx context.Context, instructions string) error {
+	if s.compactFn != nil {
+		return s.compactFn(ctx, instructions)
+	}
+	return nil
+}
+
+func (s *hostedCompactingSession) ListCommands(ctx context.Context) ([]adapters.SlashCommand, error) {
+	if s.listCommandsFn != nil {
+		return s.listCommandsFn(ctx)
+	}
+	return nil, nil
+}
+
+func (s *hostedCompactingSession) ListModels(ctx context.Context) ([]catalog.ModelInfo, error) {
+	if s.listModelsFn != nil {
+		return s.listModelsFn(ctx)
+	}
+	return nil, nil
+}
+
+func (s *hostedCompactingSession) Revert(ctx context.Context, turnID string) error {
+	if s.revertFn != nil {
+		return s.revertFn(ctx, turnID)
+	}
+	return nil
+}
+
+func TestAgentHostRemoteSessionCapabilityGatingForCompactAndRewind(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	dataDir := t.TempDir()
+	wsDir := filepath.Join(dataDir, "ws-agy")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+
+	ep, err := ipc.NamedEndpoint(dataDir, "agent-cap-gate")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	var compactCalls atomic.Int32
+	var listCmdCalls atomic.Int32
+	var revertCalls atomic.Int32
+	srv := agenthost.NewServer(agenthost.ServerConfig{
+		Version:      "1.0.0-test",
+		BinaryHash:   "capgatehash01",
+		Endpoint:     ep,
+		GraceTimeout: 10 * time.Second,
+		IdleTimeout:  10 * time.Second,
+		AdapterFactory: func(provider string) (adapters.Adapter, error) {
+			return &hostedRolloverAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					base := hostedRolloverSession{
+						id:  "prov-" + provider,
+						cfg: cfg,
+						sendFn: func(_ context.Context, req adapters.PromptRequest) error {
+							tid := "t-" + req.Text
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: tid})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: tid, Delta: "ok:" + req.Text})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: tid})
+							return nil
+						},
+					}
+					if provider == "pi" {
+						return &hostedCompactingSession{
+							hostedRolloverSession: base,
+							compactFn: func(_ context.Context, instructions string) error {
+								compactCalls.Add(1)
+								cfg.OnEvent(adapters.SessionEvent{
+									Kind:   adapters.EventCompaction,
+									Detail: "Context compacted (" + instructions + ")",
+								})
+								return nil
+							},
+							listCommandsFn: func(_ context.Context) ([]adapters.SlashCommand, error) {
+								listCmdCalls.Add(1)
+								return []adapters.SlashCommand{{Name: "review", Description: "Review changes"}}, nil
+							},
+							revertFn: func(_ context.Context, _ string) error {
+								revertCalls.Add(1)
+								return nil
+							},
+						}, nil
+					}
+					return &base, nil
+				},
+			}, nil
+		},
+	})
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = srv.IPCServer().Serve(ctx, ln)
+	}()
+	defer func() {
+		_ = ln.Close()
+		srv.Close()
+		<-serveDone
+	}()
+
+	db := openChatTestDB(t)
+	mgr := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(dataDir, "att"),
+		EnableLiveAdapters: true,
+		AgentHost:          mgr,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	waitIdleWithReply := func(sid, want string) {
+		t.Helper()
+		dl := time.Now().Add(5 * time.Second)
+		for time.Now().Before(dl) {
+			if !svc.isLiveTurnOrCompacting(sid) {
+				page, perr := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: sid, Limit: 20})
+				if perr == nil {
+					for _, it := range page.Items {
+						if it.Role == "assistant" && strings.Contains(it.PayloadJSON, want) {
+							return
+						}
+					}
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("session %s never settled with assistant reply %q", sid, want)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-agy-cap",
+		ProviderKind: "agy",
+		WorkspaceDir: wsDir,
+	}); err != nil {
+		t.Fatalf("CreateSession agy: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-agy-cap",
+		MessageID: "m-agy-1",
+		Text:      "hello",
+	}); err != nil {
+		t.Fatalf("Send agy: %v", err)
+	}
+	waitIdleWithReply("s-agy-cap", "ok:hello")
+
+	agyLive, _ := svc.currentLiveSession("s-agy-cap")
+	if agyLive == nil {
+		t.Fatal("expected live remote session for s-agy-cap")
+	}
+	if _, ok := liveCapability[adapters.CommandLister](
+		agyLive, func(c agenthost.SessionCapabilities) bool { return c.CommandLister },
+	); ok {
+		t.Fatal("non-CommandLister remote session must not satisfy CommandLister gate")
+	}
+	if _, ok := liveCapability[adapters.ModelLister](
+		agyLive, func(c agenthost.SessionCapabilities) bool { return c.ModelLister },
+	); ok {
+		t.Fatal("non-ModelLister remote session must not satisfy ModelLister gate")
+	}
+
+	compRes, err := svc.CompactSession(ctx, CompactSessionRequest{
+		SessionID:    "s-agy-cap",
+		Instructions: "keep summary",
+	})
+	if err != nil {
+		t.Fatalf("CompactSession on non-Compactor agenthost session failed: %v", err)
+	}
+	if !compRes.Supported || !compRes.FallbackPrompt || compRes.Compacted {
+		t.Fatalf("CompactSession on non-Compactor agenthost session = %+v, want Supported=true FallbackPrompt=true", compRes)
+	}
+
+	st, err := svc.journal.GetState(ctx, "s-agy-cap")
+	if err != nil {
+		t.Fatalf("GetState: %v", err)
+	}
+	outcome, err := svc.revertProvider(ctx, checkpoints.RewindRecord{
+		SessionID:     "s-agy-cap",
+		ExpectedEpoch: st.Epoch,
+		ItemID:        "nonexistent-item",
+	})
+	if err != nil || !outcome.OK {
+		t.Fatalf("revertProvider on non-Reverter agenthost session = (%+v, %v), want fallback OK without error", outcome, err)
+	}
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-pi-cap",
+		ProviderKind: "pi",
+		WorkspaceDir: wsDir,
+	}); err != nil {
+		t.Fatalf("CreateSession pi: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-pi-cap",
+		MessageID: "m-pi-1",
+		Text:      "hello-pi",
+	}); err != nil {
+		t.Fatalf("Send pi: %v", err)
+	}
+	waitIdleWithReply("s-pi-cap", "ok:hello-pi")
+
+	cmdRes, err := svc.ListCommands(ctx, ListCommandsRequest{
+		SessionID: "s-pi-cap",
+		Refresh:   true,
+	})
+	if err != nil {
+		t.Fatalf("ListCommands on CommandLister-capable agenthost session failed: %v", err)
+	}
+	if !cmdRes.FromAgent || len(cmdRes.Commands) != 1 || cmdRes.Commands[0].Name != "review" || listCmdCalls.Load() == 0 {
+		t.Fatalf("pi ListCommands = %+v (calls=%d), want FromAgent=true review command", cmdRes, listCmdCalls.Load())
+	}
+
+	piRes, err := svc.CompactSession(ctx, CompactSessionRequest{
+		SessionID:    "s-pi-cap",
+		Instructions: "focus",
+	})
+	if err != nil {
+		t.Fatalf("CompactSession on Compactor-capable agenthost session failed: %v", err)
+	}
+	if !piRes.Supported || !piRes.Compacted || piRes.FallbackPrompt || compactCalls.Load() != 1 {
+		t.Fatalf("pi CompactSession = %+v (calls=%d), want Compacted=true FallbackPrompt=false calls=1",
+			piRes, compactCalls.Load())
+	}
+
+	piSt, err := svc.journal.GetState(ctx, "s-pi-cap")
+	if err != nil {
+		t.Fatalf("GetState pi: %v", err)
+	}
+	piOutcome, err := svc.revertProvider(ctx, checkpoints.RewindRecord{
+		SessionID:     "s-pi-cap",
+		ExpectedEpoch: piSt.Epoch,
+		ItemID:        "turn-1",
+	})
+	if err != nil || !piOutcome.OK || revertCalls.Load() != 1 {
+		t.Fatalf("pi revertProvider = (%+v, %v, calls=%d), want OK=true calls=1", piOutcome, err, revertCalls.Load())
+	}
 }

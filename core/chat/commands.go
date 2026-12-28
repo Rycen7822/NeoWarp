@@ -13,6 +13,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
 const (
@@ -224,7 +225,9 @@ func (s *Service) ListCommands(ctx context.Context, req ListCommandsRequest) (Li
 			}
 		}
 		if live, _ := s.currentLiveSession(sessID); live != nil {
-			if lister, ok := live.(adapters.CommandLister); ok {
+			if lister, ok := liveCapability[adapters.CommandLister](
+				live, func(c agenthost.SessionCapabilities) bool { return c.CommandLister },
+			); ok {
 				listCtx, cancel := context.WithTimeout(ctx, commandProbeTimeout)
 				cmds, err := lister.ListCommands(listCtx)
 				cancel()
@@ -483,13 +486,18 @@ func (s *Service) CompactSession(ctx context.Context, req CompactSessionRequest)
 		live = opened
 		entry = openedEntry
 	}
-	compactor, ok := live.(adapters.Compactor)
+	compactor, ok := liveCapability[adapters.Compactor](
+		live, func(c agenthost.SessionCapabilities) bool { return c.Compactor },
+	)
 	if !ok {
 		return CompactSessionResult{Supported: true, FallbackPrompt: true}, nil
 	}
 	s.claimSessionOwnership(ctx, sessID, strings.TrimSpace(sess.ProviderSessionID))
 	if err := compactor.Compact(ctx, strings.TrimSpace(req.Instructions)); err != nil {
 		s.maybeReleaseSessionOwnership(ctx, sessID)
+		if errors.Is(err, agenthost.ErrUnsupportedCapability) {
+			return CompactSessionResult{Supported: true, FallbackPrompt: true}, nil
+		}
 		msg := strings.TrimSpace(err.Error())
 		if strings.Contains(strings.ToLower(msg), "nothing to compact") {
 			if turn := s.getLiveTurn(sessID, st.Epoch); turn != nil {
