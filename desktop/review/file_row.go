@@ -1,6 +1,9 @@
 package review
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
@@ -25,6 +28,41 @@ type FileRowProps struct {
 	OnOpenFile   func(relPath string)
 }
 
+func splitReviewPath(path, origPath string, maxRunes int) (name, dir string) {
+	if origPath != "" && origPath != path {
+		return kit.ElidePathStart(origPath+" \u2192 "+path, maxRunes), ""
+	}
+	clean := strings.ReplaceAll(strings.TrimSpace(path), "\\", "/")
+	clean = strings.TrimRight(clean, "/")
+	if clean == "" {
+		return "", ""
+	}
+	idx := strings.LastIndexByte(clean, '/')
+	if idx < 0 {
+		return kit.ElidePathStart(clean, maxRunes), ""
+	}
+	base := clean[idx+1:]
+	parent := clean[:idx]
+	if parent == "." {
+		parent = ""
+	}
+	if maxRunes <= 0 {
+		return base, parent
+	}
+	nameRunes := utf8.RuneCountInString(base)
+	if nameRunes >= maxRunes {
+		return kit.ElidePathStart(base, maxRunes), ""
+	}
+	if parent == "" {
+		return base, ""
+	}
+	dirBudget := maxRunes - nameRunes - 1
+	if dirBudget < 4 {
+		return base, ""
+	}
+	return base, kit.ElidePathStart(parent, dirBudget)
+}
+
 func FileRow(props FileRowProps) ui.Element {
 	t := kit.ResolveTokens(props.Tokens)
 	p := t.Palette
@@ -46,20 +84,23 @@ func FileRow(props FileRowProps) ui.Element {
 	if props.OrigPath != "" && props.OrigPath != props.Path {
 		displayPath = props.OrigPath + " \u2192 " + props.Path
 	}
-	elidedPath := kit.ElidePathStart(displayPath, maxRunes)
+	fileName, fileDir := splitReviewPath(props.Path, props.OrigPath, maxRunes)
 
 	const (
-		rowIconBtnSize float32 = kit.IconButtonStandard
-		rowGlyphSize   float32 = kit.IconSizeControl
+		rowHeight      float32 = 36
+		rowIconBtnSize float32 = 26
+		rowChevronSize float32 = 22
+		rowGlyphSize   float32 = 14
 	)
 
 	row := ui.Row().Label("File row "+labelKey).Style(
 		s.Width(s.Fill),
-		s.MinHeight(36),
+		s.MinHeight(rowHeight),
 		s.Align(s.Center),
-		s.Gap(4),
-		s.Padding(3, 8),
-		s.Background(kit.Color(p.Surface1)),
+		s.Gap(2),
+		s.Padding(0, 8, 0, 12),
+		s.Background(kit.Color(p.Raw.Background)),
+		s.Hover(s.Background(kit.Color(p.Surface1))),
 		s.NoShrink(true),
 	)
 
@@ -71,46 +112,56 @@ func FileRow(props FileRowProps) ui.Element {
 			Style(
 				s.Grow(1),
 				s.MinWidth(0),
-				s.MinHeight(rowIconBtnSize),
+				s.MinHeight(rowHeight),
 				s.Align(s.Center),
-				s.Gap(4),
-				s.Radius(kit.RadiusSM),
+				s.Gap(8),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
-				s.Pressed(s.Background(kit.Color(p.Surface3))),
+				s.Pressed(s.Background(kit.Color(p.Surface2))),
 				kit.FocusRing(t),
 			)
 		if props.OnToggle != nil {
 			toggleArea.OnClick(props.OnToggle)
 		}
 		toggleArea.Children(func() {
-			ui.Box().Label("Toggle "+labelKey).Style(
-				s.Size(rowIconBtnSize),
+			ui.Box().Style(
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.NoShrink(true),
-				kit.ChevronMotion(),
-				s.Dynamic(func() s.Attr {
-					if expandedFn() {
-						return s.Rotate(90)
-					}
-					return s.Rotate(0)
-				}),
 			).Children(func() {
-				icons.Render(icons.ChevronRight, rowGlyphSize)
+				icons.Render(icons.FileCode, rowGlyphSize)
 			})
 
 			ui.Row().Label("Path "+labelKey).Tooltip(displayPath).Style(
 				s.Grow(1),
 				s.MinWidth(0),
 				s.Align(s.Center),
+				s.Gap(6),
 				s.Overflow(s.ClipX),
 			).Children(func() {
-				ui.Text(elidedPath).TruncateStart().Style(
+				if fileDir == "" {
+					ui.Text(fileName).TruncateStart().Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+					return
+				}
+				ui.Text(fileName).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontWeight(s.Medium),
 					s.TextColor(kit.Color(p.TextMain)),
+					s.SingleLine(true),
+					s.MinWidth(0),
+					s.NoShrink(true),
+				)
+				ui.Text(fileDir).TruncateStart().Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontWeight(s.Regular),
+					s.TextColor(kit.Color(p.TextSub)),
 					s.SingleLine(true),
 					s.Grow(1),
 					s.MinWidth(0),
@@ -121,13 +172,13 @@ func FileRow(props FileRowProps) ui.Element {
 				s.Align(s.Center),
 				s.NoShrink(true),
 			).Children(func() {
-				renderCompactDiffStats(t, p.Surface1, props.Additions, props.Deletions)
+				renderCompactDiffStats(t, p.Raw.Background, props.Additions, props.Deletions)
 			})
 		})
 
 		copyPath := props.Path
 		renderFileRowIconButton(
-			t, rowIconBtnSize, rowGlyphSize, "Copy path "+labelKey, t.T(i18n.KeyReviewCopyRelativePath), icons.Copy, p.TextSub,
+			t, rowIconBtnSize, rowGlyphSize, "Copy path "+labelKey, t.T(i18n.KeyReviewCopyRelativePath), icons.Copy, p.TextHint,
 			func() {
 				if props.OnCopyPath != nil {
 					props.OnCopyPath(copyPath)
@@ -137,13 +188,40 @@ func FileRow(props FileRowProps) ui.Element {
 
 		openPath := props.Path
 		renderFileRowIconButton(
-			t, rowIconBtnSize, rowGlyphSize, "Open file "+labelKey, t.T(i18n.KeyCommonOpenFile), icons.ExternalLink, p.TextSub,
+			t, rowIconBtnSize, rowGlyphSize, "Open file "+labelKey, t.T(i18n.KeyCommonOpenFile), icons.ExternalLink, p.TextHint,
 			func() {
 				if props.OnOpenFile != nil {
 					props.OnOpenFile(openPath)
 				}
 			},
 		)
+
+		chevron := ui.Box().
+			Role(ui.RoleButton).
+			Label("Toggle "+labelKey).
+			Tooltip(t.T(i18n.KeyReviewToggleDiff)).
+			Style(
+				s.Size(rowChevronSize),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.TextColor(kit.Color(p.TextMain))),
+				s.NoShrink(true),
+				kit.ChevronMotion(),
+				s.Dynamic(func() s.Attr {
+					if expandedFn() {
+						return s.Rotate(90)
+					}
+					return s.Rotate(0)
+				}),
+			)
+		if props.OnToggle != nil {
+			chevron.OnClick(props.OnToggle)
+		}
+		chevron.Children(func() {
+			icons.Render(icons.ChevronRight, rowGlyphSize)
+		})
 	})
 
 	return row

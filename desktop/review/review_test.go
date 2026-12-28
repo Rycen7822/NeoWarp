@@ -338,28 +338,33 @@ func TestFileRowLayoutOrderElisionAndActions(t *testing.T) {
 		t.Fatalf("missing FileRow slots: chev=%v path=%v stats=%v copy=%v open=%v", ok1, ok2, ok3, ok4, ok5)
 	}
 
-	if !(chevRect.X+chevRect.W <= pathRect.X+0.5 &&
-		pathRect.X+pathRect.W <= statsRect.X+0.5 &&
+	if !(pathRect.X+pathRect.W <= statsRect.X+0.5 &&
 		statsRect.X+statsRect.W <= copyRect.X+0.5 &&
-		copyRect.X+copyRect.W <= openRect.X+0.5) {
+		copyRect.X+copyRect.W <= openRect.X+0.5 &&
+		openRect.X+openRect.W <= chevRect.X+0.5) {
 		t.Fatalf(
-			"FileRow horizontal order violated: chev=%+v path=%+v stats=%+v copy=%+v open=%+v",
-			chevRect, pathRect, statsRect, copyRect, openRect,
+			"FileRow horizontal order violated: path=%+v stats=%+v copy=%+v open=%+v chev=%+v",
+			pathRect, statsRect, copyRect, openRect, chevRect,
 		)
 	}
-	if openRect.X+openRect.W > rowRect.X+rowRect.W+0.5 {
-		t.Fatalf("right-pinned actions overflowed FileRow: open=%+v row=%+v", openRect, rowRect)
+	if chevRect.X+chevRect.W > rowRect.X+rowRect.W+0.5 {
+		t.Fatalf("right-pinned chevron overflowed FileRow: chev=%+v row=%+v", chevRect, rowRect)
 	}
 
-	wantElided := kit.ElidePathStart(longPath, 36)
-	if !strings.HasPrefix(wantElided, "\u2026") || !strings.HasSuffix(wantElided, "layout_test.go") {
-		t.Fatalf("unexpected ElidePathStart output %q", wantElided)
+	wantName, wantDir := splitReviewPath(longPath, "", 36)
+	if !strings.HasPrefix(wantName, "\u2026") || !strings.HasSuffix(wantName, "layout_test.go") || wantDir != "" {
+		t.Fatalf("unexpected splitReviewPath output name=%q dir=%q", wantName, wantDir)
 	}
-	if !tt.HasText(wantElided) {
-		t.Fatalf("FileRow missing start-elided path %q; texts=%v", wantElided, tt.Texts())
+	if !tt.HasText(wantName) {
+		t.Fatalf("FileRow missing start-elided filename %q; texts=%v", wantName, tt.Texts())
 	}
 	if !tt.HasText("+42") || !tt.HasText("\u22127") {
 		t.Fatalf("FileRow missing tabular diff stats +42 / −7; texts=%v", tt.Texts())
+	}
+
+	nestedName, nestedDir := splitReviewPath("code/v005b/rocoh/benchmarks/selfimprove_bench.py", "", 42)
+	if nestedName != "selfimprove_bench.py" || !strings.HasPrefix(nestedDir, "\u2026") || !strings.HasSuffix(nestedDir, "benchmarks") {
+		t.Fatalf("unexpected splitReviewPath nested output name=%q dir=%q", nestedName, nestedDir)
 	}
 
 	if err := tt.Click("Toggle " + longPath); err != nil {
@@ -454,6 +459,32 @@ func TestPanelRenderEndToEndWithRealGitRepoAndEditorDiffView(t *testing.T) {
 	}
 	if !tt.HasText("main \u00b7 3") {
 		t.Fatalf("header missing branch summary 'main · 3'; texts=%v", tt.Texts())
+	}
+
+	listRect, ok := tt.Find("Review card list")
+	if !ok {
+		t.Fatal("Review card list not found")
+	}
+	cards := st.WorktreeCards()
+	if len(cards) < 2 {
+		t.Fatalf("expected at least 2 worktree cards, got %d", len(cards))
+	}
+	var prevRect ui.Rect
+	for i, c := range cards {
+		rect, found := tt.Find("Diff card " + c.Path)
+		if !found {
+			t.Fatalf("missing flat diff section for %s", c.Path)
+		}
+		if rect.X != listRect.X || rect.W != listRect.W {
+			t.Fatalf("diff section %s should span full list width without card inset: card=%+v list=%+v", c.Path, rect, listRect)
+		}
+		if i > 0 {
+			if gap := rect.Y - (prevRect.Y + prevRect.H); gap < -0.5 || gap > 0.5 {
+				t.Fatalf("diff sections should stack flush with hairline divider (zero gap), got gap=%v between %s and %s",
+					gap, cards[i-1].Path, c.Path)
+			}
+		}
+		prevRect = rect
 	}
 
 	bodyRect, ok := tt.Find("Diff body src/theme.go")

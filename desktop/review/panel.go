@@ -152,12 +152,15 @@ func formatHeaderSummary(state *PanelState, mode ViewMode, count int, repoName s
 func renderModeToolbar(state *PanelState, props PanelProps) {
 	ui.Row().Role(ui.RoleToolbar).Label("Git Review Toolbar").Style(s.Dynamic(func() s.Attr {
 		_ = state.revision.Get()
+		t := state.tokens
 		return s.Of(
 			s.Width(s.Fill),
 			s.Align(s.Center),
 			s.Wrap(true),
 			s.Gap(6),
-			s.Padding(10, 12, 8, 12),
+			s.Padding(8, 12),
+			s.BorderWidth(0, 0, float32(t.Ruler.PanelSeparatorWidth), 0),
+			s.BorderColor(kit.Color(t.Palette.Outline)),
 			s.NoShrink(true),
 		)
 	})).Children(func() {
@@ -325,7 +328,7 @@ func renderStatusBanner(state *PanelState) {
 				s.Width(s.Fill),
 				s.Padding(6, 12),
 				s.Background(kit.Color(p.Surface1)),
-				s.BorderWidth(float32(r.PanelSeparatorWidth), 0, float32(r.PanelSeparatorWidth), 0),
+				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 				s.BorderColor(kit.Color(p.Outline)),
 				s.NoShrink(true),
 			).Children(func() {
@@ -373,8 +376,8 @@ func renderCardList(state *PanelState, props PanelProps) {
 			s.Grow(1),
 			s.Width(s.Fill),
 			s.MinHeight(0),
-			s.Padding(2, 12, 12, 12),
-			s.Gap(10),
+			s.Padding(0, 0, 12, 0),
+			s.Gap(0),
 			s.Overflow(s.Scroll),
 		)
 	})).Children(func() {
@@ -406,6 +409,7 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 		t := state.tokens
 		r := t.Ruler
 		p := t.Palette
+		sepW := float32(r.PanelSeparatorWidth)
 
 		labelKey := card.path
 		if key.mode == ViewToolClaimedEdits {
@@ -415,9 +419,8 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 		cardEl := ui.Column().Label("Diff card "+labelKey).Style(
 			s.Width(s.Fill),
 			s.Background(kit.Color(p.Raw.Background)),
-			s.BorderWidth(float32(r.PanelSeparatorWidth)),
+			s.BorderWidth(0, 0, sepW, 0),
 			s.BorderColor(kit.Color(p.Outline)),
-			s.Radius(kit.RadiusMD),
 			s.Overflow(s.Clip),
 			s.NoShrink(true),
 		)
@@ -450,7 +453,7 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 					ui.Row().Label("Card notice "+labelKey).Style(
 						s.Width(s.Fill),
 						s.Padding(10, 12),
-						s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
+						s.BorderWidth(sepW, 0, 0, 0),
 						s.BorderColor(kit.Color(p.Outline)),
 						collapseAttr,
 					).Children(func() {
@@ -466,7 +469,7 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 					s.Width(s.Fill),
 					s.MaxHeight(expandedCardMaxHeightPX),
 					s.Overflow(s.Scroll),
-					s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
+					s.BorderWidth(sepW, 0, 0, 0),
 					s.BorderColor(kit.Color(p.Outline)),
 					collapseAttr,
 				).Children(func() {
