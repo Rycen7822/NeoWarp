@@ -1790,25 +1790,27 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 	}
 
 	s.mu.Lock()
-	if s.toolCalls == nil {
-		s.toolCalls = make(map[string]*acpToolCache)
-	}
-	cache := s.toolCalls[u.ToolCallID]
-	var cachedName, cachedPath, prevText, prevPlanKey string
+	var cachedName, cachedPath, prevText, prevPlanKey, sessID string
 	var cachedIn json.RawMessage
-	if cache != nil {
-		cachedName = cache.name
-		cachedPath = cache.filePath
-		cachedIn = cache.rawInput
-		prevText = cache.emittedText
-		prevPlanKey = cache.planKey
+	sessID = s.sessionID
+	if s.toolCalls != nil {
+		if cache := s.toolCalls[u.ToolCallID]; cache != nil {
+			cachedName = cache.name
+			cachedPath = cache.filePath
+			cachedIn = cache.rawInput
+			prevText = cache.emittedText
+			prevPlanKey = cache.planKey
+		}
 	}
+	s.mu.Unlock()
+
 	if isEmptyJSONObject(rawIn) && len(cachedIn) > 0 {
 		rawIn = cachedIn
 	}
-	rawIn = enrichInputWithLocation(rawIn, u.Locations)
+	inputMap := parseRawInputMap(rawIn)
+	rawIn, inputMap = enrichInputWithLocationMap(rawIn, inputMap, u.Locations)
 	toolName := resolveACPToolName(u, cachedName)
-	filePath := extractToolFilePath(parsed.Diffs, u.Locations, rawIn, cachedPath)
+	filePath := extractToolFilePathFromMap(parsed.Diffs, u.Locations, inputMap, cachedPath)
 
 	contentText := parsed.joinedText()
 	delta := ""
@@ -1834,7 +1836,7 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 	var planSteps []adapters.PlanStep
 	emitPlan := false
 	nextPlanKey := prevPlanKey
-	if !isErr && !isACPChildToolCallID(u.ToolCallID, s.sessionID) {
+	if !isErr && !isACPChildToolCallID(u.ToolCallID, sessID) {
 		if steps, ok := adapters.ExtractPlanStepsFromTool(toolName, rawIn); ok {
 			key := planStepsFingerprint(steps)
 			if key != prevPlanKey {
@@ -1846,10 +1848,14 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 	}
 
 	if u.ToolCallID != "" {
+		s.mu.Lock()
+		if s.toolCalls == nil {
+			s.toolCalls = make(map[string]*acpToolCache)
+		}
 		if terminal {
 			delete(s.toolCalls, u.ToolCallID)
 		} else {
-			if len(s.toolCalls) >= maxToolCacheEntries && cache == nil {
+			if len(s.toolCalls) >= maxToolCacheEntries && s.toolCalls[u.ToolCallID] == nil {
 				clear(s.toolCalls)
 			}
 			s.toolCalls[u.ToolCallID] = &acpToolCache{
@@ -1860,8 +1866,8 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 				planKey:     nextPlanKey,
 			}
 		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
 
 	if len(rawOut) == 0 && contentText != "" {
 		if b, err := json.Marshal(map[string]any{"output": contentText}); err == nil {
@@ -1871,7 +1877,7 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 
 	diffPath, diffPatch, added, removed := buildDiffFromACPBlocks(parsed.Diffs)
 	if diffPatch == "" {
-		diffPath, diffPatch, added, removed = buildDiffFromToolInput(toolName, filePath, rawIn)
+		diffPath, diffPatch, added, removed = buildDiffFromToolInputMap(toolName, filePath, inputMap)
 	}
 	if filePath == "" && diffPath != "" {
 		filePath = diffPath

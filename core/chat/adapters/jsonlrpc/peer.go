@@ -544,11 +544,27 @@ func normalizeIDKey(raw json.RawMessage) string {
 }
 
 func readBoundedLine(r *bufio.Reader, maxBytes, prefixCap int) ([]byte, bool, int, error) {
+	chunk, err := r.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		total := len(chunk)
+		if total > maxBytes {
+			return chunk[:min(prefixCap, total)], true, total, err
+		}
+		return chunk, false, total, err
+	}
 	var buf []byte
-	total := 0
+	total := len(chunk)
 	oversized := false
+	if total > maxBytes {
+		oversized = true
+		buf = append(make([]byte, 0, min(prefixCap, total)), chunk[:min(prefixCap, total)]...)
+	} else {
+		initCap := min(maxBytes, total*2)
+		buf = make([]byte, 0, initCap)
+		buf = append(buf, chunk...)
+	}
 	for {
-		chunk, err := r.ReadSlice('\n')
+		chunk, err = r.ReadSlice('\n')
 		total += len(chunk)
 		if !oversized {
 			if len(buf)+len(chunk) > maxBytes {

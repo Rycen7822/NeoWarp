@@ -1,9 +1,7 @@
 package vt
 
 import (
-	"fmt"
 	"strconv"
-	"strings"
 	"unsafe"
 )
 
@@ -33,6 +31,11 @@ type RenderState struct {
 	id     RowID
 	sel    rowSelection
 	view   cellsView
+	dirty  Dirty
+	u16    uint16
+	cur    renderCursor
+	gLen   uint32
+	gBuf   [16]uint32
 	args   [3]uintptr
 }
 
@@ -110,7 +113,8 @@ func (r *RenderState) Update(t *Terminal) error {
 func (r *RenderState) Clean() { call(fnRenderStateClean, r.h) }
 
 func (r *RenderState) get(data int, out unsafe.Pointer) error {
-	return result(call(fnRenderStateGet, r.h, uintptr(data), uintptr(out)))
+	r.args[0], r.args[1], r.args[2] = r.h, uintptr(data), uintptr(out)
+	return result(callv(fnRenderStateGet, r.args[:3]))
 }
 
 // Dirty is how much of a frame changed.
@@ -124,17 +128,19 @@ const (
 
 // Dirty reports how much changed since the last Clean.
 func (r *RenderState) Dirty() Dirty {
-	var d Dirty
-	r.get(rsDataDirty, unsafe.Pointer(&d))
-	return d
+	r.dirty = Clean
+	r.get(rsDataDirty, unsafe.Pointer(&r.dirty))
+	return r.dirty
 }
 
 // Size returns the size of the viewport in cells.
 func (r *RenderState) Size() (cols, rows int) {
-	var c, rr uint16
-	r.get(rsDataCols, unsafe.Pointer(&c))
-	r.get(rsDataRows, unsafe.Pointer(&rr))
-	return int(c), int(rr)
+	r.u16 = 0
+	r.get(rsDataCols, unsafe.Pointer(&r.u16))
+	cols = int(r.u16)
+	r.u16 = 0
+	r.get(rsDataRows, unsafe.Pointer(&r.u16))
+	return cols, int(r.u16)
 }
 
 // Colors are the colors of a frame: those programs set, else the defaults.
@@ -169,8 +175,9 @@ type Cursor struct {
 
 // Cursor returns the cursor of the frame.
 func (r *RenderState) Cursor() Cursor {
-	c := renderCursor{size: unsafe.Sizeof(renderCursor{})}
-	r.get(rsDataCursor, unsafe.Pointer(&c))
+	r.cur = renderCursor{size: unsafe.Sizeof(renderCursor{})}
+	r.get(rsDataCursor, unsafe.Pointer(&r.cur))
+	c := &r.cur
 	return Cursor{
 		InView: c.viewportHasValue, X: int(c.viewportX), Y: int(c.viewportY), WideTail: c.wideTail,
 		Visible: c.visible, Blinking: c.blinking, Password: c.passwordInput, Style: CursorStyle(c.visualStyle),
@@ -339,41 +346,69 @@ type Style struct {
 	Underline                                                               int
 }
 
-// SGR returns the SGR sequence that sets the style from none.
-func (s Style) SGR() string {
-	p := []string{"0"}
-	add := func(on bool, code string) {
-		if on {
-			p = append(p, code)
-		}
+// AppendSGR appends the SGR sequence that sets the style from none to dst.
+func (s Style) AppendSGR(dst []byte) []byte {
+	dst = append(dst, "\x1b[0"...)
+	if s.Bold {
+		dst = append(dst, ";1"...)
 	}
-	add(s.Bold, "1")
-	add(s.Faint, "2")
-	add(s.Italic, "3")
+	if s.Faint {
+		dst = append(dst, ";2"...)
+	}
+	if s.Italic {
+		dst = append(dst, ";3"...)
+	}
 	switch s.Underline {
 	case UnderlineNone:
 	case UnderlineSingle:
-		p = append(p, "4")
+		dst = append(dst, ";4"...)
 	default:
-		p = append(p, "4:"+strconv.Itoa(s.Underline))
+		dst = append(dst, ";4:"...)
+		dst = strconv.AppendInt(dst, int64(s.Underline), 10)
 	}
-	add(s.Blink, "5")
-	add(s.Inverse, "7")
-	add(s.Invisible, "8")
-	add(s.Strikethrough, "9")
-	add(s.Overline, "53")
-	for _, c := range []struct {
-		c    Color
-		base string
-	}{{s.FG, "38"}, {s.BG, "48"}, {s.UnderlineColor, "58"}} {
-		switch c.c.Kind {
-		case 1:
-			p = append(p, c.base+":5:"+strconv.Itoa(int(c.c.Index)))
-		case 2:
-			p = append(p, fmt.Sprintf("%s:2::%d:%d:%d", c.base, c.c.RGB.R, c.c.RGB.G, c.c.RGB.B))
-		}
+	if s.Blink {
+		dst = append(dst, ";5"...)
 	}
-	return "\x1b[" + strings.Join(p, ";") + "m"
+	if s.Inverse {
+		dst = append(dst, ";7"...)
+	}
+	if s.Invisible {
+		dst = append(dst, ";8"...)
+	}
+	if s.Strikethrough {
+		dst = append(dst, ";9"...)
+	}
+	if s.Overline {
+		dst = append(dst, ";53"...)
+	}
+	dst = appendSGRColor(dst, ";38", s.FG)
+	dst = appendSGRColor(dst, ";48", s.BG)
+	dst = appendSGRColor(dst, ";58", s.UnderlineColor)
+	return append(dst, 'm')
+}
+
+func appendSGRColor(dst []byte, base string, c Color) []byte {
+	switch c.Kind {
+	case 1:
+		dst = append(dst, base...)
+		dst = append(dst, ":5:"...)
+		return strconv.AppendInt(dst, int64(c.Index), 10)
+	case 2:
+		dst = append(dst, base...)
+		dst = append(dst, ":2::"...)
+		dst = strconv.AppendInt(dst, int64(c.RGB.R), 10)
+		dst = append(dst, ':')
+		dst = strconv.AppendInt(dst, int64(c.RGB.G), 10)
+		dst = append(dst, ':')
+		return strconv.AppendInt(dst, int64(c.RGB.B), 10)
+	}
+	return dst
+}
+
+// SGR returns the SGR sequence that sets the style from none.
+func (s Style) SGR() string {
+	var stack [64]byte
+	return string(s.AppendSGR(stack[:0]))
 }
 
 // CellStyle returns the style of cell x of the row RowCells read.
@@ -402,16 +437,24 @@ func (r *RenderState) CellStyle(x int) Style {
 // CellGraphemes appends the codepoints of cell x of the row RowCells read
 // to buf.
 func (r *RenderState) CellGraphemes(x int, buf []rune) []rune {
-	if !ok(call(fnRowCellsSelect, r.cells, uintptr(x))) {
+	r.args[0], r.args[1] = r.cells, uintptr(x)
+	if !ok(callv(fnRowCellsSelect, r.args[:2])) {
 		return buf
 	}
-	var n uint32
-	call(fnRowCellsGet, r.cells, cellDataGraphemesLen, uintptr(unsafe.Pointer(&n)))
-	if n == 0 {
+	r.gLen = 0
+	r.args[0], r.args[1], r.args[2] = r.cells, cellDataGraphemesLen, uintptr(unsafe.Pointer(&r.gLen))
+	callv(fnRowCellsGet, r.args[:3])
+	if r.gLen == 0 {
 		return buf
 	}
-	cps := make([]uint32, n)
-	call(fnRowCellsGet, r.cells, cellDataGraphemesBuf, uintptr(unsafe.Pointer(&cps[0])))
+	var cps []uint32
+	if int(r.gLen) <= len(r.gBuf) {
+		cps = r.gBuf[:r.gLen]
+	} else {
+		cps = make([]uint32, r.gLen)
+	}
+	r.args[0], r.args[1], r.args[2] = r.cells, cellDataGraphemesBuf, uintptr(unsafe.Pointer(&cps[0]))
+	callv(fnRowCellsGet, r.args[:3])
 	for _, c := range cps {
 		buf = append(buf, rune(c))
 	}

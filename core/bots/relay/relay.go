@@ -1063,13 +1063,22 @@ func writeUpstreamHeaders(w http.ResponseWriter, upstream *http.Response) {
 	}
 }
 
+var relayStreamBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
+
 func streamUpstreamDirect(w http.ResponseWriter, upstream *http.Response) error {
 	writeUpstreamHeaders(w, upstream)
 	if upstream.Body == nil {
 		return nil
 	}
 	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 32*1024)
+	bp := relayStreamBufPool.Get().(*[]byte)
+	buf := *bp
+	defer relayStreamBufPool.Put(bp)
 	for {
 		n, err := upstream.Body.Read(buf)
 		if n > 0 {

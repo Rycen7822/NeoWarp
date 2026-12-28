@@ -322,9 +322,11 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 	}()
 
 	reader := bufio.NewReaderSize(rw, ipcReadBufSize)
+	var scratch []byte
 
 	for {
-		raw, err := rpcv1.ReadMessage(reader, s.cfg.MaxMessageBytes)
+		raw, nextScratch, err := rpcv1.ReadMessageInto(reader, s.cfg.MaxMessageBytes, scratch)
+		scratch = nextScratch
 		if err != nil {
 			if errors.Is(err, rpcv1.ErrMessageTooLarge) {
 				s.sendError(sc, nil, rpcv1.CodeMessageTooLarge, err.Error())
@@ -864,6 +866,18 @@ func (s *Server) BroadcastNotification(method string, params any) error {
 	return nil
 }
 
+func (s *Server) EncodeNotification(method string, params any) ([]byte, error) {
+	return s.encodeNotification(method, params)
+}
+
+func (s *Server) NotifyConnRaw(sc *Conn, frame []byte) error {
+	if sc == nil || sc.isClosed() {
+		return ErrClientClosed
+	}
+	s.enqueueNotification(sc, frame)
+	return nil
+}
+
 func (s *Server) NotifyConn(sc *Conn, method string, params any) error {
 	if sc == nil || sc.isClosed() {
 		return ErrClientClosed
@@ -1069,22 +1083,36 @@ func (s *Server) writeRawFrame(sc *Conn, frame []byte) error {
 	})
 }
 
-func (s *Server) writeRequestCtx(sc *Conn, ctx context.Context, id rpcv1.ID, method string, params any) error {
+func (s *Server) writeEncodedFrame(sc *Conn, ctx context.Context, frame *rpcv1.EncodedFrame) error {
+	defer frame.Release()
 	return s.withWriteDeadline(sc, ctx, func() error {
-		return rpcv1.WriteRequestBounded(sc.rw, id, method, params, s.cfg.MaxMessageBytes)
+		_, err := sc.rw.Write(frame.Bytes())
+		return err
 	})
+}
+
+func (s *Server) writeRequestCtx(sc *Conn, ctx context.Context, id rpcv1.ID, method string, params any) error {
+	frame, err := rpcv1.EncodeRequestFrame(id, method, params, s.cfg.MaxMessageBytes)
+	if err != nil {
+		return err
+	}
+	return s.writeEncodedFrame(sc, ctx, frame)
 }
 
 func (s *Server) writeResultResponse(sc *Conn, id rpcv1.ID, result any) error {
-	return s.withWriteDeadline(sc, nil, func() error {
-		return rpcv1.WriteResultResponseBounded(sc.rw, id, result, s.cfg.MaxMessageBytes)
-	})
+	frame, err := rpcv1.EncodeResultResponseFrame(id, result, s.cfg.MaxMessageBytes)
+	if err != nil {
+		return err
+	}
+	return s.writeEncodedFrame(sc, nil, frame)
 }
 
 func (s *Server) writeErrorFrame(sc *Conn, id *rpcv1.ID, code int, msg string, data any) error {
-	return s.withWriteDeadline(sc, nil, func() error {
-		return rpcv1.WriteErrorResponseBounded(sc.rw, id, code, msg, data, s.cfg.MaxMessageBytes)
-	})
+	frame, err := rpcv1.EncodeErrorResponseFrame(id, code, msg, data, s.cfg.MaxMessageBytes)
+	if err != nil {
+		return err
+	}
+	return s.writeEncodedFrame(sc, nil, frame)
 }
 
 func isJSONMarshalError(err error) bool {

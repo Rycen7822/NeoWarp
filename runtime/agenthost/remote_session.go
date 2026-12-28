@@ -58,6 +58,7 @@ type RemoteSession struct {
 	liveStash    []BufferedEvent
 	inboundStash []adapters.InboundRequest
 	evQueue      []BufferedEvent
+	evHead       int
 	evStopped    bool
 	evDone       chan struct{}
 
@@ -153,18 +154,23 @@ func (r *RemoteSession) runEventLoop() {
 	defer close(r.evDone)
 	for {
 		r.evMu.Lock()
-		for len(r.evQueue) == 0 && !r.evStopped {
+		for r.evHead >= len(r.evQueue) && !r.evStopped {
 			r.evCond.Wait()
 		}
 		if r.evStopped {
 			r.evMu.Unlock()
 			return
 		}
-		item := r.evQueue[0]
-		r.evQueue[0] = BufferedEvent{}
-		r.evQueue = r.evQueue[1:]
-		if len(r.evQueue) == 0 {
-			r.evQueue = nil
+		item := r.evQueue[r.evHead]
+		r.evQueue[r.evHead] = BufferedEvent{}
+		r.evHead++
+		if r.evHead >= len(r.evQueue) {
+			if cap(r.evQueue) > 256 {
+				r.evQueue = nil
+			} else {
+				r.evQueue = r.evQueue[:0]
+			}
+			r.evHead = 0
 		}
 		r.evMu.Unlock()
 
@@ -199,8 +205,11 @@ func (r *RemoteSession) enqueueEvent(ev BufferedEvent) {
 		r.evMu.Unlock()
 		return
 	}
+	wasEmpty := r.evHead >= len(r.evQueue)
 	r.evQueue = append(r.evQueue, ev)
-	r.evCond.Signal()
+	if wasEmpty {
+		r.evCond.Signal()
+	}
 	r.evMu.Unlock()
 }
 

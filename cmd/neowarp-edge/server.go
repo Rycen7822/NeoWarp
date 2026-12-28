@@ -1418,9 +1418,25 @@ func (s *edgeServer) handleStatelessProjectInspect(ctx context.Context, raw json
 	if !info.IsDir() {
 		return nil, invalidEdgeParamsErr(fmt.Errorf("%q is not a directory", normPath))
 	}
-	insp, err := s.localGit.InspectRepo(ctx, normPath)
-	if err != nil {
-		return nil, err
+	var (
+		insp    wsgit.RepoInspection
+		inspErr error
+		wts     []wsgit.WorktreeInfo
+		wtErr   error
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		insp, inspErr = s.localGit.InspectRepo(ctx, normPath)
+	}()
+	go func() {
+		defer wg.Done()
+		wts, wtErr = s.localGit.ListWorktrees(ctx, normPath)
+	}()
+	wg.Wait()
+	if inspErr != nil {
+		return nil, inspErr
 	}
 	out := rpcv1.ProjectInspectResult{
 		EnvID:         envID,
@@ -1432,7 +1448,7 @@ func (s *edgeServer) handleStatelessProjectInspect(ctx context.Context, raw json
 	}
 	if insp.IsGit && insp.Root != "" {
 		out.SuggestedName = baseNameEdge(insp.Root)
-		if wts, wtErr := s.localGit.ListWorktrees(ctx, insp.Root); wtErr == nil {
+		if wtErr == nil {
 			for _, wt := range wts {
 				if wt.Bare {
 					continue
@@ -1476,9 +1492,25 @@ func (s *edgeServer) handleStatelessWorkspaceBranches(ctx context.Context, raw j
 		EnvID:     envID,
 		RootPath:  rootPath,
 	}
-	insp, err := s.localGit.InspectRepo(ctx, rootPath)
-	if err != nil {
-		return nil, err
+	var (
+		insp    wsgit.RepoInspection
+		inspErr error
+		br      wsgit.BranchList
+		brErr   error
+		wg      sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		insp, inspErr = s.localGit.InspectRepo(ctx, rootPath)
+	}()
+	go func() {
+		defer wg.Done()
+		br, brErr = s.localGit.ListBranches(ctx, rootPath)
+	}()
+	wg.Wait()
+	if inspErr != nil {
+		return nil, inspErr
 	}
 	if !insp.IsGit {
 		return out, nil
@@ -1486,9 +1518,8 @@ func (s *edgeServer) handleStatelessWorkspaceBranches(ctx context.Context, raw j
 	if insp.Root != "" {
 		out.RootPath = insp.Root
 	}
-	br, err := s.localGit.ListBranches(ctx, out.RootPath)
-	if err != nil {
-		return nil, err
+	if brErr != nil {
+		return nil, brErr
 	}
 	out.Current = br.Current
 	out.DefaultBranch = br.DefaultBranch

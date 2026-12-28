@@ -105,6 +105,8 @@ type hostedSession struct {
 
 	nextSeq       uint64
 	ring          []ringItem
+	ringHead      int
+	ringLen       int
 	ringBytes     int
 	ringTruncated bool
 
@@ -120,10 +122,59 @@ func (hs *hostedSession) isBusyLocked() bool {
 }
 
 func (hs *hostedSession) oldestSeqLocked() uint64 {
-	if len(hs.ring) == 0 {
+	if hs.ringLen == 0 {
 		return 0
 	}
-	return hs.ring[0].buffered.Seq
+	return hs.ring[hs.ringHead].buffered.Seq
+}
+
+func (hs *hostedSession) ringAtLocked(i int) ringItem {
+	return hs.ring[(hs.ringHead+i)%len(hs.ring)]
+}
+
+func (hs *hostedSession) popRingHeadLocked() {
+	hs.ringBytes -= hs.ring[hs.ringHead].bytes
+	hs.ring[hs.ringHead] = ringItem{}
+	hs.ringHead++
+	if hs.ringHead == len(hs.ring) {
+		hs.ringHead = 0
+	}
+	hs.ringLen--
+	hs.ringTruncated = true
+}
+
+func (hs *hostedSession) pushRingLocked(item ringItem, maxEvents, maxBytes int) {
+	if maxEvents <= 0 {
+		maxEvents = 1
+	}
+	if hs.ringLen == len(hs.ring) {
+		if len(hs.ring) < maxEvents {
+			newCap := len(hs.ring) * 2
+			if newCap < 16 {
+				newCap = 16
+			}
+			if newCap > maxEvents {
+				newCap = maxEvents
+			}
+			grown := make([]ringItem, newCap)
+			if hs.ringLen > 0 {
+				first := min(hs.ringLen, len(hs.ring)-hs.ringHead)
+				copy(grown, hs.ring[hs.ringHead:hs.ringHead+first])
+				if rem := hs.ringLen - first; rem > 0 {
+					copy(grown[first:], hs.ring[:rem])
+				}
+			}
+			hs.ring = grown
+			hs.ringHead = 0
+		} else {
+			hs.popRingHeadLocked()
+		}
+	}
+	tail := (hs.ringHead + hs.ringLen) % len(hs.ring)
+	hs.ring[tail] = item
+	hs.ringLen++
+	hs.ringBytes += item.bytes
+	hs.trimRingLocked(maxEvents, maxBytes, false)
 }
 
 func (hs *hostedSession) summaryLocked(ep ipc.Endpoint) SessionSummary {
@@ -546,30 +597,29 @@ func (hs *hostedSession) trimRingLocked(maxEvents, maxBytes int, shrink bool) {
 	if maxEvents <= 0 {
 		maxEvents = 1
 	}
-	drop := 0
-	for len(hs.ring)-drop > maxEvents || (len(hs.ring)-drop > 1 && hs.ringBytes > maxBytes) {
-		hs.ringBytes -= hs.ring[drop].bytes
-		hs.ring[drop] = ringItem{}
-		drop++
-		hs.ringTruncated = true
+	for hs.ringLen > maxEvents || (hs.ringLen > 1 && hs.ringBytes > maxBytes) {
+		hs.popRingHeadLocked()
 	}
-	if drop > 0 {
-		rem := len(hs.ring) - drop
-		if shrink || cap(hs.ring) > max(maxEvents, rem*2) {
-			compacted := make([]ringItem, rem)
-			copy(compacted, hs.ring[drop:])
-			hs.ring = compacted
-		} else {
-			copy(hs.ring, hs.ring[drop:])
-			clear(hs.ring[rem:])
-			hs.ring = hs.ring[:rem]
+	if hs.ringLen == 0 {
+		hs.ringHead = 0
+		if shrink && len(hs.ring) > maxEvents*2 {
+			hs.ring = nil
 		}
 		return
 	}
-	if shrink && len(hs.ring) > 0 && cap(hs.ring) > max(len(hs.ring)*2, maxEvents) {
-		compacted := make([]ringItem, len(hs.ring))
-		copy(compacted, hs.ring)
+	if shrink && len(hs.ring) > max(hs.ringLen*2, maxEvents) {
+		newCap := max(hs.ringLen, min(maxEvents, 16))
+		if newCap > maxEvents {
+			newCap = maxEvents
+		}
+		compacted := make([]ringItem, newCap)
+		first := min(hs.ringLen, len(hs.ring)-hs.ringHead)
+		copy(compacted, hs.ring[hs.ringHead:hs.ringHead+first])
+		if rem := hs.ringLen - first; rem > 0 {
+			copy(compacted[first:], hs.ring[:rem])
+		}
 		hs.ring = compacted
+		hs.ringHead = 0
 	}
 }
 
@@ -590,6 +640,7 @@ func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 		hs.mu.Unlock()
 		return
 	}
+	wasBusy := hs.isBusyLocked()
 	if strings.TrimSpace(ev.SessionID) != "" {
 		hs.providerSessionID = strings.TrimSpace(ev.SessionID)
 	}
@@ -617,10 +668,18 @@ func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 		UsageMeta: meta,
 	}
 	sz := estimateEventBytes(ev)
-	hs.ring = append(hs.ring, ringItem{buffered: buffered, bytes: sz})
-	hs.ringBytes += sz
-	hs.trimRingLocked(s.cfg.MaxRingEvents, s.cfg.MaxRingBytes, false)
-	s.compactIdleRingLocked(hs)
+	hs.pushRingLocked(ringItem{buffered: buffered, bytes: sz}, s.cfg.MaxRingEvents, s.cfg.MaxRingBytes)
+	if !hs.isBusyLocked() && len(hs.attached) > 0 {
+		if wasBusy {
+			s.compactIdleRingLocked(hs)
+		} else {
+			hs.trimRingLocked(
+				min(s.cfg.MaxRingEvents, idleMaxRingEvents),
+				min(s.cfg.MaxRingBytes, idleMaxRingBytes),
+				false,
+			)
+		}
+	}
 
 	targets := make([]*ipc.Conn, 0, len(hs.attached))
 	for conn, minSeq := range hs.attached {
@@ -630,14 +689,21 @@ func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 	}
 	hs.mu.Unlock()
 
+	if len(targets) == 0 {
+		return
+	}
 	note := EventNotification{
 		HostedID:  hs.id,
 		Seq:       seq,
 		Event:     ev,
 		UsageMeta: meta,
 	}
+	frame, err := s.rpc.EncodeNotification(NotifyEvent, note)
+	if err != nil {
+		return
+	}
 	for _, conn := range targets {
-		_ = s.rpc.NotifyConn(conn, NotifyEvent, note)
+		_ = s.rpc.NotifyConnRaw(conn, frame)
 	}
 }
 
@@ -673,12 +739,16 @@ func (s *Server) onAdapterInbound(
 	}
 	hs.mu.Unlock()
 
-	note := InboundNotification{
-		HostedID: hs.id,
-		Req:      req,
-	}
-	for _, conn := range targets {
-		_ = s.rpc.NotifyConn(conn, NotifyInbound, note)
+	if len(targets) > 0 {
+		note := InboundNotification{
+			HostedID: hs.id,
+			Req:      req,
+		}
+		if frame, err := s.rpc.EncodeNotification(NotifyInbound, note); err == nil {
+			for _, conn := range targets {
+				_ = s.rpc.NotifyConnRaw(conn, frame)
+			}
+		}
 	}
 
 	defer func() {
@@ -742,7 +812,8 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 	totalBytes := 0
 	hasMore := false
 	nextAfter := p.AfterSeq
-	for _, it := range hs.ring {
+	for i := 0; i < hs.ringLen; i++ {
+		it := hs.ringAtLocked(i)
 		if it.buffered.Seq <= p.AfterSeq {
 			continue
 		}
@@ -1270,6 +1341,8 @@ func (s *Server) closeHostedSession(hs *hostedSession, reason string) {
 	clear(hs.pendingInbound)
 	clear(hs.ring)
 	hs.ring = nil
+	hs.ringHead = 0
+	hs.ringLen = 0
 	hs.ringBytes = 0
 	hs.mu.Unlock()
 
@@ -1284,9 +1357,13 @@ func (s *Server) closeHostedSession(hs *hostedSession, reason string) {
 		_ = hs.session.Close(closeCtx)
 		cancel()
 	}
-	note := ClosedNotification{HostedID: hs.id, Reason: reason}
-	for _, conn := range targets {
-		_ = s.rpc.NotifyConn(conn, NotifyClosed, note)
+	if len(targets) > 0 {
+		note := ClosedNotification{HostedID: hs.id, Reason: reason}
+		if frame, err := s.rpc.EncodeNotification(NotifyClosed, note); err == nil {
+			for _, conn := range targets {
+				_ = s.rpc.NotifyConnRaw(conn, frame)
+			}
+		}
 	}
 }
 

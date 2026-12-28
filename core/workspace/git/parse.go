@@ -170,30 +170,30 @@ func ParseUnifiedDiff(raw string, limits SizeLimits) []workspace.FileDiff {
 }
 
 func splitDiffSections(raw string) []string {
-	lines := strings.SplitAfter(raw, "\n")
 	var sections []string
-	var cur strings.Builder
-	hasCur := false
-
-	for _, line := range lines {
+	start := -1
+	pos := 0
+	for pos < len(raw) {
+		nl := strings.IndexByte(raw[pos:], '\n')
+		var lineEnd int
+		if nl < 0 {
+			lineEnd = len(raw)
+		} else {
+			lineEnd = pos + nl + 1
+		}
+		line := raw[pos:lineEnd]
 		if strings.HasPrefix(line, "diff --git ") {
-			if hasCur {
-				sections = append(sections, cur.String())
-				cur.Reset()
+			if start >= 0 && pos > start {
+				sections = append(sections, raw[start:pos])
 			}
-			hasCur = true
+			start = pos
+		} else if start < 0 && strings.HasPrefix(line, "--- ") {
+			start = pos
 		}
-		if !hasCur {
-			if strings.HasPrefix(line, "--- ") {
-				hasCur = true
-			} else {
-				continue
-			}
-		}
-		cur.WriteString(line)
+		pos = lineEnd
 	}
-	if hasCur && cur.Len() > 0 {
-		sections = append(sections, cur.String())
+	if start >= 0 && start < len(raw) {
+		sections = append(sections, raw[start:])
 	}
 	return sections
 }

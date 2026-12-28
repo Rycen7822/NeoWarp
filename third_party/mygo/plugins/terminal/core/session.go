@@ -107,6 +107,7 @@ type Session struct {
 	theme       *Theme
 	closed      bool
 	dirtyGen    uint64
+	osc133Gen   uint64
 	held        bool
 	heldSince   time.Time
 	holdTimer   *time.Timer
@@ -130,6 +131,7 @@ type Session struct {
 	resizeBarriers     atomic.Uint64
 	slowConsumerResets atomic.Uint64
 	mirrorBytesEmitted atomic.Uint64
+	lastOutputNano     atomic.Int64
 }
 
 // NewSession starts a headless terminal session. Returns an actionable error
@@ -330,8 +332,12 @@ func (s *Session) Feed(data []byte) {
 	if s.vt != nil && s.vt.raw != nil && !s.closed {
 		s.resetLeftModesLocked()
 		s.win32Input.track(data)
+		if bytes.Contains(data, []byte("]133;")) {
+			s.osc133Gen++
+		}
 		s.vt.Write(data)
 		s.dirtyGen++
+		s.lastOutputNano.Store(time.Now().UnixNano())
 		ev, s.events = s.events, sessionEvents{}
 		if ev.title {
 			title = s.vt.Title()
@@ -551,6 +557,43 @@ func (s *Session) Win32InputMode() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.win32Input.on
+}
+
+// LastOutputAt returns the wall clock time of the most recent Feed call (zero if none).
+func (s *Session) LastOutputAt() time.Time {
+	ns := s.lastOutputNano.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// Compress compresses idle scrollback pages in bounded lock-polite batches,
+// yielding early if new output arrives or the session closes.
+func (s *Session) Compress() bool {
+	compressed := false
+	for batch := 0; batch < 64; batch++ {
+		s.mu.Lock()
+		if s.closed || s.vt == nil || s.vt.raw == nil {
+			s.mu.Unlock()
+			return compressed
+		}
+		startGen := s.dirtyGen
+		more := false
+		for step := 0; step < 16; step++ {
+			more = s.vt.Compress()
+			compressed = true
+			if !more {
+				break
+			}
+		}
+		mutated := s.dirtyGen != startGen
+		s.mu.Unlock()
+		if !more || mutated {
+			return compressed
+		}
+	}
+	return compressed
 }
 
 // NewMirror attaches a new independent event-driven Mirror to the Session.

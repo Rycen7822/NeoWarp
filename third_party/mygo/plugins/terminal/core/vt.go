@@ -254,6 +254,22 @@ func (v *VT) Reset() {
 	}
 }
 
+// Compress compresses part of idle scrollback and reports whether more remains.
+func (v *VT) Compress() bool {
+	if v == nil || v.raw == nil {
+		return false
+	}
+	return v.raw.Compress()
+}
+
+// Activity returns a token that changes when scrollback becomes compressible.
+func (v *VT) Activity() uint64 {
+	if v == nil || v.raw == nil {
+		return 0
+	}
+	return v.raw.Activity()
+}
+
 // Free releases the native libghostty-vt terminal handle. Safe to call twice.
 func (v *VT) Free() {
 	if v == nil {

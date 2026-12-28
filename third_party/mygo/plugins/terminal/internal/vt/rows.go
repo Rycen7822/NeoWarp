@@ -18,17 +18,17 @@ const (
 
 // ScrollbackRows returns how many rows the scrollback holds.
 func (t *Terminal) ScrollbackRows() int {
-	var n uintptr
-	t.get(dataScrollbackRows, unsafe.Pointer(&n))
-	return int(n)
+	t.uptr = 0
+	t.get(dataScrollbackRows, unsafe.Pointer(&t.uptr))
+	return int(t.uptr)
 }
 
 // KittyKeyboardFlags returns the flags of the kitty keyboard protocol
 // programs set.
 func (t *Terminal) KittyKeyboardFlags() int {
-	var f uint8
-	t.get(dataKittyKeyboardFlags, unsafe.Pointer(&f))
-	return int(f)
+	t.u8 = 0
+	t.get(dataKittyKeyboardFlags, unsafe.Pointer(&t.u8))
+	return int(t.u8)
 }
 
 // ModifyOtherKeys reports whether xterm's modifyOtherKeys mode 2 is on
@@ -37,14 +37,19 @@ func (t *Terminal) KittyKeyboardFlags() int {
 // Kitty keyboard protocol, Ctrl+P is CSI 27 ; 5 ; 112 ~ in mode 2, and ^P
 // otherwise.
 func (t *Terminal) ModifyOtherKeys() bool {
-	e, err := NewKeyEncoder()
-	if err != nil {
-		return false
+	if t.keyEnc == nil {
+		e, err := NewKeyEncoder()
+		if err != nil {
+			return false
+		}
+		t.keyEnc = e
 	}
-	defer e.Free()
-	call(fnKeyEncoderSetoptFromTerminal, e.h, t.h)
-	var kitty uint8
-	call(fnKeyEncoderSetopt, e.h, 5, uintptr(unsafe.Pointer(&kitty)))
+	e := t.keyEnc
+	t.args[0], t.args[1] = e.h, t.h
+	callv(fnKeyEncoderSetoptFromTerminal, t.args[:2])
+	t.u8 = 0
+	t.args[0], t.args[1], t.args[2] = e.h, 5, uintptr(unsafe.Pointer(&t.u8))
+	callv(fnKeyEncoderSetopt, t.args[:3])
 	b := e.Encode(KeyEvent{Action: KeyPress, Key: KeyP, Mods: ModCtrl, Text: "p", Unshifted: 'p'})
 	return bytes.HasPrefix(b, []byte("\x1b[27;"))
 }

@@ -557,6 +557,14 @@ func (m *TabManager) SelectTab(tabID string) error {
 }
 
 func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
+	return m.materializeTabPanes(ctx, tabID, true)
+}
+
+func (m *TabManager) MaterializeBackgroundTabContext(ctx context.Context, tabID string) error {
+	return m.materializeTabPanes(ctx, tabID, false)
+}
+
+func (m *TabManager) materializeTabPanes(ctx context.Context, tabID string, activate bool) error {
 	type pendingPane struct {
 		paneID string
 		spec   terminal.SessionLaunchSpec
@@ -607,6 +615,18 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		}
 
 		if len(dormant) == 0 {
+			if !activate {
+				changed := len(mounted) > 0
+				m.mu.Unlock()
+				m.visMu.Unlock()
+				for _, c := range mounted {
+					m.syncHandleScrollback(c.spec.SessionID, c.handle)
+				}
+				if changed {
+					m.notify(ChangeStructure)
+				}
+				return nil
+			}
 			prevTab, activePaneID, handles := m.activateTabLocked(target)
 			changed := prevTab != target || len(mounted) > 0
 			m.mu.Unlock()
@@ -626,33 +646,74 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 		m.visMu.Unlock()
 
 		created := make([]createdPane, 0, len(dormant))
-		for _, item := range dormant {
+		var firstErr error
+		if len(dormant) == 1 {
+			item := dormant[0]
 			m.beginPendingSession(item.spec.SessionID)
 			m.setSessionProtected(item.spec.SessionID, true)
 			handle, grantedSpec, err := m.materializeSession(ctx, tabID, item.paneID, item.spec)
 			if err != nil {
 				m.setSessionProtected(item.spec.SessionID, false)
 				m.discardPendingSession(item.spec.SessionID)
-				releaseCreated(created)
-				if len(mounted) > 0 {
-					m.visMu.Lock()
-					m.mu.Lock()
-					if t := m.tabIndex[tabID]; t != nil && !t.visible {
-						m.setTabProtectedLocked(t, false)
-					}
-					m.mu.Unlock()
-					m.visMu.Unlock()
-					for _, c := range mounted {
-						m.syncHandleScrollback(c.spec.SessionID, c.handle)
-					}
-				}
-				return err
+				firstErr = err
+			} else {
+				created = append(created, createdPane{
+					paneID: item.paneID,
+					spec:   grantedSpec,
+					handle: handle,
+				})
 			}
-			created = append(created, createdPane{
-				paneID: item.paneID,
-				spec:   grantedSpec,
-				handle: handle,
-			})
+		} else {
+			type matResult struct {
+				pane createdPane
+				ok   bool
+				err  error
+			}
+			results := make([]matResult, len(dormant))
+			var wg sync.WaitGroup
+			for i, item := range dormant {
+				m.beginPendingSession(item.spec.SessionID)
+				m.setSessionProtected(item.spec.SessionID, true)
+				wg.Add(1)
+				go func(idx int, it pendingPane) {
+					defer wg.Done()
+					handle, grantedSpec, err := m.materializeSession(ctx, tabID, it.paneID, it.spec)
+					if err != nil {
+						m.setSessionProtected(it.spec.SessionID, false)
+						m.discardPendingSession(it.spec.SessionID)
+						results[idx] = matResult{err: err}
+						return
+					}
+					results[idx] = matResult{
+						pane: createdPane{paneID: it.paneID, spec: grantedSpec, handle: handle},
+						ok:   true,
+					}
+				}(i, item)
+			}
+			wg.Wait()
+			for _, r := range results {
+				if r.ok {
+					created = append(created, r.pane)
+				} else if firstErr == nil && r.err != nil {
+					firstErr = r.err
+				}
+			}
+		}
+		if firstErr != nil {
+			releaseCreated(created)
+			if len(mounted) > 0 {
+				m.visMu.Lock()
+				m.mu.Lock()
+				if t := m.tabIndex[tabID]; t != nil && !t.visible {
+					m.setTabProtectedLocked(t, false)
+				}
+				m.mu.Unlock()
+				m.visMu.Unlock()
+				for _, c := range mounted {
+					m.syncHandleScrollback(c.spec.SessionID, c.handle)
+				}
+			}
+			return firstErr
 		}
 
 		var orphaned []createdPane
@@ -706,6 +767,22 @@ func (m *TabManager) SelectTabContext(ctx context.Context, tabID string) error {
 			m.visMu.Unlock()
 			releaseCreated(orphaned)
 			continue
+		}
+		if !activate {
+			if !target.visible {
+				m.setTabProtectedLocked(target, false)
+			}
+			m.mu.Unlock()
+			m.visMu.Unlock()
+
+			releaseCreated(orphaned)
+			for _, c := range mounted {
+				m.syncHandleScrollback(c.spec.SessionID, c.handle)
+			}
+			if len(mounted) > 0 {
+				m.notify(ChangeStructure)
+			}
+			return nil
 		}
 		_, activePaneID, toShow = m.activateTabLocked(target)
 		m.mu.Unlock()

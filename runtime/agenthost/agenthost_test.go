@@ -1716,7 +1716,7 @@ func TestAgentIdleRingCompactionAndOpenLocksPruned(t *testing.T) {
 	}
 
 	hs.mu.Lock()
-	ringLen := len(hs.ring)
+	ringLen := hs.ringLen
 	ringCap := cap(hs.ring)
 	ringBytes := hs.ringBytes
 	hs.mu.Unlock()

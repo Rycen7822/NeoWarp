@@ -585,14 +585,16 @@ type Terminal struct {
 	painterGen int
 
 	// mu guards the emulator, which the reader changes and frames read.
-	mu        sync.Mutex
-	term      *vt.Terminal
-	altScreen atomic.Bool
-	size      gridSize
-	asked     gridSize // what the view last asked Conn for, with ResizeByConn
-	events    events
-	closed    bool
-	clipOut   []string // what programs copied, for the view to write
+	mu   sync.Mutex
+	term *vt.Terminal
+	// altScreen tracks alternate screen mode without acquiring t.mu.
+	altScreen      atomic.Bool
+	lastOutputNano atomic.Int64
+	size           gridSize
+	asked          gridSize // what the view last asked Conn for, with ResizeByConn
+	events         events
+	closed         bool
+	clipOut        []string // what programs copied, for the view to write
 
 	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
 	// which keys are sent in while it is on (encodeWin32Key).
@@ -1145,6 +1147,7 @@ func (t *Terminal) write(p []byte) {
 			t.input.track(p)
 		}
 		t.term.Write(p)
+		t.lastOutputNano.Store(time.Now().UnixNano())
 		t.altScreen.Store(t.term.AltScreen())
 		ev, t.events = t.events, events{}
 		if ev.title {
@@ -1642,6 +1645,42 @@ func (t *Terminal) ClearScreen() bool {
 
 // ClearScrollback clears the scrollback, leaving the screen as it is.
 func (t *Terminal) ClearScrollback() { t.write([]byte("\x1b[3J")) }
+
+// LastOutputAt returns the timestamp of the most recent terminal output write.
+func (t *Terminal) LastOutputAt() time.Time {
+	ns := t.lastOutputNano.Load()
+	if ns == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// Compress compresses idle scrollback pages in bounded lock-polite batches.
+func (t *Terminal) Compress() bool {
+	compressed := false
+	for batch := 0; batch < 64; batch++ {
+		t.mu.Lock()
+		if t.closed || t.term == nil {
+			t.mu.Unlock()
+			return compressed
+		}
+		startNano := t.lastOutputNano.Load()
+		more := false
+		for step := 0; step < 16; step++ {
+			more = t.term.Compress()
+			compressed = true
+			if !more {
+				break
+			}
+		}
+		mutated := t.lastOutputNano.Load() != startNano
+		t.mu.Unlock()
+		if !more || mutated {
+			return compressed
+		}
+	}
+	return compressed
+}
 
 // SetScrollbackLimit updates the native scrollback memory limit in bytes.
 func (t *Terminal) SetScrollbackLimit(bytes int) {

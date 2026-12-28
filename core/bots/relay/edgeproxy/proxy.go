@@ -24,6 +24,13 @@ const (
 	DefaultHeaderWait = 10 * time.Second
 )
 
+var proxyStreamBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
+
 var (
 	DefaultRetryBackoffs = []time.Duration{
 		50 * time.Millisecond,
@@ -212,7 +219,9 @@ func (p *BotToolsProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if flusher != nil {
 		flusher.Flush()
 	}
-	buf := make([]byte, 32*1024)
+	bp := proxyStreamBufPool.Get().(*[]byte)
+	buf := *bp
+	defer proxyStreamBufPool.Put(bp)
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {

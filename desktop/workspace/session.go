@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"sync"
+	"time"
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/plugins/terminal/core"
@@ -11,6 +12,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 )
 
+var terminalIdleCompressDelay = 30 * time.Second
+
 type hostedPTYConn interface {
 	Detach() error
 	ActiveProcessCount() (uint32, error)
@@ -19,6 +22,7 @@ type hostedPTYConn interface {
 	Clear(scrollbackOnly bool) error
 	SetTheme(th core.Theme) error
 	SetScrollbackLimit(bytes int) error
+	Compress(minIdle time.Duration) error
 	Dimensions() (cols, rows, cellW, cellH int)
 	HostRef() ptyhost.HostRef
 	Alive() bool
@@ -33,11 +37,13 @@ type TerminalSession struct {
 	job    *procutil.Job
 	hosted hostedPTYConn
 
-	mu           sync.Mutex
-	scrollbackMu sync.Mutex
-	visible      bool
-	focused      bool
-	closed       bool
+	mu            sync.Mutex
+	scrollbackMu  sync.Mutex
+	visible       bool
+	focused       bool
+	closed        bool
+	compressTimer *time.Timer
+	compressGen   uint64
 }
 
 var _ terminal.SessionHandle = (*TerminalSession)(nil)
@@ -279,16 +285,70 @@ func (s *TerminalSession) SyncScrollback(resolve func() int) {
 	}
 }
 
-// SetVisible updates visibility, calling Terminal.DetachView synchronously when hidden.
+// SetVisible updates visibility, calling Terminal.DetachView synchronously when hidden
+// and arming idle scrollback compression after terminalIdleCompressDelay.
 func (s *TerminalSession) SetVisible(visible bool) {
 	s.mu.Lock()
 	s.visible = visible
 	closed := s.closed
 	term := s.term
+	if visible || closed {
+		s.stopIdleCompressLocked()
+	} else {
+		s.armIdleCompressLocked(terminalIdleCompressDelay)
+	}
 	s.mu.Unlock()
 
 	if !visible && !closed && term != nil {
 		term.DetachView()
+	}
+}
+
+func (s *TerminalSession) stopIdleCompressLocked() {
+	s.compressGen++
+	if s.compressTimer != nil {
+		s.compressTimer.Stop()
+		s.compressTimer = nil
+	}
+}
+
+func (s *TerminalSession) armIdleCompressLocked(delay time.Duration) {
+	if delay <= 0 {
+		return
+	}
+	s.stopIdleCompressLocked()
+	gen := s.compressGen
+	s.compressTimer = time.AfterFunc(delay, func() {
+		s.runIdleCompress(gen)
+	})
+}
+
+func (s *TerminalSession) runIdleCompress(gen uint64) {
+	delay := terminalIdleCompressDelay
+	s.mu.Lock()
+	if s.closed || s.visible || s.compressGen != gen {
+		s.mu.Unlock()
+		return
+	}
+	s.compressTimer = nil
+	term := s.term
+	hosted := s.hosted
+	if term != nil {
+		if last := term.LastOutputAt(); !last.IsZero() {
+			if rem := delay - time.Since(last); rem > 0 {
+				s.armIdleCompressLocked(rem)
+				s.mu.Unlock()
+				return
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	if term != nil {
+		term.Compress()
+	}
+	if hosted != nil {
+		_ = hosted.Compress(delay)
 	}
 }
 
@@ -351,6 +411,7 @@ func (s *TerminalSession) closeWithMode(detach bool) error {
 	s.closed = true
 	s.visible = false
 	s.focused = false
+	s.stopIdleCompressLocked()
 	term := s.term
 	job := s.job
 	hosted := s.hosted

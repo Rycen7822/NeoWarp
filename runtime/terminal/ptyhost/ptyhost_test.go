@@ -597,3 +597,70 @@ func TestMirrorConnAcceptsOversizedSingleFullFrameWithoutResync(t *testing.T) {
 		t.Fatalf("ready=%d bytes=%d, want 1/%d", readyCount, readyBytes, len(payload))
 	}
 }
+
+func TestBinaryV2FrameDeliveryAndV1Fallback(t *testing.T) {
+	raw := encodeBinaryFrameV2("sess-bin", 7, 42, uint8(core.FrameDelta), 120, 40, 1, 3, []byte("hello\x00\nvt"))
+	fn, ok := decodeBinaryFrameV2(raw[ipc.BinaryFrameHeaderSize:])
+	if !ok {
+		t.Fatal("decodeBinaryFrameV2 returned false")
+	}
+	if fn.SessionID != "sess-bin" || fn.Epoch != 7 || fn.Sequence != 42 ||
+		fn.Kind != uint8(core.FrameDelta) || fn.Cols != 120 || fn.Rows != 40 ||
+		fn.ChunkIdx != 1 || fn.ChunkCnt != 3 || string(fn.Payload) != "hello\x00\nvt" {
+		t.Fatalf("decoded mismatch: %+v", fn)
+	}
+
+	loadTestGhosttyOrSkip(t)
+	_, ep, cleanup := startInProcessHost(t, 5*time.Second, 30*time.Second, nil)
+	defer cleanup()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cV2, err := Dial(ctx, ep)
+	if err != nil {
+		t.Fatalf("Dial v2: %v", err)
+	}
+	defer cV2.Close()
+	if !cV2.HasFeature(FeatureMirrorBinaryV2) || !cV2.HasFeature(FeatureCompressV1) {
+		t.Fatalf("expected binary-v2 & compress-v1 features advertised")
+	}
+
+	created, err := cV2.Create(ctx, CreateParams{
+		Command: testInteractiveShellCommand(),
+		Cols:    80,
+		Rows:    24,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	mcV2, _, err := cV2.Attach(ctx, AttachParams{SessionID: created.SessionID}, terminal.ShellIntegrationHooks{})
+	if err != nil {
+		t.Fatalf("Attach v2: %v", err)
+	}
+	colV2 := newMirrorCollector(mcV2)
+	if _, err := mcV2.Write([]byte("echo BINARY_V2_OK\r\n")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	colV2.waitContains(t, "BINARY_V2_OK", 5*time.Second)
+	if err := mcV2.Compress(0); err != nil {
+		t.Fatalf("Compress: %v", err)
+	}
+	if err := mcV2.Detach(); err != nil {
+		t.Fatalf("Detach v2: %v", err)
+	}
+
+	cV1, err := Dial(ctx, ep)
+	if err != nil {
+		t.Fatalf("Dial v1: %v", err)
+	}
+	defer cV1.Close()
+	cV1.disableBinaryV2.Store(true)
+	mcV1, _, err := cV1.Attach(ctx, AttachParams{SessionID: created.SessionID}, terminal.ShellIntegrationHooks{})
+	if err != nil {
+		t.Fatalf("Attach v1 fallback: %v", err)
+	}
+	colV1 := newMirrorCollector(mcV1)
+	colV1.waitContains(t, "BINARY_V2_OK", 5*time.Second)
+	_ = mcV1.Close()
+}

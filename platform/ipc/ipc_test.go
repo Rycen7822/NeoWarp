@@ -2258,3 +2258,92 @@ func TestLargeFramesDecodeCleanlyOver32KiBReadBuffer(t *testing.T) {
 	_ = cli.Close()
 	<-done
 }
+
+func TestBinaryFrameAndJSONInterleavedOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	srvSide, cliSide := newInMemoryStreamPair()
+	srv := NewServer(ServerConfig{ServerName: "bin-test"})
+	var srvConn *Conn
+	srv.Register("test.bind", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		c, ok := ConnFromContext(ctx)
+		if !ok {
+			return nil, ErrNoConnInContext
+		}
+		srvConn = c
+		return map[string]bool{"ok": true}, nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeConn(ctx, srvSide) }()
+
+	var mu sync.Mutex
+	var events []string
+	var binPayloads [][]byte
+	allDone := make(chan struct{})
+	record := func(ev string) {
+		mu.Lock()
+		events = append(events, ev)
+		if len(events) == 4 {
+			close(allDone)
+		}
+		mu.Unlock()
+	}
+
+	cli := NewClient(cliSide, ClientConfig{
+		OnNotification: func(method string, _ json.RawMessage) {
+			record("json:" + method)
+		},
+		OnBinaryFrame: func(body []byte) {
+			mu.Lock()
+			binPayloads = append(binPayloads, append([]byte(nil), body...))
+			mu.Unlock()
+			record("bin")
+		},
+	})
+	defer cli.Close()
+
+	if err := cli.Call(ctx, "test.bind", nil, nil); err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	if err := srv.NotifyConn(srvConn, "n1", map[string]int{"i": 1}); err != nil {
+		t.Fatalf("n1: %v", err)
+	}
+	bigBin := bytes.Repeat([]byte{0xAB, 0x00, '\n', 0xCD}, 16<<10)
+	rawBin := make([]byte, BinaryFrameHeaderSize+len(bigBin))
+	WriteBinaryFrameHeader(rawBin[:BinaryFrameHeaderSize], len(bigBin))
+	copy(rawBin[BinaryFrameHeaderSize:], bigBin)
+	if err := srv.NotifyConnRaw(srvConn, rawBin); err != nil {
+		t.Fatalf("NotifyConnRaw: %v", err)
+	}
+	if err := srv.NotifyConn(srvConn, "n2", map[string]int{"i": 2}); err != nil {
+		t.Fatalf("n2: %v", err)
+	}
+	smallBin := []byte{0x01, 0x02, 0x03}
+	rawSmall := make([]byte, BinaryFrameHeaderSize+len(smallBin))
+	WriteBinaryFrameHeader(rawSmall[:BinaryFrameHeaderSize], len(smallBin))
+	copy(rawSmall[BinaryFrameHeaderSize:], smallBin)
+	if err := srv.NotifyConnRaw(srvConn, rawSmall); err != nil {
+		t.Fatalf("NotifyConnRaw small: %v", err)
+	}
+
+	select {
+	case <-allDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for interleaved frames; got %v", events)
+	}
+	want := []string{"json:n1", "bin", "json:n2", "bin"}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("order mismatch at %d: got %v, want %v", i, events, want)
+		}
+	}
+	if len(binPayloads) != 2 || !bytes.Equal(binPayloads[0], bigBin) || !bytes.Equal(binPayloads[1], smallBin) {
+		t.Fatalf("binary payloads corrupted: lens=%d,%d", len(binPayloads[0]), len(binPayloads[1]))
+	}
+	if err := cli.Call(ctx, rpcv1.MethodPing, nil, nil); err != nil {
+		t.Fatalf("ping after binary frames: %v", err)
+	}
+	_ = cli.Close()
+	<-done
+}

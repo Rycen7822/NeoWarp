@@ -772,7 +772,9 @@ func streamNormalizedJSON(
 	flusher, _ := w.(http.Flusher)
 
 	var buf bytes.Buffer
-	tmp := make([]byte, 32*1024)
+	bp := relayStreamBufPool.Get().(*[]byte)
+	tmp := *bp
+	defer relayStreamBufPool.Put(bp)
 	for {
 		n, readErr := readBodyChunkWithDeadline(upstream.Body, tmp, !passthrough && resv.Held() > 0, deadline)
 		if n > 0 {
@@ -931,7 +933,9 @@ func streamNormalizedSSE(
 		return writeAndFlush(tail, false)
 	}
 
-	tmp := make([]byte, 32*1024)
+	bp := relayStreamBufPool.Get().(*[]byte)
+	tmp := *bp
+	defer relayStreamBufPool.Put(bp)
 	for {
 		if len(remaining) > 0 && !skippingOversized && resv.Held() == 0 {
 			if _, err := reserveInitialWithDeadline(ctx, resv, InitialChunkedReserveBytes, deadline); err != nil {

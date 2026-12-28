@@ -199,6 +199,14 @@ func (c *JSONRPCConn) Done() <-chan struct{} {
 	return c.done
 }
 
+var lspWriteBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+const maxPooledLSPWriteBufCap = 256 << 10
+
 func (c *JSONRPCConn) writeMessage(env rpcEnvelope) error {
 	body, err := json.Marshal(env)
 	if err != nil {
@@ -208,14 +216,24 @@ func (c *JSONRPCConn) writeMessage(env rpcEnvelope) error {
 		return fmt.Errorf("%w: %d > %d", ErrMessageTooLarge, len(body), c.maxBytes)
 	}
 
-	header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(body))
+	buf := lspWriteBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledLSPWriteBufCap {
+			buf.Reset()
+			lspWriteBufPool.Put(buf)
+		}
+	}()
+	buf.Grow(len(body) + 32)
+	buf.WriteString("Content-Length: ")
+	var numTmp [20]byte
+	buf.Write(strconv.AppendInt(numTmp[:0], int64(len(body)), 10))
+	buf.WriteString("\r\n\r\n")
+	buf.Write(body)
+
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-
-	if _, err := io.WriteString(c.w, header); err != nil {
-		return err
-	}
-	_, err = c.w.Write(body)
+	_, err = c.w.Write(buf.Bytes())
 	return err
 }
 

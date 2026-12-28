@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal/core"
 
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
 )
 
@@ -24,14 +25,15 @@ const (
 )
 
 type Client struct {
-	ep         ipc.Endpoint
-	cli        *ipc.Client
-	binaryHash string
-	features   map[string]bool
-	closing    atomic.Bool
-	redialFn   func(ctx context.Context, ep ipc.Endpoint) (*Client, error)
-	mu         sync.RWMutex
-	conns      map[string]*MirrorConn
+	ep              ipc.Endpoint
+	cli             *ipc.Client
+	binaryHash      string
+	features        map[string]bool
+	disableBinaryV2 atomic.Bool
+	closing         atomic.Bool
+	redialFn        func(ctx context.Context, ep ipc.Endpoint) (*Client, error)
+	mu              sync.RWMutex
+	conns           map[string]*MirrorConn
 }
 
 func Dial(ctx context.Context, ep ipc.Endpoint) (*Client, error) {
@@ -42,6 +44,7 @@ func Dial(ctx context.Context, ep ipc.Endpoint) (*Client, error) {
 	}
 	cli, err := ipc.Dial(ctx, ep, ipc.ClientConfig{
 		OnNotification: c.handleNotification,
+		OnBinaryFrame:  c.handleBinaryFrame,
 	})
 	if err != nil {
 		return nil, err
@@ -81,6 +84,20 @@ func (c *Client) Close() error {
 	}
 	c.closing.Store(true)
 	return c.cli.Close()
+}
+
+func (c *Client) useBinaryFrames() bool {
+	return c != nil && !c.disableBinaryV2.Load() && c.HasFeature(FeatureMirrorBinaryV2)
+}
+
+func (c *Client) handleBinaryFrame(body []byte) {
+	fn, ok := decodeBinaryFrameV2(body)
+	if !ok {
+		return
+	}
+	if mc := c.lookup(fn.SessionID); mc != nil {
+		mc.pushFrame(fn)
+	}
 }
 
 func (c *Client) handleNotification(method string, raw json.RawMessage) {
@@ -211,6 +228,9 @@ func (c *Client) Attach(
 	p AttachParams,
 	hooks terminal.ShellIntegrationHooks,
 ) (*MirrorConn, AttachResult, error) {
+	if !p.BinaryFrames && c.useBinaryFrames() {
+		p.BinaryFrames = true
+	}
 	mc := newMirrorConn(c, p.SessionID, hooks)
 	c.register(mc)
 
@@ -407,11 +427,12 @@ func (m *MirrorConn) reattachOnClient(newCli *Client) error {
 	defer cancel()
 	var res AttachResult
 	err := newCli.cli.Call(ctx, MethodAttach, AttachParams{
-		SessionID:  m.sessionID,
-		Cols:       cols,
-		Rows:       rows,
-		CellWidth:  cw,
-		CellHeight: ch,
+		SessionID:    m.sessionID,
+		Cols:         cols,
+		Rows:         rows,
+		CellWidth:    cw,
+		CellHeight:   ch,
+		BinaryFrames: newCli.useBinaryFrames(),
 	}, &res)
 	if err != nil {
 		newCli.unregister(m.sessionID, m)
@@ -858,6 +879,25 @@ func (m *MirrorConn) Resync() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return c.cli.Call(ctx, MethodResync, ResyncParams{SessionID: m.sessionID}, nil)
+}
+
+func (m *MirrorConn) Compress(minIdle time.Duration) error {
+	c := m.currentClient()
+	if c == nil || c.Closed() || !c.HasFeature(FeatureCompressV1) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := c.cli.Call(ctx, MethodCompress, CompressParams{
+		SessionID: m.sessionID,
+		MinIdleMs: minIdle.Milliseconds(),
+	}, nil)
+	if err != nil {
+		if rpcErr, ok := err.(*rpcv1.Error); ok && rpcErr.Code == rpcv1.CodeMethodNotFound {
+			return nil
+		}
+	}
+	return err
 }
 
 func (m *MirrorConn) Detach() error {

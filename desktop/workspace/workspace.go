@@ -659,12 +659,33 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 			targetIdx = 0
 		}
 	}
+	active := restored[targetIdx]
+	var materializeIDs []string
 	for i, rt := range restored {
 		if i != targetIdx && rt.hasHostedRef {
-			_ = w.mgr.SelectTabContext(context.Background(), rt.liveTabID)
+			materializeIDs = append(materializeIDs, rt.liveTabID)
 		}
 	}
-	active := restored[targetIdx]
+	if len(materializeIDs) > 0 {
+		var wg sync.WaitGroup
+		wg.Add(len(materializeIDs) + 1)
+		var activeErr error
+		go func() {
+			defer wg.Done()
+			activeErr = w.mgr.MaterializeBackgroundTabContext(context.Background(), active.liveTabID)
+		}()
+		for _, id := range materializeIDs {
+			tabID := id
+			go func() {
+				defer wg.Done()
+				_ = w.mgr.MaterializeBackgroundTabContext(context.Background(), tabID)
+			}()
+		}
+		wg.Wait()
+		if activeErr != nil {
+			return activeErr
+		}
+	}
 	if err := w.mgr.SelectTabContext(context.Background(), active.liveTabID); err != nil {
 		return err
 	}

@@ -446,3 +446,74 @@ func TestInputQueuePriorityCancelAndProtocolFlood(t *testing.T) {
 		t.Fatalf("PrioritySentCount = %d, want 1", st.PrioritySentCount)
 	}
 }
+
+func TestMirrorFullFrameVTAndCompressRoundTrip(t *testing.T) {
+	requireVTLoaded(t)
+	sess, err := core.NewSession(core.SessionOptions{
+		ID:            "vt-full-compress",
+		Offline:       true,
+		Cols:          80,
+		Rows:          12,
+		NoExitMessage: true,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	var payload bytes.Buffer
+	for i := 0; i < 80; i++ {
+		fmt.Fprintf(&payload, "\x1b[38;2;%d;%d;200mline-%03d\x1b[0m\r\n", (i*3)%255, (i*5)%255, i)
+	}
+	payload.WriteString("\x1b]133;A\a$ \x1b]133;B\aactive-prompt")
+	sess.Feed(payload.Bytes())
+
+	m, err := sess.NewMirror(core.MirrorOptions{})
+	if err != nil {
+		t.Fatalf("NewMirror: %v", err)
+	}
+	defer m.Close()
+
+	full, ok := m.NextFrame()
+	if !ok || full.Kind != core.FrameFull || len(full.Payload) == 0 {
+		t.Fatalf("expected FrameFull, got ok=%v kind=%v len=%d", ok, full.Kind, len(full.Payload))
+	}
+
+	replica, err := core.NewSession(core.SessionOptions{
+		ID:            "vt-full-replica",
+		Offline:       true,
+		Cols:          80,
+		Rows:          12,
+		NoExitMessage: true,
+	})
+	if err != nil {
+		t.Fatalf("replica NewSession: %v", err)
+	}
+	defer replica.Close()
+	replica.Feed(full.Payload)
+
+	txt := replica.Text()
+	for _, want := range []string{"line-000", "line-040", "line-079", "active-prompt"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("replica missing %q after FrameFull (text len=%d)", want, len(txt))
+		}
+	}
+
+	sess.Feed([]byte("\r\nDELTA_AFTER_VT"))
+	delta, ok := m.NextFrame()
+	if !ok || delta.Kind != core.FrameDelta {
+		t.Fatalf("expected FrameDelta after FrameFull, got ok=%v kind=%v", ok, delta.Kind)
+	}
+	replica.Feed(delta.Payload)
+	if !strings.Contains(replica.Text(), "DELTA_AFTER_VT") {
+		t.Fatalf("replica missing DELTA_AFTER_VT after incremental delta")
+	}
+
+	if sess.LastOutputAt().IsZero() {
+		t.Fatal("expected non-zero LastOutputAt after Feed")
+	}
+	_ = sess.Compress()
+	if !strings.Contains(sess.Text(), "line-000") || !strings.Contains(sess.Text(), "DELTA_AFTER_VT") {
+		t.Fatal("scrollback corrupted after Compress()")
+	}
+}

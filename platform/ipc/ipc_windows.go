@@ -471,6 +471,8 @@ type winPipeConn struct {
 	writeMu     sync.Mutex
 	readOv      *windows.Overlapped
 	writeOv     *windows.Overlapped
+	readN       uint32
+	writeN      uint32
 	readEvents  [2]windows.Handle
 	writeEvents [2]windows.Handle
 }
@@ -509,46 +511,55 @@ func newWinPipeConn(h windows.Handle, pipeName string, serverSide bool) (*winPip
 }
 
 func (c *winPipeConn) Read(p []byte) (int, error) {
-	return c.doOverlappedIO(&c.readMu, &c.readDeadline, c.readEvent, c.readOv, c.readEvents[:], p, true, windows.ReadFile)
-}
-
-func (c *winPipeConn) Write(p []byte) (int, error) {
-	return c.doOverlappedIO(&c.writeMu, &c.writeDeadline, c.writeEvent, c.writeOv, c.writeEvents[:], p, false, windows.WriteFile)
-}
-
-func (c *winPipeConn) doOverlappedIO(
-	mu *sync.Mutex,
-	deadline *atomic.Int64,
-	ioEvent windows.Handle,
-	ov *windows.Overlapped,
-	waitHandles []windows.Handle,
-	p []byte,
-	isRead bool,
-	ioFn func(windows.Handle, []byte, *uint32, *windows.Overlapped) error,
-) (int, error) {
-	mu.Lock()
-	defer mu.Unlock()
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	if c.closed.Load() {
 		return 0, net.ErrClosed
 	}
 	if len(p) == 0 {
 		return 0, nil
 	}
-	timeoutMs, expired := deadlineTimeoutMs(deadline.Load())
+	timeoutMs, expired := deadlineTimeoutMs(c.readDeadline.Load())
 	if expired {
 		return 0, os.ErrDeadlineExceeded
 	}
-	if err := windows.ResetEvent(ioEvent); err != nil {
+	if err := windows.ResetEvent(c.readEvent); err != nil {
 		return 0, err
 	}
-	*ov = windows.Overlapped{HEvent: ioEvent}
+	*c.readOv = windows.Overlapped{HEvent: c.readEvent}
 	var pinner runtime.Pinner
-	pinner.Pin(ov)
+	pinner.Pin(c.readOv)
 	pinner.Pin(&p[0])
 	defer pinner.Unpin()
-	var n uint32
-	err := ioFn(c.handle, p, &n, ov)
-	return c.finishOverlapped(ov, waitHandles, n, err, timeoutMs, isRead)
+	c.readN = 0
+	err := windows.ReadFile(c.handle, p, &c.readN, c.readOv)
+	return c.finishOverlapped(c.readOv, c.readEvents[:], c.readN, err, timeoutMs, true)
+}
+
+func (c *winPipeConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	timeoutMs, expired := deadlineTimeoutMs(c.writeDeadline.Load())
+	if expired {
+		return 0, os.ErrDeadlineExceeded
+	}
+	if err := windows.ResetEvent(c.writeEvent); err != nil {
+		return 0, err
+	}
+	*c.writeOv = windows.Overlapped{HEvent: c.writeEvent}
+	var pinner runtime.Pinner
+	pinner.Pin(c.writeOv)
+	pinner.Pin(&p[0])
+	defer pinner.Unpin()
+	c.writeN = 0
+	err := windows.WriteFile(c.handle, p, &c.writeN, c.writeOv)
+	return c.finishOverlapped(c.writeOv, c.writeEvents[:], c.writeN, err, timeoutMs, false)
 }
 
 func cancelOverlapped(h windows.Handle, ov *windows.Overlapped) (uint32, error) {

@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"encoding/base64"
-	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -80,16 +79,28 @@ type Mirror struct {
 	alt                     bool
 	lastGen                 uint64
 
-	ids        []vt.RowID
-	sent, main [][]byte
-	scrollback int
-	modes      string
-	win32On    bool
-	colors     string
-	cursor     string
-	title      string
-	imgs       [2]mirroredImages
-	placement  uint32
+	ids           []vt.RowID
+	lines         []line
+	sent, main    [][]byte
+	scrollback    int
+	lastOSC133Gen uint64
+	modes         string
+	win32On       bool
+	colors        string
+	cursor        string
+	title         string
+	imgs          [2]mirroredImages
+	placement     uint32
+
+	rs          *vt.RenderState
+	rsValid     bool
+	scrollRS    *vt.RenderState
+	readScratch lineReadScratch
+	outBuf      bytes.Buffer
+	modesBuf    bytes.Buffer
+	curBuf      bytes.Buffer
+	colorsBuf   bytes.Buffer
+	onModes     []vt.Mode
 
 	mouseMaskValid bool
 	mouseMask      uint32
@@ -191,6 +202,8 @@ func (m *Mirror) resetLocked(slowConsumer bool) {
 	m.needReset = true
 	m.awaitingFullAfterResize = false
 	m.started = false
+	m.rsValid = false
+	m.lines = nil
 	m.queue = nil
 	m.queuedBytes = 0
 	if slowConsumer {
@@ -208,9 +221,25 @@ func (m *Mirror) Close() {
 		return
 	}
 	m.closed = true
+	m.rsValid = false
+	if m.rs != nil {
+		m.rs.Free()
+		m.rs = nil
+	}
+	if m.scrollRS != nil {
+		m.scrollRS.Free()
+		m.scrollRS = nil
+	}
+	m.readScratch = lineReadScratch{}
+	m.outBuf = bytes.Buffer{}
+	m.modesBuf = bytes.Buffer{}
+	m.curBuf = bytes.Buffer{}
+	m.colorsBuf = bytes.Buffer{}
+	m.onModes = nil
 	m.queue = nil
 	m.queuedBytes = 0
 	m.ids = nil
+	m.lines = nil
 	m.sent = nil
 	m.main = nil
 	m.imgs = [2]mirroredImages{}
@@ -338,20 +367,35 @@ func (m *Mirror) Stats() MirrorStats {
 	}
 }
 
+const maxRetainedMirrorOutBufCap = 512 << 10
+
+func (m *Mirror) takeOutPayload() []byte {
+	raw := m.outBuf.Bytes()
+	payload := make([]byte, len(raw))
+	copy(payload, raw)
+	if m.outBuf.Cap() > maxRetainedMirrorOutBufCap {
+		m.outBuf = bytes.Buffer{}
+	} else {
+		m.outBuf.Reset()
+	}
+	return payload
+}
+
 func (m *Mirror) nextFrameLocked() (MirrorFrame, bool) {
 	if m.closed {
 		return MirrorFrame{}, false
 	}
 	s := m.s
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.closed || s.vt == nil || s.vt.raw == nil {
+		s.mu.Unlock()
 		return MirrorFrame{}, false
 	}
 	term := s.vt.raw
 	curDims := s.dims
 	if term.Mode(vt.ModeSyncOutput) && s.held && time.Since(s.heldSince) < s.syncHoldTimeout {
+		s.mu.Unlock()
 		return MirrorFrame{
 			SessionID:  m.sessionID,
 			Epoch:      m.epoch,
@@ -367,12 +411,14 @@ func (m *Mirror) nextFrameLocked() (MirrorFrame, bool) {
 
 	// Idle fast-path: zero RenderState FFI allocations when nothing mutated.
 	if m.started && !m.needReset && !m.awaitingFullAfterResize && !dimsChanged && m.lastGen == curGen && !hasClip {
+		s.mu.Unlock()
 		return MirrorFrame{}, false
 	}
 
 	// Step 1 on dimension change: emit an ordered FrameResize barrier in a new
 	// epoch BEFORE emitting the full frame at the new dimensions.
 	if dimsChanged {
+		s.mu.Unlock()
 		m.epoch++
 		m.seq = 1
 		m.dims = curDims
@@ -395,17 +441,19 @@ func (m *Mirror) nextFrameLocked() (MirrorFrame, bool) {
 
 	// Step 2 after FrameResize OR initial attach / Reset: emit FrameFull.
 	if m.awaitingFullAfterResize || !m.started || m.needReset {
+		m.outBuf.Reset()
+		ok := m.buildFrameLocked(&m.outBuf, term, true)
+		s.mu.Unlock()
+		if !ok {
+			return MirrorFrame{}, false
+		}
 		if m.awaitingFullAfterResize {
 			m.seq++
 		} else {
 			m.epoch++
 			m.seq = 1
 		}
-		var out bytes.Buffer
-		if !m.buildFrameLocked(&out, term, true) {
-			return MirrorFrame{}, false
-		}
-		payload := out.Bytes()
+		payload := m.takeOutPayload()
 		m.started = true
 		m.needReset = false
 		m.awaitingFullAfterResize = false
@@ -429,13 +477,14 @@ func (m *Mirror) nextFrameLocked() (MirrorFrame, bool) {
 	}
 
 	// Normal incremental delta at unchanged dimensions.
-	var out bytes.Buffer
-	restarted := m.buildFrameLocked(&out, term, false)
+	m.outBuf.Reset()
+	restarted := m.buildFrameLocked(&m.outBuf, term, false)
+	s.mu.Unlock()
 	m.lastGen = curGen
-	if out.Len() == 0 {
+	if m.outBuf.Len() == 0 {
 		return MirrorFrame{}, false
 	}
-	payload := out.Bytes()
+	payload := m.takeOutPayload()
 	kind := FrameDelta
 	if restarted {
 		m.epoch++
@@ -461,6 +510,31 @@ func (m *Mirror) nextFrameLocked() (MirrorFrame, bool) {
 	}, true
 }
 
+func (m *Mirror) ensureRenderStateLocked() (*vt.RenderState, error) {
+	if m.rs != nil {
+		return m.rs, nil
+	}
+	rs, err := vt.NewRenderState()
+	if err != nil {
+		return nil, err
+	}
+	m.rs = rs
+	m.rsValid = false
+	return rs, nil
+}
+
+func (m *Mirror) ensureScrollRenderStateLocked() (*vt.RenderState, error) {
+	if m.scrollRS != nil {
+		return m.scrollRS, nil
+	}
+	rs, err := vt.NewRenderState()
+	if err != nil {
+		return nil, err
+	}
+	m.scrollRS = rs
+	return rs, nil
+}
+
 // buildFrameLocked renders the current VT screen into out (caller holds m.mu
 // and s.mu). Returns true when a full restart sequence was emitted.
 func (m *Mirror) buildFrameLocked(out *bytes.Buffer, term *vt.Terminal, forceRestart bool) bool {
@@ -470,20 +544,37 @@ func (m *Mirror) buildFrameLocked(out *bytes.Buffer, term *vt.Terminal, forceRes
 	if !term.AtBottom() {
 		term.ScrollToBottom()
 	}
-	rs, err := vt.NewRenderState()
+	rs, err := m.ensureRenderStateLocked()
 	if err != nil {
 		return false
 	}
-	defer rs.Free()
 	if err := rs.Update(term); err != nil {
 		return false
 	}
+	osc133Changed := m.lastOSC133Gen != m.s.osc133Gen
+	canSkipClean := !forceRestart && m.started && m.rsValid &&
+		cols == m.dims.Cols && rows == m.dims.Rows && alt == m.alt &&
+		len(m.lines) == rows && len(m.ids) == rows && len(m.sent) == rows &&
+		rs.Dirty() != vt.Full
+
 	ids := make([]vt.RowID, 0, rows)
 	screen := make([]line, 0, rows)
 	rs.Rows()
 	for y := 0; rs.NextRow(); y++ {
-		ids = append(ids, rs.RowID())
-		screen = append(screen, readLine(term, rs, y))
+		id := rs.RowID()
+		ids = append(ids, id)
+		if canSkipClean && y < rows && !rs.RowDirty() && m.ids[y] == id && m.sent[y] != nil {
+			if !osc133Changed {
+				screen = append(screen, m.lines[y])
+				continue
+			}
+			prompt, wrap := term.Row(y)
+			if prompt == m.lines[y].prompt && wrap == m.lines[y].wrap {
+				screen = append(screen, m.lines[y])
+				continue
+			}
+		}
+		screen = append(screen, readLine(term, rs, y, osc133Changed, &m.readScratch))
 	}
 	top := scrollback
 	if alt {
@@ -492,10 +583,10 @@ func (m *Mirror) buildFrameLocked(out *bytes.Buffer, term *vt.Terminal, forceRes
 	restarted := false
 	switch {
 	case forceRestart || !m.started || cols != m.dims.Cols || rows != m.dims.Rows:
-		m.restart(out, term, screen, alt, top)
+		m.restart(out, term, cols, screen, alt, top)
 		restarted = true
 	case alt != m.alt && !alt && scrollback != m.scrollback:
-		m.restart(out, term, screen, alt, top)
+		m.restart(out, term, cols, screen, alt, top)
 		restarted = true
 	case alt != m.alt:
 		if alt {
@@ -505,38 +596,41 @@ func (m *Mirror) buildFrameLocked(out *bytes.Buffer, term *vt.Terminal, forceRes
 			out.WriteString("\x1b[?1049l")
 			m.sent, m.main = m.main, nil
 		}
-		m.redraw(out, term, screen)
+		m.redraw(out, cols, screen)
 	default:
 		scrolled := 0
 		if !alt {
-			scrolled = m.scrolled(term, ids, scrollback)
+			scrolled = m.scrolled(term, rows, ids, scrollback)
 		}
 		switch {
 		case scrolled < 0:
-			m.restart(out, term, screen, alt, top)
+			m.restart(out, term, cols, screen, alt, top)
 			restarted = true
 		case scrolled > 0:
 			if scrollback < m.scrollback && scrollback <= scrolled {
 				out.WriteString("\x1b[3J")
 			}
-			m.writeLines(out, term, append(readLines(term, top-scrolled, top), screen...))
+			m.writeLines(out, cols, append(m.readLines(term, rows, top-scrolled, top), screen...))
 		default:
 			if scrollback < m.scrollback {
 				out.WriteString("\x1b[3J")
 			}
-			m.redraw(out, term, screen)
+			m.redraw(out, cols, screen)
 		}
 	}
-	m.alt, m.ids = alt, ids
+	m.alt, m.ids, m.lines = alt, ids, screen
+	m.lastOSC133Gen = m.s.osc133Gen
 	if !alt {
 		m.scrollback = scrollback
 	}
 	m.images(out, term, alt, top, rows)
 	m.state(out, term, rs.Cursor())
+	rs.Clean()
+	m.rsValid = true
 	return restarted
 }
 
-func (m *Mirror) scrolled(term *vt.Terminal, ids []vt.RowID, scrollback int) int {
+func (m *Mirror) scrolled(term *vt.Terminal, rows int, ids []vt.RowID, scrollback int) int {
 	if len(ids) == 0 || len(m.ids) == 0 {
 		return -1
 	}
@@ -554,7 +648,7 @@ func (m *Mirror) scrolled(term *vt.Terminal, ids []vt.RowID, scrollback int) int
 	case k >= 0:
 		return k
 	}
-	if n := scrolledPast(term, m.ids[0], scrollback); n > 0 {
+	if n := m.scrolledPast(term, rows, m.ids[0], scrollback); n > 0 {
 		return n
 	}
 	if grew > 0 {
@@ -563,16 +657,15 @@ func (m *Mirror) scrolled(term *vt.Terminal, ids []vt.RowID, scrollback int) int
 	return -1
 }
 
-func scrolledPast(term *vt.Terminal, id vt.RowID, scrollback int) int {
-	_, rows := term.Size()
+func (m *Mirror) scrolledPast(term *vt.Terminal, rows int, id vt.RowID, scrollback int) int {
+	rs, err := m.ensureScrollRenderStateLocked()
+	if err != nil {
+		return -1
+	}
 	defer term.ScrollToBottom()
 	for y := scrollback; y > 0; {
 		y = max(y-rows, 0)
 		term.ScrollToRow(y)
-		rs, err := vt.NewRenderState()
-		if err != nil {
-			return -1
-		}
 		_ = rs.Update(term)
 		off := int(term.Scrollbar().Offset)
 		found := -1
@@ -582,7 +675,6 @@ func scrolledPast(term *vt.Terminal, id vt.RowID, scrollback int) int {
 				found = scrollback - r
 			}
 		}
-		rs.Free()
 		if found >= 0 {
 			return found
 		}
@@ -591,7 +683,7 @@ func scrolledPast(term *vt.Terminal, id vt.RowID, scrollback int) int {
 	return -1
 }
 
-func (m *Mirror) restart(out *bytes.Buffer, term *vt.Terminal, screen []line, alt bool, top int) {
+func (m *Mirror) restart(out *bytes.Buffer, term *vt.Terminal, cols int, screen []line, alt bool, top int) {
 	const noImages = "\x1b_Ga=d,d=A,q=2\x1b\\"
 	out.WriteString("\x1b[?1049h" + noImages)
 	m.deleteImages(out, &m.imgs[1])
@@ -607,33 +699,51 @@ func (m *Mirror) restart(out *bytes.Buffer, term *vt.Terminal, screen []line, al
 	if alt {
 		m.scrollback = -1
 		out.WriteString("\x1b[?1049h")
-		m.redraw(out, term, screen)
+		m.redraw(out, cols, screen)
 		return
 	}
-	m.writeLines(out, term, append(readLines(term, 0, top), screen...))
+	if top > 0 && !term.Mode(6) {
+		if snap := term.VT(); len(snap) > 0 {
+			out.Write(snap)
+			needPromptFix := false
+			for i, l := range screen {
+				if l.prompt != vt.NoPrompt {
+					needPromptFix = true
+				} else {
+					m.sent[i] = l.key()
+				}
+			}
+			if needPromptFix {
+				m.redraw(out, cols, screen)
+			}
+			return
+		}
+	}
+	m.writeLines(out, cols, append(m.readLines(term, len(screen), 0, top), screen...))
 }
 
-func readLines(term *vt.Terminal, from, to int) []line {
+func (m *Mirror) readLines(term *vt.Terminal, rows, from, to int) []line {
 	out := make([]line, 0, max(0, to-from))
 	if to <= from {
 		return out
 	}
-	_, rows := term.Size()
+	rs, err := m.ensureScrollRenderStateLocked()
+	if err != nil {
+		for len(out) < to-from {
+			out = append(out, line{})
+		}
+		return out
+	}
 	for y := from; y < to; {
 		term.ScrollToRow(y)
-		rs, err := vt.NewRenderState()
-		if err != nil {
-			break
-		}
 		_ = rs.Update(term)
 		off := int(term.Scrollbar().Offset)
 		rs.Rows()
 		for i := 0; rs.NextRow(); i++ {
 			if r := off + i; r == from+len(out) && r < to {
-				out = append(out, readLine(term, rs, i))
+				out = append(out, readLine(term, rs, i, false, &m.readScratch))
 			}
 		}
-		rs.Free()
 		next := off + rows
 		if next <= y {
 			break
@@ -647,7 +757,7 @@ func readLines(term *vt.Terminal, from, to int) []line {
 	return out
 }
 
-func (m *Mirror) writeLines(out *bytes.Buffer, term *vt.Terminal, lines []line) {
+func (m *Mirror) writeLines(out *bytes.Buffer, cols int, lines []line) {
 	rows := len(m.sent)
 	screen := len(lines) - rows
 	was := func(i int) vt.RowPrompt {
@@ -668,7 +778,7 @@ func (m *Mirror) writeLines(out *bytes.Buffer, term *vt.Terminal, lines []line) 
 		if !last {
 			next = &lines[i+1]
 		}
-		k := m.row(out, term, l, next, i > 0 && lines[i-1].wrap, was(i))
+		k := m.row(out, cols, l, next, i > 0 && lines[i-1].wrap, was(i))
 		if i >= screen {
 			m.sent[i-screen] = k
 		}
@@ -678,13 +788,13 @@ func (m *Mirror) writeLines(out *bytes.Buffer, term *vt.Terminal, lines []line) 
 	}
 }
 
-func (m *Mirror) redraw(out *bytes.Buffer, term *vt.Terminal, screen []line) {
+func (m *Mirror) redraw(out *bytes.Buffer, cols int, screen []line) {
 	rows := len(screen)
 	if len(m.sent) != rows {
 		m.sent = make([][]byte, rows)
 	}
 	for y := 0; y < rows; y++ {
-		if m.sent[y] != nil && bytes.Equal(screen[y].key(), m.sent[y]) {
+		if m.sent[y] != nil && screen[y].equalKey(m.sent[y]) {
 			continue
 		}
 		s := y
@@ -694,13 +804,13 @@ func (m *Mirror) redraw(out *bytes.Buffer, term *vt.Terminal, screen []line) {
 		for r := s + 1; r < rows && screen[r-1].wrap; r++ {
 			premark(out, r, screen[r], keyPrompt(m.sent[r]))
 		}
-		fmt.Fprintf(out, "\x1b[%dH", s+1)
+		writeCSIRow(out, s+1)
 		for first := s; s < rows; s++ {
 			var next *line
 			if s+1 < rows && screen[s].wrap {
 				next = &screen[s+1]
 			}
-			m.sent[s] = m.row(out, term, screen[s], next, s > first, keyPrompt(m.sent[s]))
+			m.sent[s] = m.row(out, cols, screen[s], next, s > first, keyPrompt(m.sent[s]))
 			if next == nil {
 				break
 			}
@@ -709,10 +819,27 @@ func (m *Mirror) redraw(out *bytes.Buffer, term *vt.Terminal, screen []line) {
 	}
 }
 
-func (m *Mirror) row(out *bytes.Buffer, term *vt.Terminal, l line, next *line, cont bool, was vt.RowPrompt) []byte {
-	cols := m.s.dims.Cols
-	if c, _ := term.Size(); c > 0 {
-		cols = c
+var mirrorSpaces = bytes.Repeat([]byte{' '}, 256)
+
+func writeSpaces(out *bytes.Buffer, n int) {
+	for n > 0 {
+		chunk := min(n, len(mirrorSpaces))
+		out.Write(mirrorSpaces[:chunk])
+		n -= chunk
+	}
+}
+
+func writeCSIRow(out *bytes.Buffer, row int) {
+	var tmp [16]byte
+	b := append(tmp[:0], "\x1b["...)
+	b = strconv.AppendInt(b, int64(row), 10)
+	b = append(b, 'H')
+	out.Write(b)
+}
+
+func (m *Mirror) row(out *bytes.Buffer, cols int, l line, next *line, cont bool, was vt.RowPrompt) []byte {
+	if cols <= 0 {
+		cols = m.s.dims.Cols
 	}
 	out.WriteString("\x1b[0m")
 	marked, after := false, ""
@@ -735,7 +862,7 @@ func (m *Mirror) row(out *bytes.Buffer, term *vt.Terminal, l line, next *line, c
 			to--
 		}
 		if l.end < to {
-			out.Write(bytes.Repeat([]byte{' '}, to-l.end))
+			writeSpaces(out, to-l.end)
 		}
 	} else if l.end < cols {
 		out.WriteString("\x1b[K")
@@ -772,7 +899,8 @@ func mark(out *bytes.Buffer, p, was vt.RowPrompt) bool {
 
 func premark(out *bytes.Buffer, y int, l line, was vt.RowPrompt) {
 	if l.startsWide && len(l.vt) > 0 && l.prompt == vt.NoPrompt && was != vt.NoPrompt {
-		fmt.Fprintf(out, "\x1b[%dH%s", y+1, markOutput)
+		writeCSIRow(out, y+1)
+		out.WriteString(markOutput)
 	}
 }
 
@@ -788,7 +916,22 @@ func (l line) key() []byte {
 	if l.wrap {
 		w = 1
 	}
-	return append([]byte{w, byte(l.prompt)}, l.vt...)
+	out := make([]byte, 2+len(l.vt))
+	out[0] = w
+	out[1] = byte(l.prompt)
+	copy(out[2:], l.vt)
+	return out
+}
+
+func (l line) equalKey(key []byte) bool {
+	if len(key) != 2+len(l.vt) {
+		return false
+	}
+	w := byte(0)
+	if l.wrap {
+		w = 1
+	}
+	return key[0] == w && key[1] == byte(l.prompt) && bytes.Equal(key[2:], l.vt)
 }
 
 func keyPrompt(key []byte) vt.RowPrompt {
@@ -798,9 +941,31 @@ func keyPrompt(key []byte) vt.RowPrompt {
 	return vt.RowPrompt(key[1])
 }
 
-func readLine(term *vt.Terminal, rs *vt.RenderState, y int) line {
+type sgrSpan struct {
+	off int
+	len int
+}
+
+type lineReadScratch struct {
+	buf       bytes.Buffer
+	styles    map[uint16]sgrSpan
+	stylePool []byte
+	curSGR    []byte
+	bgSGR     []byte
+	runes     []rune
+}
+
+var sgrResetBytes = []byte("\x1b[0m")
+
+func readLine(term *vt.Terminal, rs *vt.RenderState, y int, liveMeta bool, sc *lineReadScratch) line {
 	cells := rs.RowCells()
-	l := line{wrap: rs.RowWrapped(), prompt: rs.RowPrompt()}
+	var l line
+	if liveMeta {
+		l.prompt, l.wrap = term.Row(y)
+	} else {
+		l.wrap = rs.RowWrapped()
+		l.prompt = rs.RowPrompt()
+	}
 	for x, c := range cells {
 		if c.Codepoint != 0 || c.Grapheme || c.HasBackground || c.Style != 0 || c.Wide == vt.SpacerTail {
 			l.end = x + 1
@@ -810,34 +975,43 @@ func readLine(term *vt.Terminal, rs *vt.RenderState, y int) line {
 		l.spacerHead = cells[n-1].Wide == vt.SpacerHead
 		l.startsWide = cells[0].Wide == vt.WideChar
 	}
-	var b bytes.Buffer
-	sgr, link := "\x1b[0m", ""
-	styles := map[uint16]string{}
-	var buf []rune
+	sc.buf.Reset()
+	if sc.styles == nil {
+		sc.styles = make(map[uint16]sgrSpan, 16)
+	} else {
+		clear(sc.styles)
+	}
+	sc.stylePool = sc.stylePool[:0]
+	sc.curSGR = append(sc.curSGR[:0], sgrResetBytes...)
+	link := ""
+	buf := sc.runes[:0]
 	for x := 0; x < l.end; x++ {
 		c := cells[x]
 		if c.Wide == vt.SpacerTail || c.Wide == vt.SpacerHead {
 			continue
 		}
-		want := "\x1b[0m"
+		want := sgrResetBytes
 		switch {
 		case c.HasBackground && c.Codepoint == 0 && !c.Grapheme:
 			bg := vt.Color{Kind: 2, RGB: c.Background}
 			if c.Palette {
 				bg = vt.Color{Kind: 1, Index: c.Background.R}
 			}
-			want = vt.Style{BG: bg}.SGR()
+			sc.bgSGR = vt.Style{BG: bg}.AppendSGR(sc.bgSGR[:0])
+			want = sc.bgSGR
 		case c.Style != 0:
-			s, ok := styles[c.Style]
+			sp, ok := sc.styles[c.Style]
 			if !ok {
-				s = rs.CellStyle(x).SGR()
-				styles[c.Style] = s
+				off := len(sc.stylePool)
+				sc.stylePool = rs.CellStyle(x).AppendSGR(sc.stylePool)
+				sp = sgrSpan{off: off, len: len(sc.stylePool) - off}
+				sc.styles[c.Style] = sp
 			}
-			want = s
+			want = sc.stylePool[sp.off : sp.off+sp.len]
 		}
-		if want != sgr {
-			b.WriteString(want)
-			sgr = want
+		if !bytes.Equal(want, sc.curSGR) {
+			sc.buf.Write(want)
+			sc.curSGR = append(sc.curSGR[:0], want...)
 		}
 		uri := ""
 		if c.Hyperlink {
@@ -846,7 +1020,9 @@ func readLine(term *vt.Terminal, rs *vt.RenderState, y int) line {
 			}
 		}
 		if uri != link {
-			fmt.Fprintf(&b, "\x1b]8;;%s\x1b\\", uri)
+			sc.buf.WriteString("\x1b]8;;")
+			sc.buf.WriteString(uri)
+			sc.buf.WriteString("\x1b\\")
 			link = uri
 		}
 		buf = buf[:0]
@@ -856,21 +1032,24 @@ func readLine(term *vt.Terminal, rs *vt.RenderState, y int) line {
 		switch {
 		case len(buf) > 0:
 			for _, r := range buf {
-				b.WriteRune(r)
+				sc.buf.WriteRune(r)
 			}
 		case c.Codepoint != 0:
-			b.WriteRune(c.Codepoint)
+			sc.buf.WriteRune(c.Codepoint)
 		default:
-			b.WriteByte(' ')
+			sc.buf.WriteByte(' ')
 		}
 	}
+	sc.runes = buf[:0]
 	if link != "" {
-		b.WriteString("\x1b]8;;\x1b\\")
+		sc.buf.WriteString("\x1b]8;;\x1b\\")
 	}
-	if sgr != "\x1b[0m" {
-		b.WriteString("\x1b[0m")
+	if !bytes.Equal(sc.curSGR, sgrResetBytes) {
+		sc.buf.Write(sgrResetBytes)
 	}
-	l.vt = b.Bytes()
+	if sc.buf.Len() > 0 {
+		l.vt = append([]byte(nil), sc.buf.Bytes()...)
+	}
 	return l
 }
 
@@ -986,11 +1165,22 @@ func mouseEventsOn(on []vt.Mode) vt.Mode {
 	return 0
 }
 
-func programColors(term *vt.Terminal) string {
+func (m *Mirror) programColors(term *vt.Terminal) []byte {
 	set, def := term.Colors(false), term.Colors(true)
-	var b bytes.Buffer
+	b := &m.colorsBuf
+	b.Reset()
 	osc := func(code string, c vt.RGB) {
-		fmt.Fprintf(&b, "\x1b]%s;rgb:%02x/%02x/%02x\x1b\\", code, c.R, c.G, c.B)
+		var tmp [32]byte
+		buf := append(tmp[:0], "\x1b]"...)
+		buf = append(buf, code...)
+		buf = append(buf, ";rgb:"...)
+		buf = appendHex2(buf, c.R)
+		buf = append(buf, '/')
+		buf = appendHex2(buf, c.G)
+		buf = append(buf, '/')
+		buf = appendHex2(buf, c.B)
+		buf = append(buf, "\x1b\\"...)
+		b.Write(buf)
 	}
 	for _, c := range []struct {
 		code      string
@@ -1004,47 +1194,83 @@ func programColors(term *vt.Terminal) string {
 		if c.has && (!c.dhas || c.set != c.def) {
 			osc(c.code, c.set)
 		} else {
-			fmt.Fprintf(&b, "\x1b]1%s\x1b\\", c.code)
+			b.WriteString("\x1b]1")
+			b.WriteString(c.code)
+			b.WriteString("\x1b\\")
 		}
 	}
 	b.WriteString("\x1b]104\x1b\\")
 	for i := range set.Palette {
 		if set.Palette[i] != def.Palette[i] {
-			osc("4;"+strconv.Itoa(i), set.Palette[i])
+			var tmp [32]byte
+			buf := append(tmp[:0], "\x1b]4;"...)
+			buf = strconv.AppendInt(buf, int64(i), 10)
+			buf = append(buf, ";rgb:"...)
+			buf = appendHex2(buf, set.Palette[i].R)
+			buf = append(buf, '/')
+			buf = appendHex2(buf, set.Palette[i].G)
+			buf = append(buf, '/')
+			buf = appendHex2(buf, set.Palette[i].B)
+			buf = append(buf, "\x1b\\"...)
+			b.Write(buf)
 		}
 	}
-	return b.String()
+	return b.Bytes()
+}
+
+func appendHex2(dst []byte, v uint8) []byte {
+	const hex = "0123456789abcdef"
+	return append(dst, hex[v>>4], hex[v&0x0f])
 }
 
 func (m *Mirror) state(out *bytes.Buffer, term *vt.Terminal, c vt.Cursor) {
 	s := m.s
-	var modes bytes.Buffer
-	var on []vt.Mode
+	modes := &m.modesBuf
+	modes.Reset()
+	on := m.onModes[:0]
+	var numTmp [32]byte
 	for _, md := range mirroredModes {
 		if term.Mode(md) {
 			on = append(on, md)
 		} else {
-			fmt.Fprintf(&modes, "\x1b[?%dl", md)
+			b := append(numTmp[:0], "\x1b[?"...)
+			b = strconv.AppendInt(b, int64(md), 10)
+			b = append(b, 'l')
+			modes.Write(b)
 		}
 	}
+	m.onModes = on
 	on, off := m.resolveMouseOrder(term, on)
 	for _, md := range on {
-		fmt.Fprintf(&modes, "\x1b[?%dh", md)
+		b := append(numTmp[:0], "\x1b[?"...)
+		b = strconv.AppendInt(b, int64(md), 10)
+		b = append(b, 'h')
+		modes.Write(b)
 	}
 	if off != 0 {
-		fmt.Fprintf(&modes, "\x1b[?%dl", off)
+		b := append(numTmp[:0], "\x1b[?"...)
+		b = strconv.AppendInt(b, int64(off), 10)
+		b = append(b, 'l')
+		modes.Write(b)
 	}
 	mok := 1
 	if term.ModifyOtherKeys() {
 		mok = 2
 	}
-	fmt.Fprintf(&modes, "\x1b[=%d;1u\x1b[>4;%dm", term.KittyKeyboardFlags(), mok)
+	b := append(numTmp[:0], "\x1b[="...)
+	b = strconv.AppendInt(b, int64(term.KittyKeyboardFlags()), 10)
+	b = append(b, ";1u\x1b[>4;"...)
+	b = strconv.AppendInt(b, int64(mok), 10)
+	b = append(b, 'm')
+	modes.Write(b)
 	if shape := term.MouseShape(); shape >= 0 && shape < len(shapeNames) {
-		fmt.Fprintf(&modes, "\x1b]22;%s\x1b\\", shapeNames[shape])
+		modes.WriteString("\x1b]22;")
+		modes.WriteString(shapeNames[shape])
+		modes.WriteString("\x1b\\")
 	}
-	if str := modes.String(); str != m.modes {
-		out.WriteString(str)
-		m.modes = str
+	if mb := modes.Bytes(); len(mb) != len(m.modes) || string(mb) != m.modes {
+		out.Write(mb)
+		m.modes = string(mb)
 	}
 	if w32 := s.win32Input.on; w32 != m.win32On {
 		if w32 {
@@ -1054,51 +1280,63 @@ func (m *Mirror) state(out *bytes.Buffer, term *vt.Terminal, c vt.Cursor) {
 		}
 		m.win32On = w32
 	}
-	if colors := programColors(term); colors != m.colors {
-		out.WriteString(colors)
-		m.colors = colors
+	if cb := m.programColors(term); len(cb) != len(m.colors) || string(cb) != m.colors {
+		out.Write(cb)
+		m.colors = string(cb)
 	}
 	if title := term.Title(); title != m.title {
-		fmt.Fprintf(out, "\x1b]2;%s\x1b\\", title)
+		out.WriteString("\x1b]2;")
+		out.WriteString(title)
+		out.WriteString("\x1b\\")
 		m.title = title
 	}
 	for _, text := range m.clipOut {
-		fmt.Fprintf(out, "\x1b]52;c;%s\x1b\\", base64.StdEncoding.EncodeToString([]byte(text)))
+		out.WriteString("\x1b]52;c;")
+		out.WriteString(base64.StdEncoding.EncodeToString([]byte(text)))
+		out.WriteString("\x1b\\")
 	}
 	m.clipOut = nil
 	for _, primary := range s.clipForward {
-		sel := "c"
 		if primary {
-			sel = "p"
+			out.WriteString("\x1b]52;p;?\x1b\\")
+		} else {
+			out.WriteString("\x1b]52;c;?\x1b\\")
 		}
-		fmt.Fprintf(out, "\x1b]52;%s;?\x1b\\", sel)
 	}
 	s.clipForward = nil
 
 	x, y := term.Cursor()
-	var cur bytes.Buffer
+	cur := &m.curBuf
+	cur.Reset()
 	shape := 0
 	if c.Style != toVTCursor(s.opts.Cursor) || c.Blinking == s.opts.NoBlink {
-		shape = map[vt.CursorStyle]int{
-			vt.CursorBlock:     2,
-			vt.CursorUnderline: 4,
-			vt.CursorBar:       6,
-		}[c.Style]
-		if shape == 0 {
+		switch c.Style {
+		case vt.CursorUnderline:
+			shape = 4
+		case vt.CursorBar:
+			shape = 6
+		default:
 			shape = 2
 		}
 		if c.Blinking {
 			shape--
 		}
 	}
-	visible := "l"
+	cbuf := append(numTmp[:0], "\x1b[0m\x1b["...)
+	cbuf = strconv.AppendInt(cbuf, int64(y+1), 10)
+	cbuf = append(cbuf, ';')
+	cbuf = strconv.AppendInt(cbuf, int64(x+1), 10)
 	if c.Visible {
-		visible = "h"
+		cbuf = append(cbuf, "H\x1b[?25h\x1b["...)
+	} else {
+		cbuf = append(cbuf, "H\x1b[?25l\x1b["...)
 	}
-	fmt.Fprintf(&cur, "\x1b[0m\x1b[%d;%dH\x1b[?25%s\x1b[%d q", y+1, x+1, visible, shape)
-	if str := cur.String(); str != m.cursor || out.Len() > 0 {
-		out.WriteString(str)
-		m.cursor = str
+	cbuf = strconv.AppendInt(cbuf, int64(shape), 10)
+	cbuf = append(cbuf, " q"...)
+	cur.Write(cbuf)
+	if curb := cur.Bytes(); len(curb) != len(m.cursor) || string(curb) != m.cursor || out.Len() > 0 {
+		out.Write(curb)
+		m.cursor = string(curb)
 	}
 }
 

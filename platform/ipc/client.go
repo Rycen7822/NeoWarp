@@ -3,6 +3,7 @@ package ipc
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +14,20 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+const (
+	BinaryFrameSentinel   byte = 0x00
+	BinaryFrameHeaderSize      = 5
+)
+
+func WriteBinaryFrameHeader(dst []byte, bodyLen int) {
+	dst[0] = BinaryFrameSentinel
+	binary.BigEndian.PutUint32(dst[1:BinaryFrameHeaderSize], uint32(bodyLen))
+}
+
 type ClientConfig struct {
 	MaxMessageBytes int
 	OnNotification  func(method string, params json.RawMessage)
+	OnBinaryFrame   func(body []byte)
 	OnRequest       func(ctx context.Context, method string, params json.RawMessage) (any, error)
 }
 
@@ -242,40 +254,47 @@ func (c *Client) markDone() {
 	})
 }
 
-func (c *Client) writeRequest(id rpcv1.ID, method string, params any) error {
+func (c *Client) writeFrame(frame *rpcv1.EncodedFrame) error {
+	defer frame.Release()
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.Closed() {
 		return c.closedError()
 	}
-	return rpcv1.WriteRequestBounded(c.rw, id, method, params, c.cfg.MaxMessageBytes)
+	_, err := c.rw.Write(frame.Bytes())
+	return err
+}
+
+func (c *Client) writeRequest(id rpcv1.ID, method string, params any) error {
+	frame, err := rpcv1.EncodeRequestFrame(id, method, params, c.cfg.MaxMessageBytes)
+	if err != nil {
+		return err
+	}
+	return c.writeFrame(frame)
 }
 
 func (c *Client) writeNotification(method string, params any) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.Closed() {
-		return c.closedError()
+	frame, err := rpcv1.EncodeNotificationFrame(method, params, c.cfg.MaxMessageBytes)
+	if err != nil {
+		return err
 	}
-	return rpcv1.WriteNotificationBounded(c.rw, method, params, c.cfg.MaxMessageBytes)
+	return c.writeFrame(frame)
 }
 
 func (c *Client) writeResultResponse(id rpcv1.ID, result any) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.Closed() {
-		return c.closedError()
+	frame, err := rpcv1.EncodeResultResponseFrame(id, result, c.cfg.MaxMessageBytes)
+	if err != nil {
+		return err
 	}
-	return rpcv1.WriteResultResponseBounded(c.rw, id, result, c.cfg.MaxMessageBytes)
+	return c.writeFrame(frame)
 }
 
 func (c *Client) writeErrorFrame(id *rpcv1.ID, code int, msg string, data any) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.Closed() {
-		return c.closedError()
+	frame, err := rpcv1.EncodeErrorResponseFrame(id, code, msg, data, c.cfg.MaxMessageBytes)
+	if err != nil {
+		return err
 	}
-	return rpcv1.WriteErrorResponseBounded(c.rw, id, code, msg, data, c.cfg.MaxMessageBytes)
+	return c.writeFrame(frame)
 }
 
 func (c *Client) writeErrorResponse(id *rpcv1.ID, code int, msg string, data any) {
@@ -392,8 +411,53 @@ func (c *Client) readLoop() {
 	}()
 
 	reader := bufio.NewReaderSize(c.rw, ipcReadBufSize)
+	var scratch []byte
+	var binHdr [BinaryFrameHeaderSize]byte
 	for {
-		raw, err := rpcv1.ReadMessage(reader, c.cfg.MaxMessageBytes)
+		if c.cfg.OnBinaryFrame != nil {
+			peek, perr := reader.Peek(1)
+			if perr != nil {
+				c.mu.Lock()
+				if c.readErr == nil {
+					c.readErr = perr
+				}
+				c.mu.Unlock()
+				return
+			}
+			if len(peek) == 1 && peek[0] == BinaryFrameSentinel {
+				if _, herr := io.ReadFull(reader, binHdr[:]); herr != nil {
+					c.mu.Lock()
+					if c.readErr == nil {
+						c.readErr = herr
+					}
+					c.mu.Unlock()
+					return
+				}
+				bodyLen := int(binary.BigEndian.Uint32(binHdr[1:BinaryFrameHeaderSize]))
+				if bodyLen <= 0 || bodyLen > c.cfg.MaxMessageBytes {
+					c.mu.Lock()
+					if c.readErr == nil {
+						c.readErr = fmt.Errorf("%w: binary frame %d bytes", rpcv1.ErrMessageTooLarge, bodyLen)
+					}
+					c.mu.Unlock()
+					return
+				}
+				body := make([]byte, bodyLen)
+				if _, berr := io.ReadFull(reader, body); berr != nil {
+					c.mu.Lock()
+					if c.readErr == nil {
+						c.readErr = berr
+					}
+					c.mu.Unlock()
+					return
+				}
+				c.cfg.OnBinaryFrame(body)
+				continue
+			}
+		}
+
+		raw, nextScratch, err := rpcv1.ReadMessageInto(reader, c.cfg.MaxMessageBytes, scratch)
+		scratch = nextScratch
 		if err != nil {
 			if c.cfg.OnRequest != nil && errors.Is(err, rpcv1.ErrMessageTooLarge) {
 				c.writeErrorResponse(nil, rpcv1.CodeMessageTooLarge, err.Error(), nil)

@@ -352,7 +352,18 @@ func normalizeACPFilePath(raw string) string {
 	return p
 }
 
-func extractToolFilePath(diffs []acpDiffContent, locs []acpLocation, rawInput json.RawMessage, cachedPath string) string {
+func parseRawInputMap(rawInput json.RawMessage) map[string]any {
+	if len(bytes.TrimSpace(rawInput)) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(rawInput, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+func extractToolFilePathFromMap(diffs []acpDiffContent, locs []acpLocation, inputMap map[string]any, cachedPath string) string {
 	for _, d := range diffs {
 		if p := normalizeACPFilePath(d.Path); p != "" {
 			return p
@@ -363,27 +374,27 @@ func extractToolFilePath(diffs []acpDiffContent, locs []acpLocation, rawInput js
 			return p
 		}
 	}
-	if len(rawInput) > 0 {
-		var m map[string]any
-		if json.Unmarshal(rawInput, &m) == nil && m != nil {
-			if p := normalizeACPFilePath(firstString(m, "file_path", "path", "filepath", "file")); p != "" {
-				return p
-			}
+	if inputMap != nil {
+		if p := normalizeACPFilePath(firstString(inputMap, "file_path", "path", "filepath", "file")); p != "" {
+			return p
 		}
 	}
 	return normalizeACPFilePath(cachedPath)
 }
 
-func enrichInputWithLocation(rawInput json.RawMessage, locs []acpLocation) json.RawMessage {
+func extractToolFilePath(diffs []acpDiffContent, locs []acpLocation, rawInput json.RawMessage, cachedPath string) string {
+	return extractToolFilePathFromMap(diffs, locs, parseRawInputMap(rawInput), cachedPath)
+}
+
+func enrichInputWithLocationMap(rawInput json.RawMessage, inputMap map[string]any, locs []acpLocation) (json.RawMessage, map[string]any) {
 	if len(locs) == 0 || normalizeACPFilePath(locs[0].Path) == "" {
-		return rawInput
+		return rawInput, inputMap
 	}
-	var m map[string]any
-	if len(bytes.TrimSpace(rawInput)) > 0 {
-		if json.Unmarshal(rawInput, &m) != nil || m == nil {
-			return rawInput
+	m := inputMap
+	if m == nil {
+		if len(bytes.TrimSpace(rawInput)) > 0 {
+			return rawInput, nil
 		}
-	} else {
 		m = map[string]any{}
 	}
 	changed := false
@@ -398,13 +409,18 @@ func enrichInputWithLocation(rawInput json.RawMessage, locs []acpLocation) json.
 		}
 	}
 	if !changed {
-		return rawInput
+		return rawInput, m
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
-		return rawInput
+		return rawInput, m
 	}
-	return b
+	return b, m
+}
+
+func enrichInputWithLocation(rawInput json.RawMessage, locs []acpLocation) json.RawMessage {
+	out, _ := enrichInputWithLocationMap(rawInput, parseRawInputMap(rawInput), locs)
+	return out
 }
 
 func normalizeACPToolTitleName(title string) string {
@@ -487,11 +503,11 @@ func buildDiffFromACPBlocks(diffs []acpDiffContent) (filePath, patch string, add
 }
 
 func buildDiffFromToolInput(toolName, fallbackPath string, rawInput json.RawMessage) (filePath, patch string, added, removed int) {
-	if len(bytes.TrimSpace(rawInput)) == 0 {
-		return fallbackPath, "", 0, 0
-	}
-	var m map[string]any
-	if json.Unmarshal(rawInput, &m) != nil || m == nil {
+	return buildDiffFromToolInputMap(toolName, fallbackPath, parseRawInputMap(rawInput))
+}
+
+func buildDiffFromToolInputMap(toolName, fallbackPath string, m map[string]any) (filePath, patch string, added, removed int) {
+	if m == nil {
 		return fallbackPath, "", 0, 0
 	}
 	filePath = normalizeACPFilePath(firstString(m, "file_path", "path", "filepath", "file"))
@@ -807,17 +823,26 @@ func formatFallbackDiffHunk(oldLines, newLines []string, prefix, suffix int) (st
 func diffLinesMyers(a, b []string, maxD int) ([]lineDiffOp, bool) {
 	n, m := len(a), len(b)
 	limit := min(n+m, maxD)
-	trace := make([][]int, 0, min(limit+1, 64))
+	traceBuf := make([]int, 0, min((limit+1)*(limit+1), 4096))
+	traceOff := make([]int, 0, min(limit+1, 64))
 	foundD := -1
 
 	for d := 0; d <= limit; d++ {
-		cur := make([]int, 2*d+1)
+		width := 2*d + 1
+		off := len(traceBuf)
+		traceOff = append(traceOff, off)
+		traceBuf = append(traceBuf, make([]int, width)...)
+		cur := traceBuf[off : off+width]
+		var prev []int
+		if d > 0 {
+			prevOff := traceOff[d-1]
+			prev = traceBuf[prevOff : prevOff+2*(d-1)+1]
+		}
 		for k := -d; k <= d; k += 2 {
 			var x int
 			if d == 0 {
 				x = 0
 			} else {
-				prev := trace[d-1]
 				downX := -1
 				if k < d {
 					if px := prev[k+1+(d-1)]; px >= 0 && px-k <= m {
@@ -851,7 +876,6 @@ func diffLinesMyers(a, b []string, maxD int) ([]lineDiffOp, bool) {
 				break
 			}
 		}
-		trace = append(trace, cur)
 		if foundD >= 0 {
 			break
 		}
@@ -863,7 +887,8 @@ func diffLinesMyers(a, b []string, maxD int) ([]lineDiffOp, bool) {
 	ops := make([]lineDiffOp, 0, n+m)
 	x, y := n, m
 	for d := foundD; d > 0; d-- {
-		prev := trace[d-1]
+		prevOff := traceOff[d-1]
+		prev := traceBuf[prevOff : prevOff+2*(d-1)+1]
 		k := x - y
 		downX := -1
 		if k < d {

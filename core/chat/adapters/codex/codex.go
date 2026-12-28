@@ -930,6 +930,79 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	if s.cfg.OnEvent == nil && method != "turn/started" && method != "turn/completed" {
 		return
 	}
+	emit := func(ev adapters.SessionEvent) {
+		if s.cfg.OnEvent != nil {
+			s.cfg.OnEvent(ev)
+		}
+	}
+	switch method {
+	case "item/agentMessage/delta",
+		"item/reasoning/textDelta",
+		"item/reasoning/summaryTextDelta",
+		"item/plan/delta",
+		"item/commandExecution/outputDelta",
+		"item/fileChange/outputDelta",
+		"item/reasoning/summaryPartAdded":
+		var d struct {
+			ThreadID string `json:"threadId"`
+			Thread   struct {
+				ID string `json:"id"`
+			} `json:"thread"`
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		_ = json.Unmarshal(params, &d)
+		notifThreadID := strings.TrimSpace(d.ThreadID)
+		if notifThreadID == "" {
+			notifThreadID = strings.TrimSpace(d.Thread.ID)
+		}
+		mainID := s.SessionID()
+		if notifThreadID != "" && mainID != "" && notifThreadID != mainID {
+			return
+		}
+		switch method {
+		case "item/agentMessage/delta":
+			if d.Delta != "" {
+				s.markItemStreamed(d.ItemID)
+			}
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventTextDelta,
+				SessionID: mainID,
+				ItemID:    d.ItemID,
+				Delta:     d.Delta,
+			})
+		case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/plan/delta":
+			if d.Delta != "" {
+				s.markItemStreamed(d.ItemID)
+			}
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventThinkingDelta,
+				SessionID: mainID,
+				ItemID:    d.ItemID,
+				Delta:     d.Delta,
+			})
+		case "item/reasoning/summaryPartAdded":
+			if s.wasItemStreamed(d.ItemID) {
+				emit(adapters.SessionEvent{
+					Kind:      adapters.EventThinkingDelta,
+					SessionID: mainID,
+					ItemID:    d.ItemID,
+					Delta:     "\n\n",
+				})
+			}
+		case "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
+			if d.Delta != "" {
+				s.markItemStreamed(d.ItemID)
+			}
+			emit(adapters.SessionEvent{
+				Kind:      adapters.EventToolUpdate,
+				SessionID: mainID,
+				ItemID:    d.ItemID,
+				Delta:     d.Delta,
+			})
+		}
+		return
+	}
 	var payload map[string]any
 	_ = json.Unmarshal(params, &payload)
 	str := func(k string) string {
@@ -945,11 +1018,6 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	}
 	if mainID := s.SessionID(); notifThreadID != "" && mainID != "" && notifThreadID != mainID {
 		return
-	}
-	emit := func(ev adapters.SessionEvent) {
-		if s.cfg.OnEvent != nil {
-			s.cfg.OnEvent(ev)
-		}
 	}
 
 	switch method {

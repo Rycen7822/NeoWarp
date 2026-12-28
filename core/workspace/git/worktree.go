@@ -46,7 +46,27 @@ func (s *Service) InspectRepo(ctx context.Context, dir string) (RepoInspection, 
 	if err := validateSafeRoot(s.host, dir); err != nil {
 		return RepoInspection{}, err
 	}
-	res, err := s.runGitC(ctx, dir, 8192, "rev-parse", "--show-toplevel")
+	res, err := s.runGitC(ctx, dir, 8192, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return RepoInspection{}, err
+	}
+	if res.ExitCode == 0 {
+		lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(res.Stdout), "\r\n", "\n")), "\n")
+		if len(lines) >= 2 {
+			root := normalizeGitPath(s.host, strings.TrimSpace(lines[0]))
+			if root != "" {
+				branch := strings.TrimSpace(lines[1])
+				if branch == "" || branch == "HEAD" {
+					branch = s.currentBranchOrHead(ctx, root)
+				}
+				return RepoInspection{IsGit: true, Root: root, Branch: branch}, nil
+			}
+		}
+	}
+	if isNotGitRepoStderr(res.Stderr) {
+		return RepoInspection{IsGit: false}, nil
+	}
+	res, err = s.runGitC(ctx, dir, 8192, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return RepoInspection{}, err
 	}

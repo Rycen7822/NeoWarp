@@ -51,6 +51,7 @@ type ServerConfig struct {
 type attachedMirror struct {
 	conn     *ipc.Conn
 	mirror   *core.Mirror
+	binaryV2 bool
 	stopCh   chan struct{}
 	doneCh   chan struct{}
 	exitCh   chan int
@@ -179,11 +180,13 @@ func NewServer(cfg ServerConfig) *Server {
 		Features: []string{
 			FeaturePTYHostV1,
 			FeatureMirrorV1,
+			FeatureMirrorBinaryV2,
 			FeatureClearV1,
 			FeatureThemeV1,
 			FeatureResyncV1,
 			FeaturePromptMetaV1,
 			FeatureWin32InputV1,
+			FeatureCompressV1,
 		},
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,
 		MaxConcurrentCalls: rpcv1.MaxConcurrentRequests,
@@ -203,6 +206,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.rpc.Register(MethodSetTheme, s.handleSetTheme)
 	s.rpc.Register(MethodSetScrollback, s.handleSetScrollback)
 	s.rpc.Register(MethodResync, s.handleResync)
+	s.rpc.Register(MethodCompress, s.handleCompress)
 	s.scheduleIdleExit()
 	return s
 }
@@ -582,11 +586,12 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 	}
 
 	am := &attachedMirror{
-		conn:   conn,
-		mirror: mirror,
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
-		exitCh: make(chan int, 1),
+		conn:     conn,
+		mirror:   mirror,
+		binaryV2: p.BinaryFrames,
+		stopCh:   make(chan struct{}),
+		doneCh:   make(chan struct{}),
+		exitCh:   make(chan int, 1),
 	}
 
 	hs.mu.Lock()
@@ -681,7 +686,7 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 			if f.Due {
 				continue
 			}
-			if !s.emitChunkedFrame(am.conn, sessionID, f) {
+			if !s.emitChunkedFrame(am, sessionID, f) {
 				return false
 			}
 			if f.Kind == core.FrameDelta {
@@ -741,10 +746,32 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 	}
 }
 
-func (s *Server) emitChunkedFrame(conn *ipc.Conn, sessionID string, f core.MirrorFrame) bool {
+func (s *Server) emitChunkedFrame(am *attachedMirror, sessionID string, f core.MirrorFrame) bool {
 	payload := f.Payload
+	if am.binaryV2 {
+		if len(payload) <= MaxFrameChunkBytes {
+			raw := encodeBinaryFrameV2(
+				sessionID, f.Epoch, f.Sequence, uint8(f.Kind),
+				f.Dimensions.Cols, f.Dimensions.Rows, 0, 1, payload,
+			)
+			return s.rpc.NotifyConnRaw(am.conn, raw) == nil
+		}
+		total := (len(payload) + MaxFrameChunkBytes - 1) / MaxFrameChunkBytes
+		for i := 0; i < total; i++ {
+			start := i * MaxFrameChunkBytes
+			end := min(start+MaxFrameChunkBytes, len(payload))
+			raw := encodeBinaryFrameV2(
+				sessionID, f.Epoch, f.Sequence, uint8(f.Kind),
+				f.Dimensions.Cols, f.Dimensions.Rows, i, total, payload[start:end],
+			)
+			if s.rpc.NotifyConnRaw(am.conn, raw) != nil {
+				return false
+			}
+		}
+		return true
+	}
 	if len(payload) <= MaxFrameChunkBytes {
-		err := s.rpc.NotifyConn(conn, NotifyFrame, FrameNotification{
+		err := s.rpc.NotifyConn(am.conn, NotifyFrame, FrameNotification{
 			SessionID: sessionID,
 			Epoch:     f.Epoch,
 			Sequence:  f.Sequence,
@@ -761,7 +788,7 @@ func (s *Server) emitChunkedFrame(conn *ipc.Conn, sessionID string, f core.Mirro
 	for i := 0; i < total; i++ {
 		start := i * MaxFrameChunkBytes
 		end := min(start+MaxFrameChunkBytes, len(payload))
-		err := s.rpc.NotifyConn(conn, NotifyFrame, FrameNotification{
+		err := s.rpc.NotifyConn(am.conn, NotifyFrame, FrameNotification{
 			SessionID: sessionID,
 			Epoch:     f.Epoch,
 			Sequence:  f.Sequence,
@@ -981,6 +1008,23 @@ func (s *Server) handleResync(ctx context.Context, raw json.RawMessage) (any, er
 	}
 	am.mirror.Reset()
 	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleCompress(_ context.Context, raw json.RawMessage) (any, error) {
+	var p CompressParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	}
+	hs, err := s.lookupSession(p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if p.MinIdleMs > 0 {
+		if last := hs.session.LastOutputAt(); !last.IsZero() && time.Since(last) < time.Duration(p.MinIdleMs)*time.Millisecond {
+			return CompressResult{Compressed: false}, nil
+		}
+	}
+	return CompressResult{Compressed: hs.session.Compress()}, nil
 }
 
 func (s *Server) handleClose(_ context.Context, raw json.RawMessage) (any, error) {
