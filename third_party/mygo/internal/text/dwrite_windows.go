@@ -1682,7 +1682,7 @@ func (e *dwrite) mode(f *Font, scale float32) (mode, gridFit uintptr) {
 }
 
 // positions are those DirectWrite rasterizes glyphs at in their rendering
-// mode, the nearest to the pen: six a pixel for ClearType, eight in
+// mode, the nearest to the pen: four a pixel for ClearType, eight in
 // natural, four in natural symmetric and two in downsampled rendering, and
 // whole pixels in aliased and GDI rendering.
 func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
@@ -1692,7 +1692,7 @@ func (e *dwrite) positions(f *Font, scale float32, subpixel bool) (int, bool) {
 	case mode == renderingModeAliased || mode == renderingModeGDIClassic || mode == renderingModeGDINatural:
 		return 1, true
 	case subpixel && e.clearType:
-		return 6, true
+		return 4, true
 	case mode == renderingModeNatural:
 		return 8, true
 	case mode == renderingModeDownsampled:
@@ -2071,11 +2071,20 @@ func (e *dwrite) colorGlyph(run *dwGlyphRun, dx float32) (bitmap, bool) {
 }
 
 func (e *dwrite) register(data []byte, family string) error {
+	return e.registerBatch([]appFontData{{data: data, family: family}})
+}
+
+func (e *dwrite) registerBatch(fonts []appFontData) error {
+	if len(fonts) == 0 {
+		return nil
+	}
 	if e.factory5 == 0 {
 		return errors.New("mygo: adding fonts needs Windows 10 version 1703 or later")
 	}
-	if len(data) == 0 {
-		return errors.New("mygo: no font data")
+	for _, f := range fonts {
+		if len(f.data) == 0 {
+			return errors.New("mygo: no font data")
+		}
 	}
 	if e.loader == 0 {
 		var loader uintptr
@@ -2088,71 +2097,112 @@ func (e *dwrite) register(data []byte, family string) error {
 		}
 		e.loader = loader
 	}
-	// With an owner, the loader keeps a pointer to the data rather than
-	// a copy of it (fontData).
-	owner := keepFontData(data)
-	var file uintptr
-	if hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), owner, uintptr(unsafe.Pointer(&file))); failed(hr) {
-		return fmt.Errorf("mygo: cannot add font (HRESULT %#08x)", uint32(hr))
+	type stagedFont struct {
+		font   appFont
+		family string
+		alias  string
 	}
-	set, err := e.fileSet(file)
-	if err != nil {
-		release(file)
-		return err
-	}
-	var names []string
-	if one, err := e.collectionOf(set); err == nil {
-		names = familyNames(one)
-		release(one)
-	}
-	if len(names) == 0 {
-		release(set)
-		release(file)
-		return errors.New("mygo: cannot add font: not a font DirectWrite reads")
-	}
-	// A family the app gives holds only the files registered under it, as
-	// on macOS: their faces again, under it rather than their own family,
-	// unless it is their own (#1224).
-	font := appFont{file: file, names: names, gave: names}
-	alias := names[0]
-	if family != "" {
-		font.gave = []string{family}
-	}
-	if family != "" && !strings.EqualFold(family, names[0]) {
-		alias = family
-		if a, ok := e.aliases[strings.ToLower(family)]; ok {
-			alias = a
+	staged := make([]stagedFont, 0, len(fonts))
+	freeStaged := func() {
+		for _, sf := range staged {
+			for _, g := range sf.font.given {
+				release(g.ref)
+			}
+			release(sf.font.file)
 		}
-		if font.given = givenFaces(set, alias); len(font.given) == 0 {
+	}
+	pendingAliases := map[string]string{}
+	lookupAlias := func(lower string) (string, bool) {
+		if a, ok := pendingAliases[lower]; ok {
+			return a, true
+		}
+		a, ok := e.aliases[lower]
+		return a, ok
+	}
+	for _, item := range fonts {
+		// With an owner, the loader keeps a pointer to the data rather than
+		// a copy of it (fontData).
+		owner := keepFontData(item.data)
+		var file uintptr
+		if hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory,
+			uintptr(unsafe.Pointer(&item.data[0])), uintptr(len(item.data)), owner,
+			uintptr(unsafe.Pointer(&file))); failed(hr) {
+			freeStaged()
+			return fmt.Errorf("mygo: cannot add font (HRESULT %#08x)", uint32(hr))
+		}
+		set, err := e.fileSet(file)
+		if err != nil {
+			release(file)
+			freeStaged()
+			return err
+		}
+		var names []string
+		if one, err := e.collectionOf(set); err == nil {
+			names = familyNames(one)
+			release(one)
+		}
+		if len(names) == 0 {
 			release(set)
 			release(file)
-			return errors.New("mygo: cannot add font under another family name")
+			freeStaged()
+			return errors.New("mygo: cannot add font: not a font DirectWrite reads")
 		}
+		// A family the app gives holds only the files registered under it, as
+		// on macOS: their faces again, under it rather than their own family,
+		// unless it is their own (#1224).
+		font := appFont{file: file, names: names, gave: names}
+		alias := names[0]
+		if item.family != "" {
+			font.gave = []string{item.family}
+		}
+		if item.family != "" && !strings.EqualFold(item.family, names[0]) {
+			alias = item.family
+			if a, ok := lookupAlias(strings.ToLower(item.family)); ok {
+				alias = a
+			}
+			if font.given = givenFaces(set, alias); len(font.given) == 0 {
+				release(set)
+				release(file)
+				freeStaged()
+				return errors.New("mygo: cannot add font under another family name")
+			}
+		}
+		release(set)
+		for _, name := range names {
+			pendingAliases[strings.ToLower(name)] = name
+		}
+		if item.family != "" {
+			pendingAliases[strings.ToLower(item.family)] = alias
+		}
+		staged = append(staged, stagedFont{font: font, family: item.family, alias: alias})
 	}
-	release(set)
-	coll, err := e.newCollection(append(e.app, font))
+	all := make([]appFont, len(e.app), len(e.app)+len(staged))
+	copy(all, e.app)
+	for _, sf := range staged {
+		all = append(all, sf.font)
+	}
+	coll, err := e.newCollection(all)
 	if err != nil {
-		for _, f := range font.given {
-			release(f.ref)
-		}
-		release(file)
+		freeStaged()
 		return err
 	}
-	e.app = append(e.app, font)
+	e.app = all
 	release(e.custom)
 	e.custom = coll
-	for _, name := range names {
-		e.aliases[strings.ToLower(name)] = name
+	for _, sf := range staged {
+		for _, name := range sf.font.names {
+			e.aliases[strings.ToLower(name)] = name
+		}
+		if sf.family != "" {
+			e.aliases[strings.ToLower(sf.family)] = sf.alias
+			// Listed under the name the app gave it, which is the one it uses.
+			e.names = append(e.names, sf.family)
+		} else {
+			e.names = append(e.names, sf.font.names...)
+		}
 	}
 	// Lists may draw with the app's fonts now.
 	clear(e.picks)
-	if family != "" {
-		e.aliases[strings.ToLower(family)] = alias
-		// Listed under the name the app gave it, which is the one it uses.
-		e.names = append(e.names, family)
-	} else {
-		e.names = append(e.names, names...)
-	}
 	for k, f := range e.formats {
 		if k.custom {
 			release(f)

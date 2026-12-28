@@ -829,14 +829,62 @@ func RegisterAppFont(data []byte, family string) error {
 	return nil
 }
 
+// RegisterAppFonts registers multiple fonts in Shared in a single batch and in
+// every System New makes. An optional family applies to all faces (or one per
+// face when multiple names are given); empty keeps each font's own family name.
+func RegisterAppFonts(faces [][]byte, family ...string) error {
+	if len(faces) == 0 {
+		return nil
+	}
+	appFonts.register.Lock()
+	defer appFonts.register.Unlock()
+	batch := makeFontBatch(faces, family)
+	pending := make([]appFontData, 0, len(batch))
+	for _, f := range batch {
+		if hasAppFont(f.data, f.family) || hasFontIn(pending, f.data, f.family) {
+			continue
+		}
+		pending = append(pending, f)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	if err := Shared().registerBatch(pending); err != nil {
+		return err
+	}
+	appFonts.mu.Lock()
+	appFonts.fonts = append(appFonts.fonts, pending...)
+	appFonts.mu.Unlock()
+	return nil
+}
+
+func makeFontBatch(faces [][]byte, family []string) []appFontData {
+	batch := make([]appFontData, len(faces))
+	for i, data := range faces {
+		var fam string
+		switch {
+		case len(family) == 1:
+			fam = family[0]
+		case i < len(family):
+			fam = family[i]
+		}
+		batch[i] = appFontData{data: data, family: fam}
+	}
+	return batch
+}
+
+func hasFontIn(list []appFontData, data []byte, family string) bool {
+	return slices.ContainsFunc(list, func(f appFontData) bool {
+		return f.family == family && bytes.Equal(f.data, data)
+	})
+}
+
 // hasAppFont reports whether the app registered data under family
 // already (RegisterAppFont).
 func hasAppFont(data []byte, family string) bool {
 	appFonts.mu.Lock()
 	defer appFonts.mu.Unlock()
-	return slices.ContainsFunc(appFonts.fonts, func(f appFontData) bool {
-		return f.family == family && bytes.Equal(f.data, data)
-	})
+	return hasFontIn(appFonts.fonts, data, family)
 }
 
 // takeAppFonts registers in a System New made the app's fonts registered
@@ -852,9 +900,13 @@ func (s *System) takeAppFonts() {
 	if len(fonts) == 0 {
 		return
 	}
-	for _, f := range fonts {
-		// Shared's engine read it already.
-		_ = s.engine().register(f.data, f.family)
+	if b, ok := s.engine().(batchRegistrar); ok {
+		_ = b.registerBatch(fonts)
+	} else {
+		for _, f := range fonts {
+			// Shared's engine read it already.
+			_ = s.engine().register(f.data, f.family)
+		}
 	}
 	s.fontsChanged()
 }
@@ -1098,6 +1150,12 @@ func (s *System) UseTruncateStart() {
 	s.inside = (*System).ellipsizeInside
 }
 
+// batchRegistrar is an engine that can register several font files at once
+// without rebuilding its font collection for each face.
+type batchRegistrar interface {
+	registerBatch(fonts []appFontData) error
+}
+
 // RegisterFont adds a TrueType or OpenType font (or collection) to the
 // fonts text can use, under family, or the font's own family name when
 // family is empty.
@@ -1108,6 +1166,43 @@ func (s *System) RegisterFont(data []byte, family string) error {
 		return err
 	}
 	s.fontsChanged()
+	return nil
+}
+
+// RegisterFonts adds multiple TrueType or OpenType fonts in a single batch.
+// An optional family applies to all faces (or one per face when multiple names
+// are given); empty keeps each font's own family name.
+func (s *System) RegisterFonts(faces [][]byte, family ...string) error {
+	if len(faces) == 0 {
+		return nil
+	}
+	return s.registerBatch(makeFontBatch(faces, family))
+}
+
+func (s *System) registerBatch(fonts []appFontData) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	eng := s.engine()
+	if b, ok := eng.(batchRegistrar); ok {
+		if err := b.registerBatch(fonts); err != nil {
+			return err
+		}
+		s.fontsChanged()
+		return nil
+	}
+	added := false
+	for _, f := range fonts {
+		if err := eng.register(f.data, f.family); err != nil {
+			if added {
+				s.fontsChanged()
+			}
+			return err
+		}
+		added = true
+	}
+	if added {
+		s.fontsChanged()
+	}
 	return nil
 }
 
@@ -1260,6 +1355,28 @@ func (s *System) ReleaseShaping() {
 	defer s.mu.Unlock()
 	if k, ok := s.eng.(shapingKeeper); ok {
 		k.releaseShaping()
+	}
+}
+
+// TrimIdle evicts idle cached layouts, scratch buffers and engine shaping
+// caches when windows stop drawing frames. Existing *Layout pointers held by
+// callers remain valid (Generation is unchanged).
+func (s *System) TrimIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clearLayouts()
+	clear(s.recent)
+	s.starts = nil
+	s.advances = nil
+	s.ellipsized = nil
+	if s.eng != nil {
+		if k, ok := s.eng.(shapingKeeper); ok {
+			k.releaseShaping()
+		}
+		s.eng.resetScratch()
+		if f, ok := s.eng.(fontForgetter); ok {
+			f.releaseFonts()
+		}
 	}
 }
 
@@ -1528,8 +1645,8 @@ func unwrappedParams(p Params) Params {
 // within the live budget beside the layouts recent frames used.
 const (
 	liveLayoutFrames    = 2
-	maxLiveLayoutBytes  = 64 << 20
-	maxLayoutBytes      = 8 << 20
+	maxLiveLayoutBytes  = 24 << 20
+	maxLayoutBytes      = 3 << 20
 	maxLargeLayoutBytes = maxLiveLayoutBytes / 2
 	maxLayouts          = 2048
 )

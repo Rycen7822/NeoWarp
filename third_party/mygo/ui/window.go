@@ -35,6 +35,13 @@ func RegisterFont(data []byte, family string) error {
 	return text.RegisterAppFont(data, family)
 }
 
+// RegisterFonts adds multiple TrueType or OpenType fonts in a single batch.
+// An optional family applies to all faces (or one per face when multiple names
+// are given); empty keeps each font's own family name.
+func RegisterFonts(faces [][]byte, family ...string) error {
+	return text.RegisterAppFonts(faces, family...)
+}
+
 // A FontFamily is a font family text can use, as FontFamilies lists it.
 type FontFamily struct {
 	// Name is the family as s.Font and Theme.Font take it.
@@ -504,6 +511,9 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		defer func() { h.framing = false }()
 		h.size()
 		again, n := h.deferred, h.presents
+		if (h.unshown || again) && h.last != nil && e.atlasesMoved() {
+			e.markAll(dirtyPaint)
+		}
 		e.frame(at)
 		if (h.unshown || again && h.presents == n) && h.last != nil {
 			h.present(h.last)

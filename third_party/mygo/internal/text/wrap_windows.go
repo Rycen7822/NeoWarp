@@ -188,7 +188,16 @@ func (e *dwrite) endFrame() {
 }
 
 // releaseShaping lets go of all texts kept, as windows go idle.
-func (e *dwrite) releaseShaping() { clear(e.wholes) }
+func (e *dwrite) releaseShaping() {
+	clear(e.wholes)
+	e.dropScratch()
+	if cap(e.scratch) > 64<<10 {
+		e.scratch = nil
+	}
+	if cap(e.firsts) > 4096 {
+		e.firsts = nil
+	}
+}
 
 // measureWrappedLines counts the lines text wraps into at width from its
 // one line, kept by wrapWhole, allocating nothing (heightMeasurer). It

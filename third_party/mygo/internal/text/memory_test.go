@@ -7,6 +7,8 @@ import (
 	"testing"
 	"unsafe"
 	"weak"
+
+	"github.com/egoist/mygo/internal/scene"
 )
 
 // Scrolling must not retain hundreds of frames of glyph arrays that
@@ -228,7 +230,7 @@ func TestLayoutCacheCapsRecentBytes(t *testing.T) {
 // largeParagraph is a paragraph whose layout takes more than
 // maxLayoutBytes and at most maxLargeLayoutBytes, and its size.
 func largeParagraph(t *testing.T, s *System) (Params, int) {
-	p := Params{Text: strings.Repeat("mixed 中文。 ", 10000), Width: 700}
+	p := Params{Text: strings.Repeat("mixed 中文。 ", 4000), Width: 700}
 	n := layoutBytes(s.layout(p))
 	if n <= maxLayoutBytes || n > maxLargeLayoutBytes {
 		t.Fatalf("the paragraph's layout takes %d bytes", n)
@@ -236,9 +238,9 @@ func largeParagraph(t *testing.T, s *System) (Params, int) {
 	return p, n
 }
 
-// sectionRow is a layout of a few MiB, within maxLayoutBytes.
+// sectionRow is a layout of a couple MiB, within maxLayoutBytes.
 func sectionRow(i int) Params {
-	return Params{Text: fmt.Sprintf("%d: %s", i, strings.Repeat("x", 30000))}
+	return Params{Text: fmt.Sprintf("%d: %s", i, strings.Repeat("x", 12000))}
 }
 
 // An unchanged paragraph above the ordinary budget is not laid out again
@@ -311,5 +313,73 @@ func TestOversizedParagraphEvictsUnusedLayouts(t *testing.T) {
 	}
 	if s.Layout(Params{Text: "label 0"}) == unused {
 		t.Fatal("the unused layouts survived")
+	}
+}
+
+func TestTrimIdleEvictsLayoutsWithoutChangingGeneration(t *testing.T) {
+	s := newSystem()
+	s.eng = &stubEngine{}
+	gen := s.Generation()
+	kept := s.Layout(Params{Text: "visible line"})
+	cold := weak.Make(s.Layout(Params{Text: "scrolled away line"}))
+	if s.layoutBytes == 0 || len(s.layouts) != 2 {
+		t.Fatalf("expected 2 cached layouts, got %d (%d bytes)", len(s.layouts), s.layoutBytes)
+	}
+	s.TrimIdle()
+	if s.Generation() != gen {
+		t.Fatalf("TrimIdle changed generation from %d to %d", gen, s.Generation())
+	}
+	if len(s.layouts) != 0 || s.layoutBytes != 0 {
+		t.Fatalf("TrimIdle retained %d layouts (%d bytes)", len(s.layouts), s.layoutBytes)
+	}
+	runtime.GC()
+	if cold.Value() != nil {
+		t.Fatal("cold layout remained retained after TrimIdle")
+	}
+	if kept.Params.Text != "visible line" || len(kept.Lines) == 0 {
+		t.Fatal("TrimIdle corrupted retained layout")
+	}
+	runtime.KeepAlive(kept)
+	runtime.KeepAlive(s)
+}
+
+func TestShrinkAtlasesInvalidatesCachedGlyphsInLockstep(t *testing.T) {
+	s := newSystem()
+	s.eng = &stubEngine{}
+	s.MaskAtlas = scene.NewAtlas(1, 2048, 2048)
+	s.ColorAtlas = scene.NewAtlas(4, 2048, 2048)
+	maskGen := s.MaskAtlas.Generation()
+	colorGen := s.ColorAtlas.Generation()
+	f := s.eng.font(Style{Size: 14})
+	s.glyphs[glyphKey{font: f, id: 1}] = &atlasEntry{GlyphImage: GlyphImage{OK: true, W: 8, H: 8}}
+	s.glyphs[glyphKey{font: f, id: 2, subpixel: true}] = &atlasEntry{
+		GlyphImage: GlyphImage{OK: true, Subpixel: true, W: 8, H: 8},
+	}
+	s.glyphs[glyphKey{font: f, id: 3}] = &atlasEntry{GlyphImage: GlyphImage{OK: false}}
+	s.masks[42] = &atlasEntry{GlyphImage: GlyphImage{OK: true, W: 8, H: 8}}
+	if !s.ShrinkAtlases(2048) {
+		t.Fatal("ShrinkAtlases returned false for 2048x2048 atlases")
+	}
+	if s.MaskAtlas.W != firstAtlasSize || s.ColorAtlas.W != firstAtlasSize {
+		t.Fatalf("atlases did not shrink: mask=%dx%d color=%dx%d",
+			s.MaskAtlas.W, s.MaskAtlas.H, s.ColorAtlas.W, s.ColorAtlas.H)
+	}
+	if s.MaskAtlas.Generation() <= maskGen || s.ColorAtlas.Generation() <= colorGen {
+		t.Fatal("ShrinkAtlases did not advance atlas generations")
+	}
+	if len(s.masks) != 0 {
+		t.Fatalf("ShrinkAtlases left %d cached masks", len(s.masks))
+	}
+	if _, ok := s.glyphs[glyphKey{font: f, id: 1}]; ok {
+		t.Fatal("ShrinkAtlases left mask glyph cached")
+	}
+	if _, ok := s.glyphs[glyphKey{font: f, id: 2, subpixel: true}]; ok {
+		t.Fatal("ShrinkAtlases left color glyph cached")
+	}
+	if _, ok := s.glyphs[glyphKey{font: f, id: 3}]; !ok {
+		t.Fatal("ShrinkAtlases unexpectedly dropped blank glyph")
+	}
+	if s.ShrinkAtlases(2048) {
+		t.Fatal("ShrinkAtlases shrank already-small atlases")
 	}
 }

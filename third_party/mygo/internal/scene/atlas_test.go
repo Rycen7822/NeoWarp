@@ -122,3 +122,34 @@ func TestAtlasRepackAndGrow(t *testing.T) {
 		t.Error("no room after growing")
 	}
 }
+
+func TestAtlasShrink(t *testing.T) {
+	a := NewAtlas(4, 512, 512)
+	if a.Shrink(512, 512) {
+		t.Fatal("Shrink reported true for same dimensions")
+	}
+	if a.Shrink(1024, 1024) {
+		t.Fatal("Shrink reported true for larger dimensions")
+	}
+	if a.Shrink(0, 64) {
+		t.Fatal("Shrink reported true for non-positive dimensions")
+	}
+	x, y, ok := a.Alloc(16, 16)
+	if !ok {
+		t.Fatal("Alloc failed")
+	}
+	a.Put(x, y, 2, 2, make([]byte, 16), 8)
+	gen := a.Generation()
+	if !a.Shrink(128, 128) {
+		t.Fatal("Shrink returned false")
+	}
+	if a.W != 128 || a.H != 128 || len(a.Pix) != 128*128*4 {
+		t.Fatalf("after Shrink: %dx%d len=%d", a.W, a.H, len(a.Pix))
+	}
+	if a.Generation() <= gen {
+		t.Fatalf("Generation did not advance: %d <= %d", a.Generation(), gen)
+	}
+	if _, _, ok := a.Alloc(64, 64); !ok {
+		t.Fatal("Alloc failed after Shrink")
+	}
+}

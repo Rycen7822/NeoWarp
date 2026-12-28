@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -26,6 +27,7 @@ import (
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/pacing"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/text"
 )
 
 var (
@@ -476,6 +478,22 @@ type Renderer struct {
 		image, chroma func(*scene.Image) uintptr
 		blurred       func(*scene.Image, scene.Backdrop) uintptr
 	}
+
+	released bool
+	occluded bool
+	idle     idleState
+}
+
+// idleState tracks visible-window idle trimming for a Renderer.
+// armed, trimmed and lastRender are UI-thread only; mu protects timer and
+// stopped against the timer callback goroutine.
+type idleState struct {
+	mu         sync.Mutex
+	timer      *time.Timer
+	stopped    bool
+	armed      bool
+	trimmed    bool
+	lastRender time.Time
 }
 
 // redrawn is how much of a frame was drawn.
@@ -857,6 +875,12 @@ const releaseWait = 2 * time.Second
 
 // Release frees the renderer's GPU objects.
 func (r *Renderer) Release() {
+	r.released = true
+	r.stopIdleTrim()
+	if r.occluded {
+		r.occluded = false
+		r.dev.releaseOccluded()
+	}
 	// The thread waiting for the display ends once its wait does.
 	r.refresher.stop()
 	if ended := r.asideEnded; ended != nil {
@@ -1075,6 +1099,7 @@ func (r *Renderer) Render(s *scene.Scene) error {
 		}
 		return nil
 	}
+	r.noteRendered()
 	// A frame of a new size is presented at once (sync interval 0), not
 	// after the frame queued before it, which would miss the next
 	// composition, and waits until the compositor shows it: the window
@@ -1844,6 +1869,9 @@ func (r *Renderer) SetPost(post func(func())) {
 		// Nothing tells what frames cost: they build ahead.
 		r.cost.estimate = time.Hour
 	}
+	if !r.idle.lastRender.IsZero() && !r.idle.trimmed && !r.idle.armed {
+		r.armIdleTrim(idleTrimDelay)
+	}
 }
 
 // presentPending presents the frame drawn while the screen had no room
@@ -2113,6 +2141,99 @@ func (r *Renderer) FrameInfo() string {
 // multiples, and never sweep.
 const sweepEvery = 120
 
+// idleTrimDelay is how long a visible window stays idle before transient GPU
+// targets, DXGI driver heaps and idle text caches are reclaimed; tests shorten
+// it. atlasShrinkMinSide is the atlas dimension threshold for shrinking on
+// full occlusion.
+var idleTrimDelay = 8 * time.Second
+
+const atlasShrinkMinSide = 2048
+
+// noteRendered records frame activity and ensures the one-shot idle trim timer
+// is armed once without taking any lock or resetting timers on active frames.
+func (r *Renderer) noteRendered() {
+	r.idle.lastRender = time.Now()
+	r.idle.trimmed = false
+	if !r.idle.armed && r.post != nil && !r.released {
+		r.armIdleTrim(idleTrimDelay)
+	}
+}
+
+func (r *Renderer) armIdleTrim(delay time.Duration) {
+	if r.post == nil || r.released {
+		return
+	}
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	i := &r.idle
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.stopped {
+		return
+	}
+	i.armed = true
+	if i.timer == nil {
+		post := r.post
+		i.timer = time.AfterFunc(delay, func() {
+			i.mu.Lock()
+			stopped := i.stopped
+			i.mu.Unlock()
+			if !stopped {
+				post(r.trimIfIdle)
+			}
+		})
+		return
+	}
+	i.timer.Reset(delay)
+}
+
+func (r *Renderer) disarmIdleTrim() {
+	i := &r.idle
+	i.mu.Lock()
+	if i.timer != nil {
+		i.timer.Stop()
+	}
+	i.armed = false
+	i.mu.Unlock()
+}
+
+func (r *Renderer) stopIdleTrim() {
+	i := &r.idle
+	i.mu.Lock()
+	i.stopped = true
+	i.armed = false
+	if i.timer != nil {
+		i.timer.Stop()
+		i.timer = nil
+	}
+	i.mu.Unlock()
+}
+
+// trimIfIdle runs on the UI thread when the idle timer fires. If frames drew
+// meanwhile or a frame is still pending, it re-arms for the remaining idle
+// window; otherwise it reclaims idle GPU and text resources once.
+func (r *Renderer) trimIfIdle() {
+	if r.released {
+		return
+	}
+	if r.idle.trimmed {
+		r.idle.armed = false
+		return
+	}
+	if r.pending || r.aside != "" || r.unpresented {
+		r.armIdleTrim(idleTrimDelay)
+		return
+	}
+	if since := time.Since(r.idle.lastRender); since < idleTrimDelay {
+		r.armIdleTrim(idleTrimDelay - since)
+		return
+	}
+	r.idle.armed = false
+	r.idle.trimmed = true
+	r.trimIdle()
+}
+
 // TrimIdleImages releases textures of collected images once the window
 // stops drawing. It runs on the UI thread, like Render and Release.
 func (r *Renderer) TrimIdleImages() {
@@ -2124,36 +2245,93 @@ func (r *Renderer) TrimIdleImages() {
 			removed = true
 		}
 	}
-	if removed {
+	if removed && r.ctx != 0 {
 		// Direct3D can defer destruction until more work is submitted.
 		// An idle window may not submit another frame.
 		ctxCall(r.ctx, ctxFlush)
 	}
 }
 
-// SetOccluded reclaims temporary GPU textures and hints DXGI (IDXGIDevice3::Trim)
-// to release driver-internal memory while the window is hidden or minimized.
-func (r *Renderer) SetOccluded(occluded bool) {
-	if !occluded || r.device == 0 || r.aside != "" {
-		return
-	}
+func (r *Renderer) trimGPU() {
 	r.TrimIdleImages()
-	for i := range r.blurTmp {
-		t := &r.blurTmp[i]
+	for id, t := range r.canvases {
+		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
+			freeCanvas(t)
+			delete(r.canvases, id)
+		}
+	}
+	for i := range r.blurred {
+		t := &r.blurred[i]
+		free(&t.rtv)
+		free(&t.srv)
+		free(&t.tex)
+	}
+	r.blurred = nil
+	r.used = 0
+	for _, t := range []*texture{&r.blurTmp[0], &r.blurTmp[1], &r.grab, &r.backdrop[0], &r.backdrop[1]} {
 		free(&t.rtv)
 		free(&t.srv)
 		free(&t.tex)
 		*t = texture{}
 	}
+}
+
+func (r *Renderer) trimDriver() {
 	if r.ctx != 0 {
 		ctxCall(r.ctx, ctxClearState)
 		ctxCall(r.ctx, ctxFlush)
+	}
+	if r.device == 0 {
+		return
 	}
 	var dev3 uintptr
 	if !failed(call(r.device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&dev3)))) && dev3 != 0 {
 		call(dev3, dxgiDev3Trim)
 		free(&dev3)
 	}
+}
+
+func (r *Renderer) trimIdle() {
+	if r.released || r.device == 0 || r.aside != "" {
+		return
+	}
+	r.trimGPU()
+	text.Shared().TrimIdle()
+	r.trimDriver()
+}
+
+// SetOccluded reclaims temporary GPU textures and hints DXGI (IDXGIDevice3::Trim)
+// to release driver-internal memory while the window is hidden or minimized.
+func (r *Renderer) SetOccluded(occluded bool) {
+	if r.released {
+		return
+	}
+	was := r.occluded
+	r.occluded = occluded
+	allOccluded := r.dev.setOccluded(was, occluded)
+	if !occluded || r.device == 0 || r.aside != "" {
+		return
+	}
+	r.disarmIdleTrim()
+	r.idle.trimmed = true
+	r.trimGPU()
+	if allOccluded {
+		text.Shared().ShrinkAtlases(atlasShrinkMinSide)
+		if r.mask.tex != 0 && (r.mask.w >= atlasShrinkMinSide || r.mask.h >= atlasShrinkMinSide) {
+			free(&r.mask.srv)
+			free(&r.mask.tex)
+			r.mask = texture{}
+			r.held = false
+		}
+		if r.color.tex != 0 && (r.color.w >= atlasShrinkMinSide || r.color.h >= atlasShrinkMinSide) {
+			free(&r.color.srv)
+			free(&r.color.tex)
+			r.color = texture{}
+			r.held = false
+		}
+	}
+	text.Shared().TrimIdle()
+	r.trimDriver()
 }
 
 // sweep frees the textures of images no frame drew for a while, and

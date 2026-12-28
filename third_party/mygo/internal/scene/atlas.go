@@ -230,6 +230,24 @@ func (a *Atlas) Reset() {
 	a.changedAll()
 }
 
+// Shrink resizes the atlas down to w×h and empties it: every allocation
+// becomes invalid and its generation increases. It reports false when the
+// atlas is already no larger than w×h.
+func (a *Atlas) Shrink(w, h int) bool {
+	if w <= 0 || h <= 0 || (a.W <= w && a.H <= h) {
+		return false
+	}
+	a.W, a.H = w, h
+	a.Pix = make([]byte, w*h*a.BPP)
+	a.shelves = nil
+	a.bottom = 0
+	a.transient = nil
+	a.top = h
+	a.changedAll()
+	a.log = nil
+	return true
+}
+
 // changedAll makes renderers upload the whole atlas.
 func (a *Atlas) changedAll() {
 	a.gen++

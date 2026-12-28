@@ -313,18 +313,6 @@ type viewState struct {
 	// EnableFrontmatter is otherwise hidden: the block after it has room
 	// above it only then.
 	fmShown *ui.Signal[bool]
-	// texts are the paragraphs, headings and cells the last update
-	// showed, and synced counts the updates, for an effect to follow
-	// what LinkColor, Resolve and CodeLink answer for them
-	// (followResolvers).
-	texts  []textRow
-	synced *ui.Signal[int]
-}
-
-// textRow is the row of a paragraph, a heading or a cell, and its block.
-type textRow struct {
-	r *blockRow
-	j int
 }
 
 // nestedView is a view sharing the selection of the view around it,
@@ -414,7 +402,6 @@ func build(c *ui.Context, src func() string, streaming func() bool, o *Options) 
 			ui.For(st.footnotes.kids, rowKey, func(r *blockRow) { st.footnote(c, r) })
 		})
 	})
-	st.followResolvers()
 	// The text, whether it streams, and the reveal's ticks: each
 	// changes what shows, which update sets, writing the rows' signals.
 	ui.Watch(func() viewInput { return viewInput{src(), streaming(), st.tick.Get()} }, func(in, _ viewInput) {
@@ -469,12 +456,8 @@ func (st *viewState) update(text string, streaming bool) {
 	st.fade = st.reveal.fadeAt(now, st.c.Preferences().ReduceMotion, st.o.Reveal)
 	st.numberNotes()
 	st.pass++
-	st.texts = st.texts[:0]
 	st.syncKids(st.root, 0, false, spanStyle{})
 	st.syncFootnotes()
-	if st.synced != nil {
-		st.synced.Set(st.pass)
-	}
 	if st.anchor != "" {
 		st.scrollToAnchor(st.anchor)
 	}
@@ -552,6 +535,12 @@ type blockRow struct {
 	// again, and seen is what the block was as ver last changed.
 	ver  *ui.Signal[int]
 	seen [3]int
+	// Resolver tracking for LinkColor, Resolve and CodeLink: resolveVer
+	// wakes this row's effect only when its resolvable items change.
+	resolveVer   *ui.Signal[int]
+	resolveSig   uint64
+	resolveSet   bool
+	resolveDirty bool
 }
 
 func newRow(k blockKey) *blockRow {
@@ -758,13 +747,14 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	d := st.doc
 	b := d.Block(j)
 	d.Inlines(j) // their revision
-	if st.synced != nil {
-		st.texts = append(st.texts, textRow{r, j})
-	}
 	fading := st.fade != nil && st.fade(max(b.End-1, b.Start)) < 1
-	if r.built && r.rev == b.Revision() && r.end == b.End && r.base == base && !r.para.fading && !fading && !b.Healed() && r.para.lines == st.o.PreserveLineBreaks && st.sameResolved(j, &r.para) {
+	if r.built && !r.resolveDirty && r.rev == b.Revision() && r.end == b.End && r.base == base &&
+		!r.para.fading && !fading && !b.Healed() && r.para.lines == st.o.PreserveLineBreaks &&
+		(st.o.LinkColor != nil) == r.para.linkColor && st.o.resolvers() == r.para.resolvers {
 		return false
 	}
+	wasResolveDirty := r.resolveDirty
+	r.resolveDirty = false
 	r.rev, r.end, r.base, r.built = b.Revision(), b.End, base, true
 	sb := &st.sb
 	sb.d, sb.th, sb.block = d, &st.th, j
@@ -785,6 +775,15 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 	}
 	sb.lines = st.o.PreserveLineBreaks
 	sb.build(&r.para, base)
+	if st.o.LinkColor != nil || st.o.resolvers() != 0 {
+		sig := st.resolvedSig(j, &r.para)
+		if wasResolveDirty || !r.resolveSet || sig != r.resolveSig {
+			r.resolveSig, r.resolveSet = sig, true
+			if r.resolveVer != nil {
+				r.resolveVer.Update(func(n int) int { return n + 1 })
+			}
+		}
+	}
 	st.syncPieces(r)
 	if r.plain != nil {
 		r.plain.Set(spansText(r.para.spans))
@@ -958,27 +957,78 @@ func (o *Options) resolveInline(in parser.Inline) (string, bool) {
 	return "", false
 }
 
-// followResolvers makes the view follow what LinkColor, Resolve and CodeLink
-// answer for the text it shows, as signals they read change: a paragraph
-// whose links they color or make otherwise is made anew, as one whose
-// source changed.
-func (st *viewState) followResolvers() {
-	if st.o.LinkColor == nil && st.o.resolvers() == 0 {
-		return
+// followRowResolvers makes row r follow what LinkColor, Resolve and CodeLink
+// answer for its text, as signals they read change, without scanning stable
+// sibling rows on every streaming reveal tick.
+func (st *viewState) followRowResolvers(r *blockRow) {
+	if r.resolveVer == nil {
+		r.resolveVer = ui.NewSignal(0)
 	}
-	st.synced = ui.NewSignal(st.pass)
 	ui.Effect(func() {
-		st.synced.Get()
-		for _, t := range st.texts {
-			if t.r.built && !st.sameResolved(t.j, &t.r.para) {
-				ui.Untrack(func() struct{} {
-					st.tick.Update(func(n int) int { return n + 1 })
-					return struct{}{}
-				})
-				return
-			}
+		r.resolveVer.Get()
+		if !r.built || r.pass != st.pass {
+			return
+		}
+		if !st.sameResolved(r.i, &r.para) {
+			r.resolveDirty = true
+			ui.Untrack(func() struct{} {
+				st.tick.Update(func(n int) int { return n + 1 })
+				return struct{}{}
+			})
 		}
 	})
+}
+
+// resolvedSig hashes the resolvable inputs and outputs of p so followRowResolvers
+// only re-runs when a row's links, mentions, references or code spans change.
+func (st *viewState) resolvedSig(i int, p *para) uint64 {
+	if len(p.colored) == 0 && len(p.refs) == 0 {
+		return 0
+	}
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mix := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mixStr := func(s string) {
+		mix(uint64(len(s)))
+		for k := 0; k < len(s); k++ {
+			h ^= uint64(s[k])
+			h *= prime64
+		}
+	}
+	mix(uint64(p.resolvers))
+	if p.linkColor {
+		mix(1)
+	} else {
+		mix(0)
+	}
+	mix(uint64(len(p.colored)))
+	for _, l := range p.colored {
+		mixStr(l.dest)
+		c := uint64(l.color.R) | uint64(l.color.G)<<8 | uint64(l.color.B)<<16 | uint64(l.color.A)<<24
+		if l.color.IsSet() {
+			c |= 1 << 32
+		}
+		mix(c)
+	}
+	mix(uint64(len(p.refs)))
+	if len(p.refs) > 0 {
+		in := st.doc.Inlines(i)
+		for k, x := range p.refs {
+			mix(uint64(in[x].Kind))
+			mixStr(in[x].Text)
+			mixStr(p.resolved[k])
+		}
+	}
+	if h == 0 {
+		return 1
+	}
+	return h
 }
 
 // linkColor returns the color LinkColor gives a link to dest, or none.
@@ -1143,6 +1193,9 @@ func (st *viewState) content(c *ui.Context, r *blockRow) {
 // elements are made anew only as pieces come or go: as a paragraph
 // streams in, its last piece's words change alone.
 func (st *viewState) text(r *blockRow, s style.Attr) ui.Element {
+	if st.o.LinkColor != nil || st.o.resolvers() != 0 {
+		st.followRowResolvers(r)
+	}
 	el := ui.RichText(func() {
 		ui.Dynamic(func() {
 			for _, row := range r.pieces.Get() {

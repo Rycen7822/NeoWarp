@@ -5,9 +5,11 @@ package d3d11
 import (
 	"runtime"
 	"testing"
+	"time"
 	"weak"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/text"
 )
 
 func TestIdleReleasesCollectedImages(t *testing.T) {
@@ -39,4 +41,131 @@ func TestIdleReleasesCollectedImages(t *testing.T) {
 		t.Error("idle cleanup replaced the texture of a live image")
 	}
 	runtime.KeepAlive(live)
+}
+
+func TestVisibleIdleTrimReclaimsTargetsAndText(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prevDelay := idleTrimDelay
+	idleTrimDelay = 25 * time.Millisecond
+	t.Cleanup(func() { idleTrimDelay = prevDelay })
+
+	r, err := New(hiddenWindow(t, 64, 64))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	posted := make(chan func(), 8)
+	r.SetPost(func(fn func()) { posted <- fn })
+
+	// Populate transient targets and a cached text layout.
+	if err := r.newTarget(&r.blurTmp[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.grab, 32, 32, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.backdrop[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	_ = text.Shared().Layout(text.Params{Text: "d3d11-visible-idle-trim-probe"})
+
+	s := &scene.Scene{Width: 64, Height: 64, Clear: scene.Color{R: 255, G: 255, B: 255, A: 255}}
+	if err := r.Render(s); err != nil {
+		t.Fatal(err)
+	}
+	// Run posted UI-thread callbacks until idle trim completes.
+	deadline := time.After(2 * time.Second)
+	for !r.idle.trimmed {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("timed out waiting for visible-window idle trim")
+		}
+	}
+	if r.blurTmp[0].tex != 0 || r.grab.tex != 0 || r.backdrop[0].tex != 0 {
+		t.Fatalf("idle trim kept transient targets: blur=%v grab=%v backdrop=%v",
+			r.blurTmp[0].tex, r.grab.tex, r.backdrop[0].tex)
+	}
+	// Subsequent frame draws cleanly after idle trim.
+	s.Clear = scene.Color{R: 12, G: 34, B: 56, A: 255}
+	if err := r.Render(s); err != nil {
+		t.Fatalf("Render after idle trim failed: %v", err)
+	}
+}
+
+func TestReleaseCancelsIdleTrim(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prevDelay := idleTrimDelay
+	idleTrimDelay = 30 * time.Millisecond
+	t.Cleanup(func() { idleTrimDelay = prevDelay })
+
+	r, err := New(hiddenWindow(t, 64, 64))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	posted := make(chan func(), 4)
+	r.SetPost(func(fn func()) { posted <- fn })
+	s := &scene.Scene{Width: 64, Height: 64, Clear: scene.Color{R: 1, G: 2, B: 3, A: 255}}
+	if err := r.Render(s); err != nil {
+		r.Release()
+		t.Fatal(err)
+	}
+	r.Release()
+	time.Sleep(60 * time.Millisecond)
+	select {
+	case fn := <-posted:
+		// Even if a callback raced with Release, invoking it must be a no-op.
+		fn()
+	default:
+	}
+	if r.idle.trimmed {
+		t.Fatal("idle trim ran after Release")
+	}
+}
+
+func TestSetOccludedShrinksLargeAtlas(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	r, err := New(hiddenWindow(t, 64, 64))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	sys := text.Shared()
+	for sys.ColorAtlas.W < atlasShrinkMinSide && sys.ColorAtlas.Grow() {
+	}
+	if sys.ColorAtlas.W < atlasShrinkMinSide {
+		t.Fatalf("ColorAtlas did not grow to %d: got %d", atlasShrinkMinSide, sys.ColorAtlas.W)
+	}
+	s := &scene.Scene{
+		Width: 64, Height: 64,
+		Clear:      scene.Color{R: 255, G: 255, B: 255, A: 255},
+		MaskAtlas:  sys.MaskAtlas,
+		ColorAtlas: sys.ColorAtlas,
+	}
+	if err := r.draw(s); err != nil {
+		t.Fatal(err)
+	}
+	if r.color.w < atlasShrinkMinSide {
+		t.Fatalf("expected large GPU color atlas, got %d", r.color.w)
+	}
+	r.SetOccluded(true)
+	if sys.ColorAtlas.W >= atlasShrinkMinSide {
+		t.Fatalf("SetOccluded(true) did not shrink CPU ColorAtlas: %dx%d", sys.ColorAtlas.W, sys.ColorAtlas.H)
+	}
+	if r.color.tex != 0 {
+		t.Fatal("SetOccluded(true) did not release large GPU color atlas texture")
+	}
+	r.SetOccluded(false)
+	if err := r.draw(s); err != nil {
+		t.Fatalf("draw after SetOccluded(false) failed: %v", err)
+	}
+	if r.color.w != sys.ColorAtlas.W {
+		t.Fatalf("GPU color atlas width=%d, want %d", r.color.w, sys.ColorAtlas.W)
+	}
 }

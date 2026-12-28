@@ -176,3 +176,69 @@ func TestViewCodeLinkStreaming(t *testing.T) {
 		t.Error("never asked")
 	}
 }
+
+// Streaming later paragraphs and reveal fade ticks must not re-invoke CodeLink
+// for already-resolved earlier paragraphs.
+func TestStreamCodeLinkSkipsStableParagraphs(t *testing.T) {
+	calls := map[string]int{}
+	o := &Options{
+		CodeLink: func(code string) (string, bool) {
+			calls[code]++
+			return "file:" + code, strings.HasSuffix(code, ".go")
+		},
+	}
+	src := ui.NewSignal("First paragraph with `early.go`.\n\nSecond paragraph with `second.go`.\n\n")
+	done := ui.NewSignal(false)
+	tt := ui.NewTester(func() { Stream(src, done, o) }, 600, 400)
+	// Reveal the first two paragraphs completely.
+	for range 40 {
+		tt.Advance(50 * time.Millisecond)
+	}
+	earlyBefore := calls["early.go"]
+	secondBefore := calls["second.go"]
+	if earlyBefore == 0 || secondBefore == 0 {
+		t.Fatalf("expected initial CodeLink calls, got early=%d second=%d", earlyBefore, secondBefore)
+	}
+	// Stream 20 tokens into a third paragraph with reveal fade ticks running.
+	tail := src.Peek() + "Third paragraph streaming"
+	for range 20 {
+		tail += " word"
+		src.Set(tail)
+		tt.Advance(16 * time.Millisecond)
+	}
+	done.Set(true)
+	for range 20 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if calls["early.go"] != earlyBefore {
+		t.Errorf("early.go re-resolved during tail streaming: before=%d after=%d", earlyBefore, calls["early.go"])
+	}
+	if calls["second.go"] != secondBefore {
+		t.Errorf("second.go re-resolved during tail streaming: before=%d after=%d", secondBefore, calls["second.go"])
+	}
+}
+
+// A signal read by LinkColor still updates an earlier stable paragraph even
+// after streaming additional paragraphs.
+func TestStreamResolverSignalStillUpdatesEarlierParagraph(t *testing.T) {
+	on := ui.NewSignal(false)
+	o := &Options{
+		Theme:     &Theme{Link: themeBlue},
+		Reveal:    &Reveal{Unit: AtOnce, Fade: -1},
+		LinkColor: asides(on),
+	}
+	src := ui.NewSignal("Paragraph one [aside](x:aside).\n\n")
+	var v *ViewElement
+	tt := ui.NewTester(func() { v = Stream(src, false, o) }, 600, 400)
+	tt.Frame()
+	src.Set(src.Peek() + "Paragraph two with plain text.\n\nParagraph three.\n")
+	tt.Frame()
+	if got := spanColors(t, v.st, 1)["aside"]; got != themeBlue {
+		t.Fatalf("before toggle: color=%v, want %v", got, themeBlue)
+	}
+	on.Set(true)
+	tt.Frame()
+	if got := spanColors(t, v.st, 1)["aside"]; got != asideRed {
+		t.Fatalf("after toggle: color=%v, want %v", got, asideRed)
+	}
+}

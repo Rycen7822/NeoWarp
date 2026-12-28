@@ -187,6 +187,56 @@ func (s *System) MakeRoom() {
 	s.forgetLeftOut()
 }
 
+// ShrinkAtlases shrinks glyph atlases that grew to at least minSide on either
+// axis back to firstAtlasSize, clearing cached entries for each shrunk atlas in
+// lockstep and advancing its generation. Only call when no visible window is
+// presenting scenes built against the previous atlas generation (for example,
+// when all windows are occluded).
+func (s *System) ShrinkAtlases(minSide int) bool {
+	if minSide <= firstAtlasSize {
+		minSide = firstAtlasSize + 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	shrunk := false
+	if s.MaskAtlas != nil && (s.MaskAtlas.W >= minSide || s.MaskAtlas.H >= minSide) &&
+		s.MaskAtlas.Shrink(firstAtlasSize, firstAtlasSize) {
+		for k, e := range s.glyphs {
+			if e.OK && !e.inColor() {
+				delete(s.glyphs, k)
+			}
+		}
+		for k, e := range s.runs {
+			if !e.inColor() {
+				delete(s.runs, k)
+			}
+		}
+		clear(s.masks)
+		clear(s.transient)
+		clear(s.recent)
+		s.clearFastGlyphs()
+		s.forgetLeftOut()
+		shrunk = true
+	}
+	if s.ColorAtlas != nil && (s.ColorAtlas.W >= minSide || s.ColorAtlas.H >= minSide) &&
+		s.ColorAtlas.Shrink(firstAtlasSize, firstAtlasSize) {
+		for k, e := range s.glyphs {
+			if e.OK && e.inColor() {
+				delete(s.glyphs, k)
+			}
+		}
+		for k, e := range s.runs {
+			if e.inColor() {
+				delete(s.runs, k)
+			}
+		}
+		s.clearFastGlyphs()
+		s.forgetLeftOut()
+		shrunk = true
+	}
+	return shrunk
+}
+
 // keptGlyphFrames is how many frames a glyph no frame drew since stays as
 // an atlas makes room, and keptAtlasBytes how large an atlas grows to keep
 // such glyphs: 4 MB, 2048 pixels a side for the mask atlas and 1024 for
@@ -498,6 +548,7 @@ func (s *System) Origin(f *Font, scale, x float32, opaque bool) float32 {
 // place returns where the system's text stack draws a glyph of f whose pen
 // is at x: at position q of the n within a pixel, carry pixels right of
 // the pixel x is in.
+//
 //go:noinline
 func (s *System) place(f *Font, scale float32, subpixel bool, x float32) (q, n int, carry float32) {
 	return s.placeScaled(f, uint32(scale*256+0.5), scale, subpixel, x)
