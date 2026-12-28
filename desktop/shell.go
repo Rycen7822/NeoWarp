@@ -17,6 +17,7 @@ import (
 	"time"
 	"weak"
 
+	appicons "github.com/Rycen7822/NeoWarp/assets/icons"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/domain"
 	"github.com/Rycen7822/NeoWarp/core/livestream"
@@ -2329,7 +2330,13 @@ func Run(cfg ShellConfig) error {
 		if usesBundledHackFont(sh.Settings()) {
 			_ = RegisterBundledFonts()
 		}
+		if iconPNG := appicons.AppIconPNG(); len(iconPNG) > 0 {
+			_ = mygo.App.Dock.SetIcon(iconPNG)
+		}
 		win := mygo.NewWindow(winOpts)
+		if iconPNG := appicons.AppIconPNG(); len(iconPNG) > 0 {
+			_ = win.SetIcon(iconPNG)
+		}
 		sh.AttachWindow(win)
 		if sh.incomingSwap != nil {
 			sh.finishIncomingSwapOnWindow(win)
