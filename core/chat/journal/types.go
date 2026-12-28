@@ -160,6 +160,13 @@ type SubagentRosterEntry struct {
 	LifecycleState string `json:"lifecycle_state,omitempty"`
 }
 
+type OutlineItem struct {
+	ItemID    string    `json:"item_id"`
+	Sequence  int64     `json:"sequence"`
+	Text      string    `json:"text,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitempty"`
+}
+
 type HistoryPage struct {
 	Epoch          string                `json:"epoch"`
 	HeadCursor     Cursor                `json:"head_cursor"`
@@ -168,6 +175,7 @@ type HistoryPage struct {
 	Items          []Item                `json:"items"`
 	LatestTurn     *Item                 `json:"latest_turn,omitempty"`
 	SubagentRoster []SubagentRosterEntry `json:"subagent_roster,omitempty"`
+	Outline        []OutlineItem         `json:"outline,omitempty"`
 }
 
 func FormatTime(t time.Time) string {

@@ -32,10 +32,30 @@ type chatHistoryItem struct {
 }
 
 type chatHistoryPage struct {
-	HasMoreBefore  bool              `json:"has_more_before"`
-	BeforeSequence int64             `json:"before_sequence"`
-	Items          []chatHistoryItem `json:"items"`
-	LatestTurn     *chatHistoryItem  `json:"latest_turn,omitempty"`
+	HasMoreBefore  bool                  `json:"has_more_before"`
+	BeforeSequence int64                 `json:"before_sequence"`
+	Items          []chatHistoryItem     `json:"items"`
+	LatestTurn     *chatHistoryItem      `json:"latest_turn,omitempty"`
+	Outline        []journal.OutlineItem `json:"outline,omitempty"`
+}
+
+func buildWireOutlineEntries(items []journal.OutlineItem) []chatui.OutlineEntry {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]chatui.OutlineEntry, 0, len(items))
+	for i, it := range items {
+		id := strings.TrimSpace(it.ItemID)
+		if id == "" {
+			continue
+		}
+		seq := it.Sequence
+		if seq <= 0 {
+			seq = int64(i + 1)
+		}
+		out = append(out, chatui.NewOutlineEntry(id, seq, chatui.RoleUser, it.Text, it.CreatedAt))
+	}
+	return out
 }
 
 const defaultChatHistoryPageLimit = 250
@@ -2022,22 +2042,51 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 	return batch
 }
 
-func reconcileHistoryTurnSummaries(sess *chatui.SessionState, settled []pendingTurnSummary) {
-	if sess == nil {
+func turnSummaryStructEqual(a, b *chatui.TurnSummary) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.TurnID == b.TurnID &&
+		a.Duration == b.Duration &&
+		a.Settled == b.Settled &&
+		a.TotalAdditions == b.TotalAdditions &&
+		a.TotalDeletions == b.TotalDeletions &&
+		slices.Equal(a.Files, b.Files)
+}
+
+func reconcileHistoryTurnSummaries(
+	sess *chatui.SessionState,
+	settled []pendingTurnSummary,
+	touchedRows ...*chatui.MessageRow,
+) {
+	if sess == nil || (len(settled) == 0 && len(touchedRows) == 0) {
 		return
 	}
 	allRows := sess.Rows.Peek()
 	if len(allRows) == 0 {
 		return
 	}
+	affected := make(map[string]struct{}, len(settled)+4)
 	metaByTurn := make(map[string]pendingTurnSummary, len(settled))
 	for _, st := range settled {
 		if st.turnID != "" {
 			metaByTurn[st.turnID] = st
+			affected[st.turnID] = struct{}{}
 		}
+	}
+	for _, r := range touchedRows {
+		if r != nil && r.TurnID != "" {
+			affected[r.TurnID] = struct{}{}
+		}
+	}
+	if len(affected) == 0 {
+		return
 	}
 	for _, r := range allRows {
 		if r == nil || r.TurnSummary == nil || r.TurnID == "" {
+			continue
+		}
+		if _, ok := affected[r.TurnID]; !ok {
 			continue
 		}
 		if _, exists := metaByTurn[r.TurnID]; !exists {
@@ -2060,7 +2109,11 @@ func reconcileHistoryTurnSummaries(sess *chatui.SessionState, settled []pendingT
 				sess.AppendRow(r)
 			}
 		}
-		anchor.TurnSummary = buildTurnSummaryFromRows(allRows, tid, st.durMs, st.added, st.removed, st.files)
+		nextSum := buildTurnSummaryFromRows(allRows, tid, st.durMs, st.added, st.removed, st.files)
+		if turnSummaryStructEqual(anchor.TurnSummary, nextSum) {
+			continue
+		}
+		anchor.TurnSummary = nextSum
 		sess.AppendRow(anchor)
 	}
 }
@@ -2257,7 +2310,10 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 					applied.MarkDone()
 				}
 			}
-			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+			reconcileHistoryTurnSummaries(sess, batch.settledMeta, batch.rows...)
+			if len(page.Outline) > 0 {
+				sess.SetHistoryOutline(buildWireOutlineEntries(page.Outline))
+			}
 			applyHistorySubagentsToSession(sess, batch, false)
 			for _, note := range batch.trayNotices {
 				sess.PushTrayNotice("", note)

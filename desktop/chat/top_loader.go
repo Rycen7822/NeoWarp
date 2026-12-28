@@ -9,7 +9,7 @@ import (
 
 const (
 	TopPrefetchThresholdPX  float32 = 600
-	DefaultHistoryPageItems         = 40
+	DefaultHistoryPageItems         = 160
 	// MaxHistoryPageItems honors MyGo virtual.go's near=1000 anchor ceiling.
 	MaxHistoryPageItems           = 200
 	MaxAutoBackfillPages          = 4

@@ -139,6 +139,7 @@ type virtual[T any, K comparable] struct {
 	fixed    float32
 	spaced   float32
 	hs       rowHeights
+	keyH     map[K]float32
 	overscan int
 
 	// The place: the anchor row, of anchorKey when keyed, and how far its
@@ -400,39 +401,39 @@ func (v *virtual[T, K]) scrollBy(dy float64) bool {
 		v.e.mark(v.id, dirtyWindow|dirtyPaint|dirtyAccess)
 		return true
 	}
-	if v.n == 0 || dy == 0 || dy < 0 && v.anchor == 0 && v.off <= 0 || dy > 0 && v.atEnd {
+	if v.n == 0 || dy == 0 {
 		return false
 	}
 	if v.stale {
-		// The items changed since the rows were placed, as older messages
-		// load in the frame the wheel scrolls: the anchor finds its item
-		// first, and the wheel moves from there.
+		// Sync before boundary checks so newly prepended/appended items participate immediately.
 		v.sync()
+	}
+	if dy < 0 && v.anchor == 0 && v.off <= 0 || dy > 0 && v.atEnd {
+		return false
 	}
 	gap := float64(v.gap)
 	if dy > float64(v.h)*4 || -dy > float64(v.h)*4 {
-		// Far: from the offsets known and estimated. To the end as
-		// estimated or past it, as End does, the last row shows at the
-		// bottom, measured as the rows are placed.
 		if to := v.top(v.anchor) + v.off + dy; dy > 0 && to >= v.total()-float64(v.h)-0.5 {
 			v.want, v.wantAlign, v.wantPart = v.n-1, style.End, false
 		} else {
 			v.moveTo(to)
 		}
 	} else {
-		// Near: row by row from the anchor, so that rows measured since
-		// they were estimated do not move the view.
+		// Near: move from anchor; never advance anchor downward on upward scroll (dy < 0).
 		v.off += dy
-		for v.anchor < v.n-1 && v.off >= v.height(v.anchor)+gap {
-			v.off -= v.height(v.anchor) + gap
-			v.anchor++
+		if dy > 0 {
+			for v.anchor < v.n-1 && v.off >= v.height(v.anchor)+gap {
+				v.off -= v.height(v.anchor) + gap
+				v.anchor++
+			}
 		}
 		if v.anchor == 0 {
 			v.off = max(v.off, 0)
 		}
-		// Up past the anchor, v.off is left below 0: the rows placed
-		// next measure the rows above as they come to them, which may be
-		// far from their estimate.
+	}
+	if v.n > 0 && v.anchor >= 0 && v.anchor < v.n {
+		v.anchorKey, v.keyed = v.keyOf(v.at(v.anchor)), true
+	} else {
 		v.keyed = false
 	}
 	v.wantEnd = false
@@ -486,6 +487,9 @@ func (v *virtual[T, K]) notch(dx, dy float32) (float32, float32) {
 			}
 		}
 	}
+	if dy < 0 && v.stale {
+		v.sync()
+	}
 	switch {
 	case dy == 0, v.n == 0:
 		return 0, 0
@@ -498,6 +502,9 @@ func (v *virtual[T, K]) notch(dx, dy float32) (float32, float32) {
 // wheelAt returns where the rows are scrolled, sideways as the wheel
 // turns (wheelBy) and down, for the notches of a wheel on their way.
 func (v *virtual[T, K]) wheelAt() (float32, float32) {
+	if v.stale {
+		v.sync()
+	}
 	var x float32
 	if v.side != nil {
 		x = v.side.sx
@@ -728,6 +735,10 @@ func (v *virtual[T, K]) size(r *vrow[T, K]) float32 {
 	}
 	if v.fixed == 0 {
 		v.hs.set(r.i, h)
+		if v.keyH == nil {
+			v.keyH = make(map[K]float32, 32)
+		}
+		v.keyH[r.key] = h
 	}
 	if v.whileShown != nil && v.whileShown(r.i) {
 		old, ok := v.shownH[r.key]
@@ -890,12 +901,21 @@ func (v *virtual[T, K]) sync() {
 	// Where the view was, as the heights known put it, for a scroll on its
 	// way to go on from where the anchor goes.
 	was := v.top(v.anchor) + v.off
+	if v.keyed && !v.keepOffset && v.n > 0 {
+		// Near where it was: rows came or went above, as older messages load.
+		if i, ok := v.find(v.anchorKey, v.anchor, false); ok {
+			v.anchor = i
+		}
+	}
 	if v.fixed == 0 {
-		// The heights known were of the rows at those indexes before. The
-		// rows kept are measured again as they are placed.
 		v.hs.clear()
 	}
 	v.hs.resize(v.n)
+	if v.n == 0 {
+		clear(v.keyH)
+	} else if v.fixed == 0 && len(v.keyH) > 0 {
+		v.restoreKeyHeights()
+	}
 	if len(v.shownH) > 2*v.n+64 {
 		// The heights of rows whose items went.
 		live := make(map[K]float32, v.n)
@@ -909,13 +929,6 @@ func (v *virtual[T, K]) sync() {
 			}
 		}
 		v.shownH = live
-	}
-	if v.keyed && !v.keepOffset && v.n > 0 {
-		// Near where it was: rows came or went above, as older messages
-		// load. Sorted far away, the view stays where it was.
-		if i, ok := v.find(v.anchorKey, v.anchor, false); ok {
-			v.anchor = i
-		}
 	}
 	if v.land != nil {
 		// A ScrollTo on its way lands on its item, wherever it went.
@@ -940,6 +953,48 @@ func (v *virtual[T, K]) sync() {
 		} else {
 			r.i = -1
 		}
+	}
+}
+
+func (v *virtual[T, K]) restoreKeyHeights() {
+	const fullScanLimit = 4096
+	if v.n <= fullScanLimit {
+		prune := len(v.keyH) > 2*v.n+64
+		var live map[K]float32
+		if prune {
+			live = make(map[K]float32, min(len(v.keyH), v.n))
+		}
+		for i := range v.n {
+			k := v.keyOf(v.at(i))
+			if h, ok := v.keyH[k]; ok {
+				v.hs.set(i, h)
+				if prune {
+					live[k] = h
+				}
+			}
+		}
+		if prune {
+			v.keyH = live
+		}
+		return
+	}
+	anchor := max(0, min(v.anchor, v.n-1))
+	lo := max(0, anchor-64)
+	hi := min(v.n, anchor+128)
+	for i := lo; i < hi; i++ {
+		if h, ok := v.keyH[v.keyOf(v.at(i))]; ok {
+			v.hs.set(i, h)
+		}
+	}
+	if len(v.keyH) > 2*fullScanLimit {
+		live := make(map[K]float32, hi-lo)
+		for i := lo; i < hi; i++ {
+			k := v.keyOf(v.at(i))
+			if h, ok := v.keyH[k]; ok {
+				live[k] = h
+			}
+		}
+		v.keyH = live
 	}
 }
 
@@ -988,8 +1043,13 @@ func (v *virtual[T, K]) layout(full bool) {
 	st := e.style(v.id)
 	l, t, r, b := st.edges()
 	w, h := max(n.w-l-r, 0), max(n.h-t-b, 0)
-	if w != v.w && v.sized != nil {
-		v.sized(w)
+	if w != v.w {
+		if v.keyH != nil {
+			clear(v.keyH)
+		}
+		if v.sized != nil {
+			v.sized(w)
+		}
 	}
 	before := v.content
 	v.w, v.h, v.gap = w, h, st.Gap

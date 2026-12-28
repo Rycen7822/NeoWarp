@@ -347,6 +347,9 @@ func ensurePerfIndexes(ctx context.Context, writer *sql.DB) error {
 			WHERE producer_agent_id IS NOT NULL AND producer_agent_id <> '';`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_items_sequence_item
 			ON chat_items (session_id, epoch, sequence, ordinal, item_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_items_user_outline
+			ON chat_items (session_id, epoch, sequence, ordinal, item_id)
+			WHERE kind = 'message' AND role = 'user';`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_sessions_open_updated
 			ON chat_sessions (closed_at, updated_at DESC, id);`,
 	}

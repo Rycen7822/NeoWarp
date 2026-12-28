@@ -1023,3 +1023,89 @@ func TestUpsertItemsBatchOutputBlobGzipAndSubagentUnionDedup(t *testing.T) {
 		t.Fatalf("ReadHistoryPage must omit raw output_blob bytes from wire page, got %d bytes", len(page.Items[1].OutputBlob))
 	}
 }
+
+func TestReadHistoryPageReturnsFullSessionUserOutlineOnInitialLoadOnly(t *testing.T) {
+	db := openJournalTestDB(t)
+	st, err := NewStore(StoreOptions{Writer: db, Reader: db})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ctx := context.Background()
+	if err := st.CreateSession(ctx, Session{
+		ID: "s-outline", WorkspaceDir: "/repo", ProviderKind: "acp",
+	}, "ep-1"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	var batch []Item
+	seq := int64(0)
+	longText := strings.Repeat("甲", maxOutlinePreviewRunes+30)
+	for i := 1; i <= 12; i++ {
+		seq++
+		txt := fmt.Sprintf("Prompt %d", i)
+		if i == 1 {
+			txt = longText
+		}
+		batch = append(batch, Item{
+			SessionID: "s-outline", Epoch: "ep-1", ItemID: fmt.Sprintf("u-%d", i),
+			Ordinal: seq, Sequence: seq, TurnItemID: fmt.Sprintf("t-%d", i),
+			Kind: ItemKindMessage, Role: "user", LifecycleState: "completed",
+			PayloadJSON: fmt.Sprintf(`{"text":%q}`, txt),
+			CreatedAt:   time.Date(2026, 12, 29, 2, i, 0, 0, time.UTC),
+		})
+		seq++
+		batch = append(batch, Item{
+			SessionID: "s-outline", Epoch: "ep-1", ItemID: fmt.Sprintf("tc-%d", i),
+			Ordinal: seq, Sequence: seq, TurnItemID: fmt.Sprintf("t-%d", i),
+			Kind: ItemKindToolCall, Role: "tool", LifecycleState: "completed",
+			PayloadJSON: `{"tool_name":"read_file"}`,
+		})
+		seq++
+		batch = append(batch, Item{
+			SessionID: "s-outline", Epoch: "ep-1", ItemID: fmt.Sprintf("a-%d", i),
+			Ordinal: seq, Sequence: seq, TurnItemID: fmt.Sprintf("t-%d", i),
+			Kind: ItemKindMessage, Role: "assistant", LifecycleState: "completed",
+			PayloadJSON: fmt.Sprintf(`{"text":"Reply %d"}`, i),
+		})
+	}
+	seq++
+	batch = append(batch, Item{
+		SessionID: "s-outline", Epoch: "ep-1", ItemID: "sub-u-1",
+		Ordinal: seq, Sequence: seq, Kind: ItemKindMessage, Role: "user",
+		ProducerAgentID: "worker-1", LifecycleState: "completed",
+		PayloadJSON: `{"text":"subagent internal prompt"}`,
+	})
+	if err := st.UpsertItems(ctx, batch); err != nil {
+		t.Fatalf("UpsertItems: %v", err)
+	}
+
+	page1, err := st.ReadHistoryPage(ctx, "s-outline", HistoryPageRequest{Limit: 6})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage(1): %v", err)
+	}
+	if !page1.HasMoreBefore || len(page1.Items) > 6 {
+		t.Fatalf("expected bounded initial window: hasMore=%v items=%d", page1.HasMoreBefore, len(page1.Items))
+	}
+	if len(page1.Outline) != 12 {
+		t.Fatalf("initial Outline len = %d, want 12 (all root user messages): %+v", len(page1.Outline), page1.Outline)
+	}
+	if page1.Outline[0].ItemID != "u-1" || page1.Outline[11].ItemID != "u-12" {
+		t.Fatalf("Outline bounds = [%s .. %s], want [u-1 .. u-12]", page1.Outline[0].ItemID, page1.Outline[11].ItemID)
+	}
+	if utf8.RuneCountInString(page1.Outline[0].Text) != maxOutlinePreviewRunes {
+		t.Fatalf("Outline preview rune len = %d, want %d", utf8.RuneCountInString(page1.Outline[0].Text), maxOutlinePreviewRunes)
+	}
+	if page1.Outline[0].CreatedAt.IsZero() {
+		t.Fatal("expected Outline[0].CreatedAt populated")
+	}
+
+	page2, err := st.ReadHistoryPage(ctx, "s-outline", HistoryPageRequest{
+		BeforeSequence: page1.BeforeSequence, Limit: 6,
+	})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage(2): %v", err)
+	}
+	if len(page2.Outline) != 0 {
+		t.Fatalf("older page must omit Outline, got %d entries", len(page2.Outline))
+	}
+}

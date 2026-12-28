@@ -1066,10 +1066,13 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 				sess.OlderCursor.Set(cursor)
 				sess.LoadingOlder.Set(false)
 			}
+			if len(page.Outline) > 0 {
+				sess.SetHistoryOutline(buildWireOutlineEntries(page.Outline))
+			}
 			for _, note := range batch.trayNotices {
 				sess.PushTrayNotice("", note)
 			}
-			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+			reconcileHistoryTurnSummaries(sess, batch.settledMeta, batch.rows...)
 			applyHistorySubagentsToSession(sess, batch, false)
 			if sess.History != nil {
 				for _, prompt := range batch.userPrompts {
@@ -1142,7 +1145,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 			clearLoading()
 			return
 		}
-		batch := mapHistoryPageToBatch(page, false)
+		batch := mapHistoryItemsToBatch(page.Items, false)
 		nextCursor := ""
 		if page.BeforeSequence > 0 {
 			nextCursor = fmt.Sprintf("%d", page.BeforeSequence)
@@ -1153,7 +1156,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 				sess.SettledTurns.Add(tid)
 			}
 			sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
-			reconcileHistoryTurnSummaries(sess, batch.settledMeta)
+			reconcileHistoryTurnSummaries(sess, batch.settledMeta, batch.rows...)
 			applyHistorySubagentsToSession(sess, batch, true)
 		})
 		if len(batch.rows) > 0 {
@@ -1178,12 +1181,18 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 		return
 	}
 	startCursor := strings.TrimSpace(sess.OlderCursor.Peek())
-	sessClosed := pendingChatUI.closedChan(sess)
 	go func() {
 		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 10*time.Second)
 		defer cancel()
 		cursorStr := startCursor
-		for pageNum := 0; pageNum < 10; pageNum++ {
+		var (
+			pages       [][]chatHistoryItem
+			totalItems  int
+			lastHasMore bool
+			lastCursor  string
+			found       bool
+		)
+		for pageNum := 0; pageNum < 40; pageNum++ {
 			if sh.closed.Load() || pendingChatUI.isClosed(sess) {
 				return
 			}
@@ -1195,48 +1204,53 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 			if err := client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
 				"session_id":      sess.SessionID,
 				"before_sequence": beforeSeq,
-				"limit":           150,
+				"limit":           defaultChatHistoryPageLimit,
 			}, &page); err != nil {
 				break
 			}
-			batch := mapHistoryPageToBatch(page, true)
 			nextCursor := ""
 			if page.BeforeSequence > 0 {
 				nextCursor = fmt.Sprintf("%d", page.BeforeSequence)
 			}
-			sh.cacheChatHistoryCursor(sess, page.HasMoreBefore, nextCursor)
-			found := false
-			for _, r := range batch.rows {
-				if r != nil && r.ID == entry.MessageID {
-					found = true
-					break
+			lastHasMore = page.HasMoreBefore
+			lastCursor = nextCursor
+			if len(page.Items) > 0 {
+				pages = append(pages, page.Items)
+				totalItems += len(page.Items)
+				for _, it := range page.Items {
+					if it.ItemID == entry.MessageID {
+						found = true
+						break
+					}
 				}
-			}
-			doneCh := make(chan struct{})
-			if !sh.postChatUI(sess, func() {
-				defer close(doneCh)
-				for _, tid := range batch.settledTurns {
-					sess.SettledTurns.Add(tid)
-				}
-				sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
-				applyHistorySubagentsToSession(sess, batch, true)
-				if found {
-					sess.RevealRow(entry.MessageID)
-				}
-			}) {
-				return
-			}
-			select {
-			case <-doneCh:
-			case <-sessClosed:
-				return
-			case <-ctx.Done():
-				return
 			}
 			if found || !page.HasMoreBefore || nextCursor == "" || nextCursor == cursorStr {
 				break
 			}
 			cursorStr = nextCursor
+		}
+		if len(pages) == 0 || sh.closed.Load() || pendingChatUI.isClosed(sess) {
+			return
+		}
+		mergedItems := make([]chatHistoryItem, 0, totalItems)
+		for i := len(pages) - 1; i >= 0; i-- {
+			mergedItems = append(mergedItems, pages[i]...)
+		}
+		batch := mapHistoryItemsToBatch(mergedItems, false)
+		sh.cacheChatHistoryCursor(sess, lastHasMore, lastCursor)
+		sh.postChatUI(sess, func() {
+			for _, tid := range batch.settledTurns {
+				sess.SettledTurns.Add(tid)
+			}
+			sess.PrependHistory(batch.rows, lastHasMore, lastCursor)
+			reconcileHistoryTurnSummaries(sess, batch.settledMeta, batch.rows...)
+			applyHistorySubagentsToSession(sess, batch, true)
+			if found {
+				sess.RevealRow(entry.MessageID)
+			}
+		})
+		if len(batch.rows) > 0 {
+			sh.decodeRowAttachmentThumbsAsync(sess, batch.rows)
 		}
 	}()
 }

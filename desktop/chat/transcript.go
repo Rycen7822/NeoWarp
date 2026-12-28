@@ -69,6 +69,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 			}
 			out = append(out, row)
 		}
+		state.setVisibleRowsSnapshot(out)
 		return out
 	}, slices.Equal)
 

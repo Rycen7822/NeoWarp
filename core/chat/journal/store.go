@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 var ErrStaleEpoch = errors.New("journal: stale epoch")
@@ -760,6 +762,14 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 		}
 	}
 
+	var outline []OutlineItem
+	if req.BeforeSequence <= 0 {
+		outline, err = queryUserOutline(ctx, tx, sessionID, epoch)
+		if err != nil {
+			return HistoryPage{}, err
+		}
+	}
+
 	var beforeSeq int64
 	if len(selected) > 0 {
 		beforeSeq = selected[0].Sequence
@@ -773,6 +783,7 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 		Items:          selected,
 		LatestTurn:     latestTurn,
 		SubagentRoster: roster,
+		Outline:        outline,
 	}, nil
 }
 
@@ -815,6 +826,65 @@ func queryLatestTurn(ctx context.Context, tx *sql.Tx, sessionID, epoch string) (
 		return nil, err
 	}
 	return &it, nil
+}
+
+const maxOutlinePreviewRunes = 240
+
+func queryUserOutline(ctx context.Context, tx *sql.Tx, sessionID, epoch string) ([]OutlineItem, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT item_id, sequence, payload_json, created_at
+		FROM chat_items
+		WHERE session_id = ? AND epoch = ?
+		  AND kind = ? AND role = 'user'
+		  AND (producer_agent_id IS NULL OR producer_agent_id = '')
+		ORDER BY sequence ASC, ordinal ASC, item_id ASC`,
+		sessionID, epoch, string(ItemKindMessage))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []OutlineItem
+	for rows.Next() {
+		var (
+			itemID, payloadJSON, createdRaw string
+			seq                             int64
+		)
+		if err := rows.Scan(&itemID, &seq, &payloadJSON, &createdRaw); err != nil {
+			return nil, err
+		}
+		out = append(out, OutlineItem{
+			ItemID:    itemID,
+			Sequence:  seq,
+			Text:      extractOutlinePreview(payloadJSON),
+			CreatedAt: ParseTime(createdRaw),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func extractOutlinePreview(payloadJSON string) string {
+	var p struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+		return ""
+	}
+	txt := strings.TrimSpace(p.Text)
+	if txt == "" || utf8.RuneCountInString(txt) <= maxOutlinePreviewRunes {
+		return txt
+	}
+	count := 0
+	for i := range txt {
+		if count == maxOutlinePreviewRunes {
+			return strings.TrimSpace(txt[:i])
+		}
+		count++
+	}
+	return txt
 }
 
 func querySubagentRoster(

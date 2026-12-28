@@ -8632,3 +8632,110 @@ func TestWireTodoStepsAndManageTaskFormatting(t *testing.T) {
 		t.Fatalf("parseWirePlanSteps normalization = %+v (ok=%v)", plan, planOK)
 	}
 }
+
+func TestChatHydrateFullSessionOutlineAndJumpToUnloadedMessage(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "hydrate-outline"})
+	defer srv.CloseConnections()
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"session": map[string]any{"id": "s-out", "provider_kind": "acp"}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"prompts": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"cards": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req struct {
+			BeforeSequence int64 `json:"before_sequence"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		makePair := func(i int) []map[string]any {
+			id := strconv.Itoa(i)
+			return []map[string]any{
+				{
+					"item_id": "u-" + id, "turn_item_id": "t-" + id,
+					"kind": string(journal.ItemKindMessage), "role": "user", "lifecycle_state": "completed",
+					"payload_json": `{"text":"Prompt ` + id + `"}`,
+				},
+				{
+					"item_id": "a-" + id, "turn_item_id": "t-" + id,
+					"kind": string(journal.ItemKindMessage), "role": "assistant", "lifecycle_state": "completed",
+					"payload_json": `{"text":"Reply ` + id + `"}`,
+				},
+			}
+		}
+		switch req.BeforeSequence {
+		case 0:
+			var outline []journal.OutlineItem
+			for i := 1; i <= 6; i++ {
+				id := strconv.Itoa(i)
+				outline = append(outline, journal.OutlineItem{
+					ItemID: "u-" + id, Sequence: int64(i * 10), Text: "Prompt " + id,
+				})
+			}
+			items := append(makePair(5), makePair(6)...)
+			return map[string]any{
+				"has_more_before": true, "before_sequence": 50,
+				"items": items, "outline": outline,
+			}, nil
+		case 50:
+			items := append(makePair(3), makePair(4)...)
+			return map[string]any{"has_more_before": true, "before_sequence": 30, "items": items}, nil
+		case 30:
+			items := append(makePair(1), makePair(2)...)
+			return map[string]any{"has_more_before": false, "before_sequence": 10, "items": items}, nil
+		default:
+			return map[string]any{"has_more_before": false, "items": []any{}}, nil
+		}
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-hydrate-outline"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 960, 640)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Outline Session")
+	sess := sh.ChatSessionForTab(tabID)
+	go sh.hydrateChatHistoryAsync(sess)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return len(sess.Outline.Peek()) == 6 && len(sess.Rows.Peek()) == 4
+	}) {
+		t.Fatalf("hydrate outline/rows mismatch: outline=%d rows=%d", len(sess.Outline.Peek()), len(sess.Rows.Peek()))
+	}
+	if sess.Row("u-1") != nil {
+		t.Fatal("expected u-1 not yet loaded in initial tail window")
+	}
+
+	sh.jumpToOutlineAsync(sess, sess.Outline.Peek()[0])
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return sess.Row("u-1") != nil && !sess.HasOlderHistory.Peek()
+	}) {
+		t.Fatalf("jumpToOutlineAsync did not backfill u-1: row=%v hasOlder=%v rows=%d",
+			sess.Row("u-1") != nil, sess.HasOlderHistory.Peek(), len(sess.Rows.Peek()))
+	}
+}

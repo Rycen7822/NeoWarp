@@ -125,3 +125,84 @@ func TestListWheelPassesOnAtItsEnd(t *testing.T) {
 		t.Fatalf("notches past the end of the list left the view around it at %v", got)
 	}
 }
+
+func TestListWheelUpDuringPrependNeverJumpsDownward(t *testing.T) {
+	initial := make([]int, 20)
+	for i := range initial {
+		initial[i] = 100 + i
+	}
+	items := NewSignalFunc(initial, nil)
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(items, self, func(id int, _ ListRow) {
+			Box().Style(style.Width(style.Fill), style.Height(500))
+		}).EstimatedRowHeight(96).Style(style.Width(200), style.Height(300))
+	}, 200, 300)
+	tt.Frame()
+
+	p := Point{50, 50}
+	tt.MoveTo(p)
+	// Scroll down into the middle of row 102 (off = 350 > default estimate 96).
+	tt.Scroll(p, 0, 1350)
+	tt.Frame()
+	if got := l.items[l.v.anchor]; got != 102 || l.v.off < 300 {
+		t.Fatalf("setup anchor=%d (id=%d) off=%.1f, want id=102 off>=300", l.v.anchor, got, l.v.off)
+	}
+	startOff := l.v.off
+
+	// Start an upward wheel glide and prepend 10 rows mid-glide.
+	wheelNotch(tt, p, -120)
+	tt.Advance(wheelDuration / 4)
+	older := make([]int, 10)
+	for i := range older {
+		older[i] = 90 + i
+	}
+	handle(func() {
+		items.Set(append(older, items.Peek()...))
+	})
+	for step := range 6 {
+		tt.Advance(wheelDuration / 4)
+		curID := l.items[l.v.anchor]
+		if curID > 102 {
+			t.Fatalf("step %d: upward wheel during prepend jumped downward to id=%d (anchor=%d off=%.1f)",
+				step, curID, l.v.anchor, l.v.off)
+		}
+	}
+	endID := l.items[l.v.anchor]
+	if endID > 102 || (endID == 102 && l.v.off >= startOff) {
+		t.Fatalf("upward wheel did not progress upward: id=%d off=%.1f (startOff=%.1f)", endID, l.v.off, startOff)
+	}
+
+	// Touchpad scroll followed by prepend before next layout must keep anchor key.
+	beforeTouchID := l.items[l.v.anchor]
+	l.v.scrollBy(-40)
+	older2 := make([]int, 10)
+	for i := range older2 {
+		older2[i] = 80 + i
+	}
+	handle(func() {
+		items.Set(append(older2, items.Peek()...))
+	})
+	tt.Frame()
+	if got := l.items[l.v.anchor]; got != beforeTouchID && got != beforeTouchID-1 {
+		t.Fatalf("prepend after scrollBy lost anchor: before=%d after=%d (anchor=%d off=%.1f)",
+			beforeTouchID, got, l.v.anchor, l.v.off)
+	}
+
+	// At top (anchor==0, off==0), prepending then wheeling up must immediately scroll into older rows.
+	handle(func() { l.ScrollTo(0, style.Start) })
+	tt.Frame()
+	older3 := make([]int, 5)
+	for i := range older3 {
+		older3[i] = 75 + i
+	}
+	handle(func() {
+		items.Set(append(older3, items.Peek()...))
+	})
+	wheelNotch(tt, p, -120)
+	tt.Advance(2 * wheelDuration)
+	if got := l.items[l.v.anchor]; got >= 80 {
+		t.Fatalf("upward wheel after prepend at top stayed stuck at id=%d (anchor=%d off=%.1f)",
+			got, l.v.anchor, l.v.off)
+	}
+}

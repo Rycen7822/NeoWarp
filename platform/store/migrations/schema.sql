@@ -123,6 +123,9 @@ CREATE INDEX IF NOT EXISTS idx_chat_items_sequence
     ON chat_items (session_id, epoch, sequence, ordinal);
 CREATE INDEX IF NOT EXISTS idx_chat_items_sequence_item
     ON chat_items (session_id, epoch, sequence, ordinal, item_id);
+CREATE INDEX IF NOT EXISTS idx_chat_items_user_outline
+    ON chat_items (session_id, epoch, sequence, ordinal, item_id)
+    WHERE kind = 'message' AND role = 'user';
 CREATE INDEX IF NOT EXISTS idx_chat_items_active_lifecycle
     ON chat_items (session_id, epoch)
     WHERE lifecycle_state IN ('running', 'pending');

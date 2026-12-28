@@ -1301,6 +1301,8 @@ type SessionState struct {
 	mu                      sync.RWMutex
 	rows                    []*MessageRow
 	rowByID                 map[string]*MessageRow
+	rowIdxByID              map[string]int
+	visibleRowsSnap         atomic.Pointer[[]*MessageRow]
 	pendingInlineOpenUI     map[string]map[int]openui.RuntimeSnapshot
 	pendingRestoreScrollY   float32
 	pendingRestoreAnchorID  string
@@ -1411,7 +1413,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		Notice:                  ui.NewSignal(""),
 		TrayNotices:             ui.NewSignalFunc[[]TrayNotice](nil, nil),
 		TrayNoticesExpanded:     ui.NewSignal(false),
-		Outline:                 ui.NewSignalFunc[[]OutlineEntry](nil, nil),
+		Outline:                 ui.NewSignalFunc[[]OutlineEntry](nil, slices.Equal),
 		ActiveOutlineID:         ui.NewSignal(""),
 		Lightbox:                ui.NewSignal[*LightboxImage](nil),
 		LightboxZoom:            ui.NewSignal[float32](1.0),
@@ -1434,7 +1436,110 @@ func NewSessionState(sessionID, title string) *SessionState {
 		Picker:                  NewPickerState(),
 		Find:                    NewFindState(),
 		rowByID:                 make(map[string]*MessageRow),
+		rowIdxByID:              make(map[string]int),
 	}
+}
+
+func (s *SessionState) rowIndex(id string) (int, bool) {
+	if s == nil || id == "" {
+		return -1, false
+	}
+	s.mu.RLock()
+	idx, ok := s.rowIdxByID[id]
+	s.mu.RUnlock()
+	return idx, ok
+}
+
+func (s *SessionState) setVisibleRowsSnapshot(rows []*MessageRow) {
+	if s == nil {
+		return
+	}
+	cp := rows
+	s.visibleRowsSnap.Store(&cp)
+}
+
+func (s *SessionState) visibleRowsSnapshot() []*MessageRow {
+	if s == nil {
+		return nil
+	}
+	p := s.visibleRowsSnap.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// SetHistoryOutline installs the full-session outline while preserving any live user rows appended after it.
+func (s *SessionState) SetHistoryOutline(entries []OutlineEntry) {
+	if s == nil || s.Outline == nil || len(entries) == 0 {
+		return
+	}
+	s.runSerialized(func() {
+		seen := make(map[string]struct{}, len(entries))
+		merged := make([]OutlineEntry, 0, len(entries))
+		var maxSeq int64
+		for _, ent := range entries {
+			if ent.MessageID == "" {
+				continue
+			}
+			if _, dup := seen[ent.MessageID]; dup {
+				continue
+			}
+			seen[ent.MessageID] = struct{}{}
+			if ent.Sequence > maxSeq {
+				maxSeq = ent.Sequence
+			}
+			merged = append(merged, ent)
+		}
+		for _, r := range s.Rows.Peek() {
+			if r == nil || r.Role != RoleUser || r.ID == "" {
+				continue
+			}
+			if _, ok := seen[r.ID]; ok {
+				continue
+			}
+			seen[r.ID] = struct{}{}
+			maxSeq++
+			merged = append(merged, outlineEntryFromUserRow(r, maxSeq))
+		}
+		if len(merged) > 0 {
+			s.Outline.Set(merged)
+		}
+	})
+}
+
+func (s *SessionState) syncUserRowOutline(row *MessageRow) {
+	if s == nil || row == nil || row.Role != RoleUser || row.ID == "" || s.Outline == nil {
+		return
+	}
+	cur := s.Outline.Peek()
+	if len(cur) == 0 {
+		return
+	}
+	nextSeq := int64(len(cur) + 1)
+	if last := cur[len(cur)-1].Sequence; last >= nextSeq {
+		nextSeq = last + 1
+	}
+	entry := outlineEntryFromUserRow(row, nextSeq)
+	for i := range cur {
+		if cur[i].MessageID == row.ID {
+			entry.Sequence = cur[i].Sequence
+			if entry.CreatedAtUnix == 0 {
+				entry.CreatedAtUnix = cur[i].CreatedAtUnix
+			}
+			if cur[i] == entry {
+				return
+			}
+			next := slices.Clone(cur)
+			next[i] = entry
+			s.Outline.Set(next)
+			return
+		}
+	}
+	next := make([]OutlineEntry, len(cur)+1)
+	copy(next, cur)
+	next[len(cur)] = entry
+	s.Outline.Set(next)
 }
 
 func (s *SessionState) SetCompacting(active bool) {
@@ -2048,6 +2153,7 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			if row == existing || row.TurnSummary != nil || prevTurnSummary != nil {
 				existing.bumpTurnSummary()
 			}
+			s.syncUserRowOutline(existing)
 			out = existing
 			return
 		}
@@ -2058,6 +2164,10 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 		isStreaming := row.Streaming.Peek()
 		s.rowByID[row.ID] = row
 		s.rows = append(s.rows, row)
+		if s.rowIdxByID == nil {
+			s.rowIdxByID = make(map[string]int, len(s.rows))
+		}
+		s.rowIdxByID[row.ID] = len(s.rows) - 1
 		var pendingInline map[int]openui.RuntimeSnapshot
 		if s.pendingInlineOpenUI != nil {
 			pendingInline = s.pendingInlineOpenUI[row.ID]
@@ -2072,6 +2182,7 @@ func (s *SessionState) AppendRow(row *MessageRow) *MessageRow {
 			s.markPatchFenceLive(rowID, true)
 		}
 		s.Rows.Set(next)
+		s.syncUserRowOutline(row)
 		out = row
 	})
 	return out
@@ -2118,6 +2229,12 @@ func (s *SessionState) PrependHistory(older []*MessageRow, hasMore bool, nextCur
 			merged = append(merged, added...)
 			merged = append(merged, s.rows...)
 			s.rows = merged
+			s.rowIdxByID = make(map[string]int, len(s.rows))
+			for i, r := range s.rows {
+				if r != nil {
+					s.rowIdxByID[r.ID] = i
+				}
+			}
 			next = slices.Clone(s.rows)
 		}
 		s.mu.Unlock()
@@ -2198,6 +2315,7 @@ func (s *SessionState) RemoveRowsAfter(messageID string, includeTarget bool) {
 		removedIDs := make(map[string]bool, len(removedRows))
 		for _, removed := range removedRows {
 			delete(s.rowByID, removed.ID)
+			delete(s.rowIdxByID, removed.ID)
 			removedIDs[removed.ID] = true
 		}
 		s.rows = slices.Clone(s.rows[:cut])
@@ -2225,6 +2343,7 @@ func (s *SessionState) Clear() {
 		}
 		s.rows = nil
 		clear(s.rowByID)
+		clear(s.rowIdxByID)
 		s.mu.Unlock()
 		for _, r := range removedRows {
 			r.cancelOpenUIRuntimes()

@@ -26,11 +26,36 @@ var railTickMotionAttr = ui.Animate(&ui.Transition{
 })
 
 type OutlineEntry struct {
-	MessageID string
-	Sequence  int64
-	Role      Role
-	Title     string
-	Preview   string
+	MessageID     string
+	Sequence      int64
+	Role          Role
+	Title         string
+	Preview       string
+	CreatedAtUnix int64
+}
+
+func NewOutlineEntry(messageID string, seq int64, role Role, rawText string, createdAt time.Time) OutlineEntry {
+	txt := stripMarkdownForPreview(strings.TrimSpace(rawText))
+	title := firstSnippetLines(txt, 1)
+	if title == "" {
+		title = "Message " + messageID
+	}
+	var createdUnix int64
+	if !createdAt.IsZero() {
+		createdUnix = createdAt.UTC().Unix()
+	}
+	return OutlineEntry{
+		MessageID:     messageID,
+		Sequence:      seq,
+		Role:          role,
+		Title:         title,
+		Preview:       txt,
+		CreatedAtUnix: createdUnix,
+	}
+}
+
+func outlineEntryFromUserRow(r *MessageRow, seq int64) OutlineEntry {
+	return NewOutlineEntry(r.ID, seq, r.Role, r.Text.Peek(), r.CreatedAt)
 }
 
 // EffectiveOutline returns cached outline entries, or derives them from loaded user rows.
@@ -49,18 +74,7 @@ func EffectiveOutline(state *SessionState) []OutlineEntry {
 			continue
 		}
 		seq++
-		txt := stripMarkdownForPreview(strings.TrimSpace(r.Text.Peek()))
-		title := firstSnippetLines(txt, 1)
-		if title == "" {
-			title = "Message " + r.ID
-		}
-		out = append(out, OutlineEntry{
-			MessageID: r.ID,
-			Sequence:  seq,
-			Role:      r.Role,
-			Title:     title,
-			Preview:   txt,
-		})
+		out = append(out, outlineEntryFromUserRow(r, seq))
 	}
 	return out
 }
@@ -930,27 +944,27 @@ func resolveActiveOutlineIndex(
 	if atEnd || (maxY > 0 && maxY-scrollY <= FollowRearmPX) || (maxY <= 0 && followingEnd) {
 		return len(entries) - 1
 	}
-	rowPos := make(map[string]int, len(rows))
-	for i, r := range rows {
-		if r != nil {
-			rowPos[r.ID] = i
-		}
-	}
 	anchorRowIdx := -1
 	if list := state.listRef.Load(); list != nil {
 		first, last := list.Visible()
 		if first >= 0 && last > first {
-			fold := ComputeTurnFold(rows, peekSetToMap(state.SettledTurns), peekSetToMap(state.ExpandedTurns))
-			visIdx := 0
-			for i, r := range rows {
-				if isTranscriptRowHidden(r, fold, false) {
-					continue
+			if vis := state.visibleRowsSnapshot(); first < len(vis) && vis[first] != nil {
+				if idx, ok := state.rowIndex(vis[first].ID); ok {
+					anchorRowIdx = idx
 				}
-				if visIdx == first {
-					anchorRowIdx = i
-					break
+			} else {
+				fold := ComputeTurnFold(rows, peekSetToMap(state.SettledTurns), peekSetToMap(state.ExpandedTurns))
+				visIdx := 0
+				for i, r := range rows {
+					if isTranscriptRowHidden(r, fold, false) {
+						continue
+					}
+					if visIdx == first {
+						anchorRowIdx = i
+						break
+					}
+					visIdx++
 				}
-				visIdx++
 			}
 		}
 	}
@@ -961,11 +975,17 @@ func resolveActiveOutlineIndex(
 	if anchorRowIdx < 0 {
 		return 0
 	}
-	best := 0
+	best := -1
+	firstLoadedIdx := -1
+	firstLoadedPos := -1
 	for i, ent := range entries {
-		pos, ok := rowPos[ent.MessageID]
+		pos, ok := state.rowIndex(ent.MessageID)
 		if !ok {
 			continue
+		}
+		if firstLoadedIdx < 0 {
+			firstLoadedIdx = i
+			firstLoadedPos = pos
 		}
 		if pos <= anchorRowIdx {
 			best = i
@@ -973,7 +993,16 @@ func resolveActiveOutlineIndex(
 			break
 		}
 	}
-	return best
+	if best >= 0 {
+		return best
+	}
+	if firstLoadedIdx >= 0 {
+		if anchorRowIdx < firstLoadedPos && firstLoadedIdx > 0 {
+			return firstLoadedIdx - 1
+		}
+		return firstLoadedIdx
+	}
+	return 0
 }
 
 func stripMarkdownForPreview(raw string) string {
@@ -1130,12 +1159,16 @@ func findEntryTimestamp(t kit.Tokens, state *SessionState, entry OutlineEntry) s
 	if state == nil || entry.MessageID == "" {
 		return ""
 	}
-	row := state.Row(entry.MessageID)
-	if row == nil || row.CreatedAt.IsZero() {
+	var ts time.Time
+	if row := state.Row(entry.MessageID); row != nil && !row.CreatedAt.IsZero() {
+		ts = row.CreatedAt
+	} else if entry.CreatedAtUnix > 0 {
+		ts = time.Unix(entry.CreatedAtUnix, 0).Local()
+	}
+	if ts.IsZero() {
 		return ""
 	}
 	now := time.Now()
-	ts := row.CreatedAt
 	if ts.Year() == now.Year() && ts.YearDay() == now.YearDay() {
 		return ts.Format("15:04")
 	}

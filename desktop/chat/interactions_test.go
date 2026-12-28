@@ -6510,3 +6510,54 @@ func TestModelSelectorProviderIconsAlignWithModelLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestFullSessionOutlineTracksUnloadedPrefixAndLiveAppends(t *testing.T) {
+	state := NewSessionState("s-full-outline", "Full Outline")
+	entries := make([]OutlineEntry, 0, 20)
+	baseTS := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+	for i := 1; i <= 20; i++ {
+		entries = append(entries, NewOutlineEntry(
+			fmt.Sprintf("u-%d", i),
+			int64(i*10),
+			RoleUser,
+			fmt.Sprintf("Question %d", i),
+			baseTS.Add(time.Duration(i)*time.Minute),
+		))
+	}
+	tail := NewMessageRow("a-14", "t-14", RoleAssistant, "Earlier reply tail", false)
+	state.AppendRow(tail)
+	for i := 15; i <= 20; i++ {
+		state.AppendRow(NewMessageRow(fmt.Sprintf("u-%d", i), fmt.Sprintf("t-%d", i), RoleUser, fmt.Sprintf("Question %d", i), false))
+		state.AppendRow(NewMessageRow(fmt.Sprintf("a-%d", i), fmt.Sprintf("t-%d", i), RoleAssistant, fmt.Sprintf("Answer %d", i), false))
+	}
+	state.SetHistoryOutline(entries)
+
+	if got := len(EffectiveOutline(state)); got != 20 {
+		t.Fatalf("EffectiveOutline len = %d, want 20", got)
+	}
+	if ts := findEntryTimestamp(testChatTokens(), state, entries[0]); ts == "" {
+		t.Fatal("expected timestamp for unloaded outline entry from CreatedAtUnix")
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 760, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	state.Scroll.ScrollTo(0, 0)
+	tt.Frame()
+	tt.Frame()
+	idx := resolveActiveOutlineIndex(state, entries, false, 0, 1000, false)
+	if idx != 13 {
+		t.Fatalf("resolveActiveOutlineIndex at pre-u-15 tail = %d, want 13 (u-14)", idx)
+	}
+
+	state.AppendRow(NewMessageRow("u-21", "t-21", RoleUser, "Live follow-up", false))
+	tt.Frame()
+	updated := EffectiveOutline(state)
+	if len(updated) != 21 || updated[20].MessageID != "u-21" {
+		t.Fatalf("live user append did not update Outline: len=%d last=%+v", len(updated), updated[len(updated)-1])
+	}
+	assertReactiveClean(t, tt)
+}
