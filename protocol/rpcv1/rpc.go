@@ -17,9 +17,18 @@ const (
 	maxRetainedReadScratchCap = 1 << 20
 )
 
+type pooledEncoder struct {
+	buf *bytes.Buffer
+	enc *json.Encoder
+}
+
 var writeBufPool = sync.Pool{
 	New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 4096))
+		buf := bytes.NewBuffer(make([]byte, 0, 4096))
+		return &pooledEncoder{
+			buf: buf,
+			enc: json.NewEncoder(buf),
+		}
 	},
 }
 
@@ -319,29 +328,29 @@ func buildWireRequest(id *ID, method string, params any) (any, error) {
 	return wireRequestWithParams{JSONRPC: JSONRPCVersion, ID: id, Method: method, Params: params}, nil
 }
 
-func getWriteBuf() *bytes.Buffer {
-	buf := writeBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	return buf
+func getWriteEncoder() *pooledEncoder {
+	pe := writeBufPool.Get().(*pooledEncoder)
+	pe.buf.Reset()
+	return pe
 }
 
-func putWriteBuf(buf *bytes.Buffer) {
-	if buf.Cap() <= maxPooledWriteBufCap {
-		buf.Reset()
-		writeBufPool.Put(buf)
+func putWriteEncoder(pe *pooledEncoder) {
+	if pe != nil && pe.buf != nil && pe.buf.Cap() <= maxPooledWriteBufCap {
+		pe.buf.Reset()
+		writeBufPool.Put(pe)
 	}
 }
 
-func encodeMessageToBuf(buf *bytes.Buffer, msg any, maxBytes int) error {
+func encodeMessageToBuf(pe *pooledEncoder, msg any, maxBytes int) error {
 	if maxBytes <= 0 {
 		maxBytes = MaxControlMessageBytes
 	}
-	buf.Reset()
-	if err := json.NewEncoder(buf).Encode(msg); err != nil {
+	pe.buf.Reset()
+	if err := pe.enc.Encode(msg); err != nil {
 		return err
 	}
-	payloadLen := buf.Len()
-	if payloadLen > 0 && buf.Bytes()[payloadLen-1] == '\n' {
+	payloadLen := pe.buf.Len()
+	if payloadLen > 0 && pe.buf.Bytes()[payloadLen-1] == '\n' {
 		payloadLen--
 	}
 	if payloadLen > maxBytes {
@@ -350,34 +359,58 @@ func encodeMessageToBuf(buf *bytes.Buffer, msg any, maxBytes int) error {
 	return nil
 }
 
+// RawJSONResult wraps pre-encoded compact JSON bytes for direct result framing without re-validation.
+type RawJSONResult []byte
+
 // EncodedFrame holds a pooled JSON-RPC wire frame until Release returns it.
 type EncodedFrame struct {
-	buf *bytes.Buffer
+	pe *pooledEncoder
+}
+
+// NewPooledFrame builds an EncodedFrame backed by the pooled write buffer for direct framing.
+func NewPooledFrame(build func(buf *bytes.Buffer) error, maxBytes int) (*EncodedFrame, error) {
+	if maxBytes <= 0 {
+		maxBytes = MaxControlMessageBytes
+	}
+	pe := getWriteEncoder()
+	if err := build(pe.buf); err != nil {
+		putWriteEncoder(pe)
+		return nil, err
+	}
+	payloadLen := pe.buf.Len()
+	if payloadLen > 0 && pe.buf.Bytes()[payloadLen-1] == '\n' {
+		payloadLen--
+	}
+	if payloadLen > maxBytes {
+		putWriteEncoder(pe)
+		return nil, fmt.Errorf("%w: %d > %d", ErrMessageTooLarge, payloadLen, maxBytes)
+	}
+	return &EncodedFrame{pe: pe}, nil
 }
 
 func (f *EncodedFrame) Bytes() []byte {
-	if f == nil || f.buf == nil {
+	if f == nil || f.pe == nil || f.pe.buf == nil {
 		return nil
 	}
-	return f.buf.Bytes()
+	return f.pe.buf.Bytes()
 }
 
 func (f *EncodedFrame) Release() {
-	if f == nil || f.buf == nil {
+	if f == nil || f.pe == nil {
 		return
 	}
-	buf := f.buf
-	f.buf = nil
-	putWriteBuf(buf)
+	pe := f.pe
+	f.pe = nil
+	putWriteEncoder(pe)
 }
 
 func encodeMessageFrame(msg any, maxBytes int) (*EncodedFrame, error) {
-	buf := getWriteBuf()
-	if err := encodeMessageToBuf(buf, msg, maxBytes); err != nil {
-		putWriteBuf(buf)
+	pe := getWriteEncoder()
+	if err := encodeMessageToBuf(pe, msg, maxBytes); err != nil {
+		putWriteEncoder(pe)
 		return nil, err
 	}
-	return &EncodedFrame{buf: buf}, nil
+	return &EncodedFrame{pe: pe}, nil
 }
 
 // WriteMessage writes one newline-delimited JSON-RPC frame bounded by MaxControlMessageBytes.
@@ -418,6 +451,26 @@ func EncodeNotificationFrame(method string, params any, maxBytes int) (*EncodedF
 
 // EncodeResultResponseFrame encodes a JSON-RPC 2.0 result response into a pooled wire frame.
 func EncodeResultResponseFrame(id ID, result any, maxBytes int) (*EncodedFrame, error) {
+	if rawRes, ok := result.(RawJSONResult); ok && len(rawRes) > 0 {
+		return NewPooledFrame(func(buf *bytes.Buffer) error {
+			buf.Grow(40 + len(rawRes))
+			buf.WriteString(`{"jsonrpc":"2.0","id":`)
+			if id.isStr {
+				b, err := json.Marshal(id.strVal)
+				if err != nil {
+					return err
+				}
+				buf.Write(b)
+			} else {
+				var numBuf [24]byte
+				buf.Write(strconv.AppendUint(numBuf[:0], id.numVal, 10))
+			}
+			buf.WriteString(`,"result":`)
+			buf.Write(rawRes)
+			buf.WriteString("}\n")
+			return nil
+		}, maxBytes)
+	}
 	if isAbsentRaw(result) {
 		result = nil
 	}
@@ -430,7 +483,7 @@ func EncodeResultResponseFrame(id ID, result any, maxBytes int) (*EncodedFrame, 
 
 // EncodeErrorResponseFrame encodes a JSON-RPC 2.0 error response into a pooled wire frame.
 func EncodeErrorResponseFrame(id *ID, code int, message string, data any, maxBytes int) (*EncodedFrame, error) {
-	buf := getWriteBuf()
+	pe := getWriteEncoder()
 	var errObj any
 	hasData := !isAbsentRaw(data)
 	if hasData {
@@ -438,23 +491,23 @@ func EncodeErrorResponseFrame(id *ID, code int, message string, data any, maxByt
 	} else {
 		errObj = wireErrorNoData{Code: code, Message: message}
 	}
-	err := encodeMessageToBuf(buf, wireErrorResponse{
+	err := encodeMessageToBuf(pe, wireErrorResponse{
 		JSONRPC: JSONRPCVersion,
 		ID:      id,
 		Error:   errObj,
 	}, maxBytes)
 	if err != nil && hasData && !errors.Is(err, ErrMessageTooLarge) {
-		err = encodeMessageToBuf(buf, wireErrorResponse{
+		err = encodeMessageToBuf(pe, wireErrorResponse{
 			JSONRPC: JSONRPCVersion,
 			ID:      id,
 			Error:   wireErrorNoData{Code: code, Message: message},
 		}, maxBytes)
 	}
 	if err != nil {
-		putWriteBuf(buf)
+		putWriteEncoder(pe)
 		return nil, err
 	}
-	return &EncodedFrame{buf: buf}, nil
+	return &EncodedFrame{pe: pe}, nil
 }
 
 // EncodeNotificationBounded encodes a JSON-RPC 2.0 notification frame in one pass.

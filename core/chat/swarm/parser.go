@@ -11,11 +11,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
@@ -29,7 +29,122 @@ const (
 	defaultTranscriptLimit = 200
 )
 
-var reMentionToken = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,23})`)
+var (
+	boardScanBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 32<<10)
+			return &b
+		},
+	}
+	transcriptScanBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 64<<10)
+			return &b
+		},
+	}
+	transcriptReaderPool = sync.Pool{
+		New: func() any {
+			return bufio.NewReaderSize(nil, 64<<10)
+		},
+	}
+	swarmModelKeyBytes       = []byte(`"model"`)
+	swarmUsageKeyBytes       = []byte(`"usage"`)
+	swarmInputTokensKeyBytes = []byte(`"input_tokens"`)
+	swarmSysMsgKeyBytes      = []byte(`"SYSTEM_MESSAGE"`)
+)
+
+type transcriptStepCheckpoint struct {
+	step     int
+	offset   int64
+	tail32   [32]byte
+	tailLen  int
+	model    string
+	usage    TokenUsage
+	lastStep int
+}
+
+type workerTranscriptPrefixEntry struct {
+	head64      [64]byte
+	headLen     int
+	fileSize    int64
+	checkpoints []transcriptStepCheckpoint
+	usedSeq     uint64
+}
+
+var workerTranscriptPrefixCache = struct {
+	mu      sync.Mutex
+	seq     uint64
+	entries map[string]*workerTranscriptPrefixEntry
+}{
+	entries: make(map[string]*workerTranscriptPrefixEntry),
+}
+
+const maxWorkerTranscriptPrefixCacheEntries = 32
+
+func lookupTranscriptPrefixCheckpoint(
+	path string, head []byte, fileSize int64, afterStep int,
+) (transcriptStepCheckpoint, bool) {
+	if afterStep < 0 || len(head) == 0 {
+		return transcriptStepCheckpoint{}, false
+	}
+	workerTranscriptPrefixCache.mu.Lock()
+	defer workerTranscriptPrefixCache.mu.Unlock()
+	ent := workerTranscriptPrefixCache.entries[path]
+	if ent == nil || ent.headLen != len(head) || !bytes.Equal(ent.head64[:ent.headLen], head) {
+		return transcriptStepCheckpoint{}, false
+	}
+	workerTranscriptPrefixCache.seq++
+	ent.usedSeq = workerTranscriptPrefixCache.seq
+	var best transcriptStepCheckpoint
+	found := false
+	for _, cp := range ent.checkpoints {
+		if cp.step <= afterStep && cp.offset <= fileSize && (!found || cp.step > best.step) {
+			best = cp
+			found = true
+		}
+	}
+	return best, found
+}
+
+func saveTranscriptPrefixCheckpoints(
+	path string, head []byte, fileSize int64, cps []transcriptStepCheckpoint,
+) {
+	if len(head) == 0 || len(cps) == 0 {
+		return
+	}
+	workerTranscriptPrefixCache.mu.Lock()
+	defer workerTranscriptPrefixCache.mu.Unlock()
+	if ent := workerTranscriptPrefixCache.entries[path]; ent != nil &&
+		ent.headLen == len(head) && bytes.Equal(ent.head64[:ent.headLen], head) &&
+		fileSize <= ent.fileSize && len(ent.checkpoints) >= len(cps) {
+		workerTranscriptPrefixCache.seq++
+		ent.usedSeq = workerTranscriptPrefixCache.seq
+		return
+	}
+	if _, exists := workerTranscriptPrefixCache.entries[path]; !exists &&
+		len(workerTranscriptPrefixCache.entries) >= maxWorkerTranscriptPrefixCacheEntries {
+		var oldestKey string
+		var oldestSeq uint64
+		for k, v := range workerTranscriptPrefixCache.entries {
+			if oldestKey == "" || v.usedSeq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.usedSeq
+			}
+		}
+		if oldestKey != "" {
+			delete(workerTranscriptPrefixCache.entries, oldestKey)
+		}
+	}
+	ent := &workerTranscriptPrefixEntry{
+		headLen:     len(head),
+		fileSize:    fileSize,
+		checkpoints: cps,
+	}
+	copy(ent.head64[:], head)
+	workerTranscriptPrefixCache.seq++
+	ent.usedSeq = workerTranscriptPrefixCache.seq
+	workerTranscriptPrefixCache.entries[path] = ent
+}
 
 type WSLRunningChecker interface {
 	IsDistroRunning(ctx context.Context, distro string) (bool, error)
@@ -764,9 +879,16 @@ func readBoardPosts(path string, knownMembers map[string]bool) []Post {
 		return nil
 	}
 
-	var out []Post
+	initCap := min(max(int(info.Size()/320), 16), 32768)
+	out := make([]Post, 0, initCap)
+	bp := boardScanBufPool.Get().(*[]byte)
+	defer func() {
+		if cap(*bp) <= 256<<10 {
+			boardScanBufPool.Put(bp)
+		}
+	}()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 32<<10), maxBoardLineBytes)
+	sc.Buffer(*bp, maxBoardLineBytes)
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
@@ -848,64 +970,213 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 	}
 	defer func() { _ = f.Close() }()
 
-	decoder := sessions.NewAntigravityLineDecoderForFile(path)
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), maxBoardLineBytes)
+	var fileSize int64
+	var headBuf [64]byte
+	headLen := 0
+	if info, serr := f.Stat(); serr == nil {
+		fileSize = info.Size()
+	}
+	if fileSize > 0 {
+		n, _ := f.ReadAt(headBuf[:], 0)
+		headLen = n
+	}
+
+	decoder, closeDec := sessions.NewAntigravityStreamDecoderForFile(path)
+	defer closeDec()
 
 	var filtered []WorkerStepItem
 	totalSteps := 0
 	lastStep := -1
-	for sc.Scan() {
-		rawLine := bytes.TrimSpace(sc.Bytes())
+	var curOffset int64
+	var recordedCPs []transcriptStepCheckpoint
+	usedCheckpoint := false
+
+	if cp, ok := lookupTranscriptPrefixCheckpoint(path, headBuf[:headLen], fileSize, afterStep); ok && cp.offset > 0 {
+		tailMatch := cp.tailLen == 0
+		if cp.tailLen > 0 && cp.offset >= int64(cp.tailLen) {
+			var tb [32]byte
+			if n, _ := f.ReadAt(tb[:cp.tailLen], cp.offset-int64(cp.tailLen)); n == cp.tailLen &&
+				bytes.Equal(tb[:cp.tailLen], cp.tail32[:cp.tailLen]) {
+				tailMatch = true
+			}
+		}
+		if tailMatch {
+			if _, serr := f.Seek(cp.offset, io.SeekStart); serr == nil {
+				curOffset = cp.offset
+				page.Model = cp.model
+				page.Usage = cp.usage
+				lastStep = cp.lastStep
+				usedCheckpoint = true
+			}
+		}
+	}
+
+	bp := transcriptScanBufPool.Get().(*[]byte)
+	defer func() {
+		if cap(*bp) <= 256<<10 {
+			transcriptScanBufPool.Put(bp)
+		}
+	}()
+	reader := transcriptReaderPool.Get().(*bufio.Reader)
+	reader.Reset(f)
+	defer func() {
+		reader.Reset(nil)
+		transcriptReaderPool.Put(reader)
+	}()
+
+	type workerUsageRaw struct {
+		InputTokens     int64 `json:"input_tokens"`
+		CacheReadTokens int64 `json:"cache_read_input_tokens"`
+		OutputTokens    int64 `json:"output_tokens"`
+	}
+
+	const cpStrideSteps = 512
+	nextCPStep := cpStrideSteps
+	lineScratch := (*bp)[:0]
+	for {
+		lineStart := curOffset
+		frag, rerr := reader.ReadSlice('\n')
+		curOffset += int64(len(frag))
+		var rawLine []byte
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			lineScratch = append(lineScratch[:0], frag...)
+			for {
+				more, merr := reader.ReadSlice('\n')
+				curOffset += int64(len(more))
+				if len(lineScratch)+len(more) <= maxBoardLineBytes {
+					lineScratch = append(lineScratch, more...)
+				}
+				if !errors.Is(merr, bufio.ErrBufferFull) {
+					rerr = merr
+					break
+				}
+			}
+			rawLine = bytes.TrimSpace(lineScratch)
+		} else {
+			rawLine = bytes.TrimSpace(frag)
+		}
 		if len(rawLine) == 0 {
+			if rerr != nil {
+				break
+			}
 			continue
 		}
+		stepIdx, hasStep := sessions.ExtractAntigravityStepIndexInt(rawLine)
+		if !usedCheckpoint && hasStep && stepIdx >= nextCPStep {
+			cp := transcriptStepCheckpoint{
+				step:     stepIdx - 1,
+				offset:   lineStart,
+				model:    page.Model,
+				usage:    page.Usage,
+				lastStep: lastStep,
+			}
+			if lineStart >= 32 {
+				if n, _ := f.ReadAt(cp.tail32[:], lineStart-32); n == 32 {
+					cp.tailLen = 32
+				}
+			}
+			recordedCPs = append(recordedCPs, cp)
+			nextCPStep = ((stepIdx / cpStrideSteps) + 1) * cpStrideSteps
+		}
+		if hasStep {
+			if stepIdx > lastStep {
+				lastStep = stepIdx
+			}
+			if afterStep >= 0 && stepIdx <= afterStep {
+				if page.Model == "" && bytes.Contains(rawLine, swarmModelKeyBytes) {
+					var m struct {
+						Model string `json:"model"`
+					}
+					if json.Unmarshal(rawLine, &m) == nil && m.Model != "" {
+						page.Model = m.Model
+					}
+				}
+				if bytes.Contains(rawLine, swarmUsageKeyBytes) || bytes.Contains(rawLine, swarmInputTokensKeyBytes) {
+					var u struct {
+						InputTokens     int64           `json:"input_tokens"`
+						CacheReadTokens int64           `json:"cache_read_tokens"`
+						OutputTokens    int64           `json:"output_tokens"`
+						Usage           *workerUsageRaw `json:"usage"`
+					}
+					if json.Unmarshal(rawLine, &u) == nil {
+						if u.Usage != nil {
+							page.Usage.InputTokens += u.Usage.InputTokens
+							page.Usage.CacheReadTokens += u.Usage.CacheReadTokens
+							page.Usage.OutputTokens += u.Usage.OutputTokens
+						} else if u.InputTokens > 0 || u.CacheReadTokens > 0 || u.OutputTokens > 0 {
+							page.Usage.InputTokens += u.InputTokens
+							page.Usage.CacheReadTokens += u.CacheReadTokens
+							page.Usage.OutputTokens += u.OutputTokens
+						}
+					}
+				}
+				if rerr != nil {
+					break
+				}
+				continue
+			}
+		}
+
+		if (!hasStep || stepIdx == 0) && bytes.Contains(rawLine, swarmSysMsgKeyBytes) {
+			var sysHdr struct {
+				StepIndex int    `json:"step_index"`
+				Type      string `json:"type"`
+				Status    string `json:"status"`
+				Content   string `json:"content"`
+			}
+			if json.Unmarshal(rawLine, &sysHdr) == nil && sysHdr.StepIndex == 0 && sysHdr.Type == "SYSTEM_MESSAGE" {
+				if sysHdr.StepIndex > lastStep {
+					lastStep = sysHdr.StepIndex
+				}
+				if afterStep >= 0 && sysHdr.StepIndex <= afterStep {
+					if rerr != nil {
+						break
+					}
+					continue
+				}
+				if brief := extractWorkerAssignment(sysHdr.Content); brief != "" {
+					totalSteps++
+					filtered = append(filtered, WorkerStepItem{
+						StepIndex: 0,
+						Kind:      "assignment",
+						Role:      "system",
+						Text:      brief,
+						Status:    strings.ToLower(sysHdr.Status),
+					})
+				}
+				if rerr != nil {
+					break
+				}
+				continue
+			}
+		}
+
 		var hdr struct {
 			StepIndex int    `json:"step_index"`
-			Source    string `json:"source"`
 			Type      string `json:"type"`
 			Status    string `json:"status"`
-			Content   string `json:"content"`
-			Model     string `json:"model"`
 			ExitCode  *int   `json:"exit_code"`
-			Usage     *struct {
-				InputTokens     int64 `json:"input_tokens"`
-				CacheReadTokens int64 `json:"cache_read_input_tokens"`
-				OutputTokens    int64 `json:"output_tokens"`
-			} `json:"usage"`
 		}
 		if json.Unmarshal(rawLine, &hdr) != nil {
+			if rerr != nil {
+				break
+			}
 			continue
 		}
 		if hdr.StepIndex > lastStep {
 			lastStep = hdr.StepIndex
 		}
 		if afterStep >= 0 && hdr.StepIndex <= afterStep {
-			if hdr.Model != "" && page.Model == "" {
-				page.Model = hdr.Model
-			}
-			if hdr.Usage != nil {
-				page.Usage.InputTokens += hdr.Usage.InputTokens
-				page.Usage.CacheReadTokens += hdr.Usage.CacheReadTokens
-				page.Usage.OutputTokens += hdr.Usage.OutputTokens
-			}
-			continue
-		}
-		if hdr.StepIndex == 0 && hdr.Type == "SYSTEM_MESSAGE" {
-			if brief := extractWorkerAssignment(hdr.Content); brief != "" {
-				totalSteps++
-				filtered = append(filtered, WorkerStepItem{
-					StepIndex: 0,
-					Kind:      "assignment",
-					Role:      "system",
-					Text:      brief,
-					Status:    strings.ToLower(hdr.Status),
-				})
+			if rerr != nil {
+				break
 			}
 			continue
 		}
 		msg := decoder(string(rawLine), "step")
 		if msg == nil {
+			if rerr != nil {
+				break
+			}
 			continue
 		}
 		if msg.Model != "" && page.Model == "" {
@@ -954,6 +1225,15 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 			totalSteps++
 			filtered = append(filtered, item)
 		}
+		if rerr != nil {
+			break
+		}
+	}
+	if cap(lineScratch) <= 256<<10 {
+		*bp = lineScratch[:0]
+	}
+	if !usedCheckpoint && len(recordedCPs) > 0 && headLen > 0 {
+		saveTranscriptPrefixCheckpoints(path, headBuf[:headLen], fileSize, recordedCPs)
 	}
 
 	page.TotalSteps = totalSteps
@@ -1042,6 +1322,17 @@ func parseBoardTimestamp(raw string) int64 {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0
+	}
+	if len(s) == 19 {
+		if s[10] == ' ' {
+			if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.Local); err == nil {
+				return t.Unix()
+			}
+		} else if s[10] == 'T' {
+			if t, err := time.ParseInLocation("2006-01-02T15:04:05", s, time.Local); err == nil {
+				return t.Unix()
+			}
+		}
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t.Unix()

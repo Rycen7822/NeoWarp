@@ -44,12 +44,69 @@ var closedClientDone = func() chan struct{} {
 	return ch
 }()
 
-const ipcReadBufSize = 32 << 10
+const (
+	ipcReadBufSize        = 32 << 10
+	smallPooledPayloadCap = 4 << 10
+	maxPooledPayloadCap   = 1 << 20
+)
+
+type pooledResponse struct {
+	resp rpcv1.Response
+	buf  *[]byte
+}
 
 var respChanPool = sync.Pool{
 	New: func() any {
-		return make(chan rpcv1.Response, 1)
+		return make(chan pooledResponse, 1)
 	},
+}
+
+var smallRawBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, smallPooledPayloadCap)
+		return &b
+	},
+}
+
+var largeRawBufPool sync.Pool
+
+func cloneIntoPooledBuf(src []byte) ([]byte, *[]byte) {
+	if len(src) == 0 {
+		return nil, nil
+	}
+	if len(src) <= smallPooledPayloadCap {
+		bp := smallRawBufPool.Get().(*[]byte)
+		b := append((*bp)[:0], src...)
+		*bp = b
+		return b, bp
+	}
+	var bp *[]byte
+	if v := largeRawBufPool.Get(); v != nil {
+		bp = v.(*[]byte)
+		b := append((*bp)[:0], src...)
+		*bp = b
+		return b, bp
+	}
+	b := make([]byte, len(src))
+	copy(b, src)
+	bp = &b
+	return b, bp
+}
+
+func putPooledBuf(bp *[]byte) {
+	if bp == nil {
+		return
+	}
+	c := cap(*bp)
+	if c > maxPooledPayloadCap {
+		return
+	}
+	*bp = (*bp)[:0]
+	if c <= smallPooledPayloadCap {
+		smallRawBufPool.Put(bp)
+	} else {
+		largeRawBufPool.Put(bp)
+	}
 }
 
 // Client is a full-duplex JSON-RPC 2.0 client over a local IPC stream.
@@ -69,7 +126,7 @@ type Client struct {
 	inflightStr map[string]context.CancelFunc
 
 	mu         sync.Mutex
-	pendingInt map[uint64]chan rpcv1.Response
+	pendingInt map[uint64]chan pooledResponse
 	closed     bool
 	rwClosed   bool
 	done       chan struct{}
@@ -87,7 +144,7 @@ func NewClient(rw io.ReadWriteCloser, cfg ClientConfig) *Client {
 		readDone:    make(chan struct{}),
 		inflightInt: make(map[uint64]context.CancelFunc),
 		inflightStr: make(map[string]context.CancelFunc),
-		pendingInt:  make(map[uint64]chan rpcv1.Response),
+		pendingInt:  make(map[uint64]chan pooledResponse),
 		done:        make(chan struct{}),
 	}
 	go c.readLoop()
@@ -114,7 +171,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	reqNum := c.nextID.Add(1)
 	id := rpcv1.IntID(reqNum)
 
-	respCh := respChanPool.Get().(chan rpcv1.Response)
+	respCh := respChanPool.Get().(chan pooledResponse)
 
 	c.mu.Lock()
 	if c.closed {
@@ -131,22 +188,26 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) e
 	}
 
 	select {
-	case resp, ok := <-respCh:
+	case pr, ok := <-respCh:
 		if !ok {
 			return c.closedError()
 		}
 		respChanPool.Put(respCh)
-		return decodeCallResponse(method, resp, out)
+		err := decodeCallResponse(method, pr.resp, out)
+		putPooledBuf(pr.buf)
+		return err
 	case <-ctx.Done():
 		c.removePending(reqNum)
 		_ = c.writeNotification(rpcv1.MethodCancelRequest, rpcv1.CancelRequestParams{ID: id})
 		return ctx.Err()
 	case <-c.done:
 		select {
-		case resp, ok := <-respCh:
+		case pr, ok := <-respCh:
 			if ok {
 				respChanPool.Put(respCh)
-				return decodeCallResponse(method, resp, out)
+				err := decodeCallResponse(method, pr.resp, out)
+				putPooledBuf(pr.buf)
+				return err
 			}
 		default:
 		}
@@ -303,7 +364,7 @@ func (c *Client) writeErrorResponse(id *rpcv1.ID, code int, msg string, data any
 	}
 }
 
-func (c *Client) dispatchRequest(req rpcv1.Request) {
+func (c *Client) dispatchRequest(req rpcv1.Request, paramsBuf *[]byte) {
 	callCtx, cancel := context.WithCancel(c.reqCtx)
 	var idNum uint64
 	var useInt bool
@@ -326,6 +387,7 @@ func (c *Client) dispatchRequest(req rpcv1.Request) {
 	c.handlerWG.Add(1)
 	go func() {
 		defer c.handlerWG.Done()
+		defer putPooledBuf(paramsBuf)
 		defer func() {
 			cancel()
 			if useInt {
@@ -471,6 +533,70 @@ func (c *Client) readLoop() {
 			return
 		}
 
+		if env, ok := rpcv1.ScanEnvelope(raw); ok {
+			if env.Method != "" {
+				if env.Method == rpcv1.MethodCancelRequest {
+					c.handleCancelRequest(env.Params)
+					continue
+				}
+				if c.cfg.OnRequest != nil {
+					if env.ID == nil || !env.ID.IsSet() {
+						if c.cfg.OnNotification != nil {
+							c.cfg.OnNotification(env.Method, env.Params)
+						}
+					} else {
+						idCopy := *env.ID
+						paramsCopy, paramsBuf := cloneIntoPooledBuf(env.Params)
+						c.dispatchRequest(rpcv1.Request{
+							JSONRPC: env.JSONRPC,
+							ID:      &idCopy,
+							Method:  env.Method,
+							Params:  paramsCopy,
+						}, paramsBuf)
+					}
+				} else if c.cfg.OnNotification != nil {
+					c.cfg.OnNotification(env.Method, env.Params)
+				}
+				continue
+			}
+			if env.ID == nil || !env.ID.IsSet() {
+				continue
+			}
+			idNum, ok := env.ID.Uint64()
+			if !ok {
+				continue
+			}
+			var rpcErr *rpcv1.Error
+			if len(env.Error) > 0 {
+				perr, err := rpcv1.ParseErrorBytes(env.Error)
+				if err != nil {
+					if c.cfg.OnRequest != nil {
+						c.writeErrorResponse(nil, rpcv1.CodeParseError, "invalid json-rpc frame", nil)
+					}
+					continue
+				}
+				rpcErr = perr
+			}
+			c.mu.Lock()
+			ch := c.pendingInt[idNum]
+			delete(c.pendingInt, idNum)
+			c.mu.Unlock()
+			if ch != nil {
+				idCopy := *env.ID
+				resCopy, resBuf := cloneIntoPooledBuf(env.Result)
+				ch <- pooledResponse{
+					resp: rpcv1.Response{
+						JSONRPC: env.JSONRPC,
+						ID:      &idCopy,
+						Result:  resCopy,
+						Error:   rpcErr,
+					},
+					buf: resBuf,
+				}
+			}
+			continue
+		}
+
 		var frame wireFrame
 		if err := json.Unmarshal(raw, &frame); err != nil {
 			if c.cfg.OnRequest != nil {
@@ -495,7 +621,7 @@ func (c *Client) readLoop() {
 						c.cfg.OnNotification(req.Method, req.Params)
 					}
 				} else {
-					c.dispatchRequest(req)
+					c.dispatchRequest(req, nil)
 				}
 			} else if c.cfg.OnNotification != nil {
 				c.cfg.OnNotification(frame.Method, frame.Params)
@@ -521,7 +647,7 @@ func (c *Client) readLoop() {
 		delete(c.pendingInt, idNum)
 		c.mu.Unlock()
 		if ch != nil {
-			ch <- resp
+			ch <- pooledResponse{resp: resp}
 		}
 	}
 }

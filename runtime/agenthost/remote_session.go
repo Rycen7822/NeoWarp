@@ -58,6 +58,7 @@ type RemoteSession struct {
 	liveStash    []BufferedEvent
 	inboundStash []adapters.InboundRequest
 	evQueue      []BufferedEvent
+	evDrain      []BufferedEvent
 	evHead       int
 	evStopped    bool
 	evDone       chan struct{}
@@ -110,27 +111,53 @@ func (r *RemoteSession) finishAttach(afterSeq uint64, res AttachResult) {
 		r.evMu.Unlock()
 		return
 	}
-	var merged []BufferedEvent
-	if len(res.Events) > 0 {
-		merged = append(merged, res.Events...)
-	}
-	if len(r.liveStash) > 0 {
-		merged = append(merged, r.liveStash...)
-		r.liveStash = nil
-	}
-	if len(merged) > 1 {
-		sort.Slice(merged, func(i, j int) bool { return merged[i].Seq < merged[j].Seq })
-	}
 	var highSeq uint64
 	if afterSeq > 0 {
 		highSeq = afterSeq
 	}
-	for _, ev := range merged {
-		if ev.Seq <= highSeq {
-			continue
+	if len(r.liveStash) == 0 && len(res.Events) > 0 {
+		monotonic := true
+		prev := highSeq
+		for i := range res.Events {
+			seq := res.Events[i].Seq
+			if seq <= prev {
+				monotonic = false
+				break
+			}
+			prev = seq
 		}
-		highSeq = ev.Seq
-		r.evQueue = append(r.evQueue, ev)
+		if monotonic {
+			r.evQueue = make([]BufferedEvent, len(res.Events))
+			copy(r.evQueue, res.Events)
+		} else {
+			merged := make([]BufferedEvent, len(res.Events))
+			copy(merged, res.Events)
+			sort.Slice(merged, func(i, j int) bool { return merged[i].Seq < merged[j].Seq })
+			r.evQueue = make([]BufferedEvent, 0, len(merged))
+			for _, ev := range merged {
+				if ev.Seq <= highSeq {
+					continue
+				}
+				highSeq = ev.Seq
+				r.evQueue = append(r.evQueue, ev)
+			}
+		}
+	} else if len(res.Events) > 0 || len(r.liveStash) > 0 {
+		merged := make([]BufferedEvent, 0, len(res.Events)+len(r.liveStash))
+		merged = append(merged, res.Events...)
+		merged = append(merged, r.liveStash...)
+		r.liveStash = nil
+		if len(merged) > 1 {
+			sort.Slice(merged, func(i, j int) bool { return merged[i].Seq < merged[j].Seq })
+		}
+		r.evQueue = make([]BufferedEvent, 0, len(merged))
+		for _, ev := range merged {
+			if ev.Seq <= highSeq {
+				continue
+			}
+			highSeq = ev.Seq
+			r.evQueue = append(r.evQueue, ev)
+		}
 	}
 	if len(r.evQueue) == 0 && res.LastSeq > r.lastSeq.Load() && afterSeq >= res.LastSeq {
 		r.lastSeq.Store(res.LastSeq)
@@ -152,6 +179,7 @@ func (r *RemoteSession) finishAttach(afterSeq uint64, res AttachResult) {
 
 func (r *RemoteSession) runEventLoop() {
 	defer close(r.evDone)
+	var lastSID string
 	for {
 		r.evMu.Lock()
 		for r.evHead >= len(r.evQueue) && !r.evStopped {
@@ -161,36 +189,62 @@ func (r *RemoteSession) runEventLoop() {
 			r.evMu.Unlock()
 			return
 		}
-		item := r.evQueue[r.evHead]
-		r.evQueue[r.evHead] = BufferedEvent{}
-		r.evHead++
-		if r.evHead >= len(r.evQueue) {
+		avail := len(r.evQueue) - r.evHead
+		if avail == 1 {
+			item := r.evQueue[r.evHead]
+			r.evQueue[r.evHead] = BufferedEvent{}
+			r.evHead++
 			if cap(r.evQueue) > 256 {
 				r.evQueue = nil
 			} else {
 				r.evQueue = r.evQueue[:0]
 			}
 			r.evHead = 0
-		}
-		r.evMu.Unlock()
-
-		if item.Seq > 0 && item.Seq <= r.lastSeq.Load() {
+			r.evMu.Unlock()
+			r.deliverEvent(item, &lastSID)
 			continue
 		}
-		if strings.TrimSpace(item.Event.SessionID) != "" {
-			r.metaMu.Lock()
-			r.providerSessionID = strings.TrimSpace(item.Event.SessionID)
-			r.metaMu.Unlock()
+		batch := r.evQueue[r.evHead:]
+		r.evQueue = r.evDrain[:0]
+		r.evDrain = nil
+		r.evHead = 0
+		r.evMu.Unlock()
+
+		for i := range batch {
+			if r.detached.Load() || r.closed.Load() {
+				break
+			}
+			r.deliverEvent(batch[i], &lastSID)
+			batch[i] = BufferedEvent{}
 		}
-		r.hooksMu.RLock()
-		onEvent := r.hooks.OnEvent
-		r.hooksMu.RUnlock()
-		if onEvent != nil {
-			onEvent(item.Event)
+		if cap(batch) <= 512 {
+			r.evMu.Lock()
+			if r.evDrain == nil {
+				r.evDrain = batch[:0]
+			}
+			r.evMu.Unlock()
 		}
-		if item.Seq > 0 {
-			r.lastSeq.Store(item.Seq)
-		}
+	}
+}
+
+func (r *RemoteSession) deliverEvent(item BufferedEvent, lastSID *string) {
+	if item.Seq > 0 && item.Seq <= r.lastSeq.Load() {
+		return
+	}
+	if sid := strings.TrimSpace(item.Event.SessionID); sid != "" && sid != *lastSID {
+		r.metaMu.Lock()
+		r.providerSessionID = sid
+		r.metaMu.Unlock()
+		*lastSID = sid
+	}
+	r.hooksMu.RLock()
+	onEvent := r.hooks.OnEvent
+	r.hooksMu.RUnlock()
+	if onEvent != nil {
+		onEvent(item.Event)
+	}
+	if item.Seq > 0 {
+		r.lastSeq.Store(item.Seq)
 	}
 }
 

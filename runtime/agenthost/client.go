@@ -1,6 +1,7 @@
 package agenthost
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,14 +15,68 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+var seqKeyBytes = []byte(`"seq":`)
+
+type bufferedEventList []BufferedEvent
+
+func (l *bufferedEventList) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		*l = nil
+		return nil
+	}
+	if est := bytes.Count(data, seqKeyBytes); est > 0 {
+		*l = make([]BufferedEvent, 0, est)
+	}
+	return json.Unmarshal(data, (*[]BufferedEvent)(l))
+}
+
+type attachResultDecode struct {
+	HostedID          string                    `json:"hosted_id"`
+	SessionKey        string                    `json:"session_key"`
+	Provider          string                    `json:"provider"`
+	ProviderSessionID string                    `json:"provider_session_id,omitempty"`
+	LastSeq           uint64                    `json:"last_seq"`
+	OldestSeq         uint64                    `json:"oldest_seq,omitempty"`
+	Busy              bool                      `json:"busy"`
+	RingTruncated     bool                      `json:"ring_truncated,omitempty"`
+	HasMore           bool                      `json:"has_more,omitempty"`
+	NextAfterSeq      uint64                    `json:"next_after_seq,omitempty"`
+	Events            bufferedEventList         `json:"events,omitempty"`
+	PendingInbound    []adapters.InboundRequest `json:"pending_inbound,omitempty"`
+	Capabilities      SessionCapabilities       `json:"capabilities"`
+	ProtocolVersion   int                       `json:"protocol_version"`
+	BinaryHash        string                    `json:"binary_hash,omitempty"`
+}
+
+func (d attachResultDecode) toAttachResult() AttachResult {
+	return AttachResult{
+		HostedID:          d.HostedID,
+		SessionKey:        d.SessionKey,
+		Provider:          d.Provider,
+		ProviderSessionID: d.ProviderSessionID,
+		LastSeq:           d.LastSeq,
+		OldestSeq:         d.OldestSeq,
+		Busy:              d.Busy,
+		RingTruncated:     d.RingTruncated,
+		HasMore:           d.HasMore,
+		NextAfterSeq:      d.NextAfterSeq,
+		Events:            []BufferedEvent(d.Events),
+		PendingInbound:    d.PendingInbound,
+		Capabilities:      d.Capabilities,
+		ProtocolVersion:   d.ProtocolVersion,
+		BinaryHash:        d.BinaryHash,
+	}
+}
+
 // Client is a full-duplex JSON-RPC 2.0 client connected to a neowarp-agent host.
 type Client struct {
-	ep         ipc.Endpoint
-	cli        *ipc.Client
-	version    string
-	binaryHash string
-	features   map[string]bool
-	closing    atomic.Bool
+	ep          ipc.Endpoint
+	cli         *ipc.Client
+	version     string
+	binaryHash  string
+	features    map[string]bool
+	closing     atomic.Bool
+	noteScratch EventNotification
 
 	mu       sync.RWMutex
 	sessions map[string]*RemoteSession
@@ -123,13 +178,16 @@ func (c *Client) unregister(hostedID string, rs *RemoteSession) {
 func (c *Client) handleNotification(method string, raw json.RawMessage) {
 	switch method {
 	case NotifyEvent:
-		var note EventNotification
-		if json.Unmarshal(raw, &note) != nil {
+		c.noteScratch = EventNotification{}
+		if json.Unmarshal(raw, &c.noteScratch) != nil {
 			return
 		}
-		if rs := c.lookup(note.HostedID); rs != nil {
-			note.Event = applyUsageMeta(note.Event, note.UsageMeta)
-			rs.enqueueEvent(BufferedEvent{Seq: note.Seq, Event: note.Event})
+		if rs := c.lookup(c.noteScratch.HostedID); rs != nil {
+			ev := c.noteScratch.Event
+			if c.noteScratch.UsageMeta != nil {
+				ev = applyUsageMeta(ev, c.noteScratch.UsageMeta)
+			}
+			rs.enqueueEvent(BufferedEvent{Seq: c.noteScratch.Seq, Event: ev})
 		}
 	case NotifyInbound:
 		var note InboundNotification
@@ -222,25 +280,29 @@ func (c *Client) Attach(
 	var combined AttachResult
 	var allEvents []BufferedEvent
 	for {
-		var page AttachResult
+		var dec attachResultDecode
 		err := c.call(ctx, MethodAttach, AttachParams{
 			HostedID: p.HostedID,
 			AfterSeq: cursor,
-		}, &page)
+		}, &dec)
 		if err != nil {
 			c.unregister(p.HostedID, rs)
 			rs.stopLocal()
 			return nil, AttachResult{}, err
 		}
+		page := dec.toAttachResult()
 		for i := range page.Events {
-			page.Events[i].Event = applyUsageMeta(page.Events[i].Event, page.Events[i].UsageMeta)
+			if page.Events[i].UsageMeta != nil {
+				page.Events[i].Event = applyUsageMeta(page.Events[i].Event, page.Events[i].UsageMeta)
+			}
 		}
-		allEvents = append(allEvents, page.Events...)
+		if len(allEvents) == 0 && (!page.HasMore || page.NextAfterSeq <= cursor) {
+			allEvents = page.Events
+		} else {
+			allEvents = append(allEvents, page.Events...)
+		}
 		combined = page
-		if !page.HasMore {
-			break
-		}
-		if page.NextAfterSeq <= cursor {
+		if !page.HasMore || page.NextAfterSeq <= cursor {
 			break
 		}
 		cursor = page.NextAfterSeq

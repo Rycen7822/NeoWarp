@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -611,5 +612,76 @@ func TestReadWorkerTranscriptPreservesCallIDAndToolCallPairAtLimitBoundary(t *te
 	}
 	if page.Items[2].Kind != "tool_result" || page.Items[3].Kind != "tool_result" || page.Items[4].Kind != "message" {
 		t.Fatalf("unexpected tail items: %+v", page.Items)
+	}
+}
+
+func TestParseMentionsByteScannerEdgeCases(t *testing.T) {
+	known := map[string]bool{"alpha": true, "beta_1": true, "worker-2": true}
+	text := "@Alpha ping @beta_1 and @ALL; ignore foo@alpha path/to/@alpha @alpha again @unknown (@worker-2)"
+	got, hasAll := ParseMentions(text, known)
+	if !hasAll {
+		t.Fatal("expected hasAll=true for @ALL")
+	}
+	want := []string{"alpha", "beta_1", "worker-2"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
+		t.Fatalf("ParseMentions = %v, want %v", got, want)
+	}
+}
+
+func TestReadWorkerTranscriptPrefixCheckpointAndRewriteInvalidation(t *testing.T) {
+	appDataRoot := t.TempDir()
+	convID := "conv-cp-cache"
+	logsDir := filepath.Join(appDataRoot, "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	var sb strings.Builder
+	for i := 0; i <= 600; i++ {
+		if i == 0 {
+			sb.WriteString(`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"content=Start"}` + "\n")
+			continue
+		}
+		sb.WriteString(`{"step_index":` + strconv.Itoa(i) +
+			`,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-test",` +
+			`"input_tokens":10,"output_tokens":5,"content":"msg-` + strconv.Itoa(i) + `"}` + "\n")
+	}
+	transcriptPath := filepath.Join(logsDir, "transcript.jsonl")
+	if err := os.WriteFile(transcriptPath, []byte(sb.String()), 0o644); err != nil {
+		t.Fatalf("write transcript: %v", err)
+	}
+
+	p1, err := ReadWorkerTranscript(appDataRoot, convID, 595, 50)
+	if err != nil {
+		t.Fatalf("ReadWorkerTranscript(1): %v", err)
+	}
+	p2, err := ReadWorkerTranscript(appDataRoot, convID, 595, 50)
+	if err != nil {
+		t.Fatalf("ReadWorkerTranscript(2): %v", err)
+	}
+	if p1.Model != "gemini-test" || p2.Model != p1.Model ||
+		p1.Usage.InputTokens != 6000 || p2.Usage != p1.Usage ||
+		len(p1.Items) != 5 || len(p2.Items) != 5 || p2.Items[4].Text != "msg-600" {
+		t.Fatalf("checkpoint read mismatch:\np1=%+v\np2=%+v", p1, p2)
+	}
+
+	var sb2 strings.Builder
+	for i := 0; i <= 600; i++ {
+		if i == 0 {
+			sb2.WriteString(`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"content=Start"}` + "\n")
+			continue
+		}
+		sb2.WriteString(`{"step_index":` + strconv.Itoa(i) +
+			`,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-v2",` +
+			`"input_tokens":20,"output_tokens":5,"content":"rewritten-` + strconv.Itoa(i) + `"}` + "\n")
+	}
+	if err := os.WriteFile(transcriptPath, []byte(sb2.String()), 0o644); err != nil {
+		t.Fatalf("rewrite transcript: %v", err)
+	}
+	p3, err := ReadWorkerTranscript(appDataRoot, convID, 595, 50)
+	if err != nil {
+		t.Fatalf("ReadWorkerTranscript(3): %v", err)
+	}
+	if p3.Usage.InputTokens != 12000 || p3.Model != "gemini-v2" || len(p3.Items) != 5 || p3.Items[4].Text != "rewritten-600" {
+		t.Fatalf("rewrite must invalidate prefix checkpoint, got %+v", p3)
 	}
 }

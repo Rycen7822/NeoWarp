@@ -1,6 +1,7 @@
 package agenthost
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,8 +57,125 @@ type ServerConfig struct {
 }
 
 type ringItem struct {
-	buffered BufferedEvent
-	bytes    int
+	seq     uint64
+	rawJSON []byte
+	bytes   int
+}
+
+type pooledEventEncoder struct {
+	buf *bytes.Buffer
+	enc *json.Encoder
+}
+
+var agentEventEncPool = sync.Pool{
+	New: func() any {
+		b := bytes.NewBuffer(make([]byte, 0, 1024))
+		return &pooledEventEncoder{buf: b, enc: json.NewEncoder(b)}
+	},
+}
+
+func encodeEventAndMetaInto(ev adapters.SessionEvent, meta *UsageWireMeta) (*pooledEventEncoder, []byte, []byte, error) {
+	pe := agentEventEncPool.Get().(*pooledEventEncoder)
+	pe.buf.Reset()
+	if err := pe.enc.Encode(ev); err != nil {
+		putEventEncoder(pe)
+		return nil, nil, nil, err
+	}
+	evLen := pe.buf.Len()
+	if evLen > 0 && pe.buf.Bytes()[evLen-1] == '\n' {
+		evLen--
+	}
+	metaStart := pe.buf.Len()
+	metaLen := 0
+	if meta != nil {
+		if err := pe.enc.Encode(meta); err == nil {
+			end := pe.buf.Len()
+			if end > metaStart && pe.buf.Bytes()[end-1] == '\n' {
+				end--
+			}
+			metaLen = end - metaStart
+		}
+	}
+	raw := pe.buf.Bytes()
+	var metaSlice []byte
+	if metaLen > 0 {
+		metaSlice = raw[metaStart : metaStart+metaLen]
+	}
+	return pe, raw[:evLen], metaSlice, nil
+}
+
+func putEventEncoder(pe *pooledEventEncoder) {
+	if pe != nil && pe.buf != nil && pe.buf.Cap() <= 1<<20 {
+		pe.buf.Reset()
+		agentEventEncPool.Put(pe)
+	}
+}
+
+func buildAttachResultRawJSON(hdr attachResultHeader, hs *hostedSession, firstMatch, endMatch, rawTotal int) (rpcv1.RawJSONResult, error) {
+	hdrBytes, err := json.Marshal(hdr)
+	if err != nil {
+		return nil, err
+	}
+	if firstMatch < 0 || endMatch <= firstMatch {
+		return rpcv1.RawJSONResult(hdrBytes), nil
+	}
+	out := make([]byte, 0, len(hdrBytes)+12+rawTotal)
+	out = append(out, hdrBytes[:len(hdrBytes)-1]...)
+	out = append(out, `,"events":[`...)
+	for i := firstMatch; i < endMatch; i++ {
+		if i > firstMatch {
+			out = append(out, ',')
+		}
+		out = append(out, hs.ringAtLocked(i).rawJSON...)
+	}
+	out = append(out, ']', '}')
+	return rpcv1.RawJSONResult(out), nil
+}
+
+type attachResultHeader struct {
+	HostedID          string                    `json:"hosted_id"`
+	SessionKey        string                    `json:"session_key"`
+	Provider          string                    `json:"provider"`
+	ProviderSessionID string                    `json:"provider_session_id,omitempty"`
+	LastSeq           uint64                    `json:"last_seq"`
+	OldestSeq         uint64                    `json:"oldest_seq,omitempty"`
+	Busy              bool                      `json:"busy"`
+	RingTruncated     bool                      `json:"ring_truncated,omitempty"`
+	HasMore           bool                      `json:"has_more,omitempty"`
+	NextAfterSeq      uint64                    `json:"next_after_seq,omitempty"`
+	PendingInbound    []adapters.InboundRequest `json:"pending_inbound,omitempty"`
+	Capabilities      SessionCapabilities       `json:"capabilities"`
+	ProtocolVersion   int                       `json:"protocol_version"`
+	BinaryHash        string                    `json:"binary_hash,omitempty"`
+}
+
+func buildBufferedEventJSON(seq uint64, evJSON, metaJSON []byte) []byte {
+	need := 24 + len(evJSON)
+	if len(metaJSON) > 0 {
+		need += 14 + len(metaJSON)
+	}
+	out := make([]byte, 0, need)
+	out = append(out, `{"seq":`...)
+	out = strconv.AppendUint(out, seq, 10)
+	out = append(out, `,"event":`...)
+	out = append(out, evJSON...)
+	if len(metaJSON) > 0 {
+		out = append(out, `,"usage_meta":`...)
+		out = append(out, metaJSON...)
+	}
+	out = append(out, '}')
+	return out
+}
+
+func buildLiveEventNotificationFrame(quotedID, bufferedJSON []byte) []byte {
+	const prefix = `{"jsonrpc":"2.0","method":"agent.event","params":{"hosted_id":`
+	out := make([]byte, 0, len(prefix)+len(quotedID)+1+len(bufferedJSON)+2)
+	out = append(out, prefix...)
+	out = append(out, quotedID...)
+	out = append(out, ',')
+	out = append(out, bufferedJSON[1:]...)
+	out = append(out, '}', '\n')
+	return out
 }
 
 type inboundResult struct {
@@ -83,6 +202,7 @@ func (p *pendingInboundItem) resolve(res inboundResult) bool {
 
 type hostedSession struct {
 	id           string
+	quotedID     []byte
 	sessionKey   string
 	provider     string
 	createdAt    string
@@ -125,7 +245,7 @@ func (hs *hostedSession) oldestSeqLocked() uint64 {
 	if hs.ringLen == 0 {
 		return 0
 	}
-	return hs.ring[hs.ringHead].buffered.Seq
+	return hs.ring[hs.ringHead].seq
 }
 
 func (hs *hostedSession) ringAtLocked(i int) ringItem {
@@ -478,8 +598,10 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 
 	sessCtx, sessStop := context.WithCancel(context.Background())
 	hostedID := s.newHostedID()
+	quotedID, _ := json.Marshal(hostedID)
 	hs := &hostedSession{
 		id:                hostedID,
+		quotedID:          quotedID,
 		sessionKey:        key,
 		provider:          provider,
 		createdAt:         time.Now().UTC().Format(time.RFC3339Nano),
@@ -635,9 +757,17 @@ func (s *Server) compactIdleRingLocked(hs *hostedSession) {
 }
 
 func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
+	meta := extractUsageMeta(ev)
+	pe, evJSON, metaJSON, encErr := encodeEventAndMetaInto(ev, meta)
+	if encErr != nil {
+		return
+	}
+	sz := max(estimateEventBytes(ev), len(evJSON)+len(metaJSON)+64)
+
 	hs.mu.Lock()
 	if hs.closed || (hs.lost && ev.Kind != adapters.EventSessionLost) {
 		hs.mu.Unlock()
+		putEventEncoder(pe)
 		return
 	}
 	wasBusy := hs.isBusyLocked()
@@ -661,14 +791,9 @@ func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 
 	hs.nextSeq++
 	seq := hs.nextSeq
-	meta := extractUsageMeta(ev)
-	buffered := BufferedEvent{
-		Seq:       seq,
-		Event:     ev,
-		UsageMeta: meta,
-	}
-	sz := estimateEventBytes(ev)
-	hs.pushRingLocked(ringItem{buffered: buffered, bytes: sz}, s.cfg.MaxRingEvents, s.cfg.MaxRingBytes)
+	rawJSON := buildBufferedEventJSON(seq, evJSON, metaJSON)
+	putEventEncoder(pe)
+	hs.pushRingLocked(ringItem{seq: seq, rawJSON: rawJSON, bytes: sz}, s.cfg.MaxRingEvents, s.cfg.MaxRingBytes)
 	if !hs.isBusyLocked() && len(hs.attached) > 0 {
 		if wasBusy {
 			s.compactIdleRingLocked(hs)
@@ -681,25 +806,38 @@ func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 		}
 	}
 
-	targets := make([]*ipc.Conn, 0, len(hs.attached))
+	var targetBuf [4]*ipc.Conn
+	targets := targetBuf[:0]
 	for conn, minSeq := range hs.attached {
 		if seq > minSeq {
 			targets = append(targets, conn)
 		}
 	}
+	quotedID := hs.quotedID
 	hs.mu.Unlock()
 
 	if len(targets) == 0 {
 		return
 	}
-	note := EventNotification{
-		HostedID:  hs.id,
-		Seq:       seq,
-		Event:     ev,
-		UsageMeta: meta,
+	if len(targets) == 1 {
+		frame, ferr := rpcv1.NewPooledFrame(func(buf *bytes.Buffer) error {
+			const prefix = `{"jsonrpc":"2.0","method":"agent.event","params":{"hosted_id":`
+			buf.Grow(len(prefix) + len(quotedID) + 1 + len(rawJSON) + 2)
+			buf.WriteString(prefix)
+			buf.Write(quotedID)
+			buf.WriteByte(',')
+			buf.Write(rawJSON[1:])
+			buf.WriteString("}\n")
+			return nil
+		}, rpcv1.MaxControlMessageBytes)
+		if ferr != nil {
+			return
+		}
+		_ = s.rpc.NotifyConnFrame(targets[0], frame)
+		return
 	}
-	frame, err := s.rpc.EncodeNotification(NotifyEvent, note)
-	if err != nil {
+	frame := buildLiveEventNotificationFrame(quotedID, rawJSON)
+	if len(frame)-1 > rpcv1.MaxControlMessageBytes {
 		return
 	}
 	for _, conn := range targets {
@@ -808,22 +946,35 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: "agent session closed"}
 	}
 
-	var events []BufferedEvent
+	startIdx := 0
+	if oldest := hs.oldestSeqLocked(); oldest > 0 && p.AfterSeq >= oldest {
+		skip := p.AfterSeq - oldest + 1
+		if skip < uint64(hs.ringLen) && hs.ringAtLocked(int(skip)).seq == p.AfterSeq+1 {
+			startIdx = int(skip)
+		}
+	}
+	firstMatch := -1
+	endMatch := 0
+	rawTotal := 0
 	totalBytes := 0
 	hasMore := false
 	nextAfter := p.AfterSeq
-	for i := 0; i < hs.ringLen; i++ {
+	for i := startIdx; i < hs.ringLen; i++ {
 		it := hs.ringAtLocked(i)
-		if it.buffered.Seq <= p.AfterSeq {
+		if it.seq <= p.AfterSeq {
 			continue
 		}
-		if len(events) > 0 && totalBytes+it.bytes > maxAttachInlineBytes {
+		if firstMatch >= 0 && totalBytes+it.bytes > maxAttachInlineBytes {
 			hasMore = true
 			break
 		}
-		events = append(events, it.buffered)
+		if firstMatch < 0 {
+			firstMatch = i
+		}
+		endMatch = i + 1
+		rawTotal += len(it.rawJSON) + 1
 		totalBytes += it.bytes
-		nextAfter = it.buffered.Seq
+		nextAfter = it.seq
 	}
 
 	var pending []adapters.InboundRequest
@@ -836,7 +987,7 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		}
 	}
 
-	res := AttachResult{
+	hdr := attachResultHeader{
 		HostedID:          hs.id,
 		SessionKey:        hs.sessionKey,
 		Provider:          hs.provider,
@@ -847,16 +998,19 @@ func (s *Server) handleAttach(ctx context.Context, raw json.RawMessage) (any, er
 		RingTruncated:     hs.ringTruncated,
 		HasMore:           hasMore,
 		NextAfterSeq:      nextAfter,
-		Events:            events,
 		PendingInbound:    pending,
 		Capabilities:      hs.capabilities,
 		ProtocolVersion:   ProtocolVersion,
 		BinaryHash:        s.cfg.BinaryHash,
 	}
+	res, buildErr := buildAttachResultRawJSON(hdr, hs, firstMatch, endMatch, rawTotal)
 	if !hasMore {
 		s.compactIdleRingLocked(hs)
 	}
 	hs.mu.Unlock()
+	if buildErr != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInternalError, Message: buildErr.Error()}
+	}
 
 	if !hasMore {
 		s.mu.Lock()

@@ -142,6 +142,24 @@ type desktopBinding struct {
 	info DesktopRegistration
 }
 
+type notifyItem struct {
+	raw    []byte
+	pooled *rpcv1.EncodedFrame
+}
+
+func (it notifyItem) bytes() []byte {
+	if it.pooled != nil {
+		return it.pooled.Bytes()
+	}
+	return it.raw
+}
+
+func (it notifyItem) release() {
+	if it.pooled != nil {
+		it.pooled.Release()
+	}
+}
+
 type Conn struct {
 	rw          io.ReadWriteCloser
 	writeMu     sync.Mutex
@@ -151,11 +169,11 @@ type Conn struct {
 
 	nextCallID   atomic.Uint64
 	pendingMu    sync.Mutex
-	pendingCalls map[uint64]chan rpcv1.Response
+	pendingCalls map[uint64]chan pooledResponse
 	closed       bool
 
 	topics     map[string]struct{}
-	notifyCh   chan []byte
+	notifyCh   chan notifyItem
 	evicted    atomic.Bool
 	done       chan struct{}
 	writerDone chan struct{}
@@ -188,7 +206,7 @@ func (sc *Conn) isClosed() bool {
 	return closed
 }
 
-func (sc *Conn) addPendingCall(id uint64, ch chan rpcv1.Response) bool {
+func (sc *Conn) addPendingCall(id uint64, ch chan pooledResponse) bool {
 	sc.pendingMu.Lock()
 	defer sc.pendingMu.Unlock()
 	if sc.closed {
@@ -198,7 +216,7 @@ func (sc *Conn) addPendingCall(id uint64, ch chan rpcv1.Response) bool {
 	return true
 }
 
-func (sc *Conn) takePendingCall(id uint64) chan rpcv1.Response {
+func (sc *Conn) takePendingCall(id uint64) chan pooledResponse {
 	sc.pendingMu.Lock()
 	ch := sc.pendingCalls[id]
 	delete(sc.pendingCalls, id)
@@ -293,9 +311,9 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 		rw:           rw,
 		inflightInt:  make(map[uint64]context.CancelFunc),
 		inflightStr:  make(map[string]context.CancelFunc),
-		pendingCalls: make(map[uint64]chan rpcv1.Response),
+		pendingCalls: make(map[uint64]chan pooledResponse),
 		topics:       make(map[string]struct{}),
-		notifyCh:     make(chan []byte, s.cfg.NotifyQueueSize),
+		notifyCh:     make(chan notifyItem, s.cfg.NotifyQueueSize),
 		done:         make(chan struct{}),
 		writerDone:   make(chan struct{}),
 	}
@@ -338,20 +356,67 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 			return err
 		}
 
-		var frame wireFrame
-		if err := json.Unmarshal(raw, &frame); err != nil {
-			s.sendError(sc, nil, rpcv1.CodeParseError, fmt.Sprintf("parse error: %v", err))
-			continue
-		}
-		if frame.Method == "" && (len(bytes.TrimSpace(frame.Result)) > 0 || frame.Error != nil) {
-			s.handleConnResponse(sc, frame)
-			continue
-		}
-		req := rpcv1.Request{
-			JSONRPC: frame.JSONRPC,
-			ID:      frame.ID,
-			Method:  frame.Method,
-			Params:  frame.Params,
+		var (
+			req       rpcv1.Request
+			paramsBuf *[]byte
+		)
+		if env, ok := rpcv1.ScanEnvelope(raw); ok {
+			if env.Method == "" && (len(bytes.TrimSpace(env.Result)) > 0 || len(env.Error) > 0) {
+				var rpcErr *rpcv1.Error
+				if len(env.Error) > 0 {
+					perr, err := rpcv1.ParseErrorBytes(env.Error)
+					if err != nil {
+						s.sendError(sc, nil, rpcv1.CodeParseError, fmt.Sprintf("parse error: %v", err))
+						continue
+					}
+					rpcErr = perr
+				}
+				if env.ID != nil && env.ID.IsSet() {
+					if idNum, uok := env.ID.Uint64(); uok {
+						if ch := sc.takePendingCall(idNum); ch != nil {
+							idCopy := *env.ID
+							resCopy, resBuf := cloneIntoPooledBuf(env.Result)
+							ch <- pooledResponse{
+								resp: rpcv1.Response{
+									JSONRPC: env.JSONRPC,
+									ID:      &idCopy,
+									Result:  resCopy,
+									Error:   rpcErr,
+								},
+								buf: resBuf,
+							}
+						}
+					}
+				}
+				continue
+			}
+			var idPtr *rpcv1.ID
+			if env.ID != nil && env.ID.IsSet() {
+				idCopy := *env.ID
+				idPtr = &idCopy
+			}
+			req = rpcv1.Request{
+				JSONRPC: env.JSONRPC,
+				ID:      idPtr,
+				Method:  env.Method,
+				Params:  env.Params,
+			}
+		} else {
+			var frame wireFrame
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				s.sendError(sc, nil, rpcv1.CodeParseError, fmt.Sprintf("parse error: %v", err))
+				continue
+			}
+			if frame.Method == "" && (len(bytes.TrimSpace(frame.Result)) > 0 || frame.Error != nil) {
+				s.handleConnResponse(sc, frame)
+				continue
+			}
+			req = rpcv1.Request{
+				JSONRPC: frame.JSONRPC,
+				ID:      frame.ID,
+				Method:  frame.Method,
+				Params:  frame.Params,
+			}
 		}
 		if err := req.Validate(); err != nil {
 			s.sendError(sc, req.ID, rpcv1.CodeInvalidRequest, err.Error())
@@ -383,6 +448,10 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 				)
 			}
 			continue
+		}
+
+		if len(req.Params) > 0 {
+			req.Params, paramsBuf = cloneIntoPooledBuf(req.Params)
 		}
 
 		var (
@@ -417,8 +486,12 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 		}
 
 		connWG.Add(1)
-		go func(r rpcv1.Request, h HandlerFunc, cctx context.Context, cfn context.CancelFunc, intKey uint64, useInt bool, strKey string) {
+		go func(
+			r rpcv1.Request, pBuf *[]byte, h HandlerFunc, cctx context.Context, cfn context.CancelFunc,
+			intKey uint64, useInt bool, strKey string,
+		) {
 			defer connWG.Done()
+			defer putPooledBuf(pBuf)
 			released := false
 			releaseSlot := func() {
 				if released {
@@ -456,7 +529,7 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 					s.sendError(sc, r.ID, rpcv1.CodeInternalError, err.Error())
 				}
 			}
-		}(req, entry.fn, callCtx, cancel, idNum, isIntID, idStr)
+		}(req, paramsBuf, entry.fn, callCtx, cancel, idNum, isIntID, idStr)
 	}
 }
 
@@ -481,7 +554,7 @@ func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params
 	reqNum := conn.nextCallID.Add(1)
 	id := rpcv1.IntID(reqNum)
 
-	respCh := respChanPool.Get().(chan rpcv1.Response)
+	respCh := respChanPool.Get().(chan pooledResponse)
 	if !conn.addPendingCall(reqNum, respCh) {
 		respChanPool.Put(respCh)
 		return ErrClientClosed
@@ -505,12 +578,14 @@ func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params
 	}
 
 	select {
-	case resp, ok := <-respCh:
+	case pr, ok := <-respCh:
 		if !ok {
 			return ErrClientClosed
 		}
 		respChanPool.Put(respCh)
-		return decodeCallResponse(method, resp, out)
+		err := decodeCallResponse(method, pr.resp, out)
+		putPooledBuf(pr.buf)
+		return err
 	case <-ctx.Done():
 		conn.removePendingCall(reqNum)
 		if frame, ferr := s.encodeNotification(
@@ -522,10 +597,12 @@ func (s *Server) CallConn(ctx context.Context, conn *Conn, method string, params
 		return ctx.Err()
 	case <-conn.done:
 		select {
-		case resp, ok := <-respCh:
+		case pr, ok := <-respCh:
 			if ok {
 				respChanPool.Put(respCh)
-				return decodeCallResponse(method, resp, out)
+				err := decodeCallResponse(method, pr.resp, out)
+				putPooledBuf(pr.buf)
+				return err
 			}
 		default:
 		}
@@ -545,11 +622,13 @@ func (s *Server) handleConnResponse(sc *Conn, frame wireFrame) {
 	if ch == nil {
 		return
 	}
-	ch <- rpcv1.Response{
-		JSONRPC: frame.JSONRPC,
-		ID:      frame.ID,
-		Result:  frame.Result,
-		Error:   frame.Error,
+	ch <- pooledResponse{
+		resp: rpcv1.Response{
+			JSONRPC: frame.JSONRPC,
+			ID:      frame.ID,
+			Result:  frame.Result,
+			Error:   frame.Error,
+		},
 	}
 }
 
@@ -711,6 +790,27 @@ func (s *Server) PublishEvent(topic, eventType string, payload any) (uint64, err
 			Timestamp: ts,
 		}
 	}
+	var targetBuf [4]*Conn
+	targets := s.snapshotTopicSubscribersInto(targetBuf[:0], topic, true)
+	var overflowed []*Conn
+	if len(targets) <= 1 {
+		frame, err := rpcv1.EncodeNotificationFrame(rpcv1.MethodEventNotify, env, s.cfg.MaxMessageBytes)
+		if err != nil {
+			s.eventMu.Unlock()
+			return 0, err
+		}
+		s.eventSeq.Store(seq)
+		if len(targets) == 0 {
+			frame.Release()
+		} else if tryEnqueueNotificationItem(targets[0], notifyItem{pooled: frame}) {
+			overflowed = append(overflowed, targets[0])
+		}
+		s.eventMu.Unlock()
+		for _, c := range overflowed {
+			c.close()
+		}
+		return seq, nil
+	}
 	frame, err := s.encodeNotification(rpcv1.MethodEventNotify, env)
 	if err != nil {
 		s.eventMu.Unlock()
@@ -718,8 +818,6 @@ func (s *Server) PublishEvent(topic, eventType string, payload any) (uint64, err
 	}
 	s.eventSeq.Store(seq)
 
-	targets := s.snapshotTopicSubscribers(topic, true)
-	var overflowed []*Conn
 	for _, c := range targets {
 		if tryEnqueueNotification(c, frame) {
 			overflowed = append(overflowed, c)
@@ -783,7 +881,7 @@ func (s *Server) removeTopicSubLocked(topic string, sc *Conn) {
 	}
 }
 
-func (s *Server) snapshotTopicSubscribers(topic string, includeWildcard bool) []*Conn {
+func (s *Server) snapshotTopicSubscribersInto(dst []*Conn, topic string, includeWildcard bool) []*Conn {
 	s.connsMu.Lock()
 	defer s.connsMu.Unlock()
 	exact := s.topics[topic]
@@ -792,29 +890,17 @@ func (s *Server) snapshotTopicSubscribers(topic string, includeWildcard bool) []
 		wild = s.topics[EventTopicAll]
 	}
 	if len(exact) == 0 && len(wild) == 0 {
-		return nil
+		return dst[:0]
 	}
-	if len(wild) == 0 {
-		targets := make([]*Conn, 0, len(exact))
-		for c := range exact {
-			targets = append(targets, c)
-		}
-		return targets
-	}
-	if len(exact) == 0 {
-		targets := make([]*Conn, 0, len(wild))
-		for c := range wild {
-			targets = append(targets, c)
-		}
-		return targets
-	}
-	targets := make([]*Conn, 0, len(exact)+len(wild))
+	targets := dst[:0]
 	for c := range exact {
 		targets = append(targets, c)
 	}
-	for c := range wild {
-		if _, dup := exact[c]; !dup {
-			targets = append(targets, c)
+	if len(wild) > 0 {
+		for c := range wild {
+			if _, dup := exact[c]; !dup {
+				targets = append(targets, c)
+			}
 		}
 	}
 	return targets
@@ -825,11 +911,24 @@ func (s *Server) NotifyTopic(topic, method string, params any) error {
 	if topic == "" {
 		return ErrEmptyTopic
 	}
+	var targetBuf [4]*Conn
+	targets := s.snapshotTopicSubscribersInto(targetBuf[:0], topic, false)
+	if len(targets) == 0 {
+		return nil
+	}
+	if len(targets) == 1 {
+		frame, err := rpcv1.EncodeNotificationFrame(method, params, s.cfg.MaxMessageBytes)
+		if err != nil {
+			return err
+		}
+		s.enqueueNotificationItem(targets[0], notifyItem{pooled: frame})
+		return nil
+	}
 	frame, err := s.encodeNotification(method, params)
 	if err != nil {
 		return err
 	}
-	for _, c := range s.snapshotTopicSubscribers(topic, false) {
+	for _, c := range targets {
 		s.enqueueNotification(c, frame)
 	}
 	return nil
@@ -1007,7 +1106,19 @@ func (s *Server) encodeNotification(method string, params any) ([]byte, error) {
 }
 
 func (s *Server) runConnWriter(sc *Conn) {
-	defer close(sc.writerDone)
+	defer func() {
+		for {
+			select {
+			case it := <-sc.notifyCh:
+				it.release()
+			default:
+				close(sc.writerDone)
+				return
+			}
+		}
+	}()
+	var batch []byte
+	const maxBatchBytes = 64 << 10
 	for {
 		select {
 		case <-sc.done:
@@ -1017,38 +1128,88 @@ func (s *Server) runConnWriter(sc *Conn) {
 		select {
 		case <-sc.done:
 			return
-		case frame := <-sc.notifyCh:
-			if err := s.writeRawFrame(sc, frame); err != nil {
+		case item := <-sc.notifyCh:
+			if len(sc.notifyCh) == 0 {
+				err := s.writeRawFrame(sc, item.bytes())
+				item.release()
+				if err != nil {
+					sc.close()
+					return
+				}
+				continue
+			}
+			batch = append(batch[:0], item.bytes()...)
+			item.release()
+			for len(batch) < maxBatchBytes {
+				select {
+				case next := <-sc.notifyCh:
+					batch = append(batch, next.bytes()...)
+					next.release()
+				default:
+					goto flushBatch
+				}
+			}
+		flushBatch:
+			if err := s.writeRawFrame(sc, batch); err != nil {
 				sc.close()
 				return
+			}
+			if cap(batch) > maxBatchBytes*2 {
+				batch = nil
 			}
 		}
 	}
 }
 
-func tryEnqueueNotification(sc *Conn, frame []byte) bool {
+func tryEnqueueNotificationItem(sc *Conn, item notifyItem) bool {
 	if sc.evicted.Load() {
+		item.release()
 		return false
 	}
 	select {
 	case <-sc.done:
+		item.release()
 		return false
 	default:
 	}
 	select {
-	case sc.notifyCh <- frame:
+	case sc.notifyCh <- item:
 		return false
 	case <-sc.done:
+		item.release()
 		return false
 	default:
+		item.release()
 		return sc.evicted.CompareAndSwap(false, true)
 	}
 }
 
-func (s *Server) enqueueNotification(sc *Conn, frame []byte) {
-	if tryEnqueueNotification(sc, frame) {
+func tryEnqueueNotification(sc *Conn, frame []byte) bool {
+	return tryEnqueueNotificationItem(sc, notifyItem{raw: frame})
+}
+
+func (s *Server) enqueueNotificationItem(sc *Conn, item notifyItem) {
+	if tryEnqueueNotificationItem(sc, item) {
 		sc.close()
 	}
+}
+
+func (s *Server) enqueueNotification(sc *Conn, frame []byte) {
+	s.enqueueNotificationItem(sc, notifyItem{raw: frame})
+}
+
+// NotifyConnFrame enqueues a pooled EncodedFrame to a single connection and releases it after write.
+func (s *Server) NotifyConnFrame(conn *Conn, frame *rpcv1.EncodedFrame) error {
+	if conn == nil {
+		frame.Release()
+		return ErrNoConnInContext
+	}
+	if frame == nil || len(frame.Bytes()) == 0 {
+		frame.Release()
+		return nil
+	}
+	s.enqueueNotificationItem(conn, notifyItem{pooled: frame})
+	return nil
 }
 
 type writeDeadliner interface {

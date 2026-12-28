@@ -561,7 +561,54 @@ func indexAntigravityFullStepOffsets(fullPath string) (map[string]int64, error) 
 	}
 }
 
-var stepIndexKeyBytes = []byte(`"step_index"`)
+var (
+	stepIndexKeyBytes  = []byte(`"step_index"`)
+	fullStepReaderPool = sync.Pool{
+		New: func() any {
+			return bufio.NewReaderSize(nil, 32<<10)
+		},
+	}
+)
+
+// ExtractAntigravityStepIndexInt extracts the integer step_index from a JSONL line without unmarshaling.
+func ExtractAntigravityStepIndexInt(raw []byte) (int, bool) {
+	head := raw
+	if len(head) > 256 {
+		head = raw[:256]
+	}
+	idx := bytes.Index(head, stepIndexKeyBytes)
+	if idx < 0 && len(raw) > 256 {
+		idx = bytes.Index(raw, stepIndexKeyBytes)
+		head = raw
+	}
+	if idx < 0 {
+		return 0, false
+	}
+	p := head[idx+len(stepIndexKeyBytes):]
+	for len(p) > 0 && (p[0] == ' ' || p[0] == '\t' || p[0] == ':') {
+		p = p[1:]
+	}
+	if len(p) == 0 {
+		return 0, false
+	}
+	quoted := p[0] == '"'
+	if quoted {
+		p = p[1:]
+	}
+	if len(p) == 0 || p[0] < '0' || p[0] > '9' {
+		return 0, false
+	}
+	n := 0
+	i := 0
+	for i < len(p) && p[i] >= '0' && p[i] <= '9' {
+		n = n*10 + int(p[i]-'0')
+		i++
+	}
+	if quoted && (i >= len(p) || p[i] != '"') {
+		return 0, false
+	}
+	return n, true
+}
 
 func extractStepIndexFast(prefix []byte) (string, bool) {
 	idx := bytes.Index(prefix, stepIndexKeyBytes)
@@ -593,18 +640,12 @@ func extractStepIndexFast(prefix []byte) (string, bool) {
 	return string(p[:end]), true
 }
 
-func readAntigravityFullStepAt(fullPath string, offset int64) (*ChatMessage, bool) {
-	f, err := os.Open(fullPath)
-	if err != nil {
+func readAntigravityFullStepFromFile(f *os.File, br *bufio.Reader, offset int64) (*ChatMessage, bool) {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, false
 	}
-	defer func() { _ = f.Close() }()
-	if offset > 0 {
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return nil, false
-		}
-	}
-	raw, err := readBoundedDecoderLine(bufio.NewReaderSize(f, 32<<10), MaxTranscriptRecordBytes)
+	br.Reset(f)
+	raw, err := readBoundedDecoderLine(br, MaxTranscriptRecordBytes)
 	if len(raw) == 0 || (err != nil && !errors.Is(err, io.EOF)) {
 		return nil, false
 	}
@@ -614,6 +655,119 @@ func readAntigravityFullStepAt(fullPath string, offset int64) (*ChatMessage, boo
 	}
 	_, msg := DecodeAntigravityRecord(rec)
 	return msg, msg != nil
+}
+
+func readAntigravityFullStepAt(fullPath string, offset int64) (*ChatMessage, bool) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	br := fullStepReaderPool.Get().(*bufio.Reader)
+	defer func() {
+		br.Reset(nil)
+		fullStepReaderPool.Put(br)
+	}()
+	return readAntigravityFullStepFromFile(f, br, offset)
+}
+
+// NewAntigravityStreamDecoderForFile returns a file-backed LineDecoder that reuses
+// one open handle and pooled reader for transcript_full.jsonl until closeFn is called.
+func NewAntigravityStreamDecoderForFile(transcriptPath string) (LineDecoder, func()) {
+	fullPath, hasFull := AntigravityFullTranscriptPath(transcriptPath)
+	if !hasFull {
+		return DecodeAntigravityLine, func() {}
+	}
+	var (
+		mu      sync.Mutex
+		offsets map[string]int64
+		loaded  bool
+		fullF   *os.File
+		fullBR  *bufio.Reader
+		closed  bool
+	)
+	closeFn := func() {
+		mu.Lock()
+		closed = true
+		f := fullF
+		fullF = nil
+		br := fullBR
+		fullBR = nil
+		mu.Unlock()
+		if br != nil {
+			br.Reset(nil)
+			fullStepReaderPool.Put(br)
+		}
+		if f != nil {
+			_ = f.Close()
+		}
+	}
+	lookup := func(step string) (*ChatMessage, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			return nil, false
+		}
+		if !loaded {
+			if idx, ok := getOrBuildAntigravityFullOffsets(fullPath); ok {
+				offsets = idx
+			}
+			loaded = true
+		}
+		off, ok := offsets[step]
+		if !ok {
+			if idx, ok2 := getOrBuildAntigravityFullOffsets(fullPath); ok2 {
+				offsets = idx
+				off, ok = offsets[step]
+			}
+		}
+		if !ok {
+			return nil, false
+		}
+		if fullF == nil {
+			f, err := os.Open(fullPath)
+			if err != nil {
+				return nil, false
+			}
+			fullF = f
+		}
+		if fullBR == nil {
+			fullBR = fullStepReaderPool.Get().(*bufio.Reader)
+		}
+		return readAntigravityFullStepFromFile(fullF, fullBR, off)
+	}
+	dec := func(line, _ string) *ChatMessage {
+		if strings.Contains(line, `"truncated_fields"`) {
+			if step, ok := extractStepIndexFast([]byte(line)); ok {
+				if fullMsg, found := lookup(step); found && fullMsg != nil {
+					return fullMsg
+				}
+			}
+		}
+		rec := parseJSONMap(line)
+		if rec == nil {
+			return nil
+		}
+		_, msg := DecodeAntigravityRecord(rec)
+		needsFull := HasAntigravityTruncatedField(rec, "content") ||
+			HasAntigravityTruncatedField(rec, "tool_calls") ||
+			HasAntigravityTruncatedField(rec, "thinking")
+		if !needsFull {
+			return msg
+		}
+		if msg == nil && trimStr(rec["type"]) == "SYSTEM_MESSAGE" {
+			return nil
+		}
+		step, ok := parseStepIndex(rec["step_index"])
+		if !ok {
+			return msg
+		}
+		if fullMsg, found := lookup(step); found && fullMsg != nil {
+			return fullMsg
+		}
+		return msg
+	}
+	return dec, closeFn
 }
 
 // NewAntigravityLineDecoderForFile returns an Antigravity LineDecoder that resolves
@@ -652,6 +806,13 @@ func NewAntigravityLineDecoderForFile(transcriptPath string) LineDecoder {
 		return readAntigravityFullStepAt(fullPath, off)
 	}
 	return func(line, _ string) *ChatMessage {
+		if strings.Contains(line, `"truncated_fields"`) {
+			if step, ok := extractStepIndexFast([]byte(line)); ok {
+				if fullMsg, found := lookup(step); found && fullMsg != nil {
+					return fullMsg
+				}
+			}
+		}
 		rec := parseJSONMap(line)
 		if rec == nil {
 			return nil

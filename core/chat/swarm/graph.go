@@ -1,9 +1,23 @@
 package swarm
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
+
+func isMentionPreChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '_' || c == '.' || c == '/' || c == '-'
+}
+
+func isMentionStartChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func isMentionBodyChar(c byte) bool {
+	return isMentionStartChar(c) || c == '_' || c == '-'
+}
 
 // ParseMentions extracts ordered unique @member recipients and @all presence
 // constrained to registered swarm members so code symbols are not misclassified.
@@ -11,30 +25,63 @@ func ParseMentions(text string, knownMembers map[string]bool) ([]string, bool) {
 	if text == "" || strings.IndexByte(text, '@') < 0 {
 		return nil, false
 	}
-	matches := reMentionToken.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
-		return nil, false
-	}
-	seen := make(map[string]bool, len(matches))
 	var out []string
+	var lowerBuf [24]byte
 	hasAll := false
-	for _, m := range matches {
-		if len(m) < 2 {
+	n := len(text)
+	for pos := 0; pos < n; {
+		idx := strings.IndexByte(text[pos:], '@')
+		if idx < 0 {
+			break
+		}
+		at := pos + idx
+		if at > 0 && isMentionPreChar(text[at-1]) {
+			pos = at + 1
 			continue
 		}
-		tok := strings.ToLower(strings.TrimSpace(m[1]))
-		if tok == "" {
+		tokStart := at + 1
+		if tokStart >= n || !isMentionStartChar(text[tokStart]) {
+			pos = tokStart
 			continue
 		}
-		if tok == "all" {
+		tokEnd := tokStart + 1
+		maxEnd := min(n, tokStart+24)
+		for tokEnd < maxEnd && isMentionBodyChar(text[tokEnd]) {
+			tokEnd++
+		}
+		pos = tokEnd
+
+		tokLen := tokEnd - tokStart
+		hasUpper := false
+		for i := 0; i < tokLen; i++ {
+			c := text[tokStart+i]
+			if c >= 'A' && c <= 'Z' {
+				hasUpper = true
+				lowerBuf[i] = c + ('a' - 'A')
+			} else {
+				lowerBuf[i] = c
+			}
+		}
+		if tokLen == 3 && lowerBuf[0] == 'a' && lowerBuf[1] == 'l' && lowerBuf[2] == 'l' {
 			hasAll = true
 			continue
 		}
-		if len(knownMembers) > 0 && !knownMembers[tok] {
-			continue
+		if len(knownMembers) > 0 {
+			if hasUpper {
+				if !knownMembers[string(lowerBuf[:tokLen])] {
+					continue
+				}
+			} else if !knownMembers[text[tokStart:tokEnd]] {
+				continue
+			}
 		}
-		if !seen[tok] {
-			seen[tok] = true
+		var tok string
+		if hasUpper {
+			tok = string(lowerBuf[:tokLen])
+		} else {
+			tok = text[tokStart:tokEnd]
+		}
+		if !slices.Contains(out, tok) {
 			out = append(out, tok)
 		}
 	}

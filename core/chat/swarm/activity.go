@@ -8,11 +8,23 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
 
 const workerTailReadBytes = 64 << 10
+
+var (
+	workerTailBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, workerTailReadBytes+4096)
+			return &b
+		},
+	}
+	plannerRespKeyBytes = []byte("PLANNER_RESPONSE")
+	toolCallsKeyBytes   = []byte("tool_calls")
+)
 
 // ReadWorkerLatestActivity inspects only the trailing bytes of a worker's
 // transcript.jsonl to derive a concise live status line without full file scans.
@@ -32,15 +44,15 @@ func ReadWorkerLatestActivity(appDataRoot, workerConvID string) string {
 		return ""
 	}
 	start := max(int64(0), info.Size()-workerTailReadBytes)
-	if start > 0 {
-		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			return ""
-		}
-	}
-	buf, err := io.ReadAll(io.LimitReader(f, workerTailReadBytes+4096))
-	if err != nil || len(buf) == 0 {
+	bp := workerTailBufPool.Get().(*[]byte)
+	defer workerTailBufPool.Put(bp)
+	raw := *bp
+	want := min(int(info.Size()-start), len(raw))
+	n, rerr := f.ReadAt(raw[:want], start)
+	if n == 0 || (rerr != nil && rerr != io.EOF) {
 		return ""
 	}
+	buf := raw[:n]
 	if start > 0 {
 		if nl := bytes.IndexByte(buf, '\n'); nl >= 0 {
 			buf = buf[nl+1:]
@@ -87,6 +99,9 @@ func resolveWorkerTranscriptFile(appDataRoot, workerConvID string) (string, bool
 }
 
 func extractActivityFromRecord(line []byte) string {
+	if !bytes.Contains(line, plannerRespKeyBytes) || !bytes.Contains(line, toolCallsKeyBytes) {
+		return ""
+	}
 	var rec struct {
 		Type      string `json:"type"`
 		ToolCalls []struct {
@@ -212,8 +227,11 @@ func firstLine(s string) string {
 
 func truncateRunes(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
 	runes := []rune(s)
-	if maxRunes <= 0 || len(runes) <= maxRunes {
+	if len(runes) <= maxRunes {
 		return s
 	}
 	return string(runes[:maxRunes-1]) + "…"
