@@ -62,7 +62,13 @@ type HandlerFunc func(ctx context.Context, params json.RawMessage) (any, error)
 const (
 	defaultNotifyQueueSize = 128
 	defaultWriteTimeout    = 5 * time.Second
+	NoCallTimeout          = time.Duration(-1)
 )
+
+type registeredHandler struct {
+	fn      HandlerFunc
+	timeout time.Duration
+}
 
 type ServerConfig struct {
 	ServerName         string
@@ -116,7 +122,7 @@ func (c ServerConfig) withDefaults() ServerConfig {
 type Server struct {
 	cfg      ServerConfig
 	mu       sync.RWMutex
-	handlers map[string]HandlerFunc
+	handlers map[string]registeredHandler
 	sem      chan struct{}
 
 	attached         atomic.Int64
@@ -221,7 +227,7 @@ func NewServer(cfg ServerConfig) *Server {
 	c := cfg.withDefaults()
 	s := &Server{
 		cfg:      c,
-		handlers: make(map[string]HandlerFunc),
+		handlers: make(map[string]registeredHandler),
 		sem:      make(chan struct{}, c.MaxConcurrentCalls),
 		conns:    make(map[*Conn]struct{}),
 		topics:   make(map[string]map[*Conn]struct{}),
@@ -233,9 +239,14 @@ func NewServer(cfg ServerConfig) *Server {
 
 // Register binds method to handler, replacing any existing registration.
 func (s *Server) Register(method string, handler HandlerFunc) {
+	s.RegisterWithTimeout(method, 0, handler)
+}
+
+// RegisterWithTimeout binds method with a per-method timeout (0 uses DefaultCallTimeout, NoCallTimeout disables deadline).
+func (s *Server) RegisterWithTimeout(method string, timeout time.Duration, handler HandlerFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.handlers[method] = handler
+	s.handlers[method] = registeredHandler{fn: handler, timeout: timeout}
 }
 
 func (s *Server) AttachedClients() int {
@@ -351,7 +362,7 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 		}
 
 		s.mu.RLock()
-		handler, ok := s.handlers[req.Method]
+		entry, ok := s.handlers[req.Method]
 		s.mu.RUnlock()
 		if !ok {
 			if !req.IsNotification() {
@@ -372,7 +383,19 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 			continue
 		}
 
-		callCtx, cancel := context.WithTimeout(connCtx, s.cfg.DefaultCallTimeout)
+		var (
+			callCtx context.Context
+			cancel  context.CancelFunc
+		)
+		if entry.timeout < 0 {
+			callCtx, cancel = context.WithCancel(connCtx)
+		} else {
+			timeout := entry.timeout
+			if timeout == 0 {
+				timeout = s.cfg.DefaultCallTimeout
+			}
+			callCtx, cancel = context.WithTimeout(connCtx, timeout)
+		}
 		var idNum uint64
 		var isIntID bool
 		var idStr string
@@ -432,7 +455,7 @@ func (s *Server) ServeConn(ctx context.Context, rw io.ReadWriteCloser) error {
 			if err := s.writeMessage(sc, resp); errors.Is(err, rpcv1.ErrMessageTooLarge) {
 				s.sendCompactTooLarge(sc, r.ID)
 			}
-		}(req, handler, callCtx, cancel, idNum, isIntID, idStr)
+		}(req, entry.fn, callCtx, cancel, idNum, isIntID, idStr)
 	}
 }
 

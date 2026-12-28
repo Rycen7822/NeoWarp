@@ -2105,3 +2105,80 @@ func TestServerConcurrentDualListenerServeNoWaitGroupReuse(t *testing.T) {
 		t.Fatal("Serve 2 did not exit after cancel")
 	}
 }
+
+func TestServerRegisterWithNoCallTimeoutOutlivesDefaultAndHonorsCancel(t *testing.T) {
+	dir := t.TempDir()
+	ep, err := NamedEndpoint(dir, "no-timeout")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	srv := NewServer(ServerConfig{
+		ServerName:         "timeout-test",
+		DefaultCallTimeout: 60 * time.Millisecond,
+	})
+	srv.Register("test.default_slow", func(ctx context.Context, _ json.RawMessage) (any, error) {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return map[string]bool{"ok": true}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	srv.RegisterWithTimeout("test.unlimited", NoCallTimeout, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		select {
+		case <-time.After(150 * time.Millisecond):
+			return map[string]bool{"ok": true}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	startedCancel := make(chan struct{})
+	srv.RegisterWithTimeout("test.unlimited_block", NoCallTimeout, func(ctx context.Context, _ json.RawMessage) (any, error) {
+		close(startedCancel)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+
+	serveCtx, serveCancel := context.WithCancel(context.Background())
+	defer serveCancel()
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(serveCtx, ln) }()
+
+	cli, err := Dial(serveCtx, ep, ClientConfig{})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	if err := cli.Call(serveCtx, "test.default_slow", nil, nil); err == nil {
+		t.Fatal("expected default timeout RPC to fail")
+	}
+	var out map[string]bool
+	if err := cli.Call(serveCtx, "test.unlimited", nil, &out); err != nil || !out["ok"] {
+		t.Fatalf("NoCallTimeout RPC failed: out=%+v err=%v", out, err)
+	}
+
+	callCtx, callCancel := context.WithCancel(serveCtx)
+	callErrCh := make(chan error, 1)
+	go func() { callErrCh <- cli.Call(callCtx, "test.unlimited_block", nil, nil) }()
+	<-startedCancel
+	callCancel()
+	select {
+	case cerr := <-callErrCh:
+		if !errors.Is(cerr, context.Canceled) {
+			t.Fatalf("canceled NoCallTimeout RPC err = %v, want context.Canceled", cerr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("NoCallTimeout RPC did not unblock on caller cancel")
+	}
+
+	serveCancel()
+	_ = cli.Close()
+	<-serveDone
+}

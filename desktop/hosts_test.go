@@ -8263,3 +8263,54 @@ func TestColdStartModelLabelHydrationAndContextWindowPercentage(t *testing.T) {
 		t.Fatalf("unfolded agy model ID must normalize to folded family ID, got %q", sess.ModelID.Peek())
 	}
 }
+
+func TestFailedTurnPreservesAssistantAndReasoningRowsWhileRenderingStatusError(t *testing.T) {
+	asstRow, ok := mapWireItemToChatRow(journal.WireItem{
+		ItemID:         "asst-1",
+		TurnItemID:     "turn-1",
+		Kind:           journal.ItemKindMessage,
+		Role:           "assistant",
+		LifecycleState: "failed",
+		Text:           "CI is green (4/4).",
+	}, false)
+	if !ok || asstRow == nil {
+		t.Fatal("expected assistant row mapped")
+	}
+	if asstRow.ReportsFailure {
+		t.Fatal("assistant message on a failed turn must not set ReportsFailure (renders as red error card)")
+	}
+	if asstRow.Streaming.Peek() || !asstRow.Done.Peek() {
+		t.Fatalf("settled failed-turn assistant row must be done and non-streaming: streaming=%v done=%v",
+			asstRow.Streaming.Peek(), asstRow.Done.Peek())
+	}
+
+	reasonRow, ok := mapWireItemToChatRow(journal.WireItem{
+		ItemID:         "reason-1",
+		TurnItemID:     "turn-1",
+		Kind:           journal.ItemKindMessage,
+		Role:           "reasoning",
+		LifecycleState: "failed",
+		Text:           "Checking CI jobs...",
+	}, false)
+	if !ok || reasonRow == nil {
+		t.Fatal("expected reasoning row mapped")
+	}
+	if reasonRow.ReportsFailure {
+		t.Fatal("reasoning row on a failed turn must not set ReportsFailure")
+	}
+
+	statusRow, ok := mapWireItemToChatRow(journal.WireItem{
+		ItemID:         "err-1",
+		TurnItemID:     "turn-1",
+		Kind:           journal.ItemKindStatus,
+		Role:           "system",
+		LifecycleState: "failed",
+		Text:           "send to antigravity failed: rpc error -32011: context deadline exceeded",
+	}, false)
+	if !ok || statusRow == nil {
+		t.Fatal("expected status error row mapped")
+	}
+	if !statusRow.ReportsFailure {
+		t.Fatal("failed status row must set ReportsFailure=true so error card renders")
+	}
+}

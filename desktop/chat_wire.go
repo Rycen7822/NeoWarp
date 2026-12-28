@@ -1226,7 +1226,7 @@ func mapWireItemToChatRowWithSubagent(it journal.WireItem, decodeThumbs bool) (*
 		row.CompletedAt = completedAt
 	}
 	row.DurationMs = durMs
-	if it.LifecycleState == "failed" {
+	if it.LifecycleState == "failed" && (it.Kind == journal.ItemKindStatus || role == chatui.RoleSystem) {
 		row.ReportsFailure = true
 	}
 	if it.Kind == journal.ItemKindStatus || role == chatui.RoleSystem {

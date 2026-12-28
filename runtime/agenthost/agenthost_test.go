@@ -1601,3 +1601,58 @@ func TestStaleHostRolloverIdleEvictBusyReattachAndCurrentJSON(t *testing.T) {
 		t.Fatalf("DefaultEndpoint v2 = (%+v, %v), want %+v distinct from %+v", ep2, err, wantEP2, ep1)
 	}
 }
+
+func TestAgentSendOutlivesServerDefaultCallTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var slowRelease = make(chan struct{})
+	_, ep, cleanup := startInProcessHost(t, "agent-long-send", ServerConfig{
+		Version:      "1.0.0-long",
+		BinaryHash:   "longsendhash01",
+		GraceTimeout: 5 * time.Second,
+		IdleTimeout:  5 * time.Second,
+		CallTimeout:  60 * time.Millisecond,
+		AdapterFactory: func(provider string) (adapters.Adapter, error) {
+			return &funcAdapter{
+				provider: provider,
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					return &fakeLiveSession{
+						id:  "long-1",
+						cfg: cfg,
+						sendFn: func(_ context.Context, _ *fakeLiveSession, req adapters.PromptRequest) error {
+							<-slowRelease
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-long"})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-long", Delta: "done:" + req.Text})
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-long"})
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	defer cleanup()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	rs, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-long",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach: %v", err)
+	}
+	defer func() { _ = rs.Close(ctx) }()
+
+	go func() {
+		time.Sleep(160 * time.Millisecond)
+		close(slowRelease)
+	}()
+
+	if err := rs.Send(ctx, adapters.PromptRequest{Text: "watch-ci"}); err != nil {
+		t.Fatalf("long-running Send must outlive server CallTimeout: %v", err)
+	}
+}

@@ -26,7 +26,7 @@ const (
 	defaultMaxRingBytes  = 8 << 20
 	maxAttachInlineBytes = 2 << 20
 	defaultNotifyQueue   = 4096
-	serverCallTimeout    = 2 * time.Hour
+	serverCallTimeout    = 5 * time.Minute
 )
 
 // AdapterFactory resolves a provider name into an adapters.Adapter implementation.
@@ -44,6 +44,7 @@ type ServerConfig struct {
 	Endpoint       ipc.Endpoint
 	GraceTimeout   time.Duration
 	IdleTimeout    time.Duration
+	CallTimeout    time.Duration
 	MaxRingEvents  int
 	MaxRingBytes   int
 	AdapterFactory AdapterFactory
@@ -192,6 +193,10 @@ func NewServer(cfg ServerConfig) *Server {
 		connIndex: make(map[*ipc.Conn]map[string]struct{}),
 		hooks:     append([]ReloadHook(nil), cfg.ReloadHooks...),
 	}
+	callTimeout := cfg.CallTimeout
+	if callTimeout <= 0 {
+		callTimeout = serverCallTimeout
+	}
 	s.rpc = ipc.NewServer(ipc.ServerConfig{
 		ServerName: "neowarp-agent",
 		Version:    cfg.Version,
@@ -204,16 +209,16 @@ func NewServer(cfg ServerConfig) *Server {
 		},
 		MaxMessageBytes:    rpcv1.MaxControlMessageBytes,
 		MaxConcurrentCalls: rpcv1.MaxConcurrentRequests,
-		DefaultCallTimeout: serverCallTimeout,
+		DefaultCallTimeout: callTimeout,
 		NotifyQueueSize:    defaultNotifyQueue,
 		OnDisconnect:       s.onConnDisconnect,
 	})
 	s.rpc.Register(MethodOpen, s.handleOpen)
 	s.rpc.Register(MethodAttach, s.handleAttach)
 	s.rpc.Register(MethodDetach, s.handleDetach)
-	s.rpc.Register(MethodSend, s.handleSend)
+	s.rpc.RegisterWithTimeout(MethodSend, ipc.NoCallTimeout, s.handleSend)
 	s.rpc.Register(MethodInterrupt, s.handleInterrupt)
-	s.rpc.Register(MethodCompact, s.handleCompact)
+	s.rpc.RegisterWithTimeout(MethodCompact, ipc.NoCallTimeout, s.handleCompact)
 	s.rpc.Register(MethodSetModel, s.handleSetModel)
 	s.rpc.Register(MethodSetMode, s.handleSetMode)
 	s.rpc.Register(MethodSetPlanMode, s.handleSetPlanMode)
