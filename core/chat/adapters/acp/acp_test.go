@@ -2457,7 +2457,7 @@ func TestACPInclusiveCacheZeroResetNonAgyCompactAndVerboseModelWindow(t *testing
 	}
 
 	evs = nil
-	sess.turn = acpTurnTracker{isCompacting: true, preCompactTokens: 90000, lastContextTokens: 18000}
+	sess.turn = acpTurnTracker{explicitCompacting: true, preCompactTokens: 90000, lastContextTokens: 18000}
 	sess.handleNotification("session/update", json.RawMessage(`{
 		"sessionId": "oc-1",
 		"update": {"sessionUpdate":"compaction_update","compactionId":"c-ok","status":"complete"}
@@ -3159,6 +3159,354 @@ func TestAntigravityCompactionEstimatesPostCompactContextFromCheckpoint(t *testi
 	if got := parseAgyTailTruncatedBytes("body\n<truncated 12345 bytes>\nnot an agy footer"); got != 0 {
 		t.Fatalf("parseAgyTailTruncatedBytes must reject non-footer trailing text, got %d", got)
 	}
+}
+
+func TestAntigravityAutoCompactionEmitsStartDividerCancelAndDelayedFlush(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	spec, ok := LookupSpec("antigravity")
+	if !ok {
+		t.Fatal("LookupSpec(antigravity) missing")
+	}
+
+	t.Run("mid_turn_after_tool_completion_and_checkpoint_divider", func(t *testing.T) {
+		appData := t.TempDir()
+		const sid = "agy-auto-midturn"
+		logDir := filepath.Join(appData, "brain", sid, ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			t.Fatalf("mkdir logDir: %v", err)
+		}
+		trPath := filepath.Join(logDir, "transcript.jsonl")
+		fullPath := filepath.Join(logDir, "transcript_full.jsonl")
+		initTr := strings.Join([]string{
+			`{"step_index":0,"type":"USER_INPUT","content":"` + strings.Repeat("a", 4000) + `"}`,
+			`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":21000,"output_tokens":200}`,
+			`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":4000,"cache_read_tokens":504000,"output_tokens":1000}`,
+		}, "\n") + "\n"
+		if err := os.WriteFile(trPath, []byte(initTr), 0o600); err != nil {
+			t.Fatalf("write init transcript: %v", err)
+		}
+
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+		compStartCh := make(chan struct{}, 2)
+		compDoneCh := make(chan struct{}, 2)
+		var srv *jsonlrpc.Peer
+		srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case "initialize":
+					return map[string]any{
+						"protocolVersion": 1,
+						"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.4"},
+					}, nil
+				case "session/resume":
+					return map[string]any{
+						"sessionId": sid,
+						"models": map[string]any{
+							"currentModelId": "gemini-4-neon-xhigh",
+							"availableModels": []map[string]any{
+								{"modelId": "gemini-4-neon-xhigh", "name": "Gemini Neon (XHigh)", "contextWindow": 1048576},
+							},
+						},
+					}, nil
+				case "session/prompt":
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call",
+							"toolCallId":    "tc-big",
+							"name":          "read_file",
+							"status":        "in_progress",
+						},
+					})
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    "tc-big",
+							"status":        "completed",
+							"rawOutput":     map[string]any{"output": strings.Repeat("b", 16000)},
+						},
+					})
+					select {
+					case <-compStartCh:
+					case <-time.After(2 * time.Second):
+						t.Errorf("timed out waiting for auto-compaction EventCompactionStart")
+					}
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "usage_update",
+							"used":          515000,
+							"size":          1048576,
+						},
+					})
+					fullBody := strings.Repeat("s", 40000)
+					fullLine, _ := json.Marshal(map[string]any{
+						"step_index": 3, "type": "CHECKPOINT", "status": "DONE",
+						"input_tokens": 6000, "cache_read_tokens": 509000, "output_tokens": 3500,
+						"content": fullBody,
+					})
+					_ = os.WriteFile(fullPath, append(fullLine, '\n'), 0o600)
+					f, err := os.OpenFile(trPath, os.O_APPEND|os.O_WRONLY, 0o600)
+					if err == nil {
+						_, _ = f.WriteString(
+							`{"step_index":3,"type":"CHECKPOINT","status":"DONE","input_tokens":6000,` +
+								`"cache_read_tokens":509000,"output_tokens":3500,"content":"short","truncated_fields":["content"]}` + "\n",
+						)
+						_ = f.Close()
+					}
+					select {
+					case <-compDoneCh:
+					case <-time.After(2 * time.Second):
+						t.Errorf("timed out waiting for auto-compaction EventCompaction")
+					}
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"messageId":     "step-4",
+							"content":       map[string]any{"type": "text", "text": "continued ok"},
+						},
+					})
+					f2, err := os.OpenFile(trPath, os.O_APPEND|os.O_WRONLY, 0o600)
+					if err == nil {
+						_, _ = f2.WriteString(
+							`{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":31500,"cache_read_tokens":0,"output_tokens":120}` + "\n",
+						)
+						_ = f2.Close()
+					}
+					return map[string]any{
+						"stopReason": "end_turn",
+						"usage": map[string]any{
+							"inputTokens":      37500,
+							"cachedReadTokens": 509000,
+							"outputTokens":     3620,
+							"totalTokens":      550120,
+						},
+					}, nil
+				default:
+					return map[string]any{}, nil
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		var mu sync.Mutex
+		var events []adapters.SessionEvent
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+			CWD:            t.TempDir(),
+			AppDataDir:     appData,
+			SessionID:      sid,
+			PermissionMode: adapters.PermissionAsk,
+			OnEvent: func(ev adapters.SessionEvent) {
+				mu.Lock()
+				events = append(events, ev)
+				mu.Unlock()
+				switch ev.Kind {
+				case adapters.EventCompactionStart:
+					select {
+					case compStartCh <- struct{}{}:
+					default:
+					}
+				case adapters.EventCompaction:
+					if !ev.IsError {
+						select {
+						case compDoneCh <- struct{}{}:
+						default:
+						}
+					}
+				}
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream: %v", err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		if err := sess.Send(ctx, adapters.PromptRequest{Text: "continue"}); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+
+		mu.Lock()
+		got := append([]adapters.SessionEvent(nil), events...)
+		mu.Unlock()
+
+		toolEndIdx, startIdx, compIdx, textIdx := -1, -1, -1, -1
+		var compEv adapters.SessionEvent
+		for i, ev := range got {
+			switch ev.Kind {
+			case adapters.EventToolEnd:
+				toolEndIdx = i
+			case adapters.EventCompactionStart:
+				if startIdx < 0 {
+					startIdx = i
+				}
+			case adapters.EventCompaction:
+				if !ev.IsError && compIdx < 0 {
+					compIdx = i
+					compEv = ev
+				}
+			case adapters.EventTextDelta:
+				if textIdx < 0 {
+					textIdx = i
+				}
+			case adapters.EventUsage:
+				if ev.Usage != nil && ev.Usage.TotalTokens == 515000 {
+					t.Fatalf("stale pre-compaction usage_update 515000 must be suppressed during auto-compaction: %+v", got)
+				}
+			}
+		}
+		if toolEndIdx < 0 || startIdx <= toolEndIdx || compIdx <= startIdx || textIdx <= compIdx {
+			t.Fatalf("unexpected auto-compaction chronology: toolEnd=%d start=%d comp=%d text=%d events=%+v",
+				toolEndIdx, startIdx, compIdx, textIdx, got)
+		}
+		if compEv.Usage == nil || compEv.Usage.TotalTokens != 30000 || compEv.Usage.InstructionsTokens != 20000 ||
+			compEv.Usage.ConversationTokens != 10000 || !compEv.Usage.ResetContext ||
+			compEv.Detail != "Context compacted (515.0k → 30.0k tokens)" {
+			t.Fatalf("auto-compaction EventCompaction mismatch: %+v", compEv)
+		}
+	})
+
+	t.Run("turn_start_prediction_false_positive_cancels_silently_and_delayed_manual_flush", func(t *testing.T) {
+		appData := t.TempDir()
+		const sid = "agy-auto-cancel-and-delay"
+		logDir := filepath.Join(appData, "brain", sid, ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			t.Fatalf("mkdir logDir: %v", err)
+		}
+		trPath := filepath.Join(logDir, "transcript.jsonl")
+		initTr := strings.Join([]string{
+			`{"step_index":0,"type":"USER_INPUT","content":"` + strings.Repeat("a", 4000) + `"}`,
+			`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":21000,"output_tokens":200}`,
+			`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","input_tokens":70000,"cache_read_tokens":20000,"output_tokens":1000}`,
+		}, "\n") + "\n"
+		if err := os.WriteFile(trPath, []byte(initTr), 0o600); err != nil {
+			t.Fatalf("write init transcript: %v", err)
+		}
+
+		c2sR, c2sW := io.Pipe()
+		s2cR, s2cW := io.Pipe()
+		defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+		var srv *jsonlrpc.Peer
+		srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case "initialize":
+					return map[string]any{
+						"protocolVersion": 1,
+						"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.4"},
+					}, nil
+				case "session/resume":
+					return map[string]any{"sessionId": sid}, nil
+				case "session/prompt":
+					var p struct {
+						Prompt []struct {
+							Text string `json:"text"`
+						} `json:"prompt"`
+					}
+					_ = json.Unmarshal(params, &p)
+					if len(p.Prompt) > 0 && p.Prompt[0].Text == "/compact" {
+						go func() {
+							time.Sleep(40 * time.Millisecond)
+							f, err := os.OpenFile(trPath, os.O_APPEND|os.O_WRONLY, 0o600)
+							if err == nil {
+								_, _ = f.WriteString(
+									`{"step_index":4,"type":"CHECKPOINT","status":"DONE","input_tokens":2000,` +
+										`"cache_read_tokens":90000,"output_tokens":500,"content":"` + strings.Repeat("c", 8000) + `"}` + "\n",
+								)
+								_ = f.Close()
+							}
+						}()
+						return map[string]any{"stopReason": "end_turn"}, nil
+					}
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": sid,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"messageId":     "step-3",
+							"content":       map[string]any{"type": "text", "text": "no compact needed"},
+						},
+					})
+					return map[string]any{"stopReason": "end_turn"}, nil
+				default:
+					return map[string]any{}, nil
+				}
+			},
+		})
+		defer func() { _ = srv.Close() }()
+
+		var mu sync.Mutex
+		var events []adapters.SessionEvent
+		sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+			CWD:            t.TempDir(),
+			AppDataDir:     appData,
+			SessionID:      sid,
+			Env:            map[string]string{"AGY_CLI_AUTO_COMPACT_OVERRIDE": "85000"},
+			PermissionMode: adapters.PermissionAsk,
+			OnEvent: func(ev adapters.SessionEvent) {
+				mu.Lock()
+				events = append(events, ev)
+				mu.Unlock()
+			},
+		}, "")
+		if err != nil {
+			t.Fatalf("OpenWithStream: %v", err)
+		}
+		defer func() { _ = sess.Close(ctx) }()
+
+		if err := sess.Send(ctx, adapters.PromptRequest{Text: "hello"}); err != nil {
+			t.Fatalf("Send normal: %v", err)
+		}
+		mu.Lock()
+		turn1 := append([]adapters.SessionEvent(nil), events...)
+		events = nil
+		mu.Unlock()
+
+		var sawStart, sawSilentCancel, sawText bool
+		for _, ev := range turn1 {
+			switch ev.Kind {
+			case adapters.EventCompactionStart:
+				sawStart = true
+			case adapters.EventCompaction:
+				if !ev.IsError {
+					t.Fatalf("false-positive prediction must not emit completed EventCompaction: %+v", ev)
+				}
+				if ev.StopReason == "cancelled" && ev.Detail == "" {
+					sawSilentCancel = true
+				}
+			case adapters.EventTextDelta:
+				if !sawSilentCancel {
+					t.Fatalf("predicted auto-compaction must cancel before text delta: %+v", turn1)
+				}
+				sawText = true
+			}
+		}
+		if !sawStart || !sawSilentCancel || !sawText {
+			t.Fatalf("expected start -> silent cancel -> text: start=%v cancel=%v text=%v events=%+v",
+				sawStart, sawSilentCancel, sawText, turn1)
+		}
+
+		if err := sess.Send(ctx, adapters.PromptRequest{Text: "/compact"}); err != nil {
+			t.Fatalf("Send /compact: %v", err)
+		}
+		mu.Lock()
+		turn2 := append([]adapters.SessionEvent(nil), events...)
+		mu.Unlock()
+		var delayedComp *adapters.SessionEvent
+		for i := range turn2 {
+			if turn2[i].Kind == adapters.EventCompaction && !turn2[i].IsError {
+				delayedComp = &turn2[i]
+			}
+		}
+		if delayedComp == nil || delayedComp.Usage == nil || delayedComp.Usage.TotalTokens != 22000 {
+			t.Fatalf("manual /compact must wait for delayed CHECKPOINT flush (20000 instr + 2000 conv = 22000): %+v", delayedComp)
+		}
+	})
 }
 
 func TestAntigravityTranscriptRootDiscovery(t *testing.T) {

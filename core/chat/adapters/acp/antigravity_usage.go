@@ -21,6 +21,9 @@ import (
 
 const (
 	agyUsagePollInterval       = 200 * time.Millisecond
+	agyCompactFlushWait        = 400 * time.Millisecond
+	agyCompactFlushPoll        = 25 * time.Millisecond
+	agyAutoCompactStepOverhead = 256
 	agyUsageMaxLineBytes       = 8 << 20
 	agyFullLineMaxBytes        = 8 << 20
 	agyFullMaxScanBytes        = 32 << 20
@@ -48,6 +51,13 @@ type agyStepUsage struct {
 	Status    string
 	Step      agyUsageTotals
 	Session   agyUsageTotals
+}
+
+type agyTranscriptEvent struct {
+	agyStepUsage
+	IsCheckpoint     bool
+	PreCompactTokens int64
+	PostCompactConv  int64
 }
 
 type agyStepKey struct {
@@ -133,6 +143,18 @@ func (t *agyTranscriptUsageTracker) turnCheckpointUsage() (saw bool, convTok int
 	return t.turnSawCheckpoint, t.turnCheckpointConvTokens, t.sessionTotals, t.instructionsTokens
 }
 
+func (t *agyTranscriptUsageTracker) hasTranscriptFile() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.path == "" && t.sessionID != "" {
+		t.path = resolveAntigravityTranscriptPath(t.cfg, t.sessionID)
+	}
+	return t.path != ""
+}
+
 func (t *agyTranscriptUsageTracker) currentTotals() (sess, turn agyUsageTotals, instr int64) {
 	if t == nil {
 		return agyUsageTotals{}, agyUsageTotals{}, 0
@@ -175,6 +197,20 @@ func estimateAgyInstructionsTokens(firstPrompt, textBytes int64, mediaCount int)
 }
 
 func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
+	evs, instr := t.drainEvents(silent)
+	if len(evs) == 0 {
+		return nil, instr
+	}
+	var steps []agyStepUsage
+	for _, ev := range evs {
+		if !ev.IsCheckpoint {
+			steps = append(steps, ev.agyStepUsage)
+		}
+	}
+	return steps, instr
+}
+
+func (t *agyTranscriptUsageTracker) drainEvents(silent bool) ([]agyTranscriptEvent, int64) {
 	if t == nil {
 		return nil, 0
 	}
@@ -189,7 +225,7 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 			return nil, t.instructionsTokens
 		}
 	}
-	var newSteps []agyStepUsage
+	var newEvents []agyTranscriptEvent
 	_, err := t.tailer.ReadNewLines(t.path, func(_ int, trimmed []byte) {
 		var rec agyTranscriptRecord
 		if json.Unmarshal(trimmed, &rec) != nil {
@@ -224,6 +260,10 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 				return
 			}
 			t.seenSteps[key] = true
+			preTok := t.lastContextTokens
+			if cpIn := stepTot.Input + stepTot.CacheRead + stepTot.CacheWrite; cpIn > preTok {
+				preTok = cpIn
+			}
 			if stepTot != (agyUsageTotals{}) {
 				t.sessionTotals.add(stepTot)
 				if !silent {
@@ -237,6 +277,19 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 				t.lastContextTokens = t.instructionsTokens + convTok
 			} else if t.instructionsTokens > 0 {
 				t.lastContextTokens = t.instructionsTokens
+			}
+			if !silent {
+				newEvents = append(newEvents, agyTranscriptEvent{
+					agyStepUsage: agyStepUsage{
+						StepIndex: rec.StepIndex,
+						Status:    status,
+						Step:      stepTot,
+						Session:   t.sessionTotals,
+					},
+					IsCheckpoint:     true,
+					PreCompactTokens: preTok,
+					PostCompactConv:  convTok,
+				})
 			}
 		case "PLANNER_RESPONSE":
 			stepTot := agyUsageTotals{
@@ -264,11 +317,13 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 			}
 			if !silent {
 				t.turnTotals.add(stepTot)
-				newSteps = append(newSteps, agyStepUsage{
-					StepIndex: rec.StepIndex,
-					Status:    status,
-					Step:      stepTot,
-					Session:   t.sessionTotals,
+				newEvents = append(newEvents, agyTranscriptEvent{
+					agyStepUsage: agyStepUsage{
+						StepIndex: rec.StepIndex,
+						Status:    status,
+						Step:      stepTot,
+						Session:   t.sessionTotals,
+					},
 				})
 			}
 		}
@@ -276,7 +331,7 @@ func (t *agyTranscriptUsageTracker) drain(silent bool) ([]agyStepUsage, int64) {
 	if err != nil {
 		return nil, t.instructionsTokens
 	}
-	return newSteps, t.instructionsTokens
+	return newEvents, t.instructionsTokens
 }
 
 func estimateAgyCheckpointConvTokens(transcriptPath string, rec agyTranscriptRecord) int64 {

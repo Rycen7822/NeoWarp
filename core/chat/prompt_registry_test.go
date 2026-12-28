@@ -3115,3 +3115,151 @@ func (s *openSeedTestSession) SetPermissionMode(context.Context, adapters.Permis
 	return nil
 }
 func (s *openSeedTestSession) Close(context.Context) error { return nil }
+
+func TestMidTurnAutoCompactionWireCompactingDividerAndSilentCancel(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	turnDone := make(chan struct{}, 2)
+	var wireMu sync.Mutex
+	var wireEvents []chatjournal.WireEvent
+
+	adp := &openSeedTestAdapter{
+		onSend: func(cfg adapters.SessionConfig, req adapters.PromptRequest) {
+			if req.Text == "run-auto" {
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-auto"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventToolStart, TurnID: "turn-auto", ItemID: "tc-1", ToolName: "read_file"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventToolEnd, TurnID: "turn-auto", ItemID: "tc-1", ToolName: "read_file"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventCompactionStart, TurnID: "turn-auto"})
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:   adapters.EventCompaction,
+					TurnID: "turn-auto",
+					Detail: "Context compacted (515.0k → 44.7k tokens)",
+					Usage: &adapters.TokenUsage{
+						TotalTokens:        44700,
+						ContextWindow:      512000,
+						InstructionsTokens: 20200,
+						ConversationTokens: 24500,
+						ResetContext:       true,
+					},
+				})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-auto", Delta: "all done"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-auto"})
+			} else {
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-cancel"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventCompactionStart, TurnID: "turn-cancel"})
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:       adapters.EventCompaction,
+					TurnID:     "turn-cancel",
+					IsError:    true,
+					StopReason: "cancelled",
+				})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "turn-cancel", Delta: "normal reply"})
+				cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-cancel"})
+			}
+			turnDone <- struct{}{}
+		},
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		AdapterFactory: func(string) (adapters.Adapter, error) { return adp, nil },
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			wireMu.Lock()
+			wireEvents = append(wireEvents, ev)
+			wireMu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-agy-auto",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-agy-auto", MessageID: "u-1", Text: "run-auto"}); err != nil {
+		t.Fatalf("Send(run-auto): %v", err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for auto-compaction turn")
+	}
+
+	wireMu.Lock()
+	evAuto := append([]chatjournal.WireEvent(nil), wireEvents...)
+	wireEvents = nil
+	wireMu.Unlock()
+
+	sawStartWire, sawEndDividerWire := false, false
+	for _, ev := range evAuto {
+		if ev.TurnRunning && ev.Compacting != nil && *ev.Compacting {
+			sawStartWire = true
+		}
+		if ev.TurnRunning && ev.Compacting != nil && !*ev.Compacting &&
+			strings.Contains(ev.ContextUsageJSON, `"total_tokens":44700`) {
+			for _, it := range ev.Items {
+				if it.Kind == chatjournal.ItemKindStatus &&
+					strings.Contains(it.PayloadJSON, `"presentation":"compaction"`) &&
+					strings.Contains(it.PayloadJSON, "515.0k → 44.7k tokens") {
+					sawEndDividerWire = true
+				}
+			}
+		}
+	}
+	if !sawStartWire || !sawEndDividerWire {
+		t.Fatalf("mid-turn auto-compaction wire events missing: start=%v endDivider=%v events=%+v",
+			sawStartWire, sawEndDividerWire, evAuto)
+	}
+
+	page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-agy-auto"})
+	if err != nil {
+		t.Fatalf("HistoryPage: %v", err)
+	}
+	toolIdx, cmpIdx, asstIdx := -1, -1, -1
+	for i, it := range page.Items {
+		switch {
+		case it.Kind == chatjournal.ItemKindToolCall && toolIdx < 0:
+			toolIdx = i
+		case it.Kind == chatjournal.ItemKindStatus && strings.Contains(it.PayloadJSON, `"presentation":"compaction"`):
+			cmpIdx = i
+		case it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant":
+			asstIdx = i
+		}
+	}
+	if toolIdx < 0 || cmpIdx <= toolIdx || asstIdx <= cmpIdx {
+		t.Fatalf("persisted chronology mismatch: tool=%d cmp=%d asst=%d items=%+v", toolIdx, cmpIdx, asstIdx, page.Items)
+	}
+
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-agy-auto", MessageID: "u-2", Text: "run-cancel"}); err != nil {
+		t.Fatalf("Send(run-cancel): %v", err)
+	}
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for silent-cancel turn")
+	}
+
+	wireMu.Lock()
+	evCancel := append([]chatjournal.WireEvent(nil), wireEvents...)
+	wireMu.Unlock()
+	sawCancelClear := false
+	for _, ev := range evCancel {
+		if ev.NoticeText != "" {
+			t.Fatalf("silent auto-compaction cancel must not emit NoticeText: %+v", ev)
+		}
+		if ev.TurnRunning && ev.Compacting != nil && !*ev.Compacting && len(ev.Items) == 0 {
+			sawCancelClear = true
+		}
+	}
+	if !sawCancelClear {
+		t.Fatalf("expected silent Compacting=false wire event without divider: %+v", evCancel)
+	}
+}

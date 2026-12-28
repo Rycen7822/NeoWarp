@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,15 +109,24 @@ func (a *Adapter) Descriptor() rpcv1.AgentDescriptor {
 }
 
 type acpTurnTracker struct {
-	hadSuccess        bool
-	successReason     string
-	sawContextUpdate  bool
-	sawStepUsage      bool
-	hadTools          bool
-	isCompacting      bool
-	sawCompactionEnd  bool
-	preCompactTokens  int64
-	lastContextTokens int64
+	hadSuccess          bool
+	successReason       string
+	sawContextUpdate    bool
+	sawStepUsage        bool
+	hadTools            bool
+	isManualCompact     bool
+	explicitCompacting  bool
+	autoCompacting      bool
+	sawCompactionEnd    bool
+	preCompactTokens    int64
+	lastContextTokens   int64
+	pendingToolTokens   int64
+	lastStreamMessageID string
+	countedToolIDs      map[string]bool
+}
+
+func (t acpTurnTracker) isCompacting() bool {
+	return t.isManualCompact || t.explicitCompacting || t.autoCompacting
 }
 
 type Session struct {
@@ -130,6 +140,7 @@ type Session struct {
 	loss               adapters.LossGuard
 	loading            atomic.Bool
 	permMu             sync.Mutex
+	agyDrainMu         sync.Mutex
 	mu                 sync.Mutex
 	sessionID          string
 	mode               adapters.PermissionMode
@@ -663,9 +674,11 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	s.inFlightPrompts++
 	firstPrompt := s.inFlightPrompts == 1
 	if firstPrompt {
-		s.turn = acpTurnTracker{isCompacting: isCompact}
+		s.turn = acpTurnTracker{isManualCompact: isCompact}
 		if isCompact {
 			s.turn.preCompactTokens = s.lastContextTokens
+		} else if s.agyUsage != nil {
+			s.turn.pendingToolTokens = estimateACPPromptRequestTokens(req) + agyAutoCompactStepOverhead
 		}
 	}
 	agyTracker := s.agyUsage
@@ -685,6 +698,7 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 			})
 		} else if agyTracker != nil {
 			s.startAgyUsagePoll()
+			s.maybeStartAgyAutoCompaction()
 		}
 	}
 	var resp struct {
@@ -712,10 +726,13 @@ func (s *Session) Send(ctx context.Context, req adapters.PromptRequest) error {
 	}
 	if err == nil && agyTracker != nil {
 		if isCompact {
-			_, _ = agyTracker.drain(true)
+			s.drainAgyManualCompactCheckpoint(ctx, agyTracker)
 		} else {
 			s.drainAgyTranscriptUsage(nil, 0)
 		}
+	}
+	if remaining == 0 {
+		s.cancelPredictedAutoCompaction()
 	}
 	s.mu.Lock()
 	turnSnap := s.turn
@@ -1088,6 +1105,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 				s.emitSessionLost(text)
 				return
 			}
+			s.settleAutoCompactionBeforeOutput(u.MessageID)
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventTextDelta,
 				SessionID: s.SessionID(),
@@ -1097,6 +1115,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		}
 	case "agent_thought_chunk":
 		if text := parsed.joinedText(); text != "" {
+			s.settleAutoCompactionBeforeOutput(u.MessageID)
 			s.emit(adapters.SessionEvent{
 				Kind:      adapters.EventThinkingDelta,
 				SessionID: s.SessionID(),
@@ -1105,9 +1124,17 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			})
 		}
 	case "tool_call", "tool_call_update":
+		if u.SessionUpdate == "tool_call" {
+			s.settleAutoCompactionBeforeOutput("")
+		}
 		s.mu.Lock()
 		s.turn.hadTools = true
-		shouldDrain := u.SessionUpdate == "tool_call" && s.agyUsage != nil && !s.turn.isCompacting
+		startingWave := u.SessionUpdate == "tool_call" && len(s.toolCalls) == 0
+		shouldDrain := u.SessionUpdate == "tool_call" && s.agyUsage != nil && !s.turn.isManualCompact
+		if startingWave && s.agyUsage != nil && !s.turn.isManualCompact {
+			s.turn.pendingToolTokens = 0
+			clear(s.turn.countedToolIDs)
+		}
 		s.mu.Unlock()
 		if shouldDrain {
 			s.drainAgyTranscriptUsage(nil, 0)
@@ -1115,7 +1142,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		s.handleToolUpdate(u, parsed)
 	case "usage_update":
 		s.mu.Lock()
-		compacting := s.turn.isCompacting
+		compacting := s.turn.isCompacting()
 		if u.Used != nil && !(compacting && s.spec.CompactionUsageIsStale) {
 			s.turn.sawContextUpdate = true
 			s.everSawUsageUpdate = true
@@ -1193,20 +1220,24 @@ func (s *Session) handleACPCompactionUpdate(compID, rawStatus, summary, errMsg s
 	switch status {
 	case "started", "in_progress", "running":
 		s.mu.Lock()
-		s.turn.isCompacting = true
+		already := s.turn.autoCompacting || s.turn.explicitCompacting
+		s.turn.explicitCompacting = true
 		if s.turn.preCompactTokens == 0 {
 			s.turn.preCompactTokens = s.lastContextTokens
 		}
 		s.mu.Unlock()
-		s.emit(adapters.SessionEvent{
-			Kind:      adapters.EventCompactionStart,
-			SessionID: s.SessionID(),
-			ItemID:    compID,
-		})
+		if !already {
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompactionStart,
+				SessionID: s.SessionID(),
+				ItemID:    compID,
+			})
+		}
 	case "failed", "cancelled", "canceled", "error":
 		s.mu.Lock()
 		s.turn.sawCompactionEnd = true
-		s.turn.isCompacting = false
+		s.turn.explicitCompacting = false
+		s.turn.autoCompacting = false
 		s.mu.Unlock()
 		s.emit(adapters.SessionEvent{
 			Kind:       adapters.EventCompaction,
@@ -1219,7 +1250,8 @@ func (s *Session) handleACPCompactionUpdate(compID, rawStatus, summary, errMsg s
 	case "", "completed", "complete", "done", "succeeded", "finished":
 		s.mu.Lock()
 		s.turn.sawCompactionEnd = true
-		s.turn.isCompacting = false
+		s.turn.explicitCompacting = false
+		s.turn.autoCompacting = false
 		preTok := s.turn.preCompactTokens
 		lastCtx := s.turn.lastContextTokens
 		tracker := s.agyUsage
@@ -1410,19 +1442,159 @@ func (s *Session) stopAgyUsagePoll() {
 	}
 }
 
+func (s *Session) drainAgyManualCompactCheckpoint(ctx context.Context, tracker *agyTranscriptUsageTracker) {
+	if tracker == nil {
+		return
+	}
+	s.agyDrainMu.Lock()
+	defer s.agyDrainMu.Unlock()
+	_, _ = tracker.drain(true)
+	if saw, _, _, _ := tracker.turnCheckpointUsage(); saw || !tracker.hasTranscriptFile() {
+		return
+	}
+	deadline := time.Now().Add(agyCompactFlushWait)
+	ticker := time.NewTicker(agyCompactFlushPoll)
+	defer ticker.Stop()
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_, _ = tracker.drain(true)
+			if saw, _, _, _ := tracker.turnCheckpointUsage(); saw {
+				return
+			}
+		}
+	}
+}
+
+func (s *Session) agyAutoCompactThreshold() int64 {
+	if raw := lookupAgyEnv(s.cfg.Env, "AGY_CLI_AUTO_COMPACT_OVERRIDE"); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	if strings.TrimSpace(s.cfg.WSLDistro) == "" {
+		if raw := strings.TrimSpace(os.Getenv("AGY_CLI_AUTO_COMPACT_OVERRIDE")); raw != "" {
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	s.mu.Lock()
+	win := s.contextWindow
+	s.mu.Unlock()
+	if win > 0 {
+		return adapters.EffectiveProviderContextWindow("antigravity", win)
+	}
+	return adapters.AntigravityAutoCompactContextWindow
+}
+
+func estimateACPPromptRequestTokens(req adapters.PromptRequest) int64 {
+	var textBytes int64
+	var mediaCount int
+	if req.Text != "" {
+		textBytes += int64(len(req.Text))
+	}
+	for _, p := range req.Parts {
+		if p.Type == "image" {
+			mediaCount++
+		} else if p.Text != "" {
+			textBytes += int64(len(p.Text))
+		}
+	}
+	var total int64
+	if textBytes > 0 {
+		total += (textBytes + 3) / 4
+	}
+	if mediaCount > 0 {
+		total += int64(mediaCount) * agyImageTokenEst
+	}
+	return total
+}
+
+func (s *Session) maybeStartAgyAutoCompaction() {
+	threshold := s.agyAutoCompactThreshold()
+	if threshold <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.agyUsage == nil || s.inFlightPrompts <= 0 || s.turn.isCompacting() || len(s.toolCalls) > 0 {
+		s.mu.Unlock()
+		return
+	}
+	baseTok := s.lastContextTokens
+	projTok := baseTok + s.turn.pendingToolTokens
+	if baseTok <= 0 || projTok < threshold {
+		s.mu.Unlock()
+		return
+	}
+	s.turn.autoCompacting = true
+	if s.turn.preCompactTokens <= 0 {
+		s.turn.preCompactTokens = baseTok
+	}
+	sessID := s.sessionID
+	s.mu.Unlock()
+	s.emit(adapters.SessionEvent{
+		Kind:      adapters.EventCompactionStart,
+		SessionID: sessID,
+	})
+}
+
+func (s *Session) cancelPredictedAutoCompaction() {
+	s.mu.Lock()
+	if !s.turn.autoCompacting || s.turn.isManualCompact || s.turn.explicitCompacting {
+		s.mu.Unlock()
+		return
+	}
+	s.turn.autoCompacting = false
+	s.turn.preCompactTokens = 0
+	sessID := s.sessionID
+	s.mu.Unlock()
+	s.emit(adapters.SessionEvent{
+		Kind:       adapters.EventCompaction,
+		SessionID:  sessID,
+		IsError:    true,
+		StopReason: "cancelled",
+	})
+}
+
+func (s *Session) settleAutoCompactionBeforeOutput(messageID string) {
+	s.mu.Lock()
+	if s.agyUsage == nil || s.turn.isManualCompact {
+		s.mu.Unlock()
+		return
+	}
+	msgID := strings.TrimSpace(messageID)
+	newMsg := msgID != "" && msgID != s.turn.lastStreamMessageID
+	if newMsg {
+		s.turn.lastStreamMessageID = msgID
+		s.turn.pendingToolTokens = 0
+		clear(s.turn.countedToolIDs)
+	}
+	needDrain := s.turn.autoCompacting || newMsg
+	s.mu.Unlock()
+	if needDrain {
+		s.drainAgyTranscriptUsage(nil, 0)
+	}
+	s.cancelPredictedAutoCompaction()
+}
+
 func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int64) bool {
+	s.agyDrainMu.Lock()
+	defer s.agyDrainMu.Unlock()
 	s.mu.Lock()
 	tracker := s.agyUsage
-	compacting := s.turn.isCompacting
+	manualCompact := s.turn.isManualCompact
 	s.mu.Unlock()
 	if tracker == nil || s.loading.Load() {
 		return false
 	}
-	if compacting {
+	if manualCompact {
 		_, _ = tracker.drain(true)
 		return false
 	}
-	steps, instr := tracker.drain(false)
+	evs, instr := tracker.drainEvents(false)
 	s.mu.Lock()
 	if instr > 0 {
 		s.instructionsTokens = instr
@@ -1434,29 +1606,73 @@ func (s *Session) drainAgyTranscriptUsage(usedOverride *int64, sizeOverride int6
 	}
 	ctxWin := s.normalizeContextWindow(s.contextWindow)
 	sessID := s.sessionID
-	if len(steps) > 0 {
+	s.mu.Unlock()
+	if len(evs) == 0 {
+		return false
+	}
+	singlePlannerOnly := len(evs) == 1 && !evs[0].IsCheckpoint
+	for _, ev := range evs {
+		if ev.IsCheckpoint {
+			s.mu.Lock()
+			preTok := s.turn.preCompactTokens
+			if ev.PreCompactTokens > preTok {
+				preTok = ev.PreCompactTokens
+			}
+			if preTok <= 0 {
+				preTok = ev.Step.Input + ev.Step.CacheRead + ev.Step.CacheWrite
+			}
+			afterTok := int64(0)
+			if ev.PostCompactConv > 0 {
+				afterTok = instr + ev.PostCompactConv
+			} else if instr > 0 {
+				afterTok = instr
+			}
+			s.turn.autoCompacting = false
+			s.turn.explicitCompacting = false
+			s.turn.preCompactTokens = 0
+			s.turn.pendingToolTokens = 0
+			clear(s.turn.countedToolIDs)
+			s.turn.sawStepUsage = true
+			s.turn.sawContextUpdate = true
+			s.everSawUsageUpdate = true
+			s.lastContextTokens = afterTok
+			s.mu.Unlock()
+			compUsage := &adapters.TokenUsage{
+				TotalTokens:             afterTok,
+				ContextWindow:           ctxWin,
+				InstructionsTokens:      instr,
+				ConversationTokens:      ev.PostCompactConv,
+				SessionInputTokens:      ev.Session.Input,
+				SessionCacheReadTokens:  ev.Session.CacheRead,
+				SessionCacheWriteTokens: ev.Session.CacheWrite,
+				SessionOutputTokens:     ev.Session.Output,
+				ResetContext:            true,
+			}
+			s.emit(adapters.SessionEvent{
+				Kind:      adapters.EventCompaction,
+				SessionID: sessID,
+				ItemID:    fmt.Sprintf("agy-cp-%d", ev.StepIndex),
+				Detail:    adapters.FormatCompactionDetail(preTok, afterTok),
+				Usage:     compUsage,
+			})
+			continue
+		}
+		s.cancelPredictedAutoCompaction()
+		tot := ev.Step.Input + ev.Step.CacheRead + ev.Step.CacheWrite + ev.Step.Output
+		var used *int64
+		if singlePlannerOnly && usedOverride != nil && *usedOverride > 0 {
+			used = usedOverride
+			tot = *usedOverride
+		}
+		s.mu.Lock()
 		s.turn.sawStepUsage = true
 		s.turn.sawContextUpdate = true
 		s.everSawUsageUpdate = true
-		last := steps[len(steps)-1]
-		tot := last.Step.Input + last.Step.CacheRead + last.Step.CacheWrite + last.Step.Output
-		if len(steps) == 1 && usedOverride != nil && *usedOverride > 0 {
-			tot = *usedOverride
-		}
 		if tot > 0 {
 			s.lastContextTokens = tot
 		}
-	}
-	s.mu.Unlock()
-	if len(steps) == 0 {
-		return false
-	}
-	for i, st := range steps {
-		var used *int64
-		if len(steps) == 1 && i == 0 {
-			used = usedOverride
-		}
-		u := buildAgyStepTokenUsage(sessID, st, instr, ctxWin, used)
+		s.mu.Unlock()
+		u := buildAgyStepTokenUsage(sessID, ev.agyStepUsage, instr, ctxWin, used)
 		s.emit(adapters.SessionEvent{
 			Kind:      adapters.EventUsage,
 			SessionID: sessID,
@@ -1570,6 +1786,41 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 	})
 	if s.subTail != nil {
 		s.subTail.observeTool(u.ToolCallID, toolName, rawOut)
+	}
+	if terminal {
+		s.observeCompletedToolForAgyAutoCompact(u.ToolCallID, max(len(rawOut), len(contentText), len(diffPatch)))
+	}
+}
+
+func (s *Session) observeCompletedToolForAgyAutoCompact(toolCallID string, outBytes int) {
+	s.mu.Lock()
+	if s.agyUsage == nil || s.turn.isManualCompact {
+		s.mu.Unlock()
+		return
+	}
+	openTools := len(s.toolCalls)
+	s.mu.Unlock()
+	if openTools == 0 {
+		s.drainAgyTranscriptUsage(nil, 0)
+	}
+	s.mu.Lock()
+	if s.agyUsage == nil || s.turn.isManualCompact {
+		s.mu.Unlock()
+		return
+	}
+	if toolCallID == "" || !s.turn.countedToolIDs[toolCallID] {
+		if toolCallID != "" {
+			if s.turn.countedToolIDs == nil {
+				s.turn.countedToolIDs = make(map[string]bool)
+			}
+			s.turn.countedToolIDs[toolCallID] = true
+		}
+		s.turn.pendingToolTokens += (int64(max(outBytes, 0))+3)/4 + agyAutoCompactStepOverhead
+	}
+	ready := len(s.toolCalls) == 0
+	s.mu.Unlock()
+	if ready {
+		s.maybeStartAgyAutoCompaction()
 	}
 }
 
