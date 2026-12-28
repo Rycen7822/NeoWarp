@@ -410,15 +410,17 @@ func TestKeymapDefaultsCrossPlatformAndNoConflicts(t *testing.T) {
 			}
 
 			checks := map[string]string{
-				ActionFindBar:        tc.wantFind,
-				ActionCommandPalette: tc.wantPalette,
-				ActionRichInput:      tc.wantRich,
-				ActionSettings:       tc.wantSetting,
-				ActionNewTab:         tc.wantNewTab,
-				ActionCloseTab:       tc.wantClose,
-				ActionUndoCloseTab:   tc.wantUndo,
-				ActionSplitV:         tc.wantSplitV,
-				ActionSplitH:         tc.wantSplitH,
+				ActionFindBar:             tc.wantFind,
+				ActionCommandPalette:      tc.wantPalette,
+				ActionRichInput:           tc.wantRich,
+				ActionSettings:            tc.wantSetting,
+				ActionReasoningEffortDown: "Alt+,",
+				ActionReasoningEffortUp:   "Alt+.",
+				ActionNewTab:              tc.wantNewTab,
+				ActionCloseTab:            tc.wantClose,
+				ActionUndoCloseTab:        tc.wantUndo,
+				ActionSplitV:              tc.wantSplitV,
+				ActionSplitH:              tc.wantSplitH,
 			}
 			for action, wantChord := range checks {
 				kb, ok := km.BindingFor(action)
@@ -452,6 +454,8 @@ func TestNormalizeChordAndOverridesAndConflicts(t *testing.T) {
 		{"ctrl+plus", "windows", "Ctrl++"},
 		{"shift+esc", "linux", "Shift+Escape"},
 		{"alt+f12", "windows", "Alt+F12"},
+		{"alt+，", "windows", "Alt+,"},
+		{"alt+。", "windows", "Alt+."},
 	}
 	for _, tc := range cases {
 		got, err := NormalizeChordForOS(tc.raw, tc.goos)

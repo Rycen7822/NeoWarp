@@ -6648,7 +6648,7 @@ func TestMessageRailJumpListTracksHoveredTickAndStaysPinnedOnPanelEnter(t *testi
 	assertReactiveClean(t, tt)
 }
 
-func TestChatCtrlCommaPeriodStepsReasoningEffort(t *testing.T) {
+func TestChatAltCommaPeriodStepsReasoningEffort(t *testing.T) {
 	state := NewSessionState("s-effort-keys", "Effort Keys")
 	state.AgentID.Set("codex")
 	state.ModelID.Set("gpt-5.4")
@@ -6678,53 +6678,90 @@ func TestChatCtrlCommaPeriodStepsReasoningEffort(t *testing.T) {
 	if err := tt.Focus("Message input"); err != nil {
 		t.Fatalf("focus composer: %v", err)
 	}
-	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Key(ui.Alt, ui.KeyPeriod)
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "high" {
-		t.Fatalf("Ctrl+. from medium = %q, want high", got)
+		t.Fatalf("Alt+. from medium = %q, want high", got)
 	}
-	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Key(ui.Alt, ui.KeyPeriod)
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "xhigh" {
-		t.Fatalf("second Ctrl+. = %q, want xhigh", got)
+		t.Fatalf("second Alt+. = %q, want xhigh", got)
 	}
-	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Key(ui.Alt, ui.KeyPeriod)
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "xhigh" || len(calls) != 2 {
-		t.Fatalf("Ctrl+. at max effort changed state: got=%q calls=%v", got, calls)
+		t.Fatalf("Alt+. at max effort changed state: got=%q calls=%v", got, calls)
 	}
 
-	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Key(ui.Alt, ui.KeyComma)
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "high" {
-		t.Fatalf("Ctrl+, from xhigh = %q, want high", got)
+		t.Fatalf("Alt+, from xhigh = %q, want high", got)
 	}
-	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Key(ui.Alt, ui.KeyComma)
 	tt.Frame()
-	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Key(ui.Alt, ui.KeyComma)
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "low" {
-		t.Fatalf("Ctrl+, to min = %q, want low", got)
+		t.Fatalf("Alt+, to min = %q, want low", got)
 	}
-	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Key(ui.Alt, ui.KeyComma)
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "low" || len(calls) != 5 {
-		t.Fatalf("Ctrl+, at min effort changed state: got=%q calls=%v", got, calls)
+		t.Fatalf("Alt+, at min effort changed state: got=%q calls=%v", got, calls)
 	}
 
-	if !tt.CodeDown(ui.Ctrl, ui.CodePeriod) {
-		t.Fatal("expected physical Ctrl+CodePeriod to be handled")
+	if !tt.CodeDown(ui.Alt, ui.CodePeriod) {
+		t.Fatal("expected physical Alt+CodePeriod to be handled")
 	}
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "medium" {
 		t.Fatalf("physical CodePeriod from low = %q, want medium", got)
 	}
-	if !tt.CodeDown(ui.Ctrl, ui.CodeComma) {
-		t.Fatal("expected physical Ctrl+CodeComma to be handled")
+	if !tt.CodeDown(ui.Alt, ui.CodeComma) {
+		t.Fatal("expected physical Alt+CodeComma to be handled")
 	}
 	tt.Frame()
 	if got := state.Effort.Peek(); got != "low" {
 		t.Fatalf("physical CodeComma from medium = %q, want low", got)
+	}
+
+	agyState := NewSessionState("s-effort-agy", "AGY Effort")
+	agyState.AgentID.Set("agy")
+	agyState.ModelID.Set("gemini-neon:high")
+	agyState.Models.Set([]ModelChoice{{
+		AgentID:       "agy",
+		ModelID:       "gemini-neon",
+		ModelLabel:    "Gemini Neon",
+		Efforts:       []string{"low", "medium", "high", "xhigh"},
+		DefaultEffort: "medium",
+	}})
+	var gotModel, gotEff string
+	agyActions := &CallbackActions{
+		OnSetModel: func(_, modelID, effort string, _ bool) {
+			gotModel, gotEff = modelID, effort
+			agyState.ModelID.Set(modelID)
+			agyState.Effort.Set(effort)
+		},
+	}
+	if eff, ok := StepReasoningEffort(agyState, agyActions, -1); !ok || eff != "medium" || gotModel != "gemini-neon" || gotEff != "medium" {
+		t.Fatalf("suffixed AGY step = (%q, %v) model=%q eff=%q, want (medium, true) gemini-neon", eff, ok, gotModel, gotEff)
+	}
+
+	coldState := NewSessionState("s-effort-cold", "Cold Effort")
+	coldState.AgentID.Set("agy")
+	refreshed := false
+	coldActions := &CallbackActions{
+		OnRefreshModels: func(agentID string, _ bool) {
+			refreshed = agentID == "agy"
+		},
+	}
+	if _, ok := StepReasoningEffort(coldState, coldActions, 1); ok {
+		t.Fatal("expected StepReasoningEffort on empty Models to defer until catalog arrives")
+	}
+	if !refreshed || coldState.TakePendingEffortStep() != 1 {
+		t.Fatalf("cold effort step did not refresh/queue: refreshed=%v", refreshed)
 	}
 	assertReactiveClean(t, tt)
 }

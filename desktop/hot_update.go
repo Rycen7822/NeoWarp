@@ -3019,10 +3019,11 @@ func (sh *Shell) restorePaneCover(
 	if !sh.workspace.SetPaneCover(livePaneID, func() ui.Element {
 		sh.scheduleFlushPendingChatUI(sess)
 		return chatui.TerminalChatOverlay(chatui.TerminalChatOverlayProps{
-			Tokens:        sh.Tokens(),
-			State:         sess,
-			Actions:       sh.chatActionsFor(sess, livePaneID),
-			TerminalLabel: termLabel,
+			Tokens:              sh.Tokens(),
+			State:               sess,
+			Actions:             sh.chatActionsFor(sess, livePaneID),
+			TerminalLabel:       termLabel,
+			MatchEffortShortcut: sh.matchChatEffortKeyEvent,
 			OnShowTerminal: func() {
 				sh.SetTerminalChatCover(livePaneID, false)
 				sh.postUI(sh.focusActiveTerminal)

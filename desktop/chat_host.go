@@ -416,10 +416,11 @@ func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
 	if !sh.workspace.SetPaneCover(cleanID, func() ui.Element {
 		sh.scheduleFlushPendingChatUI(sess)
 		return chatui.TerminalChatOverlay(chatui.TerminalChatOverlayProps{
-			Tokens:        sh.Tokens(),
-			State:         sess,
-			Actions:       sh.chatActionsFor(sess, cleanID),
-			TerminalLabel: termLabel,
+			Tokens:              sh.Tokens(),
+			State:               sess,
+			Actions:             sh.chatActionsFor(sess, cleanID),
+			TerminalLabel:       termLabel,
+			MatchEffortShortcut: sh.matchChatEffortKeyEvent,
 			OnShowTerminal: func() {
 				sh.SetTerminalChatCover(cleanID, false)
 				sh.postUI(sh.focusActiveTerminal)
@@ -1806,6 +1807,7 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sess.Effort.Set(trimmedEffort)
 			sess.FastMode.Set(effectiveFast)
 			if agentChanged {
+				sess.ClearPendingEffortStep()
 				sess.Notice.Set("")
 				sh.fetchChatModelsAsync(sess, nextAgent, false, true)
 				sh.syncChatSessionAgentAsync(
@@ -3910,10 +3912,11 @@ func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {
 			sh.inspector != nil && sh.inspector.Get() == PaneChat
 	})
 	chatui.ChatView(chatui.ChatViewProps{
-		Tokens:           tokens,
-		State:            sess,
-		Actions:          sh.chatActionsFor(sess, ""),
-		SplitRightActive: splitActive,
+		Tokens:              tokens,
+		State:               sess,
+		Actions:             sh.chatActionsFor(sess, ""),
+		SplitRightActive:    splitActive,
+		MatchEffortShortcut: sh.matchChatEffortKeyEvent,
 	})
 }
 
@@ -3924,9 +3927,10 @@ func (sh *Shell) renderSplitChatPane(tokens kit.Tokens) {
 	}
 	sh.scheduleFlushPendingChatUI(sess)
 	chatui.ChatView(chatui.ChatViewProps{
-		Tokens:  tokens,
-		State:   sess,
-		Actions: sh.chatActionsFor(sess, ""),
-		OnClose: sh.CloseSplitChat,
+		Tokens:              tokens,
+		State:               sess,
+		Actions:             sh.chatActionsFor(sess, ""),
+		OnClose:             sh.CloseSplitChat,
+		MatchEffortShortcut: sh.matchChatEffortKeyEvent,
 	})
 }

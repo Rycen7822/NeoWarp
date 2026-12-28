@@ -1253,6 +1253,22 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Disabled: sh.workspace == nil,
 		},
 		{
+			ID:       config.ActionReasoningEffortDown,
+			Title:    sh.tr.T(i18n.KeySettingsKbReasoningEffortDown),
+			Subtitle: sh.tr.T(i18n.KeyChatTitle),
+			Keywords: "chat reasoning effort thinking lower decrease 推理 思考 档位 降低",
+			Shortcut: sh.shortcutFor(config.ActionReasoningEffortDown),
+			Disabled: sh.activeChatSessionForShortcuts() == nil,
+		},
+		{
+			ID:       config.ActionReasoningEffortUp,
+			Title:    sh.tr.T(i18n.KeySettingsKbReasoningEffortUp),
+			Subtitle: sh.tr.T(i18n.KeyChatTitle),
+			Keywords: "chat reasoning effort thinking higher increase 推理 思考 档位 提高",
+			Shortcut: sh.shortcutFor(config.ActionReasoningEffortUp),
+			Disabled: sh.activeChatSessionForShortcuts() == nil,
+		},
+		{
 			ID:       "bots.home",
 			Title:    sh.tr.T(i18n.KeyBotsHome),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryView),
@@ -1429,6 +1445,10 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		sh.OpenSplitChat("")
 	case "chat.toggle_terminal_cover":
 		sh.ToggleTerminalChatCover()
+	case config.ActionReasoningEffortDown:
+		sh.stepActiveChatEffort(-1)
+	case config.ActionReasoningEffortUp:
+		sh.stepActiveChatEffort(1)
 	case "bots.home":
 		sh.OpenBotHomePane("")
 	case "bots.chief_of_staff":

@@ -1411,11 +1411,12 @@ func renderSubagentPanelDetail(
 }
 
 type TerminalChatOverlayProps struct {
-	Tokens         kit.Tokens
-	State          *SessionState
-	Actions        ChatActions
-	TerminalLabel  string
-	OnShowTerminal func()
+	Tokens              kit.Tokens
+	State               *SessionState
+	Actions             ChatActions
+	TerminalLabel       string
+	OnShowTerminal      func()
+	MatchEffortShortcut func(ev ui.KeyEvent) int
 }
 
 // TerminalChatOverlay wraps ChatView as a live PTY cover without adding a duplicate top header.
@@ -1434,10 +1435,11 @@ func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
 	)
 	root.Children(func() {
 		ChatView(ChatViewProps{
-			Tokens:  t,
-			State:   props.State,
-			Actions: props.Actions,
-			OnClose: props.OnShowTerminal,
+			Tokens:              t,
+			State:               props.State,
+			Actions:             props.Actions,
+			OnClose:             props.OnShowTerminal,
+			MatchEffortShortcut: props.MatchEffortShortcut,
 		})
 	})
 	return root

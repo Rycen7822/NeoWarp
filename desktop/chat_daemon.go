@@ -2490,6 +2490,7 @@ func (sh *Shell) fetchChatModelsAsyncWithOptions(
 			return true
 		}
 		failFetch := func(msg string) {
+			sess.ClearPendingEffortStep()
 			sess.ModelsLoading.Set(false)
 			if silent {
 				sess.ModelsAgent.Set("")
@@ -2565,6 +2566,9 @@ func (sh *Shell) fetchChatModelsAsyncWithOptions(
 				if strings.TrimSpace(sess.Effort.Peek()) == "" && matched.DefaultEffort != "" {
 					sess.Effort.Set(matched.DefaultEffort)
 				}
+			}
+			if pending := sess.TakePendingEffortStep(); pending != 0 {
+				chatui.StepReasoningEffort(sess, sh.chatActionsFor(sess, ""), pending)
 			}
 		})
 	}()

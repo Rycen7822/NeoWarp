@@ -8741,7 +8741,7 @@ func TestChatHydrateFullSessionOutlineAndJumpToUnloadedMessage(t *testing.T) {
 	}
 }
 
-func TestShellCtrlCommaPeriodStepsActiveChatEffortWithoutBreakingSettings(t *testing.T) {
+func TestShellAltCommaPeriodStepsActiveChatEffortAndSupportsRebinding(t *testing.T) {
 	sh, err := NewShell(ShellConfig{
 		DataDir:     t.TempDir(),
 		TerminalDir: t.TempDir(),
@@ -8771,39 +8771,119 @@ func TestShellCtrlCommaPeriodStepsActiveChatEffortWithoutBreakingSettings(t *tes
 	}})
 	tt.Frame()
 
-	tt.Key(ui.Ctrl, ui.KeyPeriod)
+	tt.Key(ui.Alt, ui.KeyPeriod)
 	tt.Frame()
 	if got := sess.Effort.Peek(); got != "high" {
-		t.Fatalf("shell Ctrl+. on active chat tab = %q, want high", got)
+		t.Fatalf("shell Alt+. on active chat tab = %q, want high", got)
 	}
 	if sh.SettingsActive() {
-		t.Fatal("shell Ctrl+. must not open settings")
+		t.Fatal("shell Alt+. must not open settings")
 	}
 
-	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Key(ui.Alt, ui.KeyComma)
 	tt.Frame()
 	if got := sess.Effort.Peek(); got != "medium" {
-		t.Fatalf("shell Ctrl+, on active chat tab = %q, want medium", got)
+		t.Fatalf("shell Alt+, on active chat tab = %q, want medium", got)
 	}
 	if sh.SettingsActive() {
-		t.Fatal("shell Ctrl+, on active chat tab must step effort instead of opening settings")
+		t.Fatal("shell Alt+, on active chat tab must not open settings")
 	}
 
-	tt.Key(ui.Ctrl, ui.KeyComma)
-	tt.Frame()
-	tt.Key(ui.Ctrl, ui.KeyComma)
-	tt.Frame()
-	if got := sess.Effort.Peek(); got != "low" || sh.SettingsActive() {
-		t.Fatalf("shell Ctrl+, clamped at low must stay in chat: effort=%q settings=%v", got, sh.SettingsActive())
-	}
-
-	sh.CloseChatTab(tabID)
-	tt.Frame()
-	tt.Key(ui.Ctrl, ui.KeyComma)
+	tt.Key(ui.Cmd, ui.KeyComma)
 	tt.Frame()
 	if !sh.SettingsActive() {
-		t.Fatal("shell Ctrl+, outside chat tab must still open settings")
+		t.Fatal("primary settings shortcut must still open settings on active chat tab")
 	}
+	sh.CloseSettings()
+	tt.Frame()
+
+	if err := sh.UpdateKeybinding(config.ActionReasoningEffortUp, "Alt+]"); err != nil {
+		t.Fatalf("UpdateKeybinding up: %v", err)
+	}
+	if err := sh.UpdateKeybinding(config.ActionReasoningEffortDown, "unbound"); err != nil {
+		t.Fatalf("UpdateKeybinding down unbound: %v", err)
+	}
+	tt.Frame()
+
+	tt.Key(ui.Alt, ui.KeyPeriod)
+	tt.Frame()
+	if got := sess.Effort.Peek(); got != "medium" {
+		t.Fatalf("old Alt+. fired after rebinding to Alt+]: got %q", got)
+	}
+	tt.Key(ui.Alt, ui.KeyBracketRight)
+	tt.Frame()
+	if got := sess.Effort.Peek(); got != "high" {
+		t.Fatalf("rebound Alt+] did not increase effort: got %q, want high", got)
+	}
+	tt.Key(ui.Alt, ui.KeyComma)
+	tt.Frame()
+	if got := sess.Effort.Peek(); got != "high" {
+		t.Fatalf("unbound Alt+, must not decrease effort: got %q", got)
+	}
+}
+
+func TestShellAltPeriodAppliesQueuedEffortStepAfterColdModelCatalogFetch(t *testing.T) {
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "cold-effort-shortcut"})
+	defer srv.CloseConnections()
+
+	srv.Register(rpcv1.MethodChatModelsList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return catalog.Entry{
+			ScopeKey:     "agy",
+			AgentKind:    "agy",
+			Status:       catalog.StatusReady,
+			DefaultModel: "gemini-neon",
+			Models: []catalog.ModelInfo{{
+				ID:            "gemini-neon",
+				DisplayName:   "Gemini Neon",
+				Efforts:       []string{"low", "medium", "high", "xhigh"},
+				DefaultEffort: "medium",
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), nil); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	tt := ui.NewTester(sh.View, 1100, 700)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Cold AGY Effort")
+	sess := sh.ChatSessionForTab(tabID)
+	sess.AgentID.Set("agy")
+	sess.ModelID.Set("")
+	sess.Effort.Set("")
+	sess.Models.Set(nil)
+	sess.ModelsLoading.Set(false)
+	tt.Frame()
+
+	tt.Key(ui.Alt, ui.KeyPeriod)
+	tt.Frame()
+
+	waitUntil(t, func() bool {
+		sh.flushPendingChatUI(sess)
+		tt.Frame()
+		return sess.ModelID.Peek() == "gemini-neon" && sess.Effort.Peek() == "high"
+	})
 }
 
 func TestReviewToolChangesTrackCurrentTurnOnlyAndResetOnNewPrompt(t *testing.T) {

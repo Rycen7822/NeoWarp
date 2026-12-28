@@ -13,13 +13,14 @@ import (
 )
 
 type ChatViewProps struct {
-	Tokens           kit.Tokens
-	State            *SessionState
-	Actions          ChatActions
-	LoadImage        func(url string) (ui.ImageSource, error)
-	OnRowMounted     func(id string)
-	OnClose          func()
-	SplitRightActive ui.Reader[bool]
+	Tokens              kit.Tokens
+	State               *SessionState
+	Actions             ChatActions
+	LoadImage           func(url string) (ui.ImageSource, error)
+	OnRowMounted        func(id string)
+	OnClose             func()
+	SplitRightActive    ui.Reader[bool]
+	MatchEffortShortcut func(ev ui.KeyEvent) int
 }
 
 const (
@@ -151,19 +152,22 @@ func ChatView(props ChatViewProps) ui.Element {
 			railJumpTrigger.Set(railJumpTrigger.Peek() + 1)
 			return true
 		}
-		if ev.Mods == ui.Ctrl {
+		effortDelta := 0
+		if props.MatchEffortShortcut != nil {
+			effortDelta = props.MatchEffortShortcut(ev)
+		} else if ev.Mods == ui.Alt {
 			switch {
 			case ev.Key == ui.KeyComma || ev.Code == ui.CodeComma:
-				if !lightboxOpen && !subagentOpen {
-					StepReasoningEffort(state, props.Actions, -1)
-				}
-				return true
+				effortDelta = -1
 			case ev.Key == ui.KeyPeriod || ev.Code == ui.CodePeriod:
-				if !lightboxOpen && !subagentOpen {
-					StepReasoningEffort(state, props.Actions, 1)
-				}
-				return true
+				effortDelta = 1
 			}
+		}
+		if effortDelta != 0 {
+			if !lightboxOpen && !subagentOpen {
+				StepReasoningEffort(state, props.Actions, effortDelta)
+			}
+			return true
 		}
 		if ev.Mods&(ui.Ctrl|ui.Cmd) != 0 && ev.Mods&ui.Alt == 0 {
 			switch {

@@ -243,6 +243,8 @@ const (
 	KeySettingsKbNextTab                      Key = "settings.kb_next_tab"
 	KeySettingsKbOpenSettings                 Key = "settings.kb_open_settings"
 	KeySettingsKbPrevTab                      Key = "settings.kb_prev_tab"
+	KeySettingsKbReasoningEffortDown          Key = "settings.kb_reasoning_effort_down"
+	KeySettingsKbReasoningEffortUp            Key = "settings.kb_reasoning_effort_up"
 	KeySettingsKbReopenClosedTab              Key = "settings.kb_reopen_closed_tab"
 	KeySettingsKbSplitDown                    Key = "settings.kb_split_down"
 	KeySettingsKbSplitRight                   Key = "settings.kb_split_right"
@@ -592,6 +594,8 @@ func init() {
 		KeySettingsKbNextTab:                      {en: "Next tab", zh: "下一个标签页"},
 		KeySettingsKbOpenSettings:                 {en: "Open settings", zh: "打开设置"},
 		KeySettingsKbPrevTab:                      {en: "Previous tab", zh: "上一个标签页"},
+		KeySettingsKbReasoningEffortDown:          {en: "Decrease reasoning effort", zh: "降低模型推理档位"},
+		KeySettingsKbReasoningEffortUp:            {en: "Increase reasoning effort", zh: "提高模型推理档位"},
 		KeySettingsKbReopenClosedTab:              {en: "Reopen closed tab", zh: "重新打开已关闭标签页"},
 		KeySettingsKbSplitDown:                    {en: "Split down", zh: "向下分屏"},
 		KeySettingsKbSplitRight:                   {en: "Split right", zh: "向右分屏"},

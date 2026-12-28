@@ -3181,37 +3181,98 @@ func resolveActiveEffort(efforts []string, current, defaultEff string) string {
 	return efforts[0]
 }
 
+func splitModelEffortSuffix(id string) (family, level string, ok bool) {
+	for _, sep := range []byte{':', '-'} {
+		idx := strings.LastIndexByte(id, sep)
+		if idx <= 0 || idx >= len(id)-1 {
+			continue
+		}
+		lvl := strings.ToLower(id[idx+1:])
+		switch lvl {
+		case "none", "off", "minimal", "low", "medium", "high", "xhigh", "max":
+			return id[:idx], lvl, true
+		}
+	}
+	return "", "", false
+}
+
+func matchModelChoiceForEffort(models []ModelChoice, curAgent, activeModelID string) (ModelChoice, string, bool) {
+	matchesAgent := func(mc ModelChoice) bool {
+		mcAgent := CanonicalAgentID(mc.AgentID)
+		return curAgent == "" || mcAgent == "" || mcAgent == curAgent
+	}
+	if activeModelID != "" {
+		for _, mc := range models {
+			if mc.ModelID == activeModelID && matchesAgent(mc) {
+				return mc, "", true
+			}
+		}
+		for _, mc := range models {
+			if strings.EqualFold(mc.ModelID, activeModelID) && matchesAgent(mc) {
+				return mc, "", true
+			}
+		}
+		if fam, lvl, ok := splitModelEffortSuffix(activeModelID); ok {
+			for _, mc := range models {
+				if strings.EqualFold(mc.ModelID, fam) && matchesAgent(mc) {
+					return mc, lvl, true
+				}
+			}
+		}
+		return ModelChoice{}, "", false
+	}
+	var firstWithEfforts *ModelChoice
+	for i := range models {
+		mc := &models[i]
+		if !matchesAgent(*mc) || len(mc.Efforts) < 2 {
+			continue
+		}
+		if mc.Preferred {
+			return *mc, "", true
+		}
+		if firstWithEfforts == nil {
+			firstWithEfforts = mc
+		}
+	}
+	if firstWithEfforts != nil {
+		return *firstWithEfforts, "", true
+	}
+	return ModelChoice{}, "", false
+}
+
 // StepReasoningEffort moves the active model's reasoning effort by delta (-1 lower, +1 higher).
 func StepReasoningEffort(state *SessionState, actions ChatActions, delta int) (string, bool) {
 	if state == nil || delta == 0 || state.Models == nil || state.ModelID == nil || state.Effort == nil {
 		return "", false
 	}
-	activeModelID := strings.TrimSpace(state.ModelID.Peek())
-	if activeModelID == "" {
-		return "", false
-	}
 	curAgent := effectiveAgentID(state.AgentID.Peek())
 	models := state.Models.Peek()
-	if len(models) == 0 {
-		if actions != nil && (state.ModelsLoading == nil || !state.ModelsLoading.Peek()) {
+	modelsAgent := ""
+	if state.ModelsAgent != nil {
+		modelsAgent = CanonicalAgentID(state.ModelsAgent.Peek())
+	}
+	envStale := state.ModelsEnvID != nil && strings.TrimSpace(state.ModelsEnvID.Peek()) != "" && modelsEnvStale(state)
+	modelsStale := len(models) == 0 || (curAgent != "" && modelsAgent != "" && modelsAgent != curAgent) || envStale
+	if modelsStale {
+		state.QueuePendingEffortStep(delta)
+		if actions != nil && (modelsAgent != curAgent || envStale || state.ModelsLoading == nil || !state.ModelsLoading.Peek()) {
 			actions.RefreshModels(curAgent, false)
 		}
 		return "", false
 	}
-	var efforts []string
-	defaultEffort := ""
-	for _, mc := range models {
-		mcAgent := CanonicalAgentID(mc.AgentID)
-		if mc.ModelID == activeModelID && (curAgent == "" || mcAgent == "" || mcAgent == curAgent) {
-			efforts = mc.Efforts
-			defaultEffort = mc.DefaultEffort
-			break
-		}
-	}
-	if len(efforts) < 2 {
+	activeModelID := strings.TrimSpace(state.ModelID.Peek())
+	matched, suffixEffort, ok := matchModelChoiceForEffort(models, curAgent, activeModelID)
+	if !ok || len(matched.Efforts) < 2 {
+		state.ClearPendingEffortStep()
 		return "", false
 	}
-	cur := resolveActiveEffort(efforts, state.Effort.Peek(), defaultEffort)
+	state.ClearPendingEffortStep()
+	efforts := matched.Efforts
+	curRaw := strings.TrimSpace(state.Effort.Peek())
+	if curRaw == "" {
+		curRaw = suffixEffort
+	}
+	cur := resolveActiveEffort(efforts, curRaw, matched.DefaultEffort)
 	curIdx := findEffortIndex(efforts, cur)
 	if curIdx < 0 {
 		curIdx = 0
@@ -3221,8 +3282,12 @@ func StepReasoningEffort(state *SessionState, actions ChatActions, delta int) (s
 		return efforts[curIdx], false
 	}
 	next := efforts[nextIdx]
+	targetModelID := strings.TrimSpace(matched.ModelID)
+	if targetModelID == "" {
+		targetModelID = activeModelID
+	}
 	if chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSetModel != nil }) {
-		actions.SetModel(state.AgentID.Peek(), activeModelID, next, state.FastMode.Peek())
+		actions.SetModel(state.AgentID.Peek(), targetModelID, next, state.FastMode.Peek())
 	} else {
 		state.Effort.Set(next)
 	}

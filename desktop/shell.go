@@ -1974,6 +1974,12 @@ func (sh *Shell) stepActiveChatEffort(delta int) bool {
 	if sess == nil {
 		return false
 	}
+	if sess.Lightbox != nil && sess.Lightbox.Peek() != nil {
+		return false
+	}
+	if sess.ActiveSubagentID != nil && strings.TrimSpace(sess.ActiveSubagentID.Peek()) != "" {
+		return false
+	}
 	chatui.StepReasoningEffort(sess, sh.chatActionsFor(sess, ""), delta)
 	return true
 }

@@ -853,6 +853,16 @@ func (sh *Shell) shortcutActionRunner(action string, fromTerminal bool) func(*Sh
 				s.OpenSettings()
 			}
 		}
+	case config.ActionReasoningEffortDown:
+		if fromTerminal {
+			return nil
+		}
+		return func(s *Shell) { s.stepActiveChatEffort(-1) }
+	case config.ActionReasoningEffortUp:
+		if fromTerminal {
+			return nil
+		}
+		return func(s *Shell) { s.stepActiveChatEffort(1) }
 	default:
 		return nil
 	}
@@ -899,31 +909,8 @@ func (sh *Shell) resolvedShortcuts(fromTerminal bool) []shellShortcut {
 			if _, dup := used[ck]; dup {
 				continue
 			}
-			if !fromTerminal && kb.Action == config.ActionSettings && mods == ui.Ctrl && key == ui.KeyComma {
-				baseRun := runner
-				runner = func(s *Shell) {
-					if s.stepActiveChatEffort(-1) {
-						return
-					}
-					baseRun(s)
-				}
-			}
 			used[ck] = struct{}{}
 			out = append(out, shellShortcut{mods: mods, key: key, run: runner})
-		}
-	}
-
-	if !fromTerminal {
-		for _, sc := range []shellShortcut{
-			{ui.Ctrl, ui.KeyComma, func(sh *Shell) { sh.stepActiveChatEffort(-1) }},
-			{ui.Ctrl, ui.KeyPeriod, func(sh *Shell) { sh.stepActiveChatEffort(1) }},
-		} {
-			ck := chordKey{mods: sc.mods, key: sc.key}
-			if _, dup := used[ck]; dup {
-				continue
-			}
-			used[ck] = struct{}{}
-			out = append(out, sc)
 		}
 	}
 
@@ -936,4 +923,41 @@ func (sh *Shell) resolvedShortcuts(fromTerminal bool) []shellShortcut {
 		out = append(out, sc)
 	}
 	return out
+}
+
+func chordMatchesKeyEvent(chord string, ev ui.KeyEvent) bool {
+	mods, key, ok := parseChordToUI(chord)
+	if !ok || ev.Mods != mods {
+		return false
+	}
+	if ev.Key == key {
+		return true
+	}
+	switch key {
+	case ui.KeyComma:
+		return ev.Code == ui.CodeComma
+	case ui.KeyPeriod:
+		return ev.Code == ui.CodePeriod
+	default:
+		return false
+	}
+}
+
+func (sh *Shell) matchChatEffortKeyEvent(ev ui.KeyEvent) int {
+	if sh == nil {
+		return 0
+	}
+	sh.mu.RLock()
+	km := sh.keymap
+	sh.mu.RUnlock()
+	if km == nil {
+		return 0
+	}
+	if kb, ok := km.BindingFor(config.ActionReasoningEffortDown); ok && chordMatchesKeyEvent(kb.Chord, ev) {
+		return -1
+	}
+	if kb, ok := km.BindingFor(config.ActionReasoningEffortUp); ok && chordMatchesKeyEvent(kb.Chord, ev) {
+		return 1
+	}
+	return 0
 }

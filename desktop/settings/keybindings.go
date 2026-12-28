@@ -31,6 +31,8 @@ var keybindingOrder = []keybindingDescriptor{
 	{action: config.ActionCommandPalette, labelKey: i18n.KeySettingsKbCommandPalette},
 	{action: config.ActionRichInput, labelKey: i18n.KeySettingsKbToggleRichInput},
 	{action: config.ActionSettings, labelKey: i18n.KeySettingsKbOpenSettings},
+	{action: config.ActionReasoningEffortDown, labelKey: i18n.KeySettingsKbReasoningEffortDown},
+	{action: config.ActionReasoningEffortUp, labelKey: i18n.KeySettingsKbReasoningEffortUp},
 }
 
 func shortcutFromKeymap(km *config.Keymap, action string) string {

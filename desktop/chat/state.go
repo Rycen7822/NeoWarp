@@ -1355,6 +1355,7 @@ type SessionState struct {
 	listRef                 atomic.Pointer[ui.ListElement[*MessageRow, string]]
 	listMountSeq            atomic.Uint64
 	mountSeq                atomic.Uint64
+	pendingEffortDelta      atomic.Int64
 }
 
 func NewSessionState(sessionID, title string) *SessionState {
@@ -3999,6 +4000,27 @@ func (s *SessionState) clearOpenUINotDrawn(surfaceID string) {
 	s.notDrawnMu.Lock()
 	delete(s.notDrawnReported, surfaceID)
 	s.notDrawnMu.Unlock()
+}
+
+func (s *SessionState) QueuePendingEffortStep(delta int) {
+	if s == nil || delta == 0 {
+		return
+	}
+	s.pendingEffortDelta.Add(int64(delta))
+}
+
+func (s *SessionState) TakePendingEffortStep() int {
+	if s == nil {
+		return 0
+	}
+	return int(s.pendingEffortDelta.Swap(0))
+}
+
+func (s *SessionState) ClearPendingEffortStep() {
+	if s == nil {
+		return
+	}
+	s.pendingEffortDelta.Store(0)
 }
 
 func FormatDuration(d time.Duration) string {

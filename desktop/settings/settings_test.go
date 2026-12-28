@@ -402,6 +402,9 @@ func TestSettingsUIKeybindingsSliderAndSearch(t *testing.T) {
 
 	st.SelectSection(SectionKeybindings)
 	tt.Frame()
+	if !tt.HasText("Decrease reasoning effort") || !tt.HasText("Increase reasoning effort") {
+		t.Fatal("expected reasoning effort shortcuts to be listed in keybindings settings")
+	}
 	st.KBSearch.Set("zzznomatch")
 	tt.Frame()
 	if !tt.HasText("No matching shortcuts") {

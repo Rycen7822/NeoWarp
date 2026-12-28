@@ -9,18 +9,20 @@ import (
 )
 
 const (
-	ActionNewTab         = "tab.new"
-	ActionCloseTab       = "tab.close"
-	ActionUndoCloseTab   = "tab.undo_close"
-	ActionNextTab        = "tab.next"
-	ActionPrevTab        = "tab.prev"
-	ActionSplitH         = "pane.split_horizontal"
-	ActionSplitV         = "pane.split_vertical"
-	ActionClosePane      = "pane.close"
-	ActionFindBar        = "terminal.find"
-	ActionCommandPalette = "app.command_palette"
-	ActionRichInput      = "terminal.rich_input"
-	ActionSettings       = "app.settings"
+	ActionNewTab              = "tab.new"
+	ActionCloseTab            = "tab.close"
+	ActionUndoCloseTab        = "tab.undo_close"
+	ActionNextTab             = "tab.next"
+	ActionPrevTab             = "tab.prev"
+	ActionSplitH              = "pane.split_horizontal"
+	ActionSplitV              = "pane.split_vertical"
+	ActionClosePane           = "pane.close"
+	ActionFindBar             = "terminal.find"
+	ActionCommandPalette      = "app.command_palette"
+	ActionRichInput           = "terminal.rich_input"
+	ActionSettings            = "app.settings"
+	ActionReasoningEffortDown = "chat.reasoning_effort_down"
+	ActionReasoningEffortUp   = "chat.reasoning_effort_up"
 )
 
 var ErrInvalidChord = errors.New("config: invalid keybinding chord")
@@ -59,6 +61,8 @@ func DefaultKeybindingsForOS(targetOS string) []Keybinding {
 			{Action: ActionCommandPalette, Chord: "Cmd+Shift+P"},
 			{Action: ActionRichInput, Chord: "Ctrl+G"},
 			{Action: ActionSettings, Chord: "Cmd+,"},
+			{Action: ActionReasoningEffortDown, Chord: "Alt+,"},
+			{Action: ActionReasoningEffortUp, Chord: "Alt+."},
 		}
 	}
 	return []Keybinding{
@@ -74,6 +78,8 @@ func DefaultKeybindingsForOS(targetOS string) []Keybinding {
 		{Action: ActionCommandPalette, Chord: "Ctrl+Shift+P"},
 		{Action: ActionRichInput, Chord: "Ctrl+G"},
 		{Action: ActionSettings, Chord: "Ctrl+,"},
+		{Action: ActionReasoningEffortDown, Chord: "Alt+,"},
+		{Action: ActionReasoningEffortUp, Chord: "Alt+."},
 	}
 }
 
@@ -327,8 +333,11 @@ func splitChordTokens(raw string) ([]string, error) {
 
 var namedKeyAliases = map[string]string{
 	"comma":        ",",
+	"，":            ",",
 	"period":       ".",
 	"dot":          ".",
+	"。":            ".",
+	"．":            ".",
 	"plus":         "+",
 	"minus":        "-",
 	"equal":        "=",
