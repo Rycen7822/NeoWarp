@@ -258,6 +258,32 @@ func TestRenderReturnsMyGoIconWithSizeAndTextColorInheritance(t *testing.T) {
 	}
 }
 
+func TestProviderCodexBlossomSilhouette(t *testing.T) {
+	svg, ok := icons.Lookup(icons.ProviderCodex)
+	if !ok || svg == nil {
+		t.Fatal("ProviderCodex not registered")
+	}
+	img := svg.Image(64, 64, color.NRGBA{R: 0x9A, G: 0x9A, B: 0xA2, A: 0xFF})
+	if img.RGBAAt(32, 32).A > 16 {
+		t.Fatalf("expected hollow center hexagon at (32,32), got alpha=%d", img.RGBAAt(32, 32).A)
+	}
+	filled := 0
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			c := img.RGBAAt(x, y)
+			if c.A > 128 {
+				filled++
+			}
+			if c.A > 0 && (absInt(int(c.R)-int(c.G)) > 2 || absInt(int(c.B)-int(c.R)) > 10) {
+				t.Fatalf("expected pure monochrome tint at (%d,%d), got %+v", x, y, c)
+			}
+		}
+	}
+	if filled < 700 || filled > 2200 {
+		t.Fatalf("unexpected blossom filled pixel count at 64x64: %d", filled)
+	}
+}
+
 func TestProviderAntigravitySolidSilhouetteAndSymmetry(t *testing.T) {
 	svg, ok := icons.Lookup(icons.ProviderAntigravity)
 	if !ok || svg == nil {
