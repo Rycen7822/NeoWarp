@@ -135,6 +135,7 @@ type ADEHost struct {
 	chatApplyMu         sync.Mutex
 	onChatLifecycle     func(sessionID string)
 	onChatCommands      func(sess *chatui.SessionState, commandsJSON string)
+	onChatTitle         func(sessionID, title, source string)
 	onChatFileChange    func(sessionID string)
 	onChatToolChanges   func(sess *chatui.SessionState)
 	projectsActive      bool
@@ -542,6 +543,12 @@ func (h *ADEHost) SetChatLifecycleHook(fn func(sessionID string)) {
 func (h *ADEHost) SetChatCommandsHook(fn func(sess *chatui.SessionState, commandsJSON string)) {
 	h.mu.Lock()
 	h.onChatCommands = fn
+	h.mu.Unlock()
+}
+
+func (h *ADEHost) SetChatTitleHook(fn func(sessionID, title, source string)) {
+	h.mu.Lock()
+	h.onChatTitle = fn
 	h.mu.Unlock()
 }
 

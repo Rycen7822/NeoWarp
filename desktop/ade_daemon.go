@@ -1620,6 +1620,10 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 				h.handleSwarmEventPayload(env.Payload)
 				return
 			}
+			if env.Type == string(wireEventSessionTitle) {
+				h.handleChatSessionTitleEnvelope(topic, env.Payload)
+				return
+			}
 			if env.Type == MethodChannelStatusEvent || (topic == ChannelEventTopic && env.Type == "") {
 				h.handleChannelStatusPayload(env.Payload)
 				return
@@ -1881,18 +1885,26 @@ func (h *ADEHost) allowChatResyncAttemptLocked(sessID string) bool {
 }
 
 func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
-	var msg struct {
-		SessionID string            `json:"session_id"`
-		Event     journal.WireEvent `json:"event"`
+	var rawMsg struct {
+		SessionID string          `json:"session_id"`
+		Event     json.RawMessage `json:"event"`
 	}
-	if json.Unmarshal(params, &msg) != nil || strings.TrimSpace(msg.SessionID) == "" {
+	if json.Unmarshal(params, &rawMsg) != nil || strings.TrimSpace(rawMsg.SessionID) == "" || len(rawMsg.Event) == 0 {
 		return
 	}
-	sessID := strings.TrimSpace(msg.SessionID)
+	sessID := strings.TrimSpace(rawMsg.SessionID)
+	if title, source, isTitleEvent := parseRawChatEventSessionTitle(rawMsg.Event); isTitleEvent {
+		h.handleChatSessionTitleEvent(sessID, title, source)
+		return
+	}
+	var ev journal.WireEvent
+	if json.Unmarshal(rawMsg.Event, &ev) != nil {
+		return
+	}
 	h.mu.Lock()
 	sess := h.chatSessions[sessID]
 	if sess == nil {
-		h.bufferEarlyChatEventLocked(sessID, msg.Event)
+		h.bufferEarlyChatEventLocked(sessID, ev)
 		h.mu.Unlock()
 		return
 	}
@@ -1910,7 +1922,7 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 		}
 		h.chatDecoders[sessID] = dec
 	}
-	decoded, err := dec.Decode(msg.Event)
+	decoded, err := dec.Decode(ev)
 	if err != nil {
 		delete(h.chatDecoders, sessID)
 		client := h.clientForChatSessionLocked(sessID)

@@ -2596,20 +2596,125 @@ type preparedToolItem struct {
 }
 
 type preparedWireEvent struct {
-	ev               journal.WireEvent
-	lifecycleChanged bool
-	worktreeDirty    bool
-	toolChangesDirty bool
-	promptEvent      bool
-	turnEvent        bool
-	drainedUserIDs   []string
-	pauseReason      string
-	pauseUsageLimit  bool
-	usage            *chatui.ContextUsage
-	planSteps        []chatui.PlanStep
-	hasPlan          bool
-	activity         string
-	tools            map[int]preparedToolItem
+	ev                 journal.WireEvent
+	isSessionTitle     bool
+	sessionTitle       string
+	sessionTitleSource string
+	lifecycleChanged   bool
+	worktreeDirty      bool
+	toolChangesDirty   bool
+	promptEvent        bool
+	turnEvent          bool
+	drainedUserIDs     []string
+	pauseReason        string
+	pauseUsageLimit    bool
+	usage              *chatui.ContextUsage
+	planSteps          []chatui.PlanStep
+	hasPlan            bool
+	activity           string
+	tools              map[int]preparedToolItem
+}
+
+const wireEventSessionTitle journal.WireEventType = "session_title"
+
+type wireSessionTitlePayload struct {
+	SessionID string `json:"session_id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Source    string `json:"source,omitempty"`
+}
+
+func parseWireSessionTitleJSON(raw []byte) (string, string, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "", "", false
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		inner := strings.TrimSpace(str)
+		if inner == "" {
+			return "", "", false
+		}
+		if strings.HasPrefix(inner, "{") {
+			return parseWireSessionTitleJSON([]byte(inner))
+		}
+		return inner, "", true
+	}
+	var p wireSessionTitlePayload
+	if json.Unmarshal(raw, &p) != nil {
+		return "", "", false
+	}
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		return "", "", false
+	}
+	return title, strings.TrimSpace(p.Source), true
+}
+
+func parseRawChatEventSessionTitle(rawEvent json.RawMessage) (string, string, bool) {
+	var env struct {
+		Type             string          `json:"type"`
+		Title            string          `json:"title,omitempty"`
+		Source           string          `json:"source,omitempty"`
+		Payload          json.RawMessage `json:"payload,omitempty"`
+		PayloadJSON      string          `json:"payload_json,omitempty"`
+		SessionTitleJSON string          `json:"session_title_json,omitempty"`
+		NoticeText       string          `json:"notice_text,omitempty"`
+		Items            []struct {
+			Text        string `json:"text,omitempty"`
+			PayloadJSON string `json:"payload_json,omitempty"`
+		} `json:"items,omitempty"`
+	}
+	if json.Unmarshal(rawEvent, &env) != nil || strings.TrimSpace(env.Type) != string(wireEventSessionTitle) {
+		return "", "", false
+	}
+	if title := strings.TrimSpace(env.Title); title != "" {
+		return title, strings.TrimSpace(env.Source), true
+	}
+	for _, raw := range [][]byte{
+		env.Payload,
+		[]byte(env.PayloadJSON),
+		[]byte(env.SessionTitleJSON),
+		[]byte(env.NoticeText),
+	} {
+		if title, src, ok := parseWireSessionTitleJSON(raw); ok {
+			return title, src, true
+		}
+	}
+	if plain := strings.TrimSpace(env.NoticeText); plain != "" && !strings.HasPrefix(plain, "{") {
+		return plain, strings.TrimSpace(env.Source), true
+	}
+	for _, it := range env.Items {
+		if title, src, ok := parseWireSessionTitleJSON([]byte(it.PayloadJSON)); ok {
+			return title, src, true
+		}
+		if plain := strings.TrimSpace(it.Text); plain != "" {
+			return plain, strings.TrimSpace(env.Source), true
+		}
+	}
+	return "", strings.TrimSpace(env.Source), true
+}
+
+func parseWireEventSessionTitle(ev journal.WireEvent) (string, string, bool) {
+	if ev.Type != wireEventSessionTitle {
+		return "", "", false
+	}
+	if raw := strings.TrimSpace(ev.NoticeText); raw != "" {
+		if title, src, ok := parseWireSessionTitleJSON([]byte(raw)); ok {
+			return title, src, true
+		}
+		if !strings.HasPrefix(raw, "{") {
+			return raw, "", true
+		}
+	}
+	for _, it := range ev.Items {
+		if title, src, ok := parseWireSessionTitleJSON([]byte(it.PayloadJSON)); ok {
+			return title, src, true
+		}
+		if plain := strings.TrimSpace(it.Text); plain != "" {
+			return plain, "", true
+		}
+	}
+	return "", "", true
 }
 
 func isMutatingWireTool(name string) bool {
@@ -2625,6 +2730,14 @@ func isMutatingWireTool(name string) bool {
 }
 
 func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
+	if title, src, isTitle := parseWireEventSessionTitle(ev); isTitle {
+		return preparedWireEvent{
+			ev:                 ev,
+			isSessionTitle:     true,
+			sessionTitle:       title,
+			sessionTitleSource: src,
+		}
+	}
 	p := preparedWireEvent{
 		ev:               ev,
 		lifecycleChanged: !ev.TurnRunning,
@@ -2708,6 +2821,12 @@ func (h *ADEHost) wireActivityLabelWithTools(ev journal.WireEvent, tools map[int
 }
 
 func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bool {
+	if p.isSessionTitle {
+		if p.sessionTitle != "" && sess != nil && sess.Title != nil {
+			sess.Title.Set(p.sessionTitle)
+		}
+		return false
+	}
 	if msg := strings.TrimSpace(p.ev.NoticeText); msg != "" {
 		sess.PushTrayNotice(p.ev.NoticeLevel, msg)
 	}
@@ -2771,6 +2890,63 @@ func (h *ADEHost) notifyChatCommandsUI(sess *chatui.SessionState, commandsJSON s
 	if hook != nil {
 		hook(sess, commandsJSON)
 	}
+}
+
+func (h *ADEHost) notifyChatTitleUI(sessionID, title, source string) {
+	cleanID := strings.TrimSpace(sessionID)
+	cleanTitle := strings.TrimSpace(title)
+	if cleanID == "" || cleanTitle == "" {
+		return
+	}
+	h.mu.Lock()
+	hook := h.onChatTitle
+	h.mu.Unlock()
+	if hook != nil {
+		hook(cleanID, cleanTitle, strings.TrimSpace(source))
+	}
+}
+
+func (h *ADEHost) handleChatSessionTitleEnvelope(topic string, payload json.RawMessage) {
+	var p wireSessionTitlePayload
+	if json.Unmarshal(payload, &p) != nil {
+		return
+	}
+	sessID := strings.TrimSpace(p.SessionID)
+	if sessID == "" {
+		if trimmed, ok := strings.CutPrefix(strings.TrimSpace(topic), "chat:"); ok {
+			sessID = strings.TrimSpace(trimmed)
+		}
+	}
+	h.handleChatSessionTitleEvent(sessID, p.Title, p.Source)
+}
+
+func (h *ADEHost) handleChatSessionTitleEvent(sessID, title, source string) {
+	cleanID := strings.TrimSpace(sessID)
+	cleanTitle := strings.TrimSpace(title)
+	if cleanID == "" || cleanTitle == "" {
+		return
+	}
+	cleanSource := strings.TrimSpace(source)
+	sess := h.ChatSession(cleanID)
+	if sess != nil && !pendingChatUI.isClosed(sess) {
+		h.applyChatSessionUpdate(sess, func() {
+			if pendingChatUI.isClosed(sess) {
+				return
+			}
+			if sess.Title != nil {
+				sess.Title.Set(cleanTitle)
+			}
+			h.notifyChatTitleUI(cleanID, cleanTitle, cleanSource)
+		})
+		return
+	}
+	if postUI := h.cfg.ApprovalsPostUI; postUI != nil {
+		postUI(func() {
+			h.notifyChatTitleUI(cleanID, cleanTitle, cleanSource)
+		})
+		return
+	}
+	h.notifyChatTitleUI(cleanID, cleanTitle, cleanSource)
 }
 
 func (h *ADEHost) notifyChatFileChangeUI(sess *chatui.SessionState) {
@@ -2961,6 +3137,8 @@ func (h *ADEHost) scheduleChatEventDrain(
 			worktreeDirty := false
 			toolChangesDirty := false
 			latestCommandsJSON := ""
+			latestTitle := ""
+			latestTitleSource := ""
 			for {
 				st.mu.Lock()
 				batch := st.prepared
@@ -2983,6 +3161,10 @@ func (h *ADEHost) scheduleChatEventDrain(
 					return
 				}
 				for _, p := range batch {
+					if p.isSessionTitle && p.sessionTitle != "" {
+						latestTitle = p.sessionTitle
+						latestTitleSource = p.sessionTitleSource
+					}
 					if strings.TrimSpace(p.ev.CommandsJSON) != "" {
 						latestCommandsJSON = p.ev.CommandsJSON
 					}
@@ -2996,6 +3178,9 @@ func (h *ADEHost) scheduleChatEventDrain(
 						needQueueSync = true
 					}
 				}
+			}
+			if latestTitle != "" {
+				h.notifyChatTitleUI(sess.SessionID, latestTitle, latestTitleSource)
 			}
 			if latestCommandsJSON != "" {
 				h.notifyChatCommandsUI(sess, latestCommandsJSON)
@@ -3016,6 +3201,12 @@ func (h *ADEHost) scheduleChatEventDrain(
 
 func (h *ADEHost) applyWireEventToChatSession(sess *chatui.SessionState, ev journal.WireEvent) {
 	if sess != nil && pendingChatUI.isClosed(sess) {
+		return
+	}
+	if title, source, isTitle := parseWireEventSessionTitle(ev); isTitle {
+		if sess != nil {
+			h.handleChatSessionTitleEvent(sess.SessionID, title, source)
+		}
 		return
 	}
 	p := h.prepareWireEvent(ev)

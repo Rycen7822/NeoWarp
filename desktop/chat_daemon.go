@@ -19,6 +19,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	"github.com/Rycen7822/NeoWarp/desktop/projects"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -993,6 +994,11 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 			}
 		}
 		if hasSnap {
+			if !isBotChatSessionID(sess.SessionID) {
+				if snapTitle := strings.TrimSpace(snap.Session.Title); snapTitle != "" && !projects.IsGenericChatTitle(snapTitle) {
+					sh.applyChatSessionTitleUI(sess.SessionID, snapTitle)
+				}
+			}
 			if curOpts.agent == startOpts.agent {
 				if ag := chatui.CanonicalAgentID(snap.Session.ProviderKind); ag != "" {
 					sess.AgentID.Set(ag)
@@ -1664,7 +1670,7 @@ func (sh *Shell) sendChatPayloadWithLocal(sess *chatui.SessionState, payload cha
 	msgID := fmt.Sprintf("u-%d", time.Now().UnixNano())
 	optimisticAppended := false
 	provider := sh.effectiveChatAgent(sess)
-	title := sess.Title.Peek()
+	title := sh.persistedCreateChatTitle(sess, provider)
 	wsRoot := sh.chatSessionWorkspaceDir(sess)
 	autoTitle := sh.snapshotBotAutoTitleTarget(sess.SessionID)
 

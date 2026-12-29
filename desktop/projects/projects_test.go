@@ -1146,3 +1146,181 @@ func TestRenderHarnessIconAntigravityUsesProviderAntigravity(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectsMakeAgentRowTitleAndFallback(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	proj := rpcv1.Project{ID: "p-nw", DisplayName: "NeoWarp", Kind: coreprojects.ProjectKindGit}
+	ws := rpcv1.Workspace{ID: "ws-main", ProjectID: "p-nw", EnvID: "local", Branch: "main", DisplayName: "main"}
+
+	cases := []struct {
+		name           string
+		rawTitle       string
+		wantTitle      string
+		wantCustomFlag bool
+	}{
+		{name: "harness title", rawTitle: "Fix IPC deadlock", wantTitle: "Fix IPC deadlock", wantCustomFlag: true},
+		{name: "custom ending in chat", rawTitle: "Debug voice chat", wantTitle: "Debug voice chat", wantCustomFlag: true},
+		{name: "empty title", rawTitle: "", wantTitle: "Codex chat", wantCustomFlag: false},
+		{name: "generic Chat", rawTitle: "Chat", wantTitle: "Codex chat", wantCustomFlag: false},
+		{name: "generic zh chat", rawTitle: "对话", wantTitle: "Codex chat", wantCustomFlag: false},
+		{name: "redundant proj ws", rawTitle: "NeoWarp \u00b7 main", wantTitle: "Codex chat", wantCustomFlag: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := makeAgentRow(proj, ws, rpcv1.ChatSessionSummary{
+				SessionID:   "s-1",
+				WorkspaceID: ws.ID,
+				Agent:       "codex",
+				Title:       tc.rawTitle,
+				UpdatedAt:   now.Format(time.RFC3339),
+			}, now)
+			if row.Title != tc.wantTitle || row.HasCustomTitle != tc.wantCustomFlag {
+				t.Fatalf("makeAgentRow(%q) = (title=%q, custom=%v), want (%q, %v)",
+					tc.rawTitle, row.Title, row.HasCustomTitle, tc.wantTitle, tc.wantCustomFlag)
+			}
+		})
+	}
+
+	zhToks := testTokens()
+	zhToks.Locale = config.LocaleZhCN
+	st := NewState()
+	st.Now = func() time.Time { return now }
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Projects: []rpcv1.Project{proj},
+		Workspaces: []rpcv1.Workspace{{
+			ID:          ws.ID,
+			ProjectID:   proj.ID,
+			EnvID:       "local",
+			Branch:      "main",
+			DisplayName: "main",
+			ChatSessions: []rpcv1.ChatSessionSummary{
+				{SessionID: "s-custom", WorkspaceID: ws.ID, Agent: "codex", Title: "Debug voice chat"},
+				{SessionID: "s-fallback", WorkspaceID: ws.ID, Agent: "codex", Title: "对话"},
+			},
+		}},
+	})
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(320), s.Height(400)).Children(func() {
+			Panel(Props{Tokens: zhToks, State: st})
+		})
+	}, 320, 400)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Debug voice chat") {
+		t.Fatalf("custom title ending in ' chat' must not be altered in zh-CN; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Codex 对话") {
+		t.Fatalf("generic fallback row must localize to 'Codex 对话' in zh-CN; texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestProjectsRenameSessionDialogAndContextMenu(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	st := NewState()
+	st.Now = func() time.Time { return now }
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Projects: []rpcv1.Project{{ID: "p-nw", DisplayName: "NeoWarp", Kind: coreprojects.ProjectKindGit}},
+		Workspaces: []rpcv1.Workspace{{
+			ID:          "ws-main",
+			ProjectID:   "p-nw",
+			EnvID:       "local",
+			Branch:      "main",
+			DisplayName: "main",
+			ChatSessions: []rpcv1.ChatSessionSummary{
+				{SessionID: "s-named", WorkspaceID: "ws-main", Agent: "codex", Title: "Initial Title"},
+				{SessionID: "s-blank", WorkspaceID: "ws-main", Agent: "pi", Title: "NeoWarp \u00b7 main"},
+			},
+		}},
+	})
+
+	var gotProj, gotWS, gotSess, gotTitle string
+	var returnErr error
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(640), s.Height(520)).Children(func() {
+			Panel(Props{
+				Tokens: testTokens(),
+				State:  st,
+				Actions: Actions{
+					RenameChatSession: func(projectID, workspaceID, sessionID, title string, cb func(error)) {
+						gotProj, gotWS, gotSess, gotTitle = projectID, workspaceID, sessionID, title
+						if cb != nil {
+							cb(returnErr)
+						}
+					},
+				},
+			})
+		})
+	}, 640, 520)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.RightClick("Agent Initial Title"); err != nil {
+		t.Fatalf("right-click named agent row: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Rename session") {
+		t.Fatalf("expected 'Rename session' in context menu; texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Rename session"); err != nil {
+		t.Fatalf("click Rename session: %v", err)
+	}
+	tt.Frame()
+	if !st.RenameChatOpen.Peek() || st.RenameChatSessionID.Peek() != "s-named" ||
+		st.RenameChatInitialTitle.Peek() != "Initial Title" {
+		t.Fatalf("unexpected rename dialog state: open=%v sid=%q init=%q",
+			st.RenameChatOpen.Peek(), st.RenameChatSessionID.Peek(), st.RenameChatInitialTitle.Peek())
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if st.RenameChatOpen.Peek() {
+		t.Fatal("Esc must close rename session dialog")
+	}
+
+	if err := tt.RightClick("Agent Pi chat"); err != nil {
+		t.Fatalf("right-click fallback agent row: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Rename session"); err != nil {
+		t.Fatalf("click Rename session on fallback row: %v", err)
+	}
+	tt.Frame()
+	if st.RenameChatInitialTitle.Peek() != "" {
+		t.Fatalf("fallback row must pre-fill empty title, got %q", st.RenameChatInitialTitle.Peek())
+	}
+
+	tt.Type("   ")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !st.RenameChatOpen.Peek() || st.RenameChatError.Peek() == "" {
+		t.Fatalf("blank submit must keep dialog open with validation error; open=%v err=%q",
+			st.RenameChatOpen.Peek(), st.RenameChatError.Peek())
+	}
+
+	returnErr = fmt.Errorf("rpc failed")
+	tt.Type("  Refactored Sidebar  ")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !st.RenameChatOpen.Peek() || !strings.Contains(st.RenameChatError.Peek(), "rpc failed") {
+		t.Fatalf("failed rename must show error banner and stay open; open=%v err=%q",
+			st.RenameChatOpen.Peek(), st.RenameChatError.Peek())
+	}
+
+	returnErr = nil
+	if err := tt.Click("Save session title"); err != nil {
+		t.Fatalf("click Save session title: %v", err)
+	}
+	tt.Frame()
+	if st.RenameChatOpen.Peek() {
+		t.Fatal("successful rename must close dialog")
+	}
+	if gotProj != "p-nw" || gotWS != "ws-main" || gotSess != "s-blank" || gotTitle != "Refactored Sidebar" {
+		t.Fatalf("RenameChatSession args = (%q,%q,%q,%q)", gotProj, gotWS, gotSess, gotTitle)
+	}
+	if !tt.HasText("Refactored Sidebar") {
+		t.Fatalf("sidebar row did not update immediately after rename; texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}

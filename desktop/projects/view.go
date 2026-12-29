@@ -69,6 +69,7 @@ func Panel(props Props) {
 		renderAddProjectDialog(t, props)
 		renderNewWorkspaceDialog(t, props)
 		renderSSHHostDialog(t, props)
+		renderRenameChatDialog(t, props)
 	})
 }
 
@@ -499,8 +500,12 @@ func renderActivityRow(t kit.Tokens, state *State, row Row, props Props) {
 				RenderHarnessIcon(row.Agent, 15)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+				displayTitle := row.Title
+				if !row.HasCustomTitle {
+					displayTitle = localizedAgentTitle(t, row.Title)
+				}
 				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Text(localizedAgentTitle(t, row.Title)).Style(
+					ui.Text(displayTitle).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontSize(kit.CompactFontSize(t.UIFont)),
 						s.FontWeight(s.Medium),
@@ -1067,6 +1072,13 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 				props.Actions.ActivateChatSession(row.ProjectID, row.WorkspaceID, row.SessionID)
 			}
 		})
+		m.Item(t.T(i18n.KeyProjectsRenameSession)).OnClick(func() {
+			initial := ""
+			if row.HasCustomTitle {
+				initial = row.Title
+			}
+			state.OpenRenameChat(row.ProjectID, row.WorkspaceID, row.SessionID, initial)
+		})
 		m.Item(t.T(i18n.KeyCommonContinueInTerminal)).OnClick(func() {
 			if props.Actions.ContinueInTerminal != nil {
 				props.Actions.ContinueInTerminal(row.ProjectID, row.WorkspaceID, row.SessionID)
@@ -1137,7 +1149,11 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
 						RenderHarnessIcon(row.Agent, 15)
 					})
-					ui.Text(localizedAgentTitle(t, row.Title)).Style(s.Dynamic(func() s.Attr {
+					displayTitle := row.Title
+					if !row.HasCustomTitle {
+						displayTitle = localizedAgentTitle(t, row.Title)
+					}
+					ui.Text(displayTitle).Style(s.Dynamic(func() s.Attr {
 						active := isAgentActive()
 						fg := p.TextSub
 						weight := s.Regular

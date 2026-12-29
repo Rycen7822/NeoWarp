@@ -44,6 +44,7 @@ const (
 	KeyProjectsEGProdGpu                            Key = "projects.e_g_prod_gpu"
 	KeyProjectsEnterOrPickADirectory                Key = "projects.enter_or_pick_a_directory"
 	KeyProjectsEnterOrSelectARemote                 Key = "projects.enter_or_select_a_remote"
+	KeyProjectsEnterSessionTitle                    Key = "projects.enter_session_title"
 	KeyProjectsEnvironment                          Key = "projects.environment"
 	KeyProjectsExistingBranch                       Key = "projects.existing_branch"
 	KeyProjectsExistingFolder                       Key = "projects.existing_folder"
@@ -122,6 +123,8 @@ const (
 	KeyProjectsRemotePath                           Key = "projects.remote_path"
 	KeyProjectsRemoveProject                        Key = "projects.remove_project"
 	KeyProjectsRemoveWorkspace                      Key = "projects.remove_workspace"
+	KeyProjectsRenameSession                        Key = "projects.rename_session"
+	KeyProjectsRenameSessionFailed                  Key = "projects.rename_session_failed"
 	KeyProjectsSIsNotConfiguredOn                   Key = "projects.s_is_not_configured_on"
 	KeyProjectsSaveSshHost                          Key = "projects.save_ssh_host"
 	KeyProjectsSavedHosts                           Key = "projects.saved_hosts"
@@ -130,6 +133,8 @@ const (
 	KeyProjectsSelectOrAddAProject                  Key = "projects.select_or_add_a_project"
 	KeyProjectsSelectOrEnterAnExisting              Key = "projects.select_or_enter_an_existing"
 	KeyProjectsSelectThisFolder                     Key = "projects.select_this_folder"
+	KeyProjectsSessionTitle                         Key = "projects.session_title"
+	KeyProjectsSessionTitleRequired                 Key = "projects.session_title_required"
 	KeyProjectsShowHiddenProjects                   Key = "projects.show_hidden_projects"
 	KeyProjectsSortByName                           Key = "projects.sort_by_name"
 	KeyProjectsSortByRecent                         Key = "projects.sort_by_recent"
@@ -212,6 +217,7 @@ func init() {
 		KeyProjectsEGProdGpu:                  {en: "e.g. prod-gpu", zh: "例如 prod-gpu"},
 		KeyProjectsEnterOrPickADirectory:      {en: "Enter or pick a directory path first.", zh: "请先输入或选择目录路径。"},
 		KeyProjectsEnterOrSelectARemote:       {en: "Enter or select a remote directory first.", zh: "请先输入或选择一个远程目录。"},
+		KeyProjectsEnterSessionTitle:          {en: "Enter session title", zh: "输入会话标题"},
 		KeyProjectsEnvironment:                {en: "Environment", zh: "运行环境"},
 		KeyProjectsExistingBranch:             {en: "Existing branch", zh: "已有分支"},
 		KeyProjectsExistingFolder:             {en: "Open existing", zh: "打开已有目录"},
@@ -296,6 +302,8 @@ func init() {
 		KeyProjectsRemotePath:                           {en: "Remote path", zh: "远程路径"},
 		KeyProjectsRemoveProject:                        {en: "Remove project", zh: "移除项目"},
 		KeyProjectsRemoveWorkspace:                      {en: "Remove workspace", zh: "移除工作区"},
+		KeyProjectsRenameSession:                        {en: "Rename session", zh: "重命名会话"},
+		KeyProjectsRenameSessionFailed:                  {en: "Failed to rename session: %s", zh: "重命名会话失败：%s"},
 		KeyProjectsSIsNotConfiguredOn:                   {en: "%s is not configured on %s yet.", zh: "%s 尚未在 %s 上配置路径。"},
 		KeyProjectsSaveSshHost:                          {en: "Save SSH host", zh: "保存 SSH 主机"},
 		KeyProjectsSavedHosts:                           {en: "Saved hosts", zh: "已保存的主机"},
@@ -304,6 +312,8 @@ func init() {
 		KeyProjectsSelectOrAddAProject:                  {en: "Select or add a project first.", zh: "请先选择或添加一个项目。"},
 		KeyProjectsSelectOrEnterAnExisting:              {en: "Select or enter an existing branch.", zh: "请选择或输入已有分支。"},
 		KeyProjectsSelectThisFolder:                     {en: "Select this folder", zh: "选择此文件夹"},
+		KeyProjectsSessionTitle:                         {en: "Session title", zh: "会话标题"},
+		KeyProjectsSessionTitleRequired:                 {en: "Session title is required.", zh: "请输入会话标题。"},
 		KeyProjectsShowHiddenProjects:                   {en: "Show hidden projects", zh: "显示已隐藏项目"},
 		KeyProjectsSortByName:                           {en: "Sort by name", zh: "按名称排序"},
 		KeyProjectsSortByRecent:                         {en: "Sort by recent", zh: "按最近排序"},

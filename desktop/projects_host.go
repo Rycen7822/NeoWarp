@@ -220,6 +220,9 @@ func (sh *Shell) refreshProjectsCatalog(includeHidden, activate bool) {
 			sh.wb.projectsState.Error.Set("")
 			sh.syncOpenChatsToSidebar()
 			sh.wb.projectsState.SetCatalog(snap)
+			if sh.syncOpenChatTitlesFromCatalog(snap) {
+				sh.syncOpenChatsToSidebar()
+			}
 			if needEnvList && (len(envRes.SSHConfigCandidates) > 0 || envRes.Environments != nil) {
 				sh.wb.projectsState.SetSSHCandidates(envRes.SSHConfigCandidates)
 			}
@@ -803,6 +806,9 @@ func (sh *Shell) projectsActions() projects.Actions {
 				sh.openInspectorPane(PaneReview)
 			}
 		},
+		RenameChatSession: func(projectID, workspaceID, sessionID, title string, cb func(error)) {
+			sh.renameWorkspaceChatSession(projectID, workspaceID, sessionID, title, cb)
+		},
 		CloseChatSession: func(projectID, workspaceID, sessionID string) {
 			sh.closeWorkspaceChatSession(sessionID)
 		},
@@ -1133,6 +1139,212 @@ func (sh *Shell) closeWorkspaceChatSession(sessionID string) {
 		_ = client.Call(ctx, rpcv1.MethodChatSessionClose, map[string]any{"session_id": cleanID}, nil)
 		sh.postUI(sh.refreshProjectsCatalogCurrent)
 	}()
+}
+
+func (sh *Shell) renameWorkspaceChatSession(_, _, sessionID, title string, cb func(error)) {
+	cleanID := strings.TrimSpace(sessionID)
+	trimmedTitle := strings.TrimSpace(title)
+	if cleanID == "" || trimmedTitle == "" {
+		if cb != nil {
+			cb(errors.New(sh.T(i18n.KeyProjectsSessionTitleRequired)))
+		}
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 10*time.Second)
+		defer cancel()
+		var client *ipc.Client
+		if sh.wb != nil && sh.wb.ade != nil {
+			client = sh.wb.ade.DaemonClientForSession(cleanID)
+		}
+		if client == nil {
+			var err error
+			client, err = sh.ensureProjectsDaemon(ctx)
+			if err != nil {
+				sh.postUI(func() {
+					if cb != nil {
+						cb(errors.New(sh.T(i18n.KeyShellNeowarpdUnavailable)))
+					}
+				})
+				return
+			}
+		}
+		err := client.Call(ctx, rpcv1.MethodChatSessionUpdate, map[string]any{
+			"session_id": cleanID,
+			"title":      trimmedTitle,
+		}, nil)
+		sh.postUI(func() {
+			if err == nil {
+				sh.applyChatSessionTitleUI(cleanID, trimmedTitle)
+				showHidden := false
+				if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsState.ShowHidden != nil {
+					showHidden = sh.wb.projectsState.ShowHidden.Peek()
+				}
+				sh.refreshProjectsCatalog(showHidden, false)
+			}
+			if cb != nil {
+				cb(err)
+			}
+		})
+	}()
+}
+
+func (sh *Shell) applyChatSessionTitleUI(sessionID, title string) {
+	cleanID := strings.TrimSpace(sessionID)
+	cleanTitle := strings.TrimSpace(title)
+	if cleanID == "" || cleanTitle == "" {
+		return
+	}
+	if sh.wb != nil && sh.wb.ade != nil {
+		if sess := sh.wb.ade.ChatSession(cleanID); sess != nil && sess.Title != nil {
+			if sess.Title.Peek() != cleanTitle {
+				sess.Title.Set(cleanTitle)
+			}
+		}
+	}
+	tabChanged := false
+	if !isBotChatSessionID(cleanID) && sh.chatTabs != nil {
+		tabID := chatTabPrefix + cleanID
+		entries := sh.chatTabs.Peek()
+		if existing, idx, ok := findChatTab(entries, tabID); ok && existing.Title != cleanTitle {
+			next := append([]chatTabEntry(nil), entries...)
+			next[idx].Title = cleanTitle
+			sh.chatTabs.Set(next)
+			tabChanged = true
+		}
+	}
+	if sh.wb != nil && sh.wb.projectsState != nil {
+		sh.wb.projectsState.UpdateChatSessionTitle(cleanID, cleanTitle)
+	}
+	sh.syncOpenChatsToSidebar()
+	if tabChanged {
+		sh.bumpTabs()
+	}
+}
+
+func isPlaceholderChatTitle(title string, proj rpcv1.Project, ws rpcv1.Workspace, agent string) bool {
+	clean := strings.TrimSpace(title)
+	if projects.IsGenericChatTitle(clean) {
+		return true
+	}
+	if proj.ID != "" || ws.ID != "" {
+		if projects.IsRedundantWorkspaceChatTitle(proj, ws, clean) {
+			return true
+		}
+		if fb := strings.TrimSpace(workspaceChatTitle(proj, ws, agent)); fb != "" && strings.EqualFold(clean, fb) {
+			return true
+		}
+	}
+	if agName := strings.TrimSpace(chatui.AgentDisplayName(agent)); agName != "" {
+		if strings.EqualFold(clean, agName+" chat") || clean == agName+" 对话" {
+			return true
+		}
+	}
+	return false
+}
+
+func (sh *Shell) persistedCreateChatTitle(sess *chatui.SessionState, provider string) string {
+	if sess == nil || sess.Title == nil {
+		return ""
+	}
+	title := strings.TrimSpace(sess.Title.Peek())
+	if title == "" || isBotChatSessionID(sess.SessionID) {
+		return title
+	}
+	if sh.tr != nil && strings.EqualFold(title, strings.TrimSpace(sh.tr.T(i18n.KeyChatTitle))) {
+		return ""
+	}
+	var (
+		proj rpcv1.Project
+		ws   rpcv1.Workspace
+	)
+	if binding, ok := sh.chatSessionBinding(sess.SessionID); ok && binding.WorkspaceID != "" {
+		if sh.wb != nil && sh.wb.projectsState != nil {
+			ws, _ = sh.wb.projectsState.WorkspaceByID(binding.WorkspaceID)
+			proj, _ = sh.wb.projectsState.ProjectByID(firstNonEmptyString(binding.ProjectID, ws.ProjectID))
+		}
+	}
+	if isPlaceholderChatTitle(title, proj, ws, provider) {
+		return ""
+	}
+	return title
+}
+
+func (sh *Shell) syncOpenChatTitlesFromCatalog(snap rpcv1.CatalogSnapshot) bool {
+	if sh.chatTabs == nil {
+		return false
+	}
+	entries := sh.chatTabs.Peek()
+	if len(entries) == 0 {
+		return false
+	}
+	projByID := make(map[string]rpcv1.Project, len(snap.Projects))
+	for _, p := range snap.Projects {
+		projByID[p.ID] = p
+	}
+	type persistedEntry struct {
+		proj  rpcv1.Project
+		ws    rpcv1.Workspace
+		title string
+		agent string
+	}
+	bySess := make(map[string]persistedEntry)
+	for _, ws := range snap.Workspaces {
+		proj := projByID[ws.ProjectID]
+		for _, cs := range ws.ChatSessions {
+			sid := strings.TrimSpace(cs.SessionID)
+			if sid == "" {
+				continue
+			}
+			bySess[sid] = persistedEntry{
+				proj:  proj,
+				ws:    ws,
+				title: strings.TrimSpace(cs.Title),
+				agent: cs.Agent,
+			}
+		}
+	}
+	if len(bySess) == 0 {
+		return false
+	}
+	next := append([]chatTabEntry(nil), entries...)
+	changed := false
+	for i, entry := range next {
+		if isBotChatSessionID(entry.SessionID) {
+			continue
+		}
+		pe, ok := bySess[entry.SessionID]
+		if !ok || isPlaceholderChatTitle(pe.title, pe.proj, pe.ws, pe.agent) {
+			continue
+		}
+		agent := pe.agent
+		curTitle := strings.TrimSpace(entry.Title)
+		var sess *chatui.SessionState
+		if sh.wb != nil && sh.wb.ade != nil {
+			sess = sh.wb.ade.ChatSession(entry.SessionID)
+			if sess != nil {
+				if ag := chatui.CanonicalAgentID(sess.AgentID.Peek()); ag != "" {
+					agent = ag
+				}
+				if st := strings.TrimSpace(sess.Title.Peek()); st != "" {
+					curTitle = st
+				}
+			}
+		}
+		if !isPlaceholderChatTitle(curTitle, pe.proj, pe.ws, agent) {
+			continue
+		}
+		next[i].Title = pe.title
+		if sess != nil && sess.Title != nil {
+			sess.Title.Set(pe.title)
+		}
+		changed = true
+	}
+	if changed {
+		sh.chatTabs.Set(next)
+		sh.bumpTabs()
+	}
+	return changed
 }
 
 func (sh *Shell) lookupWorkspaceEnv(workspaceID string) (rpcv1.Workspace, rpcv1.Environment, bool) {
@@ -1710,6 +1922,15 @@ func (sh *Shell) syncOpenChatsToSidebar() {
 		return
 	}
 	entries := sh.chatTabs.Peek()
+	snap := sh.wb.projectsState.Catalog.Peek()
+	projByID := make(map[string]rpcv1.Project, len(snap.Projects))
+	for _, p := range snap.Projects {
+		projByID[p.ID] = p
+	}
+	wsByID := make(map[string]rpcv1.Workspace, len(snap.Workspaces))
+	for _, ws := range snap.Workspaces {
+		wsByID[ws.ID] = ws
+	}
 	items := make([]rpcv1.ChatSessionSummary, 0, len(entries))
 	for _, entry := range entries {
 		if isBotChatSessionID(entry.SessionID) {
@@ -1739,6 +1960,20 @@ func (sh *Shell) syncOpenChatsToSidebar() {
 				}
 				if sess.Busy.Peek() {
 					status = "running"
+				}
+			}
+		}
+		if ws, ok := wsByID[wsID]; ok {
+			proj := projByID[ws.ProjectID]
+			if isPlaceholderChatTitle(title, proj, ws, agent) {
+				for _, persisted := range ws.ChatSessions {
+					if strings.TrimSpace(persisted.SessionID) == entry.SessionID {
+						pTitle := strings.TrimSpace(persisted.Title)
+						if !isPlaceholderChatTitle(pTitle, proj, ws, firstNonEmptyString(agent, persisted.Agent)) {
+							title = pTitle
+						}
+						break
+					}
 				}
 			}
 		}

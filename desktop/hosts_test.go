@@ -9008,3 +9008,250 @@ func TestReviewToolChangesTrackCurrentTurnOnlyAndResetOnNewPrompt(t *testing.T) 
 		t.Fatalf("switching back to first chat tab must restore its current-turn ToolCards, got %+v", cardsBack)
 	}
 }
+
+func TestChatSessionTitleWireRenameAndCreatePlaceholder(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		createdTitle   string
+		createCalled   bool
+		updatedTitle   string
+		updatedSessID  string
+		catalogTitle   = ""
+		catalogCalls   atomic.Int32
+		createDoneCh   = make(chan struct{}, 1)
+		catalogReadyCh = make(chan struct{}, 4)
+	)
+
+	proj := rpcv1.Project{ID: "p-nw", DisplayName: "NeoWarp", Kind: coreprojects.ProjectKindGit}
+	wsDir := t.TempDir()
+	ws := rpcv1.Workspace{
+		ID:          "ws-main",
+		ProjectID:   proj.ID,
+		EnvID:       coreprojects.EnvLocalID,
+		Path:        wsDir,
+		Branch:      "main",
+		DisplayName: "main",
+		IsMain:      true,
+	}
+	env := rpcv1.Environment{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local Windows"}
+
+	srv := ipc.NewServer(ipc.ServerConfig{})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeNotFound, Message: "not found"}
+	})
+	srv.Register(rpcv1.MethodChatSessionCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		createCalled = true
+		createdTitle = p.Title
+		mu.Unlock()
+		select {
+		case createDoneCh <- struct{}{}:
+		default:
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionSend, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionUpdate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+			Title     string `json:"title"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		updatedSessID = p.SessionID
+		updatedTitle = p.Title
+		catalogTitle = p.Title
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodProjectCatalog, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		curTitle := catalogTitle
+		sid := updatedSessID
+		mu.Unlock()
+		wsCopy := ws
+		if sid != "" {
+			wsCopy.ChatSessions = []rpcv1.ChatSessionSummary{{
+				SessionID:   sid,
+				WorkspaceID: ws.ID,
+				EnvID:       env.ID,
+				Agent:       "codex",
+				Title:       curTitle,
+			}}
+		}
+		catalogCalls.Add(1)
+		select {
+		case catalogReadyCh <- struct{}{}:
+		default:
+		}
+		return rpcv1.CatalogSnapshot{
+			Environments: []rpcv1.Environment{env},
+			Projects:     []rpcv1.Project{proj},
+			Workspaces:   []rpcv1.Workspace{wsCopy},
+		}, nil
+	})
+	defer srv.CloseConnections()
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		InitialMode: ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(context.Background(), c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-chat-title-test"}
+	if _, err := sh.ADE().ConnectDaemon(context.Background(), &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{env},
+		Projects:     []rpcv1.Project{proj},
+		Workspaces:   []rpcv1.Workspace{ws},
+	})
+
+	tabID := sh.OpenChatTabForWorkspace(proj, ws, env, "codex", "", "", "")
+	sessID := strings.TrimPrefix(tabID, chatTabPrefix)
+	sess := sh.ChatSessionForTab(tabID)
+	if sess == nil {
+		t.Fatal("expected ChatSessionForTab to return session")
+	}
+
+	if got := sh.persistedCreateChatTitle(sess, "codex"); got != "" {
+		t.Fatalf("fresh project chat must pass empty title to chat.session.create, got %q", got)
+	}
+	sh.sendChatPayload(sess, chatui.SendPayload{Text: "hello harness"})
+	select {
+	case <-createDoneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for chat.session.create")
+	}
+	mu.Lock()
+	gotCreateCalled, gotCreatedTitle := createCalled, createdTitle
+	mu.Unlock()
+	if !gotCreateCalled || gotCreatedTitle != "" {
+		t.Fatalf("chat.session.create called=%v title=%q, want called=true title=\"\"", gotCreateCalled, gotCreatedTitle)
+	}
+
+	wsWithPersisted := ws
+	wsWithPersisted.ChatSessions = []rpcv1.ChatSessionSummary{{
+		SessionID:   sessID,
+		WorkspaceID: ws.ID,
+		EnvID:       env.ID,
+		Agent:       "codex",
+		Title:       "Persisted Harness Title",
+	}}
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{env},
+		Projects:     []rpcv1.Project{proj},
+		Workspaces:   []rpcv1.Workspace{wsWithPersisted},
+	})
+	sh.syncOpenChatsToSidebar()
+	openChats := sh.ProjectsState().OpenChats.Peek()
+	if len(openChats) != 1 || openChats[0].Title != "Persisted Harness Title" {
+		t.Fatalf("syncOpenChatsToSidebar must preserve persisted real title over placeholder, got %+v", openChats)
+	}
+
+	sess.Busy.Set(true)
+	rawEv, _ := json.Marshal(map[string]any{
+		"session_id": sessID,
+		"event": map[string]any{
+			"type":   "session_title",
+			"title":  "Fix Sidebar Live Title",
+			"source": "harness",
+		},
+	})
+	sh.ADE().handleChatEventNotification(rawEv)
+	tt.Frame()
+	if !sess.Busy.Peek() {
+		t.Fatal("session_title wire event must not settle or clear Busy on an active turn")
+	}
+	if got := sess.Title.Peek(); got != "Fix Sidebar Live Title" {
+		t.Fatalf("sess.Title = %q, want Fix Sidebar Live Title", got)
+	}
+	entry, _, ok := findChatTab(sh.chatTabs.Peek(), tabID)
+	if !ok || entry.Title != "Fix Sidebar Live Title" {
+		t.Fatalf("chatTab entry.Title = %q (ok=%v), want Fix Sidebar Live Title", entry.Title, ok)
+	}
+	if got := sh.ProjectsState().ActiveChatSessionID.Peek(); got != sessID {
+		t.Fatalf("ActiveChatSessionID lost on live title update: got %q want %q", got, sessID)
+	}
+	foundLiveTitle := false
+	for _, row := range sh.ProjectsState().VisibleRows() {
+		if row.Kind == projects.RowAgent && row.SessionID == sessID && row.Title == "Fix Sidebar Live Title" {
+			foundLiveTitle = true
+			break
+		}
+	}
+	if !foundLiveTitle {
+		t.Fatalf("sidebar VisibleRows did not reflect live harness title: %+v", sh.ProjectsState().VisibleRows())
+	}
+
+	renameDone := make(chan error, 1)
+	sh.projectsActions().RenameChatSession(proj.ID, ws.ID, sessID, "  Renamed By User  ", func(err error) {
+		renameDone <- err
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	var renameErr error
+	renamed := false
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		select {
+		case renameErr = <-renameDone:
+			renamed = true
+		default:
+		}
+		if renamed {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !renamed {
+		t.Fatal("timed out waiting for RenameChatSession callback")
+	}
+	if renameErr != nil {
+		t.Fatalf("RenameChatSession returned error: %v", renameErr)
+	}
+	tt.Frame()
+	mu.Lock()
+	gotUpdID, gotUpdTitle := updatedSessID, updatedTitle
+	mu.Unlock()
+	if gotUpdID != sessID || gotUpdTitle != "Renamed By User" {
+		t.Fatalf("chat.session.update = (%q, %q), want (%q, %q)", gotUpdID, gotUpdTitle, sessID, "Renamed By User")
+	}
+	if got := sess.Title.Peek(); got != "Renamed By User" {
+		t.Fatalf("after rename sess.Title = %q, want Renamed By User", got)
+	}
+	entry, _, ok = findChatTab(sh.chatTabs.Peek(), tabID)
+	if !ok || entry.Title != "Renamed By User" {
+		t.Fatalf("after rename chatTab entry.Title = %q (ok=%v), want Renamed By User", entry.Title, ok)
+	}
+	select {
+	case <-catalogReadyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected RenameChatSession to trigger projects catalog refresh")
+	}
+}

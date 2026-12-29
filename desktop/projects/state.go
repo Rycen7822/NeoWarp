@@ -68,6 +68,7 @@ type Row struct {
 	Hidden         bool
 	ShowEnvBadge   bool
 	IsFirst        bool
+	HasCustomTitle bool
 	WorkspaceCount int
 }
 
@@ -108,6 +109,7 @@ type Actions struct {
 	OpenNewTerminal     func(projectID, workspaceID string)
 	OpenInFiles         func(projectID, workspaceID string)
 	OpenInGitReview     func(projectID, workspaceID string)
+	RenameChatSession   func(projectID, workspaceID, sessionID, title string, cb func(error))
 	CloseChatSession    func(projectID, workspaceID, sessionID string)
 	ContinueInTerminal  func(projectID, workspaceID, sessionID string)
 }
@@ -139,46 +141,58 @@ type State struct {
 	Error               *ui.Signal[string]
 	Notice              *ui.Signal[string]
 
-	AddProjectOpen        *ui.Signal[bool]
-	AddProjectEnvID       *ui.Signal[string]
-	AddProjectMode        *ui.Signal[string]
-	AddProjectBindID      *ui.Signal[string]
-	NewWorkspaceOpen      *ui.Signal[bool]
-	NewWorkspaceProjectID *ui.Signal[string]
-	NewWorkspaceEnvID     *ui.Signal[string]
-	SSHHostDialogOpen     *ui.Signal[bool]
-	returnDialog          *ui.Signal[string]
+	AddProjectOpen         *ui.Signal[bool]
+	AddProjectEnvID        *ui.Signal[string]
+	AddProjectMode         *ui.Signal[string]
+	AddProjectBindID       *ui.Signal[string]
+	NewWorkspaceOpen       *ui.Signal[bool]
+	NewWorkspaceProjectID  *ui.Signal[string]
+	NewWorkspaceEnvID      *ui.Signal[string]
+	SSHHostDialogOpen      *ui.Signal[bool]
+	RenameChatOpen         *ui.Signal[bool]
+	RenameChatProjectID    *ui.Signal[string]
+	RenameChatWorkspaceID  *ui.Signal[string]
+	RenameChatSessionID    *ui.Signal[string]
+	RenameChatInitialTitle *ui.Signal[string]
+	RenameChatError        *ui.Signal[string]
+	returnDialog           *ui.Signal[string]
 
 	Now func() time.Time
 }
 
 func NewState() *State {
 	return &State{
-		Catalog:               ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
-		OpenChats:             ui.NewSignalFunc([]rpcv1.ChatSessionSummary(nil), nil),
-		SSHCandidates:         ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
-		DefaultAgent:          ui.NewSignal(""),
-		ActiveProjectID:       ui.NewSignal(""),
-		ActiveWorkspaceID:     ui.NewSignal(""),
-		ActiveChatSessionID:   ui.NewSignal(""),
-		NavByPointer:          ui.NewSignal(false),
-		ActivityOpen:          ui.NewSignal(false),
-		SectionCollapsed:      ui.NewSignal(false),
-		ShowHidden:            ui.NewSignal(false),
-		GroupMode:             ui.NewSignal(GroupByProject),
-		SortMode:              ui.NewSignal(SortByRecent),
-		CollapsedProjects:     ui.NewSet[string](),
-		Error:                 ui.NewSignal(""),
-		Notice:                ui.NewSignal(""),
-		AddProjectOpen:        ui.NewSignal(false),
-		AddProjectEnvID:       ui.NewSignal(coreprojects.EnvLocalID),
-		AddProjectMode:        ui.NewSignal(AddModeBrowse),
-		AddProjectBindID:      ui.NewSignal(""),
-		NewWorkspaceOpen:      ui.NewSignal(false),
-		NewWorkspaceProjectID: ui.NewSignal(""),
-		NewWorkspaceEnvID:     ui.NewSignal(""),
-		SSHHostDialogOpen:     ui.NewSignal(false),
-		returnDialog:          ui.NewSignal(""),
+		Catalog:                ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
+		OpenChats:              ui.NewSignalFunc([]rpcv1.ChatSessionSummary(nil), nil),
+		SSHCandidates:          ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
+		DefaultAgent:           ui.NewSignal(""),
+		ActiveProjectID:        ui.NewSignal(""),
+		ActiveWorkspaceID:      ui.NewSignal(""),
+		ActiveChatSessionID:    ui.NewSignal(""),
+		NavByPointer:           ui.NewSignal(false),
+		ActivityOpen:           ui.NewSignal(false),
+		SectionCollapsed:       ui.NewSignal(false),
+		ShowHidden:             ui.NewSignal(false),
+		GroupMode:              ui.NewSignal(GroupByProject),
+		SortMode:               ui.NewSignal(SortByRecent),
+		CollapsedProjects:      ui.NewSet[string](),
+		Error:                  ui.NewSignal(""),
+		Notice:                 ui.NewSignal(""),
+		AddProjectOpen:         ui.NewSignal(false),
+		AddProjectEnvID:        ui.NewSignal(coreprojects.EnvLocalID),
+		AddProjectMode:         ui.NewSignal(AddModeBrowse),
+		AddProjectBindID:       ui.NewSignal(""),
+		NewWorkspaceOpen:       ui.NewSignal(false),
+		NewWorkspaceProjectID:  ui.NewSignal(""),
+		NewWorkspaceEnvID:      ui.NewSignal(""),
+		SSHHostDialogOpen:      ui.NewSignal(false),
+		RenameChatOpen:         ui.NewSignal(false),
+		RenameChatProjectID:    ui.NewSignal(""),
+		RenameChatWorkspaceID:  ui.NewSignal(""),
+		RenameChatSessionID:    ui.NewSignal(""),
+		RenameChatInitialTitle: ui.NewSignal(""),
+		RenameChatError:        ui.NewSignal(""),
+		returnDialog:           ui.NewSignal(""),
 	}
 }
 
@@ -482,6 +496,104 @@ func (st *State) CloseSSHHostDialog() {
 		st.returnDialog.Set("")
 		st.NewWorkspaceOpen.Set(true)
 	}
+}
+
+func (st *State) OpenRenameChat(projectID, workspaceID, sessionID, currentTitle string) {
+	if st == nil || st.RenameChatOpen == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	if st.RenameChatProjectID != nil {
+		st.RenameChatProjectID.Set(strings.TrimSpace(projectID))
+	}
+	if st.RenameChatWorkspaceID != nil {
+		st.RenameChatWorkspaceID.Set(strings.TrimSpace(workspaceID))
+	}
+	if st.RenameChatSessionID != nil {
+		st.RenameChatSessionID.Set(sid)
+	}
+	if st.RenameChatInitialTitle != nil {
+		st.RenameChatInitialTitle.Set(strings.TrimSpace(currentTitle))
+	}
+	if st.RenameChatError != nil {
+		st.RenameChatError.Set("")
+	}
+	st.RenameChatOpen.Set(true)
+}
+
+func (st *State) CloseRenameChat() {
+	if st == nil || st.RenameChatOpen == nil {
+		return
+	}
+	st.RenameChatOpen.Set(false)
+	if st.RenameChatError != nil {
+		st.RenameChatError.Set("")
+	}
+}
+
+// UpdateChatSessionTitle updates a session's cached title in Catalog and OpenChats without changing selection.
+func (st *State) UpdateChatSessionTitle(sessionID, title string) bool {
+	if st == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	cleanTitle := strings.TrimSpace(title)
+	if sid == "" || cleanTitle == "" {
+		return false
+	}
+	updated := false
+	if st.Catalog != nil {
+		snap := st.Catalog.Peek()
+		catalogChanged := false
+		for i := range snap.Workspaces {
+			for j := range snap.Workspaces[i].ChatSessions {
+				if strings.TrimSpace(snap.Workspaces[i].ChatSessions[j].SessionID) == sid &&
+					snap.Workspaces[i].ChatSessions[j].Title != cleanTitle {
+					catalogChanged = true
+					break
+				}
+			}
+			if catalogChanged {
+				break
+			}
+		}
+		if catalogChanged {
+			cloned := cloneCatalogSnapshot(snap)
+			for i := range cloned.Workspaces {
+				for j := range cloned.Workspaces[i].ChatSessions {
+					if strings.TrimSpace(cloned.Workspaces[i].ChatSessions[j].SessionID) == sid {
+						cloned.Workspaces[i].ChatSessions[j].Title = cleanTitle
+					}
+				}
+			}
+			st.Catalog.Set(cloned)
+			updated = true
+		}
+	}
+	if st.OpenChats != nil {
+		open := st.OpenChats.Peek()
+		openChanged := false
+		for i := range open {
+			if strings.TrimSpace(open[i].SessionID) == sid && open[i].Title != cleanTitle {
+				openChanged = true
+				break
+			}
+		}
+		if openChanged {
+			cp := append([]rpcv1.ChatSessionSummary(nil), open...)
+			for i := range cp {
+				if strings.TrimSpace(cp[i].SessionID) == sid {
+					cp[i].Title = cleanTitle
+				}
+			}
+			st.OpenChats.Set(cp)
+			updated = true
+		}
+	}
+	return updated
 }
 
 func (st *State) ToggleProjectCollapsed(projectID string) {
@@ -963,26 +1075,42 @@ func makeWorktreeRow(
 	}
 }
 
+// IsGenericChatTitle reports whether title is empty or a generic untitled chat placeholder.
+func IsGenericChatTitle(title string) bool {
+	clean := strings.TrimSpace(title)
+	return clean == "" || strings.EqualFold(clean, "chat") || clean == "对话"
+}
+
+// IsRedundantWorkspaceChatTitle reports whether title is generic or duplicates "project · workspace".
+func IsRedundantWorkspaceChatTitle(proj rpcv1.Project, ws rpcv1.Workspace, title string) bool {
+	clean := strings.TrimSpace(title)
+	if IsGenericChatTitle(clean) {
+		return true
+	}
+	wsTitle := workspaceDisplayTitle(proj, ws)
+	return proj.DisplayName != "" && wsTitle != "" &&
+		strings.EqualFold(clean, proj.DisplayName+" \u00b7 "+wsTitle)
+}
+
 func makeAgentRow(proj rpcv1.Project, ws rpcv1.Workspace, sess rpcv1.ChatSessionSummary, now time.Time) Row {
 	title := strings.TrimSpace(sess.Title)
-	wsTitle := workspaceDisplayTitle(proj, ws)
-	redundantTitle := proj.DisplayName != "" && wsTitle != "" &&
-		strings.EqualFold(title, proj.DisplayName+" \u00b7 "+wsTitle)
-	if title == "" || redundantTitle {
+	hasCustomTitle := !IsRedundantWorkspaceChatTitle(proj, ws, title)
+	if !hasCustomTitle {
 		title = chatui.AgentDisplayName(sess.Agent) + " chat"
 	}
 	return Row{
-		Kind:        RowAgent,
-		Key:         "agent:" + ws.ID + ":" + sess.SessionID,
-		ProjectID:   proj.ID,
-		WorkspaceID: ws.ID,
-		SessionID:   sess.SessionID,
-		BadgeColor:  proj.BadgeColor,
-		Title:       title,
-		Agent:       strings.ToLower(strings.TrimSpace(sess.Agent)),
-		Status:      normalizeStatus(sess.Status),
-		Unread:      sess.Unread,
-		RelativeAge: RelativeTime(parseTimestamp(sess.UpdatedAt), now),
+		Kind:           RowAgent,
+		Key:            "agent:" + ws.ID + ":" + sess.SessionID,
+		ProjectID:      proj.ID,
+		WorkspaceID:    ws.ID,
+		SessionID:      sess.SessionID,
+		BadgeColor:     proj.BadgeColor,
+		Title:          title,
+		Agent:          strings.ToLower(strings.TrimSpace(sess.Agent)),
+		Status:         normalizeStatus(sess.Status),
+		Unread:         sess.Unread,
+		RelativeAge:    RelativeTime(parseTimestamp(sess.UpdatedAt), now),
+		HasCustomTitle: hasCustomTitle,
 	}
 }
 
@@ -1161,14 +1289,14 @@ func mergeWorkspaceChatSessions(
 	if len(extras) == 0 {
 		return persisted
 	}
-	seen := make(map[string]struct{}, len(persisted)+len(extras))
+	seen := make(map[string]int, len(persisted)+len(extras))
 	merged := make([]rpcv1.ChatSessionSummary, 0, len(persisted)+len(extras))
 	for _, sess := range persisted {
 		sid := strings.TrimSpace(sess.SessionID)
 		if sid == "" {
 			continue
 		}
-		seen[sid] = struct{}{}
+		seen[sid] = len(merged)
 		merged = append(merged, sess)
 	}
 	for _, sess := range extras {
@@ -1176,10 +1304,13 @@ func mergeWorkspaceChatSessions(
 		if sid == "" {
 			continue
 		}
-		if _, dup := seen[sid]; dup {
+		if idx, dup := seen[sid]; dup {
+			if IsGenericChatTitle(merged[idx].Title) && !IsGenericChatTitle(sess.Title) {
+				merged[idx].Title = sess.Title
+			}
 			continue
 		}
-		seen[sid] = struct{}{}
+		seen[sid] = len(merged)
 		merged = append(merged, sess)
 	}
 	return merged

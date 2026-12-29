@@ -252,6 +252,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	adeHost.SetChatCommandsHook(func(sess *chatui.SessionState, commandsJSON string) {
 		sh.applyLiveSlashCommands(sess, commandsJSON)
 	})
+	adeHost.SetChatTitleHook(func(sessionID, title, _ string) {
+		sh.applyChatSessionTitleUI(sessionID, title)
+	})
 	adeHost.SetChatFileChangeHook(func(_ string) {
 		sh.postUI(func() {
 			sh.scheduleGitReviewRefresh(100 * time.Millisecond)

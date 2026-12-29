@@ -150,6 +150,8 @@ func TestCatalogCoversRequiredDomains(t *testing.T) {
 		KeyFilesTitle, KeyFilesPreviewImage,
 		KeyGitReviewTitle, KeyGitWorkingTreeView, KeyGitToolChangesView,
 		KeyProjectsTitle, KeyProjectsShowHidden72h,
+		KeyProjectsRenameSession, KeyProjectsSessionTitle, KeyProjectsEnterSessionTitle,
+		KeyProjectsSessionTitleRequired, KeyProjectsRenameSessionFailed,
 		KeyDiagTitle, KeyDiagMinidumpCaptured, KeyDiagSanitizedBadge,
 		KeyChatTitle, KeyChatNewTab, KeyChatToggleTerminalCover,
 		KeyBotsTitle, KeyBotsHome, KeyBotsChiefOfStaff,
