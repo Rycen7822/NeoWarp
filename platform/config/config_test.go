@@ -1056,3 +1056,37 @@ func TestChannelConfigCloneNormalizeEqualityAndRoundTrip(t *testing.T) {
 		t.Fatal("expected ChannelsEqual false for differing config")
 	}
 }
+
+func TestBotPluginConfigNormalizeCloneAndRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	orig := DefaultSettings()
+	orig.BotPlugins = map[string]BotPluginConfig{
+		" Demo-Bridge ": {
+			Enabled:  true,
+			Settings: map[string]any{"mode": "auto", "": "ignored"},
+		},
+	}
+	cloned := orig.Clone()
+	cloned.BotPlugins[" Demo-Bridge "].Settings["mode"] = "mutated"
+	if orig.BotPlugins[" Demo-Bridge "].Settings["mode"] == "mutated" {
+		t.Fatal("Settings.Clone must deep-copy BotPlugins settings map")
+	}
+	if err := store.Save(ctx, orig); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got, ok := loaded.BotPlugins["demo-bridge"]
+	if !ok || !got.Enabled || got.Settings["mode"] != "auto" {
+		t.Fatalf("unexpected round-tripped BotPlugins: %+v", loaded.BotPlugins)
+	}
+	if _, hasBlank := got.Settings[""]; hasBlank {
+		t.Fatalf("blank key should be stripped: %+v", got.Settings)
+	}
+}

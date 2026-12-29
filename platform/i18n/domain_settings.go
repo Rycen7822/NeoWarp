@@ -323,6 +323,20 @@ const (
 	KeySettingsChannelsBotSessionHome         Key = "settings.channels.bot_session_home"
 	KeySettingsChannelsBotPausedTag           Key = "settings.channels.bot_paused_tag"
 	KeySettingsChannelsBotMissingFmt          Key = "settings.channels.bot_missing_fmt"
+	KeySettingsBotPluginsHeading              Key = "settings.bot_plugins.heading"
+	KeySettingsBotPluginsDesc                 Key = "settings.bot_plugins.desc"
+	KeySettingsBotPluginsEmpty                Key = "settings.bot_plugins.empty"
+	KeySettingsBotPluginsEmptyHint            Key = "settings.bot_plugins.empty_hint"
+	KeySettingsBotPluginsRefresh              Key = "settings.bot_plugins.refresh"
+	KeySettingsBotPluginsEnable               Key = "settings.bot_plugins.enable"
+	KeySettingsBotPluginsReinstall            Key = "settings.bot_plugins.reinstall"
+	KeySettingsBotPluginsRetryUninstall       Key = "settings.bot_plugins.retry_uninstall"
+	KeySettingsBotPluginsWorking              Key = "settings.bot_plugins.working"
+	KeySettingsBotPluginsStateOnline          Key = "settings.bot_plugins.state_online"
+	KeySettingsBotPluginsStateWaiting         Key = "settings.bot_plugins.state_waiting"
+	KeySettingsBotPluginsStateDrifted         Key = "settings.bot_plugins.state_drifted"
+	KeySettingsBotPluginsStateNotInstalled    Key = "settings.bot_plugins.state_not_installed"
+	KeySettingsBotPluginsStateError           Key = "settings.bot_plugins.state_error"
 )
 
 func init() {
@@ -792,5 +806,25 @@ func init() {
 		KeySettingsChannelsBotSessionHome:      {en: "Share Bot main chat", zh: "复用 Bot 主对话"},
 		KeySettingsChannelsBotPausedTag:        {en: "paused", zh: "已暂停"},
 		KeySettingsChannelsBotMissingFmt:       {en: "Unavailable Bot (%s)", zh: "不可用 Bot（%s）"},
+		KeySettingsBotPluginsHeading:           {en: "Bot Plugins", zh: "Bot 扩展插件"},
+		KeySettingsBotPluginsDesc: {
+			en: "External Bot tool and bridge plugins discovered under <dataDir>/plugins/bots.d/*.json.",
+			zh: "从 <dataDir>/plugins/bots.d/*.json 自动发现的外部 Bot 工具与桥接插件。",
+		},
+		KeySettingsBotPluginsEmpty: {en: "No Bot plugins discovered", zh: "未发现 Bot 扩展插件"},
+		KeySettingsBotPluginsEmptyHint: {
+			en: "Place plugin manifests under <dataDir>/plugins/bots.d/*.json and click refresh.",
+			zh: "请将插件清单放入 <dataDir>/plugins/bots.d/*.json 目录后点击刷新。",
+		},
+		KeySettingsBotPluginsRefresh:           {en: "Refresh", zh: "刷新"},
+		KeySettingsBotPluginsEnable:            {en: "Enable", zh: "启用"},
+		KeySettingsBotPluginsReinstall:         {en: "Sync / Reinstall", zh: "同步 / 重装"},
+		KeySettingsBotPluginsRetryUninstall:    {en: "Retry uninstall", zh: "重试卸载"},
+		KeySettingsBotPluginsWorking:           {en: "Applying...", zh: "正在执行..."},
+		KeySettingsBotPluginsStateOnline:       {en: "Online", zh: "在线"},
+		KeySettingsBotPluginsStateWaiting:      {en: "Installed · Waiting", zh: "已安装 · 待启用"},
+		KeySettingsBotPluginsStateDrifted:      {en: "Out of sync", zh: "版本漂移"},
+		KeySettingsBotPluginsStateNotInstalled: {en: "Not installed", zh: "未安装"},
+		KeySettingsBotPluginsStateError:        {en: "Error", zh: "异常"},
 	})
 }

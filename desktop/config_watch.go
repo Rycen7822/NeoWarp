@@ -295,6 +295,7 @@ func (sh *Shell) runConfigWatchLoop(
 		daemonPluginDirs = []string{
 			filepath.Join(dataDir, "plugins", "acp.d"),
 			filepath.Join(dataDir, "plugins", "adapters.d"),
+			filepath.Join(dataDir, "plugins", "bots.d"),
 			filepath.Join(dataDir, "plugins", "warehouse"),
 			filepath.Join(dataDir, "plugins", "openui"),
 		}

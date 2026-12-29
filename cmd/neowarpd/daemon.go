@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/botplugins"
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/bots/relay"
@@ -235,6 +236,9 @@ type Daemon struct {
 	botsSuspended         atomic.Bool
 	keepAlive             atomic.Bool
 	autoApproveUI         atomic.Bool
+	botPluginsMu          sync.Mutex
+	botPluginsApplyMu     sync.Mutex
+	botPlugins            *botplugins.Host
 	mcpSrv                *mcpserver.Server
 	receipts              *controlspec.MemoryReceiptStore
 	controlMu             sync.Mutex
@@ -497,6 +501,7 @@ func newDaemonWithOptions(
 	}
 	if d.cfg.Role != RoleTools {
 		d.startEnabledChannels(ctx)
+		go d.reconcileBotPluginsOnStartup(ctx)
 	}
 	d.refreshIdleTimer()
 	return d, nil
@@ -885,6 +890,9 @@ func (d *Daemon) registerMethods() {
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
 		d.server.Register(rpcv1.MethodDaemonSetEdgeGateway, d.handleDaemonSetEdgeGateway)
+		d.server.Register(rpcv1.MethodBotPluginList, d.handleBotPluginList)
+		d.server.Register(rpcv1.MethodBotPluginStatus, d.handleBotPluginStatus)
+		d.server.Register(rpcv1.MethodBotPluginApply, d.handleBotPluginApply)
 		d.registerChatMethods()
 		d.registerBotsMethods()
 		d.registerProjectsMethods()
@@ -895,6 +903,9 @@ func (d *Daemon) registerMethods() {
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
 		d.server.Register(rpcv1.MethodDaemonSetEdgeGateway, d.handleDaemonSetEdgeGateway)
+		d.server.Register(rpcv1.MethodBotPluginList, d.handleBotPluginList)
+		d.server.Register(rpcv1.MethodBotPluginStatus, d.handleBotPluginStatus)
+		d.server.Register(rpcv1.MethodBotPluginApply, d.handleBotPluginApply)
 		d.registerChatMethods()
 		d.registerBotsMethods()
 		d.registerBotUIStatelessMethods()
@@ -1242,6 +1253,9 @@ func (d *Daemon) initDeclarativeOverlays() {
 	})
 	d.RegisterReloadConfigHook(func(dataDir string) (string, int, error) {
 		return d.reloadChannelManifests(dataDir)
+	})
+	d.RegisterReloadConfigHook(func(dataDir string) (string, int, error) {
+		return d.reloadBotPluginManifests(dataDir)
 	})
 	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
 		if d.agentMgr == nil {

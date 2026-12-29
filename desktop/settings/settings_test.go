@@ -156,6 +156,8 @@ type fakeSettingsHost struct {
 	liveIdleSlowdownCalls    []int
 	liveAutoPauseCalls       []bool
 	liveLoopbackCalls        []bool
+	botPluginRefreshCalls    int
+	botPluginApplyRequests   []BotPluginApplyRequest
 	hotUpdateAutoSwapToggles int
 	selfHotSwapCalls         int
 	channelRefreshCalls      int
@@ -275,6 +277,12 @@ func (h *fakeSettingsHost) AdjustChatFontScale(int)         {}
 func (h *fakeSettingsHost) ToggleBotsEnabled()              {}
 func (h *fakeSettingsHost) ToggleBotsKeepDaemonAlive()      {}
 func (h *fakeSettingsHost) ToggleBotsAutoApproveUIActions() {}
+func (h *fakeSettingsHost) RefreshBotPlugins() {
+	h.botPluginRefreshCalls++
+}
+func (h *fakeSettingsHost) ApplyBotPlugin(req BotPluginApplyRequest) {
+	h.botPluginApplyRequests = append(h.botPluginApplyRequests, req)
+}
 func (h *fakeSettingsHost) SetLiveUIMinRefreshSec(sec int) {
 	h.liveMinRefreshCalls = append(h.liveMinRefreshCalls, sec)
 	h.st.LiveUIMinRefreshSec = sec
@@ -1168,5 +1176,65 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 				t.Fatal("live status event must not overwrite unsaved form draft")
 			}
 		})
+	}
+}
+
+func TestGenericBotPluginsSettingsCards(t *testing.T) {
+	cfg := config.DefaultSettings()
+	cfg.Locale = config.LocaleEN
+	cfg.BotsEnabled = true
+	km, err := config.NewKeymap(nil)
+	if err != nil {
+		t.Fatalf("NewKeymap: %v", err)
+	}
+	tr := i18n.NewTranslator(cfg.Locale)
+	st := NewState(cfg)
+	st.Open.Set(true)
+	st.Active.Set(true)
+	st.Section.Set(SectionADE)
+
+	host := &fakeSettingsHost{tr: tr, st: cfg, km: km, state: st}
+	tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+	tok.Locale = cfg.Locale
+	tt := ui.NewTester(func() {
+		Render(ViewProps{Tokens: tok, State: st, Host: host})
+	}, 1280, 1800)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText(tr.T(i18n.KeySettingsBotPluginsEmpty)) {
+		t.Fatal("expected empty Bot plugins notice when none discovered")
+	}
+
+	st.SyncBotPlugins([]BotPluginSummary{
+		{
+			ID:          "demo-bridge",
+			DisplayName: "Demo Bridge",
+			Description: "External bridge plugin",
+			Enabled:     true,
+			State:       "waiting",
+			Message:     "Waiting for external host",
+			Items: []BotPluginStatusItem{
+				{ID: "local", Label: "Local host", State: "online", Detail: "/tmp/plugin"},
+			},
+			ConfigSchema: []BotPluginConfigField{
+				{Key: "mode", Type: "enum", Enum: []string{"a", "b"}, Default: "a", Label: "Delivery mode"},
+			},
+		},
+	}, "")
+	tt.Frame()
+
+	if !tt.HasText("Demo Bridge") || !tt.HasText("Local host") || !tt.HasText("Waiting for external host") {
+		t.Fatal("expected generic Bot plugin card, target item, and message rendered")
+	}
+	if err := tt.Click("Refresh Bot plugins"); err != nil {
+		t.Fatalf("click refresh: %v", err)
+	}
+	if err := tt.Click("Sync Bot plugin demo-bridge"); err != nil {
+		t.Fatalf("click sync: %v", err)
+	}
+	tt.Frame()
+	if host.botPluginRefreshCalls != 1 || len(host.botPluginApplyRequests) != 1 || !host.botPluginApplyRequests[0].Reinstall {
+		t.Fatalf("unexpected callbacks: refresh=%d apply=%+v", host.botPluginRefreshCalls, host.botPluginApplyRequests)
 	}
 }

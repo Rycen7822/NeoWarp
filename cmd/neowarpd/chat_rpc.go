@@ -747,11 +747,12 @@ func (d *Daemon) resolveSessionMCPServers(
 		return nil
 	}
 	isBot := strings.HasPrefix(sess.ID, "bot-")
-	var botID string
+	var botID, botName string
 	if db != nil {
 		if bot, ok := lookupBotForSession(ctx, db, sess.ID); ok {
 			isBot = true
 			botID = bot.id
+			botName = bot.name
 		}
 	}
 	var specs []adapters.MCPServerSpec
@@ -801,6 +802,7 @@ func (d *Daemon) resolveSessionMCPServers(
 		if botSvc, err := d.ensureBotsService(ctx); err == nil && botSvc != nil {
 			specs = append(specs, botSvc.ResolveBotMCPServers(ctx, botID, provider)...)
 		}
+		specs = append(specs, d.resolveEnabledBotPluginMCPServers(ctx, botID, botName, sess.ID)...)
 	}
 	if len(specs) > 0 && (strings.EqualFold(strings.TrimSpace(provider), "antigravity") ||
 		strings.EqualFold(strings.TrimSpace(provider), "agy")) {
@@ -1057,7 +1059,7 @@ func (d *Daemon) resolveBotSessionLaunch(
 	if dataDir != "" {
 		_, _ = bothome.InstallSystemSkills(dataDir)
 	}
-	skillDirs, openUISkillDir := resolveBotSkillDirs(dataDir, folder, wslDistro, isWSL)
+	skillDirs, openUISkillDir := resolveBotSkillDirs(dataDir, folder, wslDistro, isWSL, d.resolveEnabledBotPluginSkillDirs(ctx))
 	instructions := bothome.BuildPreamble(bothome.PreambleInput{
 		BotID:             bot.id,
 		Name:              bot.name,
@@ -1127,7 +1129,7 @@ func (d *Daemon) resolveBotSessionLaunch(
 	}
 }
 
-func resolveBotSkillDirs(dataDir, botFolder, wslDistro string, isWSL bool) ([]string, string) {
+func resolveBotSkillDirs(dataDir, botFolder, wslDistro string, isWSL bool, extraSkillDirs ...[]string) ([]string, string) {
 	seen := make(map[string]struct{})
 	var rawDirs []string
 	addDir := func(dir string) {
@@ -1158,6 +1160,11 @@ func resolveBotSkillDirs(dataDir, botFolder, wslDistro string, isWSL bool) ([]st
 	}
 	for _, dir := range sysDirs {
 		addDir(dir)
+	}
+	for _, group := range extraSkillDirs {
+		for _, dir := range group {
+			addDir(dir)
+		}
 	}
 	out := make([]string, 0, len(rawDirs))
 	openUISkillDir := ""

@@ -1770,6 +1770,7 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 		v.host.ToggleBotsAutoApproveUIActions,
 	)
 
+	v.renderBotPluginsSection(tokens, st)
 	v.renderLiveMonitoringSettings(tokens, st)
 
 	renderDivider(tokens)
@@ -2624,6 +2625,324 @@ func (v viewRenderer) renderChannelPairingSection(
 			})
 		})
 	})
+}
+
+func (v viewRenderer) renderBotPluginsSection(tokens kit.Tokens, st config.Settings) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	disabled := !st.BotsEnabled
+	headingCol := kit.Color(p.TextSub)
+	if disabled {
+		headingCol = kit.Color(p.TextHint).Alpha(0.75)
+	}
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Margin(12, 0, 4, 0),
+		s.Gap(8),
+	).Children(func() {
+		ui.Text(v.T(i18n.KeySettingsBotPluginsHeading)).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(headingCol),
+			s.NoWrap(true),
+		)
+		kit.Button(kit.ButtonProps{
+			Tokens:   tokens,
+			Text:     v.T(i18n.KeySettingsBotPluginsRefresh),
+			Label:    "Refresh Bot plugins",
+			Icon:     icons.Refresh,
+			Variant:  kit.ButtonSecondary,
+			Compact:  true,
+			Disabled: disabled,
+			OnClick:  v.host.RefreshBotPlugins,
+		})
+	})
+	ui.Text(v.T(i18n.KeySettingsBotPluginsDesc)).Style(
+		kit.ApplyUIFont(tokens.UIFont),
+		s.FontSize(kit.MicroFontMinSize),
+		s.TextColor(kit.Color(p.TextHint)),
+		s.Margin(0, 0, 6, 0),
+	)
+
+	ui.Dynamic(func() {
+		list := v.state.BotPlugins.Get()
+		busyMap := v.state.BotPluginsBusy.Get()
+		errMsg := strings.TrimSpace(v.state.BotPluginsError.Get())
+		ui.Untrack(func() struct{} {
+			if errMsg != "" {
+				renderErrorTextOn(tokens, errMsg, p.Raw.Background)
+			}
+			if len(list) == 0 {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Gap(3),
+					s.Radius(kit.RadiusMD),
+					s.Background(kit.Color(p.Surface1)),
+					s.BorderWidth(sep),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					ui.Text(v.T(i18n.KeySettingsBotPluginsEmpty)).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+					ui.Text(v.T(i18n.KeySettingsBotPluginsEmptyHint)).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.FontSize(kit.MicroFontMinSize),
+						s.TextColor(kit.Color(p.TextHint)),
+					)
+				})
+				return struct{}{}
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				for _, plug := range list {
+					v.renderBotPluginCard(tokens, plug, disabled, busyMap[plug.ID])
+				}
+			})
+			return struct{}{}
+		})
+	})
+}
+
+func (v viewRenderer) renderBotPluginCard(
+	tokens kit.Tokens,
+	plug BotPluginSummary,
+	botsDisabled, busy bool,
+) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	title := strings.TrimSpace(plug.DisplayName)
+	if title == "" {
+		title = plug.ID
+	}
+	stateText, stateTone := v.botPluginStateBadge(plug.State)
+	cardDisabled := botsDisabled || busy
+
+	ui.Column().Role(ui.RoleRegion).Label("Bot plugin "+plug.ID).Style(
+		s.Width(s.Fill),
+		s.Padding(12, 14),
+		s.Gap(8),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(10),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(title).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+				kit.Badge(kit.BadgeProps{Tokens: tokens, Text: plug.ID, Tone: kit.BadgeMuted})
+				kit.Badge(kit.BadgeProps{Tokens: tokens, Text: stateText, Tone: stateTone})
+			})
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				ui.Text(v.T(i18n.KeySettingsBotPluginsEnable)).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.NoWrap(true),
+				)
+				renderToggleState(tokens, "Toggle Bot plugin "+plug.ID, plug.Enabled, cardDisabled, func() {
+					next := !plug.Enabled
+					v.host.ApplyBotPlugin(BotPluginApplyRequest{PluginID: plug.ID, Enabled: &next})
+				})
+			})
+		})
+
+		if strings.TrimSpace(plug.Description) != "" {
+			ui.Text(plug.Description).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.MicroFontMinSize),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+		}
+
+		if plug.Enabled && len(plug.ConfigSchema) > 0 {
+			for _, f := range plug.ConfigSchema {
+				v.renderBotPluginConfigField(tokens, plug, f, cardDisabled)
+			}
+		}
+
+		for _, it := range plug.Items {
+			itText, itTone := v.botPluginStateBadge(it.State)
+			itLabel := strings.TrimSpace(it.Label)
+			if itLabel == "" {
+				itLabel = it.ID
+			}
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(7, 9),
+				s.Gap(2),
+				s.Radius(kit.RadiusSM),
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline).Alpha(0.75)),
+			).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(8),
+				).Children(func() {
+					ui.Text(itLabel).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+					kit.Badge(kit.BadgeProps{Tokens: tokens, Text: itText, Tone: itTone})
+				})
+				if strings.TrimSpace(it.Detail) != "" {
+					ui.Text(it.Detail).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.FontSize(kit.MicroFontMinSize),
+						s.TextColor(kit.Color(p.TextHint)),
+					)
+				}
+				if strings.TrimSpace(it.Error) != "" {
+					renderErrorTextOn(tokens, it.Error, p.Surface2)
+				}
+			})
+		}
+
+		if strings.TrimSpace(plug.Message) != "" {
+			ui.Text(plug.Message).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.MicroFontMinSize),
+				s.TextColor(kit.Color(p.TextSub)),
+			)
+		}
+		if strings.TrimSpace(plug.Error) != "" {
+			renderErrorTextOn(tokens, plug.Error, p.Surface1)
+		}
+
+		if plug.Enabled || strings.TrimSpace(plug.Error) != "" {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+				if plug.Enabled {
+					syncText := v.T(i18n.KeySettingsBotPluginsReinstall)
+					if busy {
+						syncText = v.T(i18n.KeySettingsBotPluginsWorking)
+					}
+					kit.Button(kit.ButtonProps{
+						Tokens:   tokens,
+						Text:     syncText,
+						Label:    "Sync Bot plugin " + plug.ID,
+						Icon:     icons.Refresh,
+						Variant:  kit.ButtonSecondary,
+						Compact:  true,
+						Disabled: cardDisabled,
+						OnClick: func() {
+							on := true
+							v.host.ApplyBotPlugin(BotPluginApplyRequest{PluginID: plug.ID, Enabled: &on, Reinstall: true})
+						},
+					})
+				} else if strings.TrimSpace(plug.Error) != "" {
+					kit.Button(kit.ButtonProps{
+						Tokens:   tokens,
+						Text:     v.T(i18n.KeySettingsBotPluginsRetryUninstall),
+						Label:    "Retry uninstall Bot plugin " + plug.ID,
+						Icon:     icons.Refresh,
+						Variant:  kit.ButtonSecondary,
+						Compact:  true,
+						Disabled: cardDisabled,
+						OnClick: func() {
+							off := false
+							v.host.ApplyBotPlugin(BotPluginApplyRequest{PluginID: plug.ID, Enabled: &off})
+						},
+					})
+				}
+			})
+		}
+	})
+}
+
+func (v viewRenderer) renderBotPluginConfigField(
+	tokens kit.Tokens,
+	plug BotPluginSummary,
+	f BotPluginConfigField,
+	disabled bool,
+) {
+	label := strings.TrimSpace(f.Label)
+	if label == "" {
+		label = f.Key
+	}
+	curVal := f.Default
+	if plug.Settings != nil {
+		if existing, ok := plug.Settings[f.Key]; ok && existing != nil {
+			curVal = existing
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Type)) {
+	case "enum":
+		curStr := formatChannelFieldString(curVal)
+		opts := make([]selectOption, 0, len(f.Enum))
+		for _, val := range f.Enum {
+			optLabel := val
+			if f.EnumLabels != nil && strings.TrimSpace(f.EnumLabels[val]) != "" {
+				optLabel = f.EnumLabels[val]
+			}
+			opts = append(opts, selectOption{value: val, label: optLabel})
+		}
+		renderSelectRowState(
+			tokens,
+			label,
+			f.Desc,
+			"Bot plugin "+plug.ID+" "+f.Key,
+			230,
+			curStr,
+			opts,
+			disabled,
+			func(next string) {
+				v.host.ApplyBotPlugin(BotPluginApplyRequest{
+					PluginID: plug.ID,
+					Settings: map[string]any{f.Key: next},
+				})
+			},
+		)
+	case "bool":
+		checked := parseChannelFieldBool(curVal)
+		renderToggleRowState(
+			tokens,
+			label,
+			f.Desc,
+			"Bot plugin "+plug.ID+" "+f.Key,
+			checked,
+			disabled,
+			func() {
+				v.host.ApplyBotPlugin(BotPluginApplyRequest{
+					PluginID: plug.ID,
+					Settings: map[string]any{f.Key: !checked},
+				})
+			},
+		)
+	}
+}
+
+func (v viewRenderer) botPluginStateBadge(state string) (string, kit.BadgeTone) {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "online":
+		return v.T(i18n.KeySettingsBotPluginsStateOnline), kit.BadgeSuccess
+	case "waiting", "installed_waiting_app":
+		return v.T(i18n.KeySettingsBotPluginsStateWaiting), kit.BadgeWarning
+	case "drifted":
+		return v.T(i18n.KeySettingsBotPluginsStateDrifted), kit.BadgeWarning
+	case "error":
+		return v.T(i18n.KeySettingsBotPluginsStateError), kit.BadgeError
+	default:
+		return v.T(i18n.KeySettingsBotPluginsStateNotInstalled), kit.BadgeMuted
+	}
 }
 
 func (v viewRenderer) renderLiveMonitoringSettings(tokens kit.Tokens, st config.Settings) {

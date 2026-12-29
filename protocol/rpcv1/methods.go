@@ -151,6 +151,9 @@ const (
 	MethodBotMemoryList           = "bot.memory.list"
 	MethodBotMemoryUndo           = "bot.memory.undo"
 	MethodBotEnvDiscover          = "bot.env.discover"
+	MethodBotPluginList           = "bot_plugin.list"
+	MethodBotPluginStatus         = "bot_plugin.status"
+	MethodBotPluginApply          = "bot_plugin.apply"
 )
 
 const (

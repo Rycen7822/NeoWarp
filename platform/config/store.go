@@ -497,6 +497,7 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.ChatFontScale != 0 {
 		s.ChatFontScale = s.EffectiveChatFontScale()
 	}
+	s.BotPlugins = NormalizeBotPlugins(s.BotPlugins)
 	s.Channels = NormalizeChannels(s.Channels)
 	s.Layout = normalizeLayout(s.Layout, defaults.Layout)
 	return s

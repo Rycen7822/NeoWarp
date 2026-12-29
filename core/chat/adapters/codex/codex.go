@@ -537,12 +537,22 @@ func OpenWithStream(
 		}
 	} else {
 		for _, srv := range cfg.MCPServers {
-			if srv.Name == "" || srv.URL == "" {
+			if srv.Name == "" {
 				continue
 			}
-			threadCfg["mcp_servers."+srv.Name+".url"] = srv.URL
-			if len(srv.Headers) > 0 {
-				threadCfg["mcp_servers."+srv.Name+".http_headers"] = srv.Headers
+			if srv.URL != "" {
+				threadCfg["mcp_servers."+srv.Name+".url"] = srv.URL
+				if len(srv.Headers) > 0 {
+					threadCfg["mcp_servers."+srv.Name+".http_headers"] = srv.Headers
+				}
+			} else if srv.Command != "" {
+				threadCfg["mcp_servers."+srv.Name+".command"] = srv.Command
+				if len(srv.Args) > 0 {
+					threadCfg["mcp_servers."+srv.Name+".args"] = srv.Args
+				}
+				if len(srv.Env) > 0 {
+					threadCfg["mcp_servers."+srv.Name+".env"] = srv.Env
+				}
 			}
 		}
 	}

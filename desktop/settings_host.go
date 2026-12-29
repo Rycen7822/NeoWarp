@@ -47,6 +47,7 @@ func (sh *Shell) OpenSettings() {
 	sh.newMenuOpen.Set(false)
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.refreshChannelsPassiveAsync()
+	sh.refreshBotPluginsPassiveAsync()
 	sh.bumpTabs()
 }
 
@@ -767,6 +768,178 @@ func (h shellSettingsHost) ToggleBotsAutoApproveUIActions() {
 	h.mutateSettings(func(s *config.Settings) {
 		s.BotsAutoApproveUIActions = !s.BotsAutoApproveUIActions
 	})
+}
+
+func (h shellSettingsHost) RefreshBotPlugins() {
+	h.refreshBotPluginsAsync(true)
+}
+
+func (h shellSettingsHost) ApplyBotPlugin(req settingsui.BotPluginApplyRequest) {
+	if !h.Settings().BotsEnabled {
+		return
+	}
+	h.applyBotPluginAsync(req)
+}
+
+func (sh *Shell) refreshBotPluginsPassiveAsync() {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
+		return
+	}
+	if sh.wb.ade.DaemonClient() == nil {
+		return
+	}
+	sh.refreshBotPluginsAsync(false)
+}
+
+func toSettingsBotPluginSummary(in rpcv1.BotPluginSummary) settingsui.BotPluginSummary {
+	items := make([]settingsui.BotPluginStatusItem, 0, len(in.Items))
+	for _, it := range in.Items {
+		items = append(items, settingsui.BotPluginStatusItem{
+			ID:     it.ID,
+			Label:  it.Label,
+			State:  it.State,
+			Detail: it.Detail,
+			Error:  it.Error,
+		})
+	}
+	schema := make([]settingsui.BotPluginConfigField, 0, len(in.ConfigSchema))
+	for _, f := range in.ConfigSchema {
+		schema = append(schema, settingsui.BotPluginConfigField{
+			Key:        f.Key,
+			Type:       string(f.Type),
+			Enum:       f.Enum,
+			EnumLabels: f.EnumLabels,
+			Required:   f.Required,
+			Default:    f.Default,
+			Label:      f.Label,
+			Desc:       f.Desc,
+		})
+	}
+	return settingsui.BotPluginSummary{
+		ID:           in.ID,
+		DisplayName:  in.DisplayName,
+		Description:  in.Description,
+		Enabled:      in.Enabled,
+		State:        in.State,
+		Message:      in.Message,
+		Error:        in.Error,
+		Items:        items,
+		ConfigSchema: schema,
+		Settings:     in.Settings,
+	}
+}
+
+func (sh *Shell) refreshBotPluginsAsync(allowSpawn bool) {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
+		return
+	}
+	seq := sh.botPluginsSeq.Add(1)
+	ade := sh.wb.ade
+	go func() {
+		if sh.closed.Load() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		cli := ade.DaemonClient()
+		if cli == nil && allowSpawn {
+			var err error
+			cli, err = ade.EnsureDaemonRunning(ctx, nil)
+			if err != nil {
+				sh.postSurfaceUI(func() {
+					if sh.botPluginsSeq.Load() != seq || sh.settingsState == nil {
+						return
+					}
+					sh.settingsState.SyncBotPlugins(nil, err.Error())
+				})
+				return
+			}
+		}
+		if cli == nil {
+			return
+		}
+		var res rpcv1.BotPluginListResult
+		err := cli.Call(ctx, rpcv1.MethodBotPluginList, map[string]any{}, &res)
+		if sh.closed.Load() {
+			return
+		}
+		sh.postSurfaceUI(func() {
+			if sh.botPluginsSeq.Load() != seq || sh.settingsState == nil {
+				return
+			}
+			if err != nil {
+				if allowSpawn {
+					sh.settingsState.SyncBotPlugins(nil, err.Error())
+				}
+				return
+			}
+			out := make([]settingsui.BotPluginSummary, 0, len(res.Plugins))
+			for _, p := range res.Plugins {
+				out = append(out, toSettingsBotPluginSummary(p))
+			}
+			sh.settingsState.SyncBotPlugins(out, "")
+		})
+	}()
+}
+
+func (sh *Shell) applyBotPluginAsync(req settingsui.BotPluginApplyRequest) {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
+		return
+	}
+	pid := strings.TrimSpace(req.PluginID)
+	if pid == "" {
+		return
+	}
+	if sh.settingsState != nil {
+		sh.settingsState.SetBotPluginBusy(pid, true)
+	}
+	ade := sh.wb.ade
+	go func() {
+		sh.botPluginsSyncMu.Lock()
+		defer sh.botPluginsSyncMu.Unlock()
+		if sh.closed.Load() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+		defer cancel()
+		cli := ade.DaemonClient()
+		if cli == nil {
+			var err error
+			cli, err = ade.EnsureDaemonRunning(ctx, nil)
+			if err != nil {
+				sh.postSurfaceUI(func() {
+					if sh.settingsState == nil {
+						return
+					}
+					sh.settingsState.SetBotPluginBusy(pid, false)
+					sh.settingsState.BotPluginsError.Set(err.Error())
+				})
+				return
+			}
+		}
+		var res rpcv1.BotPluginApplyResult
+		err := cli.Call(ctx, rpcv1.MethodBotPluginApply, rpcv1.BotPluginApplyParams{
+			PluginID:  pid,
+			Enabled:   req.Enabled,
+			Settings:  req.Settings,
+			Reinstall: req.Reinstall,
+		}, &res)
+		if sh.closed.Load() {
+			return
+		}
+		sh.postSurfaceUI(func() {
+			if sh.settingsState == nil {
+				return
+			}
+			sh.settingsState.SetBotPluginBusy(pid, false)
+			if err != nil {
+				sh.settingsState.BotPluginsError.Set(err.Error())
+				return
+			}
+			sh.settingsState.BotPluginsError.Set("")
+			sh.settingsState.UpdateBotPlugin(toSettingsBotPluginSummary(res.Plugin))
+		})
+	}()
 }
 
 func (sh *Shell) updateLiveUISetting(mutate func(*config.Settings)) {

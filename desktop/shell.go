@@ -204,6 +204,8 @@ type Shell struct {
 	boardRemoteWatchesSig    *ui.Signal[[]boards.RemoteWatchInfo]
 	channelsSeq              atomic.Uint64
 	boardWatchesSeq          atomic.Uint64
+	botPluginsSyncMu         sync.Mutex
+	botPluginsSeq            atomic.Uint64
 	swarmMu                  sync.Mutex
 	swarmStates              map[string]*swarmui.PanelState
 	swarmWatched             map[string]bool

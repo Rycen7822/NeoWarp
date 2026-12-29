@@ -77,7 +77,9 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/core/feeds",
 				modulePrefix + "/core/sqliteinspect",
 				modulePrefix + "/core/channels",
+				modulePrefix + "/core/botplugins",
 				modulePrefix + "/protocol/channelv1",
+				modulePrefix + "/protocol/botpluginv1",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -211,6 +213,7 @@ func architectureRules() []boundaryRule {
 			Forbid: forbiddenSpec{
 				Prefix: []string{
 					"github.com/larksuite/oapi-sdk-go",
+					modulePrefix + "/plugins",
 				},
 			},
 		},

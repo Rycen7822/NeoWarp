@@ -96,6 +96,45 @@ type ChannelFeedback struct {
 	IsError bool
 }
 
+type BotPluginConfigField struct {
+	Key        string
+	Type       string
+	Enum       []string
+	EnumLabels map[string]string
+	Required   bool
+	Default    any
+	Label      string
+	Desc       string
+}
+
+type BotPluginStatusItem struct {
+	ID     string
+	Label  string
+	State  string
+	Detail string
+	Error  string
+}
+
+type BotPluginSummary struct {
+	ID           string
+	DisplayName  string
+	Description  string
+	Enabled      bool
+	State        string
+	Message      string
+	Error        string
+	Items        []BotPluginStatusItem
+	ConfigSchema []BotPluginConfigField
+	Settings     map[string]any
+}
+
+type BotPluginApplyRequest struct {
+	PluginID  string
+	Enabled   *bool
+	Settings  map[string]any
+	Reinstall bool
+}
+
 type ChannelCardDraft struct {
 	Initialized    bool
 	Enabled        *ui.Signal[bool]
@@ -138,6 +177,9 @@ type State struct {
 	ChannelBotOptions   *ui.Signal[[]ChannelBotOption]
 	ChannelsLoading     *ui.Signal[bool]
 	ChannelsError       *ui.Signal[string]
+	BotPlugins          *ui.Signal[[]BotPluginSummary]
+	BotPluginsBusy      *ui.Signal[map[string]bool]
+	BotPluginsError     *ui.Signal[string]
 	channelDrafts       map[string]*ChannelCardDraft
 	Scroll              *ui.ScrollState
 }
@@ -168,6 +210,9 @@ func NewState(initial config.Settings) *State {
 		ChannelBotOptions:   ui.NewSignalFunc[[]ChannelBotOption](nil, nil),
 		ChannelsLoading:     ui.NewSignal(false),
 		ChannelsError:       ui.NewSignal(""),
+		BotPlugins:          ui.NewSignalFunc[[]BotPluginSummary](nil, nil),
+		BotPluginsBusy:      ui.NewSignalFunc[map[string]bool](nil, nil),
+		BotPluginsError:     ui.NewSignal(""),
 		channelDrafts:       make(map[string]*ChannelCardDraft),
 		Scroll:              ui.NewScrollState(),
 	}
@@ -314,6 +359,61 @@ func (st *State) SyncChannelBotOptions(list []ChannelBotOption) {
 	cloned := make([]ChannelBotOption, len(list))
 	copy(cloned, list)
 	st.ChannelBotOptions.Set(cloned)
+}
+
+// SyncBotPlugins replaces the discovered external Bot plugin list on the UI thread.
+func (st *State) SyncBotPlugins(list []BotPluginSummary, errMsg string) {
+	if st == nil {
+		return
+	}
+	if st.BotPlugins != nil {
+		cloned := make([]BotPluginSummary, len(list))
+		copy(cloned, list)
+		st.BotPlugins.Set(cloned)
+	}
+	if st.BotPluginsError != nil {
+		st.BotPluginsError.Set(strings.TrimSpace(errMsg))
+	}
+}
+
+// UpdateBotPlugin replaces one plugin entry in BotPlugins on the UI thread.
+func (st *State) UpdateBotPlugin(item BotPluginSummary) {
+	if st == nil || st.BotPlugins == nil {
+		return
+	}
+	cur := st.BotPlugins.Peek()
+	next := make([]BotPluginSummary, len(cur))
+	copy(next, cur)
+	replaced := false
+	for i := range next {
+		if next[i].ID == item.ID {
+			next[i] = item
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		next = append(next, item)
+	}
+	st.BotPlugins.Set(next)
+}
+
+// SetBotPluginBusy updates the busy state of one external Bot plugin card on the UI thread.
+func (st *State) SetBotPluginBusy(pluginID string, busy bool) {
+	if st == nil || st.BotPluginsBusy == nil {
+		return
+	}
+	cur := st.BotPluginsBusy.Peek()
+	next := make(map[string]bool, len(cur)+1)
+	for k, v := range cur {
+		next[k] = v
+	}
+	if busy {
+		next[strings.TrimSpace(pluginID)] = true
+	} else {
+		delete(next, strings.TrimSpace(pluginID))
+	}
+	st.BotPluginsBusy.Set(next)
 }
 
 // UpdateChannelStatus applies a live status event to an existing channel without resetting user drafts.
@@ -517,6 +617,8 @@ type Host interface {
 	ToggleBotsEnabled()
 	ToggleBotsKeepDaemonAlive()
 	ToggleBotsAutoApproveUIActions()
+	RefreshBotPlugins()
+	ApplyBotPlugin(req BotPluginApplyRequest)
 	SetLiveUIMinRefreshSec(sec int)
 	SetLiveUIMaxPoints(maxPoints int)
 	SetLiveUIIdleSlowdownSec(sec int)
