@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
@@ -49,9 +48,9 @@ func NormalizeManifest(m channelv1.Manifest) (channelv1.Manifest, error) {
 			"%w: got %d, want %d", ErrUnsupportedProtocol, m.ProtocolVersion, channelv1.ProtocolVersion,
 		)
 	}
-	id := strings.ToLower(strings.TrimSpace(m.ID))
-	if !isValidSlug(id) {
-		return channelv1.Manifest{}, fmt.Errorf("%w: invalid channel id %q", ErrInvalidManifest, m.ID)
+	id, err := normalizeChannelKey(m.ID)
+	if err != nil {
+		return channelv1.Manifest{}, err
 	}
 	cmd := strings.TrimSpace(m.Command)
 	if err := validateCommandPath(cmd); err != nil {
@@ -191,11 +190,7 @@ func DiscoverManifests(dataDir string) ([]channelv1.Manifest, error) {
 	if len(byID) == 0 {
 		return nil, errors.Join(errs...)
 	}
-	ids := make([]string, 0, len(byID))
-	for id := range byID {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
+	ids := slices.Sorted(maps.Keys(byID))
 	out := make([]channelv1.Manifest, 0, len(ids))
 	for _, id := range ids {
 		out = append(out, CloneManifest(byID[id]))

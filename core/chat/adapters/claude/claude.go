@@ -584,7 +584,7 @@ type Session struct {
 
 	mu                sync.Mutex
 	sessionID         string
-	lastTitle         string
+	titles            adapters.TitleTracker
 	pendingTitle      string
 	hasPendingTitle   bool
 	mode              adapters.PermissionMode
@@ -1020,8 +1020,8 @@ func (s *Session) SetTitle(_ context.Context, title string) error {
 	s.mu.Lock()
 	s.pendingTitle = ""
 	s.hasPendingTitle = false
-	s.lastTitle = trimmed
 	s.mu.Unlock()
+	s.titles.Set(trimmed)
 	return nil
 }
 
@@ -1040,34 +1040,21 @@ func (s *Session) flushPendingTitleAsync() {
 	go func() {
 		if WriteCustomTitle(s.cfg.CWD, s.cfg.AccountHome, sid, title) == nil {
 			s.mu.Lock()
-			if s.pendingTitle == title {
+			matched := s.pendingTitle == title
+			if matched {
 				s.pendingTitle = ""
 				s.hasPendingTitle = false
-				s.lastTitle = title
 			}
 			s.mu.Unlock()
+			if matched {
+				s.titles.Set(title)
+			}
 		}
 	}()
 }
 
 func (s *Session) emitTitleIfChanged(raw string) {
-	title := strings.TrimSpace(raw)
-	if title == "" {
-		return
-	}
-	s.mu.Lock()
-	if s.lastTitle == title {
-		s.mu.Unlock()
-		return
-	}
-	s.lastTitle = title
-	sid := s.sessionID
-	s.mu.Unlock()
-	s.emit(adapters.SessionEvent{
-		Kind:      adapters.EventTitle,
-		SessionID: sid,
-		Detail:    title,
-	})
+	s.titles.EmitIfChanged(s.cfg.OnEvent, s.SessionID(), raw)
 }
 
 func resolveClaudeConfigDir(accountHome string) (string, error) {
@@ -1144,42 +1131,11 @@ func WriteCustomTitle(workspaceDir, accountHome, sessionID, title string) error 
 	unlock := pathguard.LockPath(path)
 	defer unlock()
 
-	needsNewline := false
-	if f, rerr := os.Open(path); rerr == nil {
-		if st, serr := f.Stat(); serr == nil && st.Size() > 0 {
-			var tail [1]byte
-			if _, perr := f.ReadAt(tail[:], st.Size()-1); perr == nil && tail[0] != '\n' {
-				needsNewline = true
-			}
-		}
-		_ = f.Close()
-	}
-	rec := map[string]string{
+	return adapters.AppendJSONLLine(path, map[string]string{
 		"type":        "custom-title",
 		"customTitle": strings.TrimSpace(title),
 		"sessionId":   strings.TrimSpace(sessionID),
-	}
-	raw, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	var payload []byte
-	if needsNewline {
-		payload = append(payload, '\n')
-	}
-	payload = append(payload, raw...)
-	payload = append(payload, '\n')
-
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(payload)
-	cerr := f.Close()
-	if werr != nil {
-		return werr
-	}
-	return cerr
+	})
 }
 
 func readClaudeSessionTitle(workspaceDir, accountHome, sessionID string) string {

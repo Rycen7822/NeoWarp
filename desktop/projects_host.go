@@ -1270,6 +1270,37 @@ func (sh *Shell) persistedCreateChatTitle(sess *chatui.SessionState, provider st
 	return title
 }
 
+type persistedChatTitleEntry struct {
+	proj  rpcv1.Project
+	ws    rpcv1.Workspace
+	title string
+	agent string
+}
+
+func indexPersistedChatTitles(snap rpcv1.CatalogSnapshot) map[string]persistedChatTitleEntry {
+	projByID := make(map[string]rpcv1.Project, len(snap.Projects))
+	for _, p := range snap.Projects {
+		projByID[p.ID] = p
+	}
+	bySess := make(map[string]persistedChatTitleEntry)
+	for _, ws := range snap.Workspaces {
+		proj := projByID[ws.ProjectID]
+		for _, cs := range ws.ChatSessions {
+			sid := strings.TrimSpace(cs.SessionID)
+			if sid == "" {
+				continue
+			}
+			bySess[sid] = persistedChatTitleEntry{
+				proj:  proj,
+				ws:    ws,
+				title: strings.TrimSpace(cs.Title),
+				agent: cs.Agent,
+			}
+		}
+	}
+	return bySess
+}
+
 func (sh *Shell) syncOpenChatTitlesFromCatalog(snap rpcv1.CatalogSnapshot) bool {
 	if sh.chatTabs == nil {
 		return false
@@ -1278,32 +1309,7 @@ func (sh *Shell) syncOpenChatTitlesFromCatalog(snap rpcv1.CatalogSnapshot) bool 
 	if len(entries) == 0 {
 		return false
 	}
-	projByID := make(map[string]rpcv1.Project, len(snap.Projects))
-	for _, p := range snap.Projects {
-		projByID[p.ID] = p
-	}
-	type persistedEntry struct {
-		proj  rpcv1.Project
-		ws    rpcv1.Workspace
-		title string
-		agent string
-	}
-	bySess := make(map[string]persistedEntry)
-	for _, ws := range snap.Workspaces {
-		proj := projByID[ws.ProjectID]
-		for _, cs := range ws.ChatSessions {
-			sid := strings.TrimSpace(cs.SessionID)
-			if sid == "" {
-				continue
-			}
-			bySess[sid] = persistedEntry{
-				proj:  proj,
-				ws:    ws,
-				title: strings.TrimSpace(cs.Title),
-				agent: cs.Agent,
-			}
-		}
-	}
+	bySess := indexPersistedChatTitles(snap)
 	if len(bySess) == 0 {
 		return false
 	}
@@ -1922,15 +1928,7 @@ func (sh *Shell) syncOpenChatsToSidebar() {
 		return
 	}
 	entries := sh.chatTabs.Peek()
-	snap := sh.wb.projectsState.Catalog.Peek()
-	projByID := make(map[string]rpcv1.Project, len(snap.Projects))
-	for _, p := range snap.Projects {
-		projByID[p.ID] = p
-	}
-	wsByID := make(map[string]rpcv1.Workspace, len(snap.Workspaces))
-	for _, ws := range snap.Workspaces {
-		wsByID[ws.ID] = ws
-	}
+	bySess := indexPersistedChatTitles(sh.wb.projectsState.Catalog.Peek())
 	items := make([]rpcv1.ChatSessionSummary, 0, len(entries))
 	for _, entry := range entries {
 		if isBotChatSessionID(entry.SessionID) {
@@ -1963,18 +1961,10 @@ func (sh *Shell) syncOpenChatsToSidebar() {
 				}
 			}
 		}
-		if ws, ok := wsByID[wsID]; ok {
-			proj := projByID[ws.ProjectID]
-			if isPlaceholderChatTitle(title, proj, ws, agent) {
-				for _, persisted := range ws.ChatSessions {
-					if strings.TrimSpace(persisted.SessionID) == entry.SessionID {
-						pTitle := strings.TrimSpace(persisted.Title)
-						if !isPlaceholderChatTitle(pTitle, proj, ws, firstNonEmptyString(agent, persisted.Agent)) {
-							title = pTitle
-						}
-						break
-					}
-				}
+		if pe, ok := bySess[entry.SessionID]; ok && pe.ws.ID == wsID {
+			if isPlaceholderChatTitle(title, pe.proj, pe.ws, agent) &&
+				!isPlaceholderChatTitle(pe.title, pe.proj, pe.ws, firstNonEmptyString(agent, pe.agent)) {
+				title = pe.title
 			}
 		}
 		items = append(items, rpcv1.ChatSessionSummary{

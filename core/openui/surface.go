@@ -295,14 +295,7 @@ func (ex *surfaceExtractor) resolveValue(v any) any {
 }
 
 func (ex *surfaceExtractor) strProp(node *ComponentNode, key string) string {
-	if node == nil || node.Props == nil {
-		return ""
-	}
-	v := ex.resolveValue(node.Props[key])
-	if v == nil {
-		return ""
-	}
-	return strings.TrimSpace(toStringJS(v))
+	return strings.TrimSpace(ex.rawStrProp(node, key))
 }
 
 func (ex *surfaceExtractor) rawStrProp(node *ComponentNode, key string) string {
@@ -314,6 +307,54 @@ func (ex *surfaceExtractor) rawStrProp(node *ComponentNode, key string) string {
 		return ""
 	}
 	return toStringJS(v)
+}
+
+func nodeOrMapProps(v any) map[string]any {
+	switch x := v.(type) {
+	case *ComponentNode:
+		if x != nil {
+			return x.Props
+		}
+	case map[string]any:
+		return x
+	}
+	return nil
+}
+
+func firstMapStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s := strings.TrimSpace(concatStringJS(m[k])); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func joinFallbackSummary(title string, parts []string, sep, fallback string) string {
+	summary := title
+	if len(parts) > 0 {
+		joined := strings.Join(parts, sep)
+		if summary != "" {
+			summary += ": " + joined
+		} else {
+			summary = joined
+		}
+	}
+	if summary == "" {
+		return fallback
+	}
+	return summary
+}
+
+func (ex *surfaceExtractor) tableBlock(node *ComponentNode, fallbackID string, tbl *SurfaceTable) []SurfaceBlock {
+	if tbl == nil {
+		return nil
+	}
+	return []SurfaceBlock{{
+		NodeID: ex.nextNodeID(node, fallbackID),
+		Kind:   BlockTable,
+		Table:  tbl,
+	}}
 }
 
 func surfaceNodeSlice(v any) []*ComponentNode {
@@ -537,34 +578,13 @@ func (ex *surfaceExtractor) extractNode(node *ComponentNode, depth int, formName
 		return []SurfaceBlock{ex.extractProgress(node)}
 
 	case "Table":
-		if tbl := ex.extractTable(node); tbl != nil {
-			return []SurfaceBlock{{
-				NodeID: ex.nextNodeID(node, "table"),
-				Kind:   BlockTable,
-				Table:  tbl,
-			}}
-		}
-		return nil
+		return ex.tableBlock(node, "table", ex.extractTable(node))
 
 	case "EditableTable":
-		if tbl := ex.extractEditableTable(node); tbl != nil {
-			return []SurfaceBlock{{
-				NodeID: ex.nextNodeID(node, "editable_table"),
-				Kind:   BlockTable,
-				Table:  tbl,
-			}}
-		}
-		return nil
+		return ex.tableBlock(node, "editable_table", ex.extractEditableTable(node))
 
 	case "Leaderboard":
-		if tbl := ex.extractLeaderboardTable(node); tbl != nil {
-			return []SurfaceBlock{{
-				NodeID: ex.nextNodeID(node, "leaderboard"),
-				Kind:   BlockTable,
-				Table:  tbl,
-			}}
-		}
-		return nil
+		return ex.tableBlock(node, "leaderboard", ex.extractLeaderboardTable(node))
 
 	case "Chart", "LineChart", "AreaChart", "BarChart", "HorizontalBarChart",
 		"PieChart", "RadarChart", "Gauge", "FunnelChart", "Sparkline",
@@ -598,12 +618,6 @@ func (ex *surfaceExtractor) extractNode(node *ComponentNode, depth int, formName
 	case "FormControl":
 		return ex.extractStandaloneFormField(node, formName)
 
-	case "Input", "TextArea", "NumberInput", "Stepper", "Select", "Combobox",
-		"Checkbox", "Toggle", "Slider", "RangeSlider", "DatePicker", "DateRangePicker",
-		"RadioGroup", "Choice", "Chips", "OptionCards", "SegmentedControl",
-		"CheckBoxGroup", "SwitchGroup", "Rating", "ColorPicker":
-		return ex.extractStandaloneFormField(node, formName)
-
 	case "Buttons":
 		ch := surfaceNodeSlice(node.Props["children"])
 		var acts []SurfaceAction
@@ -632,6 +646,9 @@ func (ex *surfaceExtractor) extractNode(node *ComponentNode, depth int, formName
 		return ex.extractFollowUpActions(node)
 
 	default:
+		if _, ok := surfaceFormFieldSpecs[node.Type]; ok {
+			return ex.extractStandaloneFormField(node, formName)
+		}
 		if md := ex.extractMarkdownContent(node); md != "" {
 			return []SurfaceBlock{ex.markdownBlock(node, md)}
 		}
@@ -694,7 +711,7 @@ func (ex *surfaceExtractor) extractMetric(node *ComponentNode) SurfaceMetric {
 	if rawVal == nil {
 		valText = "—"
 	} else if num, ok := stdNum(rawVal); ok && fmtKind != "" {
-		if formatted, err := fnFormat(nil, "", []any{num, fmtKind}); err == nil {
+		if formatted, err := FormatValue(num, fmtKind); err == nil {
 			valText = toStringJS(formatted)
 		}
 	}
@@ -846,14 +863,8 @@ func (ex *surfaceExtractor) extractEditableTable(node *ComponentNode) *SurfaceTa
 		case string:
 			key, lbl = x, x
 		case map[string]any:
-			key = strings.TrimSpace(toStringJS(x["key"]))
-			lbl = strings.TrimSpace(toStringJS(x["label"]))
-			if key == "" {
-				key = lbl
-			}
-			if lbl == "" {
-				lbl = key
-			}
+			key = firstMapStr(x, "key", "label")
+			lbl = firstMapStr(x, "label", "key")
 		case *ComponentNode:
 			lbl = ex.strProp(x, "label")
 			key = lbl
@@ -906,10 +917,7 @@ func (ex *surfaceExtractor) extractLeaderboardTable(node *ComponentNode) *Surfac
 		if !ok {
 			continue
 		}
-		lbl := concatStringJS(m["label"])
-		if lbl == "" {
-			lbl = concatStringJS(m["name"])
-		}
+		lbl := firstMapStr(m, "label", "name")
 		rows = append(rows, map[string]any{
 			"rank":  i + 1,
 			"label": lbl,
@@ -944,40 +952,58 @@ func normalizeSurfaceCell(v any) any {
 	}
 }
 
-func normalizeSurfaceChartType(raw string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "bar":
-		return "bar", true
-	case "line":
-		return "line", true
-	case "area":
-		return "area", true
-	case "horizontal_bar", "horizontal-bar", "hbar":
-		return "hbar", true
-	case "pie":
-		return "pie", true
-	case "donut", "doughnut":
-		return "donut", true
-	case "scatter":
-		return "scatter", true
-	case "radar":
-		return "radar", true
-	case "gauge":
-		return "gauge", true
-	case "funnel":
-		return "funnel", true
-	default:
-		return strings.ToLower(strings.TrimSpace(raw)), false
+var (
+	surfaceChartTypeAliases = map[string]string{
+		"":               "bar",
+		"bar":            "bar",
+		"line":           "line",
+		"area":           "area",
+		"horizontal_bar": "hbar",
+		"horizontal-bar": "hbar",
+		"hbar":           "hbar",
+		"pie":            "pie",
+		"donut":          "donut",
+		"doughnut":       "donut",
+		"scatter":        "scatter",
+		"radar":          "radar",
+		"gauge":          "gauge",
+		"funnel":         "funnel",
 	}
+	surfaceFallbackCharts = map[string]bool{
+		"Heatmap":               true,
+		"Gantt":                 true,
+		"WaterfallChart":        true,
+		"DistributionChart":     true,
+		"DumbbellChart":         true,
+		"IntervalsChart":        true,
+		"StatusTimeline":        true,
+		"SingleStackedBarChart": true,
+		"ChecksRing":            true,
+		"RadialChart":           true,
+	}
+	surfaceDirectChartTypes = map[string]string{
+		"LineChart":          "line",
+		"AreaChart":          "area",
+		"HorizontalBarChart": "hbar",
+		"RadarChart":         "radar",
+		"BarChart":           "bar",
+	}
+)
+
+func normalizeSurfaceChartType(raw string) (string, bool) {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if ct, ok := surfaceChartTypeAliases[norm]; ok {
+		return ct, true
+	}
+	return norm, false
 }
 
 func (ex *surfaceExtractor) extractChartOrFallback(node *ComponentNode) SurfaceBlock {
 	title := ex.strProp(node, "title")
-	switch node.Type {
-	case "Heatmap", "Gantt", "WaterfallChart", "DistributionChart", "DumbbellChart",
-		"IntervalsChart", "StatusTimeline", "SingleStackedBarChart", "ChecksRing", "RadialChart":
+	if surfaceFallbackCharts[node.Type] {
 		return ex.visualFallbackForNode(node, "openui", title, fmt.Sprintf("%s: %s", node.Type, title))
-
+	}
+	switch node.Type {
 	case "Gauge":
 		lbl := ex.strProp(node, "label")
 		if lbl == "" {
@@ -1030,34 +1056,23 @@ func (ex *surfaceExtractor) extractChartOrFallback(node *ComponentNode) SurfaceB
 			},
 		}
 
-	case "PieChart":
-		ct := "pie"
-		if strings.EqualFold(ex.strProp(node, "variant"), "donut") {
-			ct = "donut"
+	case "PieChart", "FunnelChart":
+		ct := "funnel"
+		if node.Type == "PieChart" {
+			ct = "pie"
+			if strings.EqualFold(ex.strProp(node, "variant"), "donut") {
+				ct = "donut"
+			}
 		}
 		labels, _ := node.Props["labels"].([]any)
 		values, _ := node.Props["values"].([]any)
 		return ex.buildSliceOrSeriesChart(node, title, ct, labels, values)
-
-	case "FunnelChart":
-		labels, _ := node.Props["labels"].([]any)
-		values, _ := node.Props["values"].([]any)
-		return ex.buildSliceOrSeriesChart(node, title, "funnel", labels, values)
 	}
 
 	chartType := "bar"
-	switch node.Type {
-	case "LineChart":
-		chartType = "line"
-	case "AreaChart":
-		chartType = "area"
-	case "HorizontalBarChart":
-		chartType = "hbar"
-	case "RadarChart":
-		chartType = "radar"
-	case "BarChart":
-		chartType = "bar"
-	case "Chart":
+	if ct, ok := surfaceDirectChartTypes[node.Type]; ok {
+		chartType = ct
+	} else if node.Type == "Chart" {
 		rawType := ex.strProp(node, "type")
 		norm, supported := normalizeSurfaceChartType(rawType)
 		if !supported {
@@ -1173,11 +1188,7 @@ func extractSurfaceSlices(labels, values []any) ([]SurfaceChartPoint, []string) 
 				continue
 			}
 		case map[string]any:
-			if l, ok := x["label"].(string); ok {
-				lbl = l
-			} else if k, ok := x["key"]; ok {
-				lbl = toStringJS(k)
-			}
+			lbl = firstMapStr(x, "label", "key")
 			val = toNumber(x["value"])
 		default:
 			val = toNumber(item)
@@ -1201,23 +1212,14 @@ func extractSurfaceSeries(rawSeries, labels []any) []SurfaceChartSeries {
 		sName := fmt.Sprintf("Series %d", si+1)
 		var vals, lows, highs []any
 		colorToken := ""
-		switch x := rs.(type) {
-		case *ComponentNode:
-			if n := strings.TrimSpace(concatStringJS(x.Props["name"])); n != "" {
+		if props := nodeOrMapProps(rs); props != nil {
+			if n := strings.TrimSpace(concatStringJS(props["name"])); n != "" {
 				sName = n
 			}
-			vals, _ = x.Props["values"].([]any)
-			lows, _ = x.Props["lows"].([]any)
-			highs, _ = x.Props["highs"].([]any)
-			colorToken = strings.TrimSpace(concatStringJS(x.Props["colorToken"]))
-		case map[string]any:
-			if n, ok := x["name"].(string); ok && n != "" {
-				sName = n
-			}
-			vals, _ = x["values"].([]any)
-			lows, _ = x["lows"].([]any)
-			highs, _ = x["highs"].([]any)
-			colorToken, _ = x["colorToken"].(string)
+			vals, _ = props["values"].([]any)
+			lows, _ = props["lows"].([]any)
+			highs, _ = props["highs"].([]any)
+			colorToken = strings.TrimSpace(concatStringJS(props["colorToken"]))
 		}
 		pts := make([]SurfaceChartPoint, 0, len(vals))
 		for vi, v := range vals {
@@ -1289,19 +1291,7 @@ func (ex *surfaceExtractor) extractSVGFallback(node *ComponentNode) SurfaceBlock
 		}
 	}
 	walk(node, 0)
-	summary := title
-	if len(texts) > 0 {
-		joined := strings.Join(texts, ", ")
-		if summary != "" {
-			summary += ": " + joined
-		} else {
-			summary = joined
-		}
-	}
-	if summary == "" {
-		summary = "SVG graphic"
-	}
-	return ex.visualFallbackForNode(node, "svg", title, summary)
+	return ex.visualFallbackForNode(node, "svg", title, joinFallbackSummary(title, texts, ", ", "SVG graphic"))
 }
 
 func (ex *surfaceExtractor) extractDiagramFallback(node *ComponentNode) SurfaceBlock {
@@ -1309,37 +1299,28 @@ func (ex *surfaceExtractor) extractDiagramFallback(node *ComponentNode) SurfaceB
 	var nodeLabels []string
 	if rawNodes, ok := node.Props["nodes"].([]any); ok {
 		for _, rn := range rawNodes {
-			switch x := rn.(type) {
-			case *ComponentNode:
-				if lbl := ex.strProp(x, "label"); lbl != "" {
-					nodeLabels = append(nodeLabels, lbl)
-				}
-			case map[string]any:
-				if lbl := strings.TrimSpace(concatStringJS(x["label"])); lbl != "" {
+			if props := nodeOrMapProps(rn); props != nil {
+				if lbl := strings.TrimSpace(concatStringJS(ex.resolveValue(props["label"]))); lbl != "" {
 					nodeLabels = append(nodeLabels, lbl)
 				}
 			}
 		}
 	}
-	summary := title
-	if len(nodeLabels) > 0 {
-		joined := strings.Join(nodeLabels, " -> ")
-		if summary != "" {
-			summary += ": " + joined
-		} else {
-			summary = joined
-		}
-	}
-	if summary == "" {
-		summary = "Diagram"
-	}
-	return ex.visualFallbackForNode(node, "diagram", title, summary)
+	return ex.visualFallbackForNode(node, "diagram", title, joinFallbackSummary(title, nodeLabels, " -> ", "Diagram"))
 }
 
 func (ex *surfaceExtractor) extractForm(node *ComponentNode, depth int) []SurfaceBlock {
 	name := ex.strProp(node, "name")
 	form := &SurfaceForm{Name: name}
 	var extraBlocks []SurfaceBlock
+	addButton := func(btn *ComponentNode) {
+		act := ex.extractActionButton(btn, name)
+		form.Actions = append(form.Actions, act)
+		if form.SubmitAction == "" || act.Style == "primary" {
+			form.SubmitAction = act.ActionID
+			form.SubmitLabel = act.Label
+		}
+	}
 	var collect func(children []*ComponentNode, labelOverride string, d int)
 	collect = func(children []*ComponentNode, labelOverride string, d int) {
 		if d > maxSurfaceWalkDepth {
@@ -1358,21 +1339,11 @@ func (ex *surfaceExtractor) extractForm(node *ComponentNode, depth int) []Surfac
 			case "Stack", "Row", "Column", "Grid", "Box":
 				collect(surfaceNodeSlice(ch.Props["children"]), "", d+1)
 			case "Button", "IconButton":
-				act := ex.extractActionButton(ch, name)
-				form.Actions = append(form.Actions, act)
-				if form.SubmitAction == "" || act.Style == "primary" {
-					form.SubmitAction = act.ActionID
-					form.SubmitLabel = act.Label
-				}
+				addButton(ch)
 			case "Buttons":
 				for _, b := range surfaceNodeSlice(ch.Props["children"]) {
 					if b != nil && (b.Type == "Button" || b.Type == "IconButton") {
-						act := ex.extractActionButton(b, name)
-						form.Actions = append(form.Actions, act)
-						if form.SubmitAction == "" || act.Style == "primary" {
-							form.SubmitAction = act.ActionID
-							form.SubmitLabel = act.Label
-						}
+						addButton(b)
 					}
 				}
 			default:
@@ -1422,37 +1393,47 @@ func (ex *surfaceExtractor) extractStandaloneFormField(node *ComponentNode, form
 	}}
 }
 
+type surfaceFormFieldSpec struct {
+	fieldType string
+	valKey    string
+}
+
+var surfaceFormFieldSpecs = map[string]surfaceFormFieldSpec{
+	"Input":            {fieldType: "input"},
+	"TextArea":         {fieldType: "textarea"},
+	"NumberInput":      {fieldType: "number"},
+	"Stepper":          {fieldType: "number"},
+	"Rating":           {fieldType: "number"},
+	"Slider":           {fieldType: "slider"},
+	"RangeSlider":      {fieldType: "slider"},
+	"Select":           {fieldType: "select"},
+	"Combobox":         {fieldType: "select"},
+	"SegmentedControl": {fieldType: "select"},
+	"RadioGroup":       {fieldType: "radio"},
+	"Choice":           {fieldType: "radio"},
+	"Chips":            {fieldType: "radio"},
+	"OptionCards":      {fieldType: "radio"},
+	"DatePicker":       {fieldType: "date"},
+	"DateRangePicker":  {fieldType: "date"},
+	"Checkbox":         {fieldType: "checkbox", valKey: "checked"},
+	"CheckBoxGroup":    {fieldType: "checkbox", valKey: "checked"},
+	"Toggle":           {fieldType: "toggle", valKey: "checked"},
+	"SwitchGroup":      {fieldType: "toggle", valKey: "checked"},
+	"ColorPicker":      {fieldType: "input"},
+}
+
 func (ex *surfaceExtractor) extractFormField(node *ComponentNode, formName, labelOverride string) (SurfaceFormField, bool) {
 	if node == nil {
 		return SurfaceFormField{}, false
 	}
-	var fieldType string
-	valKey := "value"
-	switch node.Type {
-	case "Input":
-		fieldType = "input"
-	case "TextArea":
-		fieldType = "textarea"
-	case "NumberInput", "Stepper", "Rating":
-		fieldType = "number"
-	case "Slider", "RangeSlider":
-		fieldType = "slider"
-	case "Select", "Combobox", "SegmentedControl":
-		fieldType = "select"
-	case "RadioGroup", "Choice", "Chips", "OptionCards":
-		fieldType = "radio"
-	case "DatePicker", "DateRangePicker":
-		fieldType = "date"
-	case "Checkbox", "CheckBoxGroup":
-		fieldType = "checkbox"
-		valKey = "checked"
-	case "Toggle", "SwitchGroup":
-		fieldType = "toggle"
-		valKey = "checked"
-	case "ColorPicker":
-		fieldType = "input"
-	default:
+	spec, ok := surfaceFormFieldSpecs[node.Type]
+	if !ok {
 		return SurfaceFormField{}, false
+	}
+	fieldType := spec.fieldType
+	valKey := spec.valKey
+	if valKey == "" {
+		valKey = "value"
 	}
 	name := ex.strProp(node, "name")
 	if name == "" {
@@ -1492,23 +1473,15 @@ func (ex *surfaceExtractor) extractFormField(node *ComponentNode, formName, labe
 	}
 	if items, ok := node.Props["items"].([]any); ok {
 		for _, item := range items {
-			switch x := item.(type) {
-			case *ComponentNode:
-				v := ex.strProp(x, "value")
-				l := ex.strProp(x, "label")
+			if props := nodeOrMapProps(item); props != nil {
+				v := strings.TrimSpace(concatStringJS(ex.resolveValue(props["value"])))
+				l := strings.TrimSpace(concatStringJS(ex.resolveValue(props["label"])))
 				if l == "" {
 					l = v
 				}
 				field.Options = append(field.Options, SurfaceFormOption{Value: v, Label: l})
-			case map[string]any:
-				v := strings.TrimSpace(concatStringJS(x["value"]))
-				l := strings.TrimSpace(concatStringJS(x["label"]))
-				if l == "" {
-					l = v
-				}
-				field.Options = append(field.Options, SurfaceFormOption{Value: v, Label: l})
-			case string:
-				field.Options = append(field.Options, SurfaceFormOption{Value: x, Label: x})
+			} else if s, ok := item.(string); ok {
+				field.Options = append(field.Options, SurfaceFormOption{Value: s, Label: s})
 			}
 		}
 	}
@@ -1588,14 +1561,8 @@ func (ex *surfaceExtractor) extractFollowUpActions(node *ComponentNode) []Surfac
 		case string:
 			lbl, prompt = strings.TrimSpace(x), strings.TrimSpace(x)
 		case map[string]any:
-			lbl = strings.TrimSpace(concatStringJS(x["label"]))
-			prompt = strings.TrimSpace(concatStringJS(x["prompt"]))
-			if lbl == "" {
-				lbl = prompt
-			}
-			if prompt == "" {
-				prompt = lbl
-			}
+			lbl = firstMapStr(x, "label", "prompt")
+			prompt = firstMapStr(x, "prompt", "label")
 		}
 		if lbl == "" {
 			continue
@@ -1715,10 +1682,7 @@ func (ex *surfaceExtractor) extractMarkdownContent(node *ComponentNode) string {
 		var lines []string
 		for _, item := range items {
 			if m, ok := item.(map[string]any); ok {
-				k := strings.TrimSpace(concatStringJS(m["key"]))
-				if k == "" {
-					k = strings.TrimSpace(concatStringJS(m["label"]))
-				}
+				k := firstMapStr(m, "key", "label")
 				v := concatStringJS(m["value"])
 				if k != "" || v != "" {
 					lines = append(lines, fmt.Sprintf("- **%s**: %s", k, v))
@@ -1841,10 +1805,7 @@ func (ex *surfaceExtractor) extractMarkdownContent(node *ComponentNode) string {
 			}
 			for _, item := range list {
 				if m, ok := item.(map[string]any); ok {
-					lbl := strings.TrimSpace(concatStringJS(m["label"]))
-					if lbl == "" {
-						lbl = strings.TrimSpace(concatStringJS(m["id"]))
-					}
+					lbl := firstMapStr(m, "label", "id")
 					lines = append(lines, strings.Repeat("  ", indent)+"- "+lbl)
 					if ch, ok := m["children"].([]any); ok {
 						walkTree(ch, indent+1)

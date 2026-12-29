@@ -7,7 +7,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,58 +143,17 @@ func (e *OpenUISurfaceEvaluator) ListSources(_ context.Context) ([]SourceSummary
 			return nil, err
 		}
 		for _, b := range boards {
-			title := strings.TrimSpace(b.Title)
-			if title == "" {
-				title = b.ID
-			}
-			out = append(out, SourceSummary{
-				SourceKind: "board",
-				SourceID:   b.ID,
-				Title:      title,
-				Status:     channelv1.StatusRunning,
-			})
+			out = append(out, makeSourceSummary("board", b.ID, b.Title))
 		}
 	}
-	if e.listBotHomes != nil {
-		homes := e.listBotHomes()
-		botIDs := slices.Sorted(maps.Keys(homes))
-		for _, botID := range botIDs {
-			folder := strings.TrimSpace(homes[botID])
-			if folder == "" {
-				continue
-			}
-			widgets, err := bothome.LoadWidgets(folder)
-			if err != nil {
-				continue
-			}
-			for _, w := range widgets {
-				title := strings.TrimSpace(w.Title)
-				if title == "" {
-					title = w.ID
-				}
-				out = append(out, SourceSummary{
-					SourceKind: "widget",
-					SourceID:   w.ID,
-					Title:      title,
-					Status:     channelv1.StatusRunning,
-				})
-			}
-		}
-	}
+	e.forEachWidget(func(w bothome.HomeWidgetRecord) bool {
+		out = append(out, makeSourceSummary("widget", w.ID, w.Title))
+		return true
+	})
 	e.mu.Lock()
-	adhocIDs := slices.Sorted(maps.Keys(e.adhoc))
-	for _, id := range adhocIDs {
+	for _, id := range slices.Sorted(maps.Keys(e.adhoc)) {
 		src := e.adhoc[id]
-		title := strings.TrimSpace(src.Title)
-		if title == "" {
-			title = src.ID
-		}
-		out = append(out, SourceSummary{
-			SourceKind: "adhoc",
-			SourceID:   src.ID,
-			Title:      title,
-			Status:     channelv1.StatusRunning,
-		})
+		out = append(out, makeSourceSummary("adhoc", src.ID, src.Title))
 	}
 	e.mu.Unlock()
 	return out, nil
@@ -244,9 +202,10 @@ func (e *OpenUISurfaceEvaluator) EvaluateSurface(
 	evalDoc := entry.rt.EvaluateCurrent()
 	model := openui.ExtractSurface(evalDoc, entry.rt, req.SurfaceID, src.Title, src.Subtitle)
 	snap := ConvertSurfaceModel(model)
-	applyLivestreamAlerts(evalDoc, entry.rt, &snap)
-	if hash, herr := channelv1.ComputeContentHash(snap); herr == nil {
-		snap.ContentHash = hash
+	if applyLivestreamAlerts(evalDoc, entry.rt, &snap) {
+		if hash, herr := channelv1.ComputeContentHash(snap); herr == nil {
+			snap.ContentHash = hash
+		}
 	}
 	return snap, nil
 }
@@ -324,9 +283,9 @@ func (e *OpenUISurfaceEvaluator) resolveSource(kind, sourceID string) (AdhocSour
 	}
 }
 
-func (e *OpenUISurfaceEvaluator) resolveWidgetSource(widgetID string) (AdhocSource, error) {
+func (e *OpenUISurfaceEvaluator) forEachWidget(fn func(bothome.HomeWidgetRecord) bool) {
 	if e.listBotHomes == nil {
-		return AdhocSource{}, fmt.Errorf("%w: widget %q", ErrNotFound, widgetID)
+		return
 	}
 	homes := e.listBotHomes()
 	for _, botID := range slices.Sorted(maps.Keys(homes)) {
@@ -339,19 +298,46 @@ func (e *OpenUISurfaceEvaluator) resolveWidgetSource(widgetID string) (AdhocSour
 			continue
 		}
 		for _, w := range widgets {
-			if w.ID == widgetID || (w.SurfaceID != "" && w.SurfaceID == widgetID) {
-				return AdhocSource{
-					ID:           w.ID,
-					Title:        w.Title,
-					Subtitle:     w.Subtitle,
-					OpenUISource: w.OpenUISource,
-					State:        w.State,
-					Revision:     w.Revision,
-				}, nil
+			if !fn(w) {
+				return
 			}
 		}
 	}
-	return AdhocSource{}, fmt.Errorf("%w: widget %q", ErrNotFound, widgetID)
+}
+
+func makeSourceSummary(kind, id, title string) SourceSummary {
+	clean := strings.TrimSpace(title)
+	if clean == "" {
+		clean = id
+	}
+	return SourceSummary{
+		SourceKind: kind,
+		SourceID:   id,
+		Title:      clean,
+		Status:     channelv1.StatusRunning,
+	}
+}
+
+func (e *OpenUISurfaceEvaluator) resolveWidgetSource(widgetID string) (AdhocSource, error) {
+	var found *AdhocSource
+	e.forEachWidget(func(w bothome.HomeWidgetRecord) bool {
+		if w.ID == widgetID || (w.SurfaceID != "" && w.SurfaceID == widgetID) {
+			found = &AdhocSource{
+				ID:           w.ID,
+				Title:        w.Title,
+				Subtitle:     w.Subtitle,
+				OpenUISource: w.OpenUISource,
+				State:        w.State,
+				Revision:     w.Revision,
+			}
+			return false
+		}
+		return true
+	})
+	if found == nil {
+		return AdhocSource{}, fmt.Errorf("%w: widget %q", ErrNotFound, widgetID)
+	}
+	return *found, nil
 }
 
 func refreshRuntimeQueries(rt *openui.HeadlessRuntime) {
@@ -365,12 +351,7 @@ func refreshRuntimeQueries(rt *openui.HeadlessRuntime) {
 	if doc == nil || len(doc.Queries) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(doc.Queries))
-	for id := range doc.Queries {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	rt.RefreshDueQueries(ids...)
+	rt.RefreshDueQueries(slices.Sorted(maps.Keys(doc.Queries))...)
 }
 
 func normalizeOpenUIStateKeys(state map[string]any) map[string]any {
@@ -391,9 +372,9 @@ func normalizeOpenUIStateKeys(state map[string]any) map[string]any {
 	return out
 }
 
-func applyLivestreamAlerts(doc *openui.Document, rt *openui.HeadlessRuntime, snap *channelv1.SurfaceSnapshot) {
+func applyLivestreamAlerts(doc *openui.Document, rt *openui.HeadlessRuntime, snap *channelv1.SurfaceSnapshot) bool {
 	if doc == nil || rt == nil || snap == nil || len(doc.Queries) == 0 {
-		return
+		return false
 	}
 	hasAlert := false
 	hasSevere := false
@@ -406,7 +387,7 @@ func applyLivestreamAlerts(doc *openui.Document, rt *openui.HeadlessRuntime, sna
 		if !ok {
 			continue
 		}
-		count := asFloat(m["alert_count"])
+		count, _ := openui.ParseNumber(m["alert_count"])
 		alerts, _ := m["alerts"].([]any)
 		if count <= 0 && len(alerts) == 0 {
 			continue
@@ -423,7 +404,7 @@ func applyLivestreamAlerts(doc *openui.Document, rt *openui.HeadlessRuntime, sna
 		}
 	}
 	if !hasAlert {
-		return
+		return false
 	}
 	if hasSevere {
 		snap.Status = channelv1.StatusError
@@ -431,6 +412,7 @@ func applyLivestreamAlerts(doc *openui.Document, rt *openui.HeadlessRuntime, sna
 		snap.Status = channelv1.StatusWarn
 	}
 	markLastChartPointAlert(snap.Blocks)
+	return true
 }
 
 func markLastChartPointAlert(blocks []channelv1.SurfaceBlock) {
@@ -510,9 +492,9 @@ func convertSurfaceBlock(b openui.SurfaceBlock) (channelv1.SurfaceBlock, bool) {
 		}
 		out.Progress = &channelv1.ProgressBlock{
 			Label:   b.Progress.Label,
-			Percent: sanitizeSurfaceFloat(b.Progress.Percent),
-			Current: sanitizeSurfaceFloat(b.Progress.Value),
-			Total:   sanitizeSurfaceFloat(b.Progress.Max),
+			Percent: openui.SanitizeFiniteFloat(b.Progress.Percent),
+			Current: openui.SanitizeFiniteFloat(b.Progress.Value),
+			Total:   openui.SanitizeFiniteFloat(b.Progress.Max),
 			Unit:    b.Progress.Unit,
 			ETA:     b.Progress.Detail,
 		}
@@ -620,7 +602,7 @@ func convertSurfaceChart(src *openui.SurfaceChart) *channelv1.ChartBlock {
 			if pt.Y == nil {
 				continue
 			}
-			var xVal any = sanitizeSurfaceFloat(pt.X)
+			var xVal any = openui.SanitizeFiniteFloat(pt.X)
 			lbl := strings.TrimSpace(pt.Label)
 			if lbl == "" && idx < len(src.Categories) {
 				lbl = strings.TrimSpace(src.Categories[idx])
@@ -630,7 +612,7 @@ func convertSurfaceChart(src *openui.SurfaceChart) *channelv1.ChartBlock {
 			}
 			pts = append(pts, channelv1.ChartPoint{
 				X:     xVal,
-				Y:     sanitizeSurfaceFloat(*pt.Y),
+				Y:     openui.SanitizeFiniteFloat(*pt.Y),
 				Label: lbl,
 			})
 		}
@@ -722,25 +704,5 @@ func formatCellString(v any) string {
 		return strconv.FormatBool(x)
 	default:
 		return fmt.Sprint(x)
-	}
-}
-
-func sanitizeSurfaceFloat(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
-	}
-	return v
-}
-
-func asFloat(v any) float64 {
-	switch x := v.(type) {
-	case float64:
-		return x
-	case int:
-		return float64(x)
-	case int64:
-		return float64(x)
-	default:
-		return 0
 	}
 }

@@ -272,10 +272,6 @@ type Router struct {
 
 // NewRouter constructs a fail-closed Router with bounded inbound action deadlines.
 func NewRouter(opts RouterOptions) *Router {
-	clock := opts.Clock
-	if clock == nil {
-		clock = func() time.Time { return time.Now().UTC() }
-	}
 	timeout := opts.ActionTimeout
 	if timeout <= 0 || timeout > DefaultActionTimeout {
 		timeout = DefaultActionTimeout
@@ -297,7 +293,7 @@ func NewRouter(opts RouterOptions) *Router {
 		dedupTTL:       defaultDuration(opts.DedupTTL, DefaultDedupTTL),
 		confirmTTL:     defaultDuration(opts.ConfirmTTL, DefaultConfirmTTL),
 		actionTimeout:  timeout,
-		now:            clock,
+		now:            defaultClock(opts.Clock),
 		pairings:       make(map[string]PairingCode),
 		confirms:       make(map[string]pendingConfirm),
 	}
@@ -336,14 +332,12 @@ func (r *Router) HandleInboundMessage(
 	cid := strings.ToLower(strings.TrimSpace(channelID))
 	text := strings.TrimSpace(params.Text)
 	if code, isBind := parseBindCommand(text); isBind {
-		if r.store != nil && strings.TrimSpace(params.EventID) != "" {
-			isNew, err := r.store.RecordEventIfNew(ctx, cid, params.EventID, "message", r.dedupTTL)
-			if err != nil {
-				return channelv1.InboundMessageResult{}, err
-			}
-			if !isNew {
-				return channelv1.InboundMessageResult{Accepted: false}, nil
-			}
+		isNew, err := r.recordEventIfNew(ctx, cid, params.EventID, "message")
+		if err != nil {
+			return channelv1.InboundMessageResult{}, err
+		}
+		if !isNew {
+			return channelv1.InboundMessageResult{Accepted: false}, nil
 		}
 		return r.handleBind(ctx, cid, params, code)
 	}
@@ -353,14 +347,12 @@ func (r *Router) HandleInboundMessage(
 			Error:    ErrUnauthorizedSender.Error(),
 		}, nil
 	}
-	if r.store != nil && strings.TrimSpace(params.EventID) != "" {
-		isNew, err := r.store.RecordEventIfNew(ctx, cid, params.EventID, "message", r.dedupTTL)
-		if err != nil {
-			return channelv1.InboundMessageResult{}, err
-		}
-		if !isNew {
-			return channelv1.InboundMessageResult{Accepted: false}, nil
-		}
+	isNew, err := r.recordEventIfNew(ctx, cid, params.EventID, "message")
+	if err != nil {
+		return channelv1.InboundMessageResult{}, err
+	}
+	if !isNew {
+		return channelv1.InboundMessageResult{Accepted: false}, nil
 	}
 	if strings.HasPrefix(text, "/") {
 		return r.handleCommand(ctx, cid, params, text)
@@ -384,14 +376,12 @@ func (r *Router) HandleInboundAction(
 			Error: ErrUnauthorizedSender.Error(),
 		}, nil
 	}
-	if r.store != nil && strings.TrimSpace(params.EventID) != "" {
-		isNew, err := r.store.RecordEventIfNew(actCtx, cid, params.EventID, "action", r.dedupTTL)
-		if err != nil {
-			return channelv1.InboundActionResult{}, err
-		}
-		if !isNew {
-			return channelv1.InboundActionResult{OK: true, Toast: "Already processed"}, nil
-		}
+	isNew, err := r.recordEventIfNew(actCtx, cid, params.EventID, "action")
+	if err != nil {
+		return channelv1.InboundActionResult{}, err
+	}
+	if !isNew {
+		return channelv1.InboundActionResult{OK: true, Toast: "Already processed"}, nil
 	}
 
 	if r.isHighRisk(params.ActionID, params.Params) {
@@ -408,6 +398,13 @@ func (r *Router) HandleInboundAction(
 	}
 
 	return r.executeActionBounded(actCtx, cid, params)
+}
+
+func (r *Router) recordEventIfNew(ctx context.Context, channelID, eventID, kind string) (bool, error) {
+	if r.store == nil || strings.TrimSpace(eventID) == "" {
+		return true, nil
+	}
+	return r.store.RecordEventIfNew(ctx, channelID, eventID, kind, r.dedupTTL)
 }
 
 // InboundHandlers returns a Host InboundHandlers bundle wired to this Router and WatchManager.
@@ -463,18 +460,14 @@ func (r *Router) handleBind(
 		return channelv1.InboundMessageResult{}, err
 	}
 	if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
-		next := ChatBinding{
-			ChannelID:        channelID,
-			ExternalThreadID: params.ThreadID,
-			SenderID:         senderID,
-		}
+		var next ChatBinding
 		if prev, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
-			next.ChatSessionID = prev.ChatSessionID
-			next.WorkspaceID = prev.WorkspaceID
-			next.Metadata = prev.Metadata
-			next.CreatedAt = prev.CreatedAt
+			next = prev
 		}
-		_ = r.store.UpsertChatBinding(ctx, next)
+		next.ChannelID = channelID
+		next.ExternalThreadID = params.ThreadID
+		next.SenderID = senderID
+		_ = r.upsertThreadBinding(ctx, next)
 	}
 	return channelv1.InboundMessageResult{
 		Accepted:  true,
@@ -674,11 +667,7 @@ func (r *Router) handleBotCommand(
 		}
 		label := effectiveRef
 		if meta.BotName != "" && strings.EqualFold(meta.BotID, effectiveRef) {
-			if meta.BotSlug != "" {
-				label = fmt.Sprintf("%s (%s)", meta.BotName, meta.BotSlug)
-			} else {
-				label = meta.BotName
-			}
+			label = formatBotLabel(meta.BotName, meta.BotSlug, effectiveRef)
 		}
 		sessLine := ""
 		if strings.TrimSpace(binding.ChatSessionID) != "" {
@@ -709,40 +698,18 @@ func (r *Router) handleBotCommand(
 		if err != nil {
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Bind bot failed: " + err.Error()}, nil
 		}
-		if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
-			nextMeta := mergeChatBindingMeta(binding.Metadata, func(m map[string]any) {
-				delete(m, "bypass_default_bot")
-				m["bot_id"] = res.BotID
-				if res.BotSlug != "" {
-					m["bot_slug"] = res.BotSlug
-				} else {
-					delete(m, "bot_slug")
-				}
-				if res.BotName != "" {
-					m["bot_name"] = res.BotName
-				} else {
-					delete(m, "bot_name")
-				}
-			})
-			if err := r.store.UpsertChatBinding(ctx, ChatBinding{
-				ChannelID:        channelID,
-				ExternalThreadID: params.ThreadID,
-				ChatSessionID:    res.SessionID,
-				WorkspaceID:      res.WorkspaceID,
-				SenderID:         params.SenderID,
-				Metadata:         nextMeta,
-				CreatedAt:        binding.CreatedAt,
-			}); err != nil {
-				return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Save bot binding failed: " + err.Error()}, nil
-			}
+		if err := r.upsertThreadBinding(ctx, ChatBinding{
+			ChannelID:        channelID,
+			ExternalThreadID: params.ThreadID,
+			ChatSessionID:    res.SessionID,
+			WorkspaceID:      res.WorkspaceID,
+			SenderID:         params.SenderID,
+			Metadata:         patchBotMeta(binding.Metadata, res, true),
+			CreatedAt:        binding.CreatedAt,
+		}); err != nil {
+			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Save bot binding failed: " + err.Error()}, nil
 		}
-		label := res.BotName
-		if label == "" {
-			label = res.BotID
-		}
-		if res.BotSlug != "" {
-			label = fmt.Sprintf("%s (%s)", label, res.BotSlug)
-		}
+		label := formatBotLabel(res.BotName, res.BotSlug, res.BotID)
 		return channelv1.InboundMessageResult{
 			Accepted:  true,
 			ReplyText: fmt.Sprintf("Bound this chat window to Bot %s (session %s, mode=%s).", label, res.SessionID, mode),
@@ -751,19 +718,11 @@ func (r *Router) handleBotCommand(
 	case "clear", "unbind", "reset":
 		if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
 			if prev, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
-				nextMeta := mergeChatBindingMeta(prev.Metadata, func(m map[string]any) {
-					delete(m, "bot_id")
-					delete(m, "bot_slug")
-					delete(m, "bot_name")
-					delete(m, "bypass_default_bot")
-				})
-				_ = r.store.UpsertChatBinding(ctx, ChatBinding{
+				_ = r.upsertThreadBinding(ctx, ChatBinding{
 					ChannelID:        channelID,
 					ExternalThreadID: params.ThreadID,
-					ChatSessionID:    "",
-					WorkspaceID:      "",
 					SenderID:         params.SenderID,
-					Metadata:         nextMeta,
+					Metadata:         clearBotMeta(prev.Metadata, false),
 					CreatedAt:        prev.CreatedAt,
 				})
 			}
@@ -805,45 +764,31 @@ func (r *Router) handleNewCommand(
 		if err != nil {
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Start new bot session failed: " + err.Error()}, nil
 		}
-		if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
-			nextMeta := binding.Metadata
-			if meta.BotID != "" {
-				nextMeta = mergeChatBindingMeta(binding.Metadata, func(m map[string]any) {
-					m["bot_id"] = res.BotID
-					if res.BotSlug != "" {
-						m["bot_slug"] = res.BotSlug
-					}
-					if res.BotName != "" {
-						m["bot_name"] = res.BotName
-					}
-				})
-			}
-			_ = r.store.UpsertChatBinding(ctx, ChatBinding{
-				ChannelID:        channelID,
-				ExternalThreadID: params.ThreadID,
-				ChatSessionID:    res.SessionID,
-				WorkspaceID:      res.WorkspaceID,
-				SenderID:         params.SenderID,
-				Metadata:         nextMeta,
-				CreatedAt:        binding.CreatedAt,
-			})
+		nextMeta := binding.Metadata
+		if meta.BotID != "" {
+			nextMeta = patchBotMeta(binding.Metadata, res, false)
 		}
+		_ = r.upsertThreadBinding(ctx, ChatBinding{
+			ChannelID:        channelID,
+			ExternalThreadID: params.ThreadID,
+			ChatSessionID:    res.SessionID,
+			WorkspaceID:      res.WorkspaceID,
+			SenderID:         params.SenderID,
+			Metadata:         nextMeta,
+			CreatedAt:        binding.CreatedAt,
+		})
 		return channelv1.InboundMessageResult{
 			Accepted:  true,
 			ReplyText: fmt.Sprintf("Started new session %s for Bot %s.", res.SessionID, nonEmptyStr(res.BotName, res.BotID)),
 		}, nil
 	}
-	if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
-		_ = r.store.UpsertChatBinding(ctx, ChatBinding{
-			ChannelID:        channelID,
-			ExternalThreadID: params.ThreadID,
-			ChatSessionID:    "",
-			WorkspaceID:      "",
-			SenderID:         params.SenderID,
-			Metadata:         binding.Metadata,
-			CreatedAt:        binding.CreatedAt,
-		})
-	}
+	_ = r.upsertThreadBinding(ctx, ChatBinding{
+		ChannelID:        channelID,
+		ExternalThreadID: params.ThreadID,
+		SenderID:         params.SenderID,
+		Metadata:         binding.Metadata,
+		CreatedAt:        binding.CreatedAt,
+	})
 	return channelv1.InboundMessageResult{
 		Accepted:  true,
 		ReplyText: "Reset chat session. Your next message will start a fresh session.",
@@ -899,26 +844,17 @@ func (r *Router) handleSessionsCommand(
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Session binding store unavailable."}, nil
 		}
 		targetSession := strings.TrimSpace(args[1])
-		var prevMeta json.RawMessage
-		var prevCreated time.Time
-		if prev, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
-			prevMeta = mergeChatBindingMeta(prev.Metadata, func(m map[string]any) {
-				delete(m, "bot_id")
-				delete(m, "bot_slug")
-				delete(m, "bot_name")
-				m["bypass_default_bot"] = true
-			})
-			prevCreated = prev.CreatedAt
-		} else {
-			prevMeta = json.RawMessage(`{"bypass_default_bot":true}`)
+		var prev ChatBinding
+		if b, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
+			prev = b
 		}
 		if err := r.store.UpsertChatBinding(ctx, ChatBinding{
 			ChannelID:        channelID,
 			ExternalThreadID: params.ThreadID,
 			ChatSessionID:    targetSession,
 			SenderID:         params.SenderID,
-			Metadata:         prevMeta,
-			CreatedAt:        prevCreated,
+			Metadata:         clearBotMeta(prev.Metadata, true),
+			CreatedAt:        prev.CreatedAt,
 		}); err != nil {
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Bind session failed: " + err.Error()}, nil
 		}
@@ -982,15 +918,7 @@ func (r *Router) forwardChat(
 		sessionID = botSess.SessionID
 		resolvedBotID = botSess.BotID
 		if meta.BotID != "" {
-			nextMeta = mergeChatBindingMeta(binding.Metadata, func(m map[string]any) {
-				m["bot_id"] = botSess.BotID
-				if botSess.BotSlug != "" {
-					m["bot_slug"] = botSess.BotSlug
-				}
-				if botSess.BotName != "" {
-					m["bot_name"] = botSess.BotName
-				}
-			})
+			nextMeta = patchBotMeta(binding.Metadata, botSess, false)
 		}
 	}
 
@@ -1006,8 +934,8 @@ func (r *Router) forwardChat(
 	if err != nil {
 		return channelv1.InboundMessageResult{Accepted: false, Error: err.Error()}, nil
 	}
-	if r.store != nil && strings.TrimSpace(params.ThreadID) != "" && strings.TrimSpace(res.ChatSessionID) != "" {
-		_ = r.store.UpsertChatBinding(ctx, ChatBinding{
+	if strings.TrimSpace(res.ChatSessionID) != "" {
+		_ = r.upsertThreadBinding(ctx, ChatBinding{
 			ChannelID:        channelID,
 			ExternalThreadID: params.ThreadID,
 			ChatSessionID:    res.ChatSessionID,
@@ -1021,6 +949,56 @@ func (r *Router) forwardChat(
 		Accepted:  true,
 		ReplyText: res.ReplyText,
 	}, nil
+}
+
+func (r *Router) upsertThreadBinding(ctx context.Context, b ChatBinding) error {
+	if r.store == nil || strings.TrimSpace(b.ExternalThreadID) == "" {
+		return nil
+	}
+	return r.store.UpsertChatBinding(ctx, b)
+}
+
+func patchBotMeta(raw json.RawMessage, res BotSessionResult, explicitBind bool) json.RawMessage {
+	return mergeChatBindingMeta(raw, func(m map[string]any) {
+		if explicitBind {
+			delete(m, "bypass_default_bot")
+		}
+		m["bot_id"] = res.BotID
+		if res.BotSlug != "" {
+			m["bot_slug"] = res.BotSlug
+		} else if explicitBind {
+			delete(m, "bot_slug")
+		}
+		if res.BotName != "" {
+			m["bot_name"] = res.BotName
+		} else if explicitBind {
+			delete(m, "bot_name")
+		}
+	})
+}
+
+func clearBotMeta(raw json.RawMessage, bypassDefault bool) json.RawMessage {
+	return mergeChatBindingMeta(raw, func(m map[string]any) {
+		delete(m, "bot_id")
+		delete(m, "bot_slug")
+		delete(m, "bot_name")
+		if bypassDefault {
+			m["bypass_default_bot"] = true
+		} else {
+			delete(m, "bypass_default_bot")
+		}
+	})
+}
+
+func formatBotLabel(name, slug, fallback string) string {
+	label := name
+	if label == "" {
+		label = fallback
+	}
+	if slug != "" {
+		return fmt.Sprintf("%s (%s)", label, slug)
+	}
+	return label
 }
 
 func nonEmptyStr(a, b string) string {
@@ -1133,40 +1111,19 @@ func (r *Router) executeActionBounded(
 		return channelv1.InboundActionResult{OK: true, Toast: "Refresh queued"}, nil
 
 	case "surface.pause":
-		if r.watch == nil {
-			return channelv1.InboundActionResult{OK: false, Error: "watch manager unavailable"}, nil
-		}
-		if err := r.verifySurfaceOwnership(actCtx, channelID, params.SurfaceID); err != nil {
-			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
-		}
-		if err := r.watch.SetPaused(actCtx, params.SurfaceID, true); err != nil {
-			return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
-		}
-		return channelv1.InboundActionResult{OK: true, Toast: "Surface paused"}, nil
+		return r.runSurfaceWatchAction(actCtx, channelID, params.SurfaceID, "Surface paused", func() error {
+			return r.watch.SetPaused(actCtx, params.SurfaceID, true)
+		})
 
 	case "surface.resume":
-		if r.watch == nil {
-			return channelv1.InboundActionResult{OK: false, Error: "watch manager unavailable"}, nil
-		}
-		if err := r.verifySurfaceOwnership(actCtx, channelID, params.SurfaceID); err != nil {
-			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
-		}
-		if err := r.watch.SetPaused(actCtx, params.SurfaceID, false); err != nil {
-			return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
-		}
-		return channelv1.InboundActionResult{OK: true, Toast: "Surface resumed"}, nil
+		return r.runSurfaceWatchAction(actCtx, channelID, params.SurfaceID, "Surface resumed", func() error {
+			return r.watch.SetPaused(actCtx, params.SurfaceID, false)
+		})
 
 	case "surface.unwatch":
-		if r.watch == nil {
-			return channelv1.InboundActionResult{OK: false, Error: "watch manager unavailable"}, nil
-		}
-		if err := r.verifySurfaceOwnership(actCtx, channelID, params.SurfaceID); err != nil {
-			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
-		}
-		if err := r.watch.Unwatch(actCtx, params.SurfaceID); err != nil {
-			return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
-		}
-		return channelv1.InboundActionResult{OK: true, Toast: "Surface unwatched"}, nil
+		return r.runSurfaceWatchAction(actCtx, channelID, params.SurfaceID, "Surface unwatched", func() error {
+			return r.watch.Unwatch(actCtx, params.SurfaceID)
+		})
 
 	case "approval.approve", "approval.deny", "approval.reject":
 		if r.chat == nil {
@@ -1219,6 +1176,23 @@ func (r *Router) executeActionBounded(
 			Toast: "Action submitted for background execution",
 		}, nil
 	}
+}
+
+func (r *Router) runSurfaceWatchAction(
+	actCtx context.Context,
+	channelID, surfaceID, toast string,
+	fn func() error,
+) (channelv1.InboundActionResult, error) {
+	if r.watch == nil {
+		return channelv1.InboundActionResult{OK: false, Error: "watch manager unavailable"}, nil
+	}
+	if err := r.verifySurfaceOwnership(actCtx, channelID, surfaceID); err != nil {
+		return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
+	}
+	if err := fn(); err != nil {
+		return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
+	}
+	return channelv1.InboundActionResult{OK: true, Toast: toast}, nil
 }
 
 func (r *Router) isAllowedSender(channelID, senderID string) bool {

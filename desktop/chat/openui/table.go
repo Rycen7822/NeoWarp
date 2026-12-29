@@ -600,7 +600,7 @@ func (rc *renderCtx) renderTypedTableCell(col *ComponentNode, raw any, colMax fl
 
 	case "link":
 		txt := concatStringJS(raw)
-		if safeURL, ok := validateOpenURL(txt); ok {
+		if safeURL, ok := SafeOpenURL(txt); ok {
 			lnk := ui.Box().Role(ui.RoleLink).Label(txt).Focusable().Style(s.Cursor(s.CursorPointer))
 			lnk.OnClick(func() {
 				rc.rt.DispatchAction(&ActionPlan{

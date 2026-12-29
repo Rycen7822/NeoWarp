@@ -134,13 +134,6 @@ func compileVChartSpec(block ChartBlock, maxPoints int) map[string]any {
 		spec["innerRadius"] = 0.6
 		spec["startAngle"] = -180
 		spec["endAngle"] = 0
-	default:
-		spec["type"] = "line"
-		spec["xField"] = "x"
-		spec["yField"] = "y"
-		spec["seriesField"] = "series"
-		spec["legends"] = map[string]any{"visible": len(block.Series) > 1, "orient": "bottom"}
-		spec["axes"] = buildCartesianAxes(block.XLabel, block.YLabel, false)
 	}
 	return spec
 }
@@ -258,12 +251,6 @@ func sanitizeVChartValue(key string, val any) any {
 				}
 				continue
 			}
-			if lower == "gradient" && isConicalString(item) {
-				continue
-			}
-			if isJSExpression(item) {
-				continue
-			}
 			cleaned := sanitizeVChartValue(lower, item)
 			if cleaned != nil {
 				out[k] = cleaned
@@ -273,9 +260,6 @@ func sanitizeVChartValue(key string, val any) any {
 	case []any:
 		out := make([]any, 0, len(v))
 		for _, item := range v {
-			if isJSExpression(item) {
-				continue
-			}
 			cleaned := sanitizeVChartValue(key, item)
 			if cleaned != nil {
 				out = append(out, cleaned)
@@ -309,35 +293,15 @@ func sanitizeVChartValue(key string, val any) any {
 }
 
 func sanitizeExtensionMark(raw any) any {
+	var items []any
 	switch marks := raw.(type) {
 	case []any:
-		out := make([]any, 0, len(marks))
-		for _, m := range marks {
-			if hasExtensionMarkRepeat(m) {
-				continue
-			}
-			if cleaned := sanitizeVChartValue("extensionmark", m); cleaned != nil {
-				out = append(out, cleaned)
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
+		items = marks
 	case []map[string]any:
-		out := make([]map[string]any, 0, len(marks))
-		for _, m := range marks {
-			if hasExtensionMarkRepeat(m) {
-				continue
-			}
-			if cleaned, ok := sanitizeVChartValue("extensionmark", m).(map[string]any); ok && len(cleaned) > 0 {
-				out = append(out, cleaned)
-			}
+		items = make([]any, len(marks))
+		for i, m := range marks {
+			items[i] = m
 		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
 	case map[string]any:
 		if hasExtensionMarkRepeat(marks) {
 			return nil
@@ -346,6 +310,24 @@ func sanitizeExtensionMark(raw any) any {
 	default:
 		return nil
 	}
+	out := make([]any, 0, len(items))
+	for _, m := range items {
+		if hasExtensionMarkRepeat(m) {
+			continue
+		}
+		cleaned := sanitizeVChartValue("extensionmark", m)
+		if cleaned == nil {
+			continue
+		}
+		if cm, ok := cleaned.(map[string]any); ok && len(cm) == 0 {
+			continue
+		}
+		out = append(out, cleaned)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func hasExtensionMarkRepeat(raw any) bool {
@@ -426,14 +408,6 @@ func isSVGString(s string) bool {
 	return strings.Contains(lower, "<svg") ||
 		strings.Contains(lower, "data:image/svg+xml") ||
 		strings.HasSuffix(lower, ".svg")
-}
-
-func isJSExpression(v any) bool {
-	s, ok := v.(string)
-	if !ok {
-		return false
-	}
-	return isJSString(s)
 }
 
 func isJSString(s string) bool {

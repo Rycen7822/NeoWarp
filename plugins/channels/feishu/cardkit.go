@@ -312,7 +312,7 @@ func (s *CardKitService) PublishCard(
 		MessageID:         messageID,
 		Sequence:          0,
 		CardCreatedAt:     s.now().UTC().Format(time.RFC3339),
-		ImageKeys:         cloneStringMap(seed.ImageKeys),
+		ImageKeys:         cloneMap(seed.ImageKeys),
 		LastImageUploadAt: seed.LastImageUploadAt,
 	}
 	s.recordHighWater(cardID, 0)
@@ -378,38 +378,26 @@ func (s *CardKitService) PatchElement(
 	if strings.TrimSpace(ref.CardID) == "" {
 		return ref, errors.New("card_id is required for element patch")
 	}
-	cardMu := s.lockForCard(ref.CardID)
-	cardMu.Lock()
-	defer cardMu.Unlock()
-
-	if err := s.waitRate(ctx, ref.CardID); err != nil {
-		return ref, err
-	}
 	raw, err := json.Marshal(partial)
 	if err != nil {
 		return ref, err
 	}
-	seq, err := s.nextSequence(&ref)
-	if err != nil {
-		return ref, err
-	}
-	req := larkcardkit.NewPatchCardElementReqBuilder().
-		CardId(ref.CardID).
-		ElementId(elementID).
-		Body(larkcardkit.NewPatchCardElementReqBodyBuilder().
-			PartialElement(string(raw)).
-			Uuid(newUUIDv4()).
-			Sequence(int(seq)).
-			Build()).
-		Build()
-	resp, err := s.client.Cardkit.V1.CardElement.Patch(ctx, req)
-	if err != nil {
-		return ref, fmt.Errorf("cardkit patch element: %w", err)
-	}
-	if !resp.Success() {
-		return ref, fmt.Errorf("cardkit patch element failed: code=%d msg=%s", resp.Code, resp.Msg)
-	}
-	return ref, nil
+	return s.withCardSequence(ctx, ref, "cardkit patch element", func(seq int) (bool, int, string, error) {
+		req := larkcardkit.NewPatchCardElementReqBuilder().
+			CardId(ref.CardID).
+			ElementId(elementID).
+			Body(larkcardkit.NewPatchCardElementReqBodyBuilder().
+				PartialElement(string(raw)).
+				Uuid(newUUIDv4()).
+				Sequence(seq).
+				Build()).
+			Build()
+		resp, err := s.client.Cardkit.V1.CardElement.Patch(ctx, req)
+		if err != nil {
+			return false, 0, "", err
+		}
+		return resp.Success(), resp.Code, resp.Msg, nil
+	})
 }
 
 // BatchUpdate executes multiple CardKit element mutations atomically with monotonic sequence and UUID.
@@ -421,37 +409,25 @@ func (s *CardKitService) BatchUpdate(
 	if strings.TrimSpace(ref.CardID) == "" {
 		return ref, errors.New("card_id is required for batch update")
 	}
-	cardMu := s.lockForCard(ref.CardID)
-	cardMu.Lock()
-	defer cardMu.Unlock()
-
-	if err := s.waitRate(ctx, ref.CardID); err != nil {
-		return ref, err
-	}
 	raw, err := json.Marshal(actions)
 	if err != nil {
 		return ref, err
 	}
-	seq, err := s.nextSequence(&ref)
-	if err != nil {
-		return ref, err
-	}
-	req := larkcardkit.NewBatchUpdateCardReqBuilder().
-		CardId(ref.CardID).
-		Body(larkcardkit.NewBatchUpdateCardReqBodyBuilder().
-			Actions(string(raw)).
-			Uuid(newUUIDv4()).
-			Sequence(int(seq)).
-			Build()).
-		Build()
-	resp, err := s.client.Cardkit.V1.Card.BatchUpdate(ctx, req)
-	if err != nil {
-		return ref, fmt.Errorf("cardkit batch update: %w", err)
-	}
-	if !resp.Success() {
-		return ref, fmt.Errorf("cardkit batch update failed: code=%d msg=%s", resp.Code, resp.Msg)
-	}
-	return ref, nil
+	return s.withCardSequence(ctx, ref, "cardkit batch update", func(seq int) (bool, int, string, error) {
+		req := larkcardkit.NewBatchUpdateCardReqBuilder().
+			CardId(ref.CardID).
+			Body(larkcardkit.NewBatchUpdateCardReqBodyBuilder().
+				Actions(string(raw)).
+				Uuid(newUUIDv4()).
+				Sequence(seq).
+				Build()).
+			Build()
+		resp, err := s.client.Cardkit.V1.Card.BatchUpdate(ctx, req)
+		if err != nil {
+			return false, 0, "", err
+		}
+		return resp.Success(), resp.Code, resp.Msg, nil
+	})
 }
 
 // HandleChatReply drives streaming chat cards with 9-minute auto-downgrade and mandatory streaming_mode close.
@@ -464,32 +440,18 @@ func (s *CardKitService) HandleChatReply(ctx context.Context, p ChatReplyParams)
 
 	switch phase {
 	case "start":
-		cardJSON, err := CompileChatStreamCard(p.Text, true)
+		created, err := s.publishChatCard(ctx, p, ref, p.Text, true)
 		if err != nil {
 			return ChatReplyResult{}, err
 		}
-		created, err := s.PublishCard(ctx, p.TargetThread(), p.ReceiveIDType, cardJSON, ref)
-		if err != nil {
-			return ChatReplyResult{}, err
-		}
-		created.StreamingMode = true
-		created.StreamingStartedAt = s.now().UTC().Format(time.RFC3339)
-		created.ContentElementID = defaultChatElementID
 		return makeChatReplyResult(created, false, false), nil
 
 	case "delta":
 		if strings.TrimSpace(ref.CardID) == "" {
-			cardJSON, err := CompileChatStreamCard(p.Text, true)
+			created, err := s.publishChatCard(ctx, p, ref, p.Text, true)
 			if err != nil {
 				return ChatReplyResult{}, err
 			}
-			created, err := s.PublishCard(ctx, p.TargetThread(), p.ReceiveIDType, cardJSON, ref)
-			if err != nil {
-				return ChatReplyResult{}, err
-			}
-			created.StreamingMode = true
-			created.StreamingStartedAt = s.now().UTC().Format(time.RFC3339)
-			created.ContentElementID = defaultChatElementID
 			return makeChatReplyResult(created, false, false), nil
 		}
 
@@ -504,14 +466,7 @@ func (s *CardKitService) HandleChatReply(ctx context.Context, p ChatReplyParams)
 			downgraded = true
 		}
 
-		if ref.StreamingMode {
-			nextRef, err := s.updateStreamingContent(ctx, ref, p.Text)
-			if err != nil {
-				return makeChatReplyResult(ref, false, downgraded), err
-			}
-			return makeChatReplyResult(nextRef, false, downgraded), nil
-		}
-		nextRef, err := s.PatchElement(ctx, ref, ref.ContentElementID, map[string]any{"content": p.Text})
+		nextRef, err := s.writeChatContent(ctx, ref, p.Text)
 		if err != nil {
 			return makeChatReplyResult(ref, false, downgraded), err
 		}
@@ -530,43 +485,26 @@ func (s *CardKitService) HandleChatReply(ctx context.Context, p ChatReplyParams)
 			}
 		}
 		if strings.TrimSpace(ref.CardID) == "" {
-			cardJSON, err := CompileChatStreamCard(finalText, false)
+			created, err := s.publishChatCard(ctx, p, ref, finalText, false)
 			if err != nil {
 				return ChatReplyResult{}, err
 			}
-			created, err := s.PublishCard(ctx, p.TargetThread(), p.ReceiveIDType, cardJSON, ref)
-			if err != nil {
-				return ChatReplyResult{}, err
-			}
-			created.StreamingMode = false
-			created.ContentElementID = defaultChatElementID
 			return makeChatReplyResult(created, true, false), nil
 		}
 
 		var contentErr error
 		if finalText != "" {
-			if ref.StreamingMode {
-				nextRef, err := s.updateStreamingContent(ctx, ref, finalText)
-				if err != nil {
-					contentErr = err
-				} else {
-					ref = nextRef
-				}
+			if nextRef, err := s.writeChatContent(ctx, ref, finalText); err != nil {
+				contentErr = err
 			} else {
-				nextRef, err := s.PatchElement(ctx, ref, ref.ContentElementID, map[string]any{"content": finalText})
-				if err != nil {
-					contentErr = err
-				} else {
-					ref = nextRef
-				}
+				ref = nextRef
 			}
 		}
 
 		closed := !ref.StreamingMode
 		var closeErr error
 		if ref.StreamingMode {
-			nextRef, err := s.closeStreamingMode(ctx, ref)
-			if err != nil {
+			if nextRef, err := s.closeStreamingMode(ctx, ref); err != nil {
 				closeErr = err
 			} else {
 				ref = nextRef
@@ -582,6 +520,36 @@ func (s *CardKitService) HandleChatReply(ctx context.Context, p ChatReplyParams)
 	default:
 		return ChatReplyResult{}, fmt.Errorf("unsupported chat.reply phase %q", p.Phase)
 	}
+}
+
+func (s *CardKitService) publishChatCard(
+	ctx context.Context,
+	p ChatReplyParams,
+	ref ExternalRef,
+	text string,
+	streaming bool,
+) (ExternalRef, error) {
+	cardJSON, err := CompileChatStreamCard(text, streaming)
+	if err != nil {
+		return ExternalRef{}, err
+	}
+	created, err := s.PublishCard(ctx, p.TargetThread(), p.ReceiveIDType, cardJSON, ref)
+	if err != nil {
+		return ExternalRef{}, err
+	}
+	created.StreamingMode = streaming
+	if streaming {
+		created.StreamingStartedAt = s.now().UTC().Format(time.RFC3339)
+	}
+	created.ContentElementID = defaultChatElementID
+	return created, nil
+}
+
+func (s *CardKitService) writeChatContent(ctx context.Context, ref ExternalRef, content string) (ExternalRef, error) {
+	if ref.StreamingMode {
+		return s.updateStreamingContent(ctx, ref, content)
+	}
+	return s.PatchElement(ctx, ref, ref.ContentElementID, map[string]any{"content": content})
 }
 
 // UploadImageCached uploads PNG bytes via im/v1/images with >=15s throttling and source_hash caching.
@@ -603,12 +571,8 @@ func (s *CardKitService) UploadImageCached(
 			return existing, true, nil
 		}
 	}
-	if strings.TrimSpace(ref.LastImageUploadAt) != "" {
-		if lastAt, err := time.Parse(time.RFC3339, ref.LastImageUploadAt); err == nil {
-			if s.now().Sub(lastAt) < ImageUploadThrottleInterval {
-				return "", false, errors.New("image upload throttled (<15s)")
-			}
-		}
+	if elapsed, ok := s.elapsedSinceRFC3339(ref.LastImageUploadAt); ok && elapsed < ImageUploadThrottleInterval {
+		return "", false, errors.New("image upload throttled (<15s)")
 	}
 	if err := s.waitRate(ctx, ref.CardID); err != nil {
 		return "", false, err
@@ -638,7 +602,12 @@ func (s *CardKitService) UploadImageCached(
 	return imageKey, false, nil
 }
 
-func (s *CardKitService) updateStreamingContent(ctx context.Context, ref ExternalRef, content string) (ExternalRef, error) {
+func (s *CardKitService) withCardSequence(
+	ctx context.Context,
+	ref ExternalRef,
+	op string,
+	fn func(seq int) (bool, int, string, error),
+) (ExternalRef, error) {
 	cardMu := s.lockForCard(ref.CardID)
 	cardMu.Lock()
 	defer cardMu.Unlock()
@@ -650,37 +619,36 @@ func (s *CardKitService) updateStreamingContent(ctx context.Context, ref Externa
 	if err != nil {
 		return ref, err
 	}
-	req := larkcardkit.NewContentCardElementReqBuilder().
-		CardId(ref.CardID).
-		ElementId(ref.ContentElementID).
-		Body(larkcardkit.NewContentCardElementReqBodyBuilder().
-			Content(content).
-			Uuid(newUUIDv4()).
-			Sequence(int(seq)).
-			Build()).
-		Build()
-	resp, err := s.client.Cardkit.V1.CardElement.Content(ctx, req)
+	ok, code, msg, err := fn(int(seq))
 	if err != nil {
-		return ref, fmt.Errorf("cardkit stream content: %w", err)
+		return ref, fmt.Errorf("%s: %w", op, err)
 	}
-	if !resp.Success() {
-		return ref, fmt.Errorf("cardkit stream content failed: code=%d msg=%s", resp.Code, resp.Msg)
+	if !ok {
+		return ref, fmt.Errorf("%s failed: code=%d msg=%s", op, code, msg)
 	}
 	return ref, nil
 }
 
-func (s *CardKitService) closeStreamingMode(ctx context.Context, ref ExternalRef) (ExternalRef, error) {
-	cardMu := s.lockForCard(ref.CardID)
-	cardMu.Lock()
-	defer cardMu.Unlock()
+func (s *CardKitService) updateStreamingContent(ctx context.Context, ref ExternalRef, content string) (ExternalRef, error) {
+	return s.withCardSequence(ctx, ref, "cardkit stream content", func(seq int) (bool, int, string, error) {
+		req := larkcardkit.NewContentCardElementReqBuilder().
+			CardId(ref.CardID).
+			ElementId(ref.ContentElementID).
+			Body(larkcardkit.NewContentCardElementReqBodyBuilder().
+				Content(content).
+				Uuid(newUUIDv4()).
+				Sequence(seq).
+				Build()).
+			Build()
+		resp, err := s.client.Cardkit.V1.CardElement.Content(ctx, req)
+		if err != nil {
+			return false, 0, "", err
+		}
+		return resp.Success(), resp.Code, resp.Msg, nil
+	})
+}
 
-	if err := s.waitRate(ctx, ref.CardID); err != nil {
-		return ref, err
-	}
-	seq, err := s.nextSequence(&ref)
-	if err != nil {
-		return ref, err
-	}
+func (s *CardKitService) closeStreamingMode(ctx context.Context, ref ExternalRef) (ExternalRef, error) {
 	settingsJSON, err := json.Marshal(map[string]any{
 		"config": map[string]any{
 			"streaming_mode": false,
@@ -691,45 +659,48 @@ func (s *CardKitService) closeStreamingMode(ctx context.Context, ref ExternalRef
 	if err != nil {
 		return ref, err
 	}
-	req := larkcardkit.NewSettingsCardReqBuilder().
-		CardId(ref.CardID).
-		Body(larkcardkit.NewSettingsCardReqBodyBuilder().
-			Settings(string(settingsJSON)).
-			Uuid(newUUIDv4()).
-			Sequence(int(seq)).
-			Build()).
-		Build()
-	resp, err := s.client.Cardkit.V1.Card.Settings(ctx, req)
+	nextRef, err := s.withCardSequence(ctx, ref, "cardkit close streaming_mode", func(seq int) (bool, int, string, error) {
+		req := larkcardkit.NewSettingsCardReqBuilder().
+			CardId(ref.CardID).
+			Body(larkcardkit.NewSettingsCardReqBodyBuilder().
+				Settings(string(settingsJSON)).
+				Uuid(newUUIDv4()).
+				Sequence(seq).
+				Build()).
+			Build()
+		resp, err := s.client.Cardkit.V1.Card.Settings(ctx, req)
+		if err != nil {
+			return false, 0, "", err
+		}
+		return resp.Success(), resp.Code, resp.Msg, nil
+	})
 	if err != nil {
-		return ref, fmt.Errorf("cardkit close streaming_mode: %w", err)
+		return nextRef, err
 	}
-	if !resp.Success() {
-		return ref, fmt.Errorf("cardkit close streaming_mode failed: code=%d msg=%s", resp.Code, resp.Msg)
+	nextRef.StreamingMode = false
+	return nextRef, nil
+}
+
+func (s *CardKitService) elapsedSinceRFC3339(raw string) (time.Duration, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
 	}
-	ref.StreamingMode = false
-	return ref, nil
+	ts, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		return 0, false
+	}
+	return s.now().Sub(ts), true
 }
 
 func (s *CardKitService) needsRollover(ref ExternalRef) bool {
-	if strings.TrimSpace(ref.CardCreatedAt) == "" {
-		return false
-	}
-	createdAt, err := time.Parse(time.RFC3339, ref.CardCreatedAt)
-	if err != nil {
-		return false
-	}
-	return s.now().Sub(createdAt) >= CardRolloverAge
+	elapsed, ok := s.elapsedSinceRFC3339(ref.CardCreatedAt)
+	return ok && elapsed >= CardRolloverAge
 }
 
 func (s *CardKitService) shouldDowngradeStreaming(ref ExternalRef) bool {
-	if strings.TrimSpace(ref.StreamingStartedAt) == "" {
-		return false
-	}
-	startedAt, err := time.Parse(time.RFC3339, ref.StreamingStartedAt)
-	if err != nil {
-		return false
-	}
-	return s.now().Sub(startedAt) >= ChatStreamingDowngradeAge
+	elapsed, ok := s.elapsedSinceRFC3339(ref.StreamingStartedAt)
+	return ok && elapsed >= ChatStreamingDowngradeAge
 }
 
 func (s *CardKitService) nextSequence(ref *ExternalRef) (int32, error) {
@@ -821,14 +792,26 @@ func resolveReceiveIDType(threadID, explicit string) string {
 	}
 }
 
+func parseProxyFunc(proxyURL string) (func(*http.Request) (*url.URL, error), error) {
+	trimmed := strings.TrimSpace(proxyURL)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
+	}
+	return http.ProxyURL(parsed), nil
+}
+
 func buildHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if strings.TrimSpace(proxyURL) != "" {
-		parsed, err := url.Parse(strings.TrimSpace(proxyURL))
-		if err != nil {
-			return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
-		}
-		tr.Proxy = http.ProxyURL(parsed)
+	proxyFn, err := parseProxyFunc(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	if proxyFn != nil {
+		tr.Proxy = proxyFn
 	}
 	return &http.Client{
 		Transport: tr,
@@ -847,17 +830,6 @@ func makeChatReplyResult(ref ExternalRef, streamingClosed, downgraded bool) Chat
 		StreamingClosed: streamingClosed,
 		Downgraded:      downgraded,
 	}
-}
-
-func cloneStringMap(src map[string]string) map[string]string {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
 }
 
 func newUUIDv4() string {

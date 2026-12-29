@@ -422,6 +422,85 @@ func (g *LossGuard) OnPeerClose(onEvent func(SessionEvent), sessionID, fallbackD
 	g.EmitLost(onEvent, sessionID, detail)
 }
 
+// TitleTracker deduplicates session title updates and emits EventTitle on change.
+type TitleTracker struct {
+	mu   sync.Mutex
+	last string
+}
+
+// HasTitle reports whether a non-empty title has already been recorded.
+func (t *TitleTracker) HasTitle() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.last != ""
+}
+
+// Set records the latest known session title without emitting an event.
+func (t *TitleTracker) Set(raw string) {
+	title := strings.TrimSpace(raw)
+	t.mu.Lock()
+	t.last = title
+	t.mu.Unlock()
+}
+
+// EmitIfChanged records raw and invokes onEvent with EventTitle when the trimmed title changed.
+func (t *TitleTracker) EmitIfChanged(onEvent func(SessionEvent), sessionID, raw string) bool {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return false
+	}
+	t.mu.Lock()
+	if t.last == title {
+		t.mu.Unlock()
+		return false
+	}
+	t.last = title
+	t.mu.Unlock()
+	if onEvent != nil {
+		onEvent(SessionEvent{
+			Kind:      EventTitle,
+			SessionID: sessionID,
+			Detail:    title,
+		})
+	}
+	return true
+}
+
+// AppendJSONLLine marshals record as compact JSON and appends a newline-terminated line to path.
+func AppendJSONLLine(path string, record any) error {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	needsNewline := false
+	if f, rerr := os.Open(path); rerr == nil {
+		if st, serr := f.Stat(); serr == nil && st.Size() > 0 {
+			var tail [1]byte
+			if _, perr := f.ReadAt(tail[:], st.Size()-1); perr == nil && tail[0] != '\n' {
+				needsNewline = true
+			}
+		}
+		_ = f.Close()
+	}
+	payload := make([]byte, 0, len(raw)+2)
+	if needsNewline {
+		payload = append(payload, '\n')
+	}
+	payload = append(payload, raw...)
+	payload = append(payload, '\n')
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(payload)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
 // CompareVersions compares dot-separated semver strings (ignoring leading "v"
 // and pre-release/build suffixes), returning -1, 0, or 1.
 func CompareVersions(a, b string) int {

@@ -688,36 +688,49 @@ func antigravityConversationURL(addr, method string) string {
 	return base + "/product.v1.ConversationService/" + method
 }
 
-// AntigravityGetConversationTitle queries ConversationService/GetConversation for title or summary.
-func AntigravityGetConversationTitle(ctx context.Context, addr, csrf, conversationID string) (string, error) {
-	cid := strings.TrimSpace(conversationID)
-	if cid == "" {
-		return "", nil
-	}
+func callAntigravityConversationRPC(
+	ctx context.Context,
+	addr, csrf, method string,
+	payload any,
+	readLimit int64,
+) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	body, err := json.Marshal(map[string]any{"conversationId": cid})
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(
-		ctx, http.MethodPost, antigravityConversationURL(addr, "GetConversation"), bytes.NewReader(body),
+		ctx, http.MethodPost, antigravityConversationURL(addr, method), bytes.NewReader(body),
 	)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	req.Header.Set("x-antigravity-csrf-token", csrf)
 	resp, err := antigravityLSHTTPClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, readLimit))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("antigravity GetConversation HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("antigravity %s HTTP %d", method, resp.StatusCode)
+	}
+	return raw, nil
+}
+
+// AntigravityGetConversationTitle queries ConversationService/GetConversation for title or summary.
+func AntigravityGetConversationTitle(ctx context.Context, addr, csrf, conversationID string) (string, error) {
+	cid := strings.TrimSpace(conversationID)
+	if cid == "" {
+		return "", nil
+	}
+	raw, err := callAntigravityConversationRPC(ctx, addr, csrf, "GetConversation", map[string]any{"conversationId": cid}, 1<<20)
+	if err != nil {
+		return "", err
 	}
 	return parseAntigravityConversationTitle(raw), nil
 }
@@ -762,37 +775,13 @@ func AntigravityUpdateConversationTitle(ctx context.Context, addr, csrf, convers
 	if cid == "" {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	body, err := json.Marshal(map[string]any{
+	_, err := callAntigravityConversationRPC(ctx, addr, csrf, "UpdateConversation", map[string]any{
 		"conversationId": cid,
 		"annotations": map[string]any{
 			"title": strings.TrimSpace(title),
 		},
-	})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(
-		ctx, http.MethodPost, antigravityConversationURL(addr, "UpdateConversation"), bytes.NewReader(body),
-	)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	req.Header.Set("x-antigravity-csrf-token", csrf)
-	resp, err := antigravityLSHTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("antigravity UpdateConversation HTTP %d", resp.StatusCode)
-	}
-	return nil
+	}, 64<<10)
+	return err
 }
 
 // SyncAntigravityTitleIfConfigured syncs a title to the Antigravity LS when env credentials are available.

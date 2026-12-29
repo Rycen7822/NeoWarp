@@ -115,7 +115,6 @@ type boardCardView struct {
 	feedSummary        string
 	hasFeeds           bool
 	feedState          string
-	hasRemoteChannels  bool
 	remoteWatchCount   int
 	remoteSingleWatch  RemoteWatchInfo
 	remoteSingleTarget RemoteChannelOption
@@ -1125,7 +1124,6 @@ func boardCardViewFor(
 		feedSummary:        boardFeedSummaryText(rec.Feeds),
 		hasFeeds:           len(rec.Feeds) > 0,
 		feedState:          aggregateBoardFeedState(rec.Feeds, stateMap),
-		hasRemoteChannels:  len(channels) > 0,
 		remoteWatchCount:   len(bw),
 		remoteChannelCount: len(channels),
 	}
@@ -1152,18 +1150,13 @@ func boardFeedSummaryText(specs []bothome.FeedSpec) string {
 	return first + " +" + strconv.Itoa(len(specs)-1)
 }
 
-func renderBoardGalleryCard(
+func newBoardCardViewMemo(
 	t kit.Tokens,
-	sep float32,
 	props BoardDockProps,
-	dockState *DockState,
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
 	boardID string,
-	onSave func(bothome.BoardRecord),
-	onOpenRemoteSync func(boardID string),
-) {
-	p := t.Palette
-	cardMemo := ui.NewMemo(func() boardCardView {
+) ui.Reader[boardCardView] {
+	return ui.NewMemo(func() boardCardView {
 		rec, ok := lookupBoardRecord(boardsSig.Get(), boardID)
 		if !ok {
 			return boardCardView{missing: true}
@@ -1182,6 +1175,20 @@ func renderBoardGalleryCard(
 		}
 		return boardCardViewFor(t, rec, stateMap, channels, watches)
 	})
+}
+
+func renderBoardGalleryCard(
+	t kit.Tokens,
+	sep float32,
+	props BoardDockProps,
+	dockState *DockState,
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	boardID string,
+	onSave func(bothome.BoardRecord),
+	onOpenRemoteSync func(boardID string),
+) {
+	p := t.Palette
+	cardMemo := newBoardCardViewMemo(t, props, boardsSig, boardID)
 
 	ui.Column().Role(ui.RoleListItem).Label("Board card "+boardID).Style(
 		s.Grow(1),
@@ -1342,25 +1349,7 @@ func renderBoardDetailView(
 	onClose func(),
 ) {
 	p := t.Palette
-	headerMemo := ui.NewMemo(func() boardCardView {
-		rec, ok := lookupBoardRecord(boardsSig.Get(), boardID)
-		if !ok {
-			return boardCardView{missing: true}
-		}
-		var stateMap map[string]string
-		if props.FeedStates != nil {
-			stateMap = props.FeedStates.Get()
-		}
-		var channels []RemoteChannelOption
-		if props.RemoteChannels != nil {
-			channels = props.RemoteChannels.Get()
-		}
-		var watches []RemoteWatchInfo
-		if props.RemoteWatches != nil {
-			watches = props.RemoteWatches.Get()
-		}
-		return boardCardViewFor(t, rec, stateMap, channels, watches)
-	})
+	headerMemo := newBoardCardViewMemo(t, props, boardsSig, boardID)
 
 	bodyKeyMemo := ui.NewMemo(func() boardBodyKey {
 		rec, ok := lookupBoardRecord(boardsSig.Get(), boardID)
@@ -1924,7 +1913,7 @@ func renderBoardRemoteSyncButton(
 	cv boardCardView,
 	onOpenDialog func(boardID string),
 ) {
-	if !cv.hasRemoteChannels && cv.remoteWatchCount == 0 {
+	if cv.remoteChannelCount == 0 && cv.remoteWatchCount == 0 {
 		return
 	}
 	quickStop := cv.remoteWatchCount == 1 && cv.remoteChannelCount <= 1
@@ -1964,6 +1953,16 @@ func renderBoardRemoteSyncButton(
 	})
 }
 
+func resolveRemoteChannelID(selected string, channels []RemoteChannelOption) string {
+	if cid := strings.TrimSpace(selected); cid != "" {
+		return cid
+	}
+	if len(channels) > 0 {
+		return channels[0].ID
+	}
+	return ""
+}
+
 func renderBoardRemoteSyncDialog(
 	t kit.Tokens,
 	sep float32,
@@ -1986,9 +1985,7 @@ func renderBoardRemoteSyncDialog(
 
 		initialChannel := ""
 		if props.RemoteChannels != nil {
-			if chs := props.RemoteChannels.Peek(); len(chs) > 0 {
-				initialChannel = chs[0].ID
-			}
+			initialChannel = resolveRemoteChannelID("", props.RemoteChannels.Peek())
 		}
 		selectedChannelSig := ui.NewSignal(initialChannel)
 		threadIDSig := ui.NewSignal("")
@@ -2073,10 +2070,7 @@ func renderBoardRemoteSyncDialog(
 							}
 						}
 						ui.Dynamic(func() {
-							sel := strings.TrimSpace(selectedChannelSig.Get())
-							if sel == "" && len(channels) > 0 {
-								sel = channels[0].ID
-							}
+							sel := resolveRemoteChannelID(selectedChannelSig.Get(), channels)
 							kit.SegmentedControl(kit.SegmentedProps{
 								Tokens:   t,
 								Label:    t.T(i18n.KeyBoardRemoteSyncChannel),
@@ -2128,10 +2122,7 @@ func renderBoardRemoteSyncDialog(
 						Icon:    icons.Globe,
 						Variant: kit.ButtonPrimary,
 						OnClick: func() {
-							cid := strings.TrimSpace(selectedChannelSig.Peek())
-							if cid == "" && len(channels) > 0 {
-								cid = channels[0].ID
-							}
+							cid := resolveRemoteChannelID(selectedChannelSig.Peek(), channels)
 							if cid != "" && props.OnRemoteSyncStart != nil {
 								props.OnRemoteSyncStart(rec, cid, strings.TrimSpace(threadIDSig.Peek()))
 							}

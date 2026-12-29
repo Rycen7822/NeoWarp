@@ -67,24 +67,13 @@ func DownsampleLTTB(points []ChartPoint, maxPoints int) []ChartPoint {
 		selected[idx] = struct{}{}
 	}
 
-	lttbTarget := maxPoints
-	lttbIndices := runStandardLTTB(clean, lttbTarget)
-	for _, idx := range lttbIndices {
+	for _, idx := range runStandardLTTB(clean, maxPoints) {
 		if len(selected) >= maxPoints {
 			break
 		}
 		selected[idx] = struct{}{}
 	}
-
-	indices := mapKeysSorted(selected)
-	if len(indices) > maxPoints {
-		indices = trimToCapPreserving(indices, mandatory, maxPoints)
-	}
-	out := make([]ChartPoint, 0, len(indices))
-	for _, idx := range indices {
-		out = append(out, clean[idx])
-	}
-	return out
+	return pickSortedPoints(clean, mapKeysSorted(selected), maxPoints)
 }
 
 func filterFinitePoints(points []ChartPoint) []ChartPoint {
@@ -216,35 +205,4 @@ func pickSortedPoints(points []ChartPoint, indices []int, maxPoints int) []Chart
 		out = append(out, points[idx])
 	}
 	return out
-}
-
-func trimToCapPreserving(indices []int, mandatory map[int]struct{}, capN int) []int {
-	if len(indices) <= capN {
-		return indices
-	}
-	kept := make([]int, 0, capN)
-	optional := make([]int, 0, len(indices))
-	for _, idx := range indices {
-		if _, req := mandatory[idx]; req {
-			kept = append(kept, idx)
-		} else {
-			optional = append(optional, idx)
-		}
-	}
-	rem := capN - len(kept)
-	if rem > 0 && len(optional) > 0 {
-		step := float64(len(optional)) / float64(rem)
-		for i := 0; i < rem; i++ {
-			pos := int(math.Floor(float64(i) * step))
-			if pos >= len(optional) {
-				pos = len(optional) - 1
-			}
-			kept = append(kept, optional[pos])
-		}
-	}
-	sort.Ints(kept)
-	if len(kept) > capN {
-		kept = kept[:capN]
-	}
-	return kept
 }

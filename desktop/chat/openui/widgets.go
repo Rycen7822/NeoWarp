@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	coreopenui "github.com/Rycen7822/NeoWarp/core/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/mathview"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -659,7 +660,7 @@ func (rc *renderCtx) renderImageNode(node *ComponentNode) {
 					ui.Text(alt).Style(ot.sansAttrs(ot.uiSize, s.Medium, ot.strongInk)...)
 					ui.Text(src).Style(ot.sansAttrs(ot.captionSize, s.Regular, ot.mutedInk)...)
 				})
-				if safeURL, ok := validateOpenURL(src); ok {
+				if safeURL, ok := SafeOpenURL(src); ok {
 					kit.Button(kit.ButtonProps{
 						Tokens:  t,
 						Text:    host,
@@ -1134,7 +1135,7 @@ func (rc *renderCtx) renderSourceNoteNode(node *ComponentNode, formName string) 
 		if summary != "" {
 			ui.Text(summary).Style(ot.sansAttrs(ot.microSize, s.Regular, ot.mutedInk)...)
 		}
-		if safeURL, ok := validateOpenURL(rawURL); ok {
+		if safeURL, ok := SafeOpenURL(rawURL); ok {
 			lnk := ui.Box().Role(ui.RoleLink).Label(safeURL).Focusable().Style(s.Cursor(s.CursorPointer))
 			lnk.OnClick(func() {
 				rc.rt.DispatchAction(&ActionPlan{
@@ -1167,7 +1168,7 @@ func (rc *renderCtx) renderSmartKPIStatic(node *ComponentNode) {
 	fmtKind := strings.ToLower(strings.TrimSpace(propString(node, "format")))
 	unit := strings.TrimSpace(propString(node, "unit"))
 	if num, ok := stdNum(rawVal); ok && fmtKind != "" {
-		if formatted, err := fnFormat(nil, "", []any{num, fmtKind}); err == nil {
+		if formatted, err := coreopenui.FormatValue(num, fmtKind); err == nil {
 			valText = toStringJS(formatted)
 		}
 	}
@@ -1405,7 +1406,7 @@ func (rc *renderCtx) renderBreakdownStatic(node *ComponentNode, formName string,
 		for i, it := range items {
 			weights[i] = it.sig.Get()
 		}
-		res, err := fnAllocate(nil, "", []any{100.0, weights, 1.0})
+		res, err := coreopenui.AllocateShares(100.0, weights, 1.0)
 		shares := make([]float64, len(items))
 		if err == nil {
 			if arr, ok := res.([]any); ok {

@@ -1620,7 +1620,7 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 				h.handleSwarmEventPayload(env.Payload)
 				return
 			}
-			if env.Type == string(wireEventSessionTitle) || env.Type == "chat.session.title_changed" {
+			if env.Type == string(journal.WireEventSessionTitle) || env.Type == "chat.session.title_changed" {
 				h.handleChatSessionTitleEnvelope(topic, env.Payload)
 				return
 			}

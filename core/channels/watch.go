@@ -115,40 +115,12 @@ type WatchManager struct {
 
 // NewWatchManager creates a WatchManager with platform-agnostic evaluation and delivery hooks.
 func NewWatchManager(opts WatchOptions) *WatchManager {
-	minInt := opts.MinInterval
-	if minInt <= 0 {
-		minInt = MinWatchThrottleInterval
-	}
-	defInt := opts.DefaultInterval
-	if defInt <= 0 {
-		defInt = DefaultWatchInterval
-	}
-	if defInt < minInt {
-		defInt = minInt
-	}
-	idleAfter := opts.IdleSlowdownAfter
-	if idleAfter <= 0 {
-		idleAfter = DefaultIdleSlowdownAfter
-	}
-	maxIdle := opts.MaxIdleInterval
-	if maxIdle <= 0 {
-		maxIdle = DefaultMaxIdleInterval
-	}
-	if maxIdle < defInt {
-		maxIdle = defInt
-	}
-	alertCD := opts.AlertCooldown
-	if alertCD <= 0 {
-		alertCD = DefaultAlertCooldown
-	}
-	tick := opts.TickInterval
-	if tick <= 0 {
-		tick = min(time.Second, defInt)
-	}
-	clock := opts.Clock
-	if clock == nil {
-		clock = func() time.Time { return time.Now().UTC() }
-	}
+	minInt := defaultDuration(opts.MinInterval, MinWatchThrottleInterval)
+	defInt := max(defaultDuration(opts.DefaultInterval, DefaultWatchInterval), minInt)
+	idleAfter := defaultDuration(opts.IdleSlowdownAfter, DefaultIdleSlowdownAfter)
+	maxIdle := max(defaultDuration(opts.MaxIdleInterval, DefaultMaxIdleInterval), defInt)
+	alertCD := defaultDuration(opts.AlertCooldown, DefaultAlertCooldown)
+	tick := defaultDuration(opts.TickInterval, min(time.Second, defInt))
 	return &WatchManager{
 		store:             opts.Store,
 		evaluator:         opts.Evaluator,
@@ -160,7 +132,7 @@ func NewWatchManager(opts WatchOptions) *WatchManager {
 		maxIdleInterval:   maxIdle,
 		alertCooldown:     alertCD,
 		tickInterval:      tick,
-		now:               clock,
+		now:               defaultClock(opts.Clock),
 		entries:           make(map[string]*watchedEntry),
 	}
 }

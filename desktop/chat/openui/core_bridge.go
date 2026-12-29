@@ -67,15 +67,15 @@ type (
 
 	omittedValue   = coreopenui.OmittedValue
 	mutationResult = coreopenui.MutationResult
-	parsedDate     = coreopenui.ParsedDate
 )
 
 const (
-	StmtValue     = openuilang.StmtValue
-	StmtState     = openuilang.StmtState
-	StmtQuery     = openuilang.StmtQuery
-	StmtMutation  = openuilang.StmtMutation
-	maxParseDepth = coreopenui.MaxParseDepth
+	StmtValue          = openuilang.StmtValue
+	StmtState          = openuilang.StmtState
+	StmtQuery          = openuilang.StmtQuery
+	StmtMutation       = openuilang.StmtMutation
+	maxParseDepth      = coreopenui.MaxParseDepth
+	maxToolCallRecords = coreopenui.MaxToolCallRecords
 )
 
 var (
@@ -126,7 +126,6 @@ func TraceDataSources(doc *Document) map[string]StatementProvenance {
 func WithForcedRefresh(ctx context.Context) context.Context { return coreopenui.WithForcedRefresh(ctx) }
 func IsForcedRefresh(ctx context.Context) bool              { return coreopenui.IsForcedRefresh(ctx) }
 func SafeOpenURL(raw string) (string, bool)                 { return coreopenui.SafeOpenURL(raw) }
-func validateOpenURL(raw string) (string, bool)             { return coreopenui.SafeOpenURL(raw) }
 func ExtractOpenUIContext(raw string) (string, bool)        { return coreopenui.ExtractOpenUIContext(raw) }
 func ParseOpenUIContext(raw string) (any, string, bool)     { return coreopenui.ParseOpenUIContext(raw) }
 func FormatOpenUIContext(content string, ctx any, includeEnd bool) (string, error) {
@@ -154,59 +153,23 @@ func concatStringJS(v any) string                          { return coreopenui.C
 func formatNumberJS(n float64) string                      { return coreopenui.FormatNumberJS(n) }
 func toNumber(v any) float64                               { return coreopenui.ToNumber(v) }
 func toBool(v any) bool                                    { return coreopenui.ToBool(v) }
-func toMapAny(v any) map[string]any                        { return coreopenui.ToMapAny(v) }
 func localeCompare(a, b string) int                        { return coreopenui.LocaleCompare(a, b) }
 func stdNum(v any) (float64, bool)                         { return coreopenui.ParseNumber(v) }
 func parseColorChannels(raw string) ([3]int, bool)         { return coreopenui.ParseColorChannels(raw) }
 func looksLikeISODate(v any) bool                          { return coreopenui.LooksLikeISODate(v) }
-func parseDateInput(v any) (parsedDate, error)             { return coreopenui.ParseDateInput(v) }
+func parseDateInput(v any) (coreopenui.ParsedDate, error) {
+	return coreopenui.ParseDateInput(v)
+}
 func formatGroupedNumber(n float64, minFrac, maxFrac int) string {
 	return coreopenui.FormatGroupedNumber(n, minFrac, maxFrac)
-}
-func fnFormat(_ any, _ string, args []any) (any, error) {
-	if len(args) < 2 {
-		return nil, nil
-	}
-	kind, _ := args[1].(string)
-	return coreopenui.FormatValue(args[0], kind)
-}
-func fnAllocate(_ any, _ string, args []any) (any, error) {
-	if len(args) < 3 {
-		return nil, nil
-	}
-	total := coreopenui.ToNumber(args[0])
-	weights, _ := args[1].([]any)
-	dec := coreopenui.ToNumber(args[2])
-	return coreopenui.AllocateShares(total, weights, dec)
 }
 func isBuiltinAction(name string) bool { return coreopenui.IsBuiltinAction(name) }
 func resolveComponentArgExprs(call *CallExpr, spec *ComponentSpec) ([]Expr, bool) {
 	return coreopenui.ResolveComponentArgExprs(call, spec)
 }
-func valueMatchesType(val any, ps PropSpec, streaming bool) bool {
-	return coreopenui.ValueMatchesType(val, ps, streaming)
-}
-func applyPropFallback(dst map[string]any, ps PropSpec, onMissingRequired func()) bool {
-	return coreopenui.ApplyPropFallback(dst, ps, onMissingRequired)
-}
-func evaluateParsedStatements(
-	lib *LibrarySpec,
-	stmts map[string]*Statement,
-	order []string,
-	incomplete bool,
-	streaming bool,
-	rt *Runtime,
-) *Document {
-	var state coreopenui.EvalStateProvider
-	if rt != nil {
-		state = rt
+func (rt *Runtime) evalState() coreopenui.EvalStateProvider {
+	if rt == nil {
+		return nil
 	}
-	return coreopenui.EvaluateStatements(lib, stmts, order, incomplete, streaming, state)
-}
-func newDocEvalContext(doc *Document, rt *Runtime, streaming bool, locals map[string]any) *coreopenui.Evaluator {
-	var state coreopenui.EvalStateProvider
-	if rt != nil {
-		state = rt
-	}
-	return coreopenui.NewDocEvaluator(doc, state, streaming, locals)
+	return rt
 }

@@ -13,17 +13,41 @@ import (
 	"time"
 )
 
-// Plugin coordinates stdio JSON-RPC 2.0 handling, CardKit API operations, and larkws lifecycle.
-type Plugin struct {
-	peer *WirePeer
-
-	mu        sync.Mutex
-	enabled   bool
+type connSettings struct {
 	domain    string
 	baseURL   string
 	appID     string
 	appSecret string
 	proxyURL  string
+}
+
+func (c connSettings) withOverrides(settings map[string]any, secrets map[string]string) connSettings {
+	c.domain = settingString(settings, "domain", c.domain)
+	c.baseURL = settingString(settings, "base_url", c.baseURL)
+	c.appID = settingString(settings, "app_id", c.appID)
+	c.proxyURL = settingString(settings, "proxy_url", c.proxyURL)
+	if sec := strings.TrimSpace(secrets["app_secret"]); sec != "" {
+		c.appSecret = sec
+	}
+	return c
+}
+
+func (c connSettings) cardKitConfig() CardKitConfig {
+	return CardKitConfig{
+		Domain:    c.domain,
+		BaseURL:   c.baseURL,
+		AppID:     c.appID,
+		AppSecret: c.appSecret,
+		ProxyURL:  c.proxyURL,
+	}
+}
+
+// Plugin coordinates stdio JSON-RPC 2.0 handling, CardKit API operations, and larkws lifecycle.
+type Plugin struct {
+	peer *WirePeer
+
+	mu        sync.Mutex
+	conn      connSettings
 	cardkit   *CardKitService
 	ws        *WSBridge
 	disableWS bool
@@ -34,7 +58,7 @@ type Plugin struct {
 // NewPlugin creates a Feishu channel plugin instance ready to attach to a WirePeer.
 func NewPlugin() *Plugin {
 	return &Plugin{
-		domain:   "feishu",
+		conn:     connSettings{domain: "feishu"},
 		shutdown: make(chan struct{}),
 	}
 }
@@ -106,64 +130,41 @@ func (p *Plugin) handleInitialize(raw json.RawMessage) (any, *RPCError) {
 	}, nil
 }
 
+func (p *Plugin) configureError(msg string) ConfigureResult {
+	p.notifyStatus("error", msg)
+	return ConfigureResult{OK: false, State: "error", Status: "error", Message: msg, Error: msg}
+}
+
 func (p *Plugin) handleConfigure(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
 	var params ConfigureParams
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return nil, &RPCError{Code: -32602, Message: "invalid configure params: " + err.Error()}
 	}
 
-	domain := settingString(params.Settings, "domain", "feishu")
-	baseURL := settingString(params.Settings, "base_url", "")
-	appID := settingString(params.Settings, "app_id", "")
-	proxyURL := settingString(params.Settings, "proxy_url", "")
-	appSecret := strings.TrimSpace(params.Secrets["app_secret"])
+	cfg := (connSettings{domain: "feishu"}).withOverrides(params.Settings, params.Secrets)
 
 	p.stopWS(ctx)
 
 	if !params.Enabled {
 		p.mu.Lock()
-		p.enabled = false
-		p.domain = domain
-		p.baseURL = baseURL
-		p.appID = appID
-		p.appSecret = appSecret
-		p.proxyURL = proxyURL
+		p.conn = cfg
 		p.cardkit = nil
 		p.mu.Unlock()
 		p.notifyStatus("disconnected", "")
 		return ConfigureResult{OK: true, State: "disconnected", Status: "disconnected"}, nil
 	}
 
-	if appID == "" || appSecret == "" {
-		p.notifyStatus("error", "app_id and app_secret are required")
-		return ConfigureResult{
-			OK:      false,
-			State:   "error",
-			Status:  "error",
-			Message: "app_id and app_secret are required",
-			Error:   "app_id and app_secret are required",
-		}, nil
+	if cfg.appID == "" || cfg.appSecret == "" {
+		return p.configureError("app_id and app_secret are required"), nil
 	}
 
-	ck, err := NewCardKitService(CardKitConfig{
-		Domain:    domain,
-		BaseURL:   baseURL,
-		AppID:     appID,
-		AppSecret: appSecret,
-		ProxyURL:  proxyURL,
-	})
+	ck, err := NewCardKitService(cfg.cardKitConfig())
 	if err != nil {
-		p.notifyStatus("error", err.Error())
-		return ConfigureResult{OK: false, State: "error", Status: "error", Message: err.Error(), Error: err.Error()}, nil
+		return p.configureError(err.Error()), nil
 	}
 
 	p.mu.Lock()
-	p.enabled = true
-	p.domain = domain
-	p.baseURL = baseURL
-	p.appID = appID
-	p.appSecret = appSecret
-	p.proxyURL = proxyURL
+	p.conn = cfg
 	p.cardkit = ck
 	skipWS := p.disableWS
 	p.mu.Unlock()
@@ -174,19 +175,18 @@ func (p *Plugin) handleConfigure(ctx context.Context, raw json.RawMessage) (any,
 	}
 
 	bridge, err := NewWSBridge(WSBridgeConfig{
-		Domain:    domain,
-		BaseURL:   baseURL,
-		AppID:     appID,
-		AppSecret: appSecret,
-		ProxyURL:  proxyURL,
+		Domain:    cfg.domain,
+		BaseURL:   cfg.baseURL,
+		AppID:     cfg.appID,
+		AppSecret: cfg.appSecret,
+		ProxyURL:  cfg.proxyURL,
 		OnMessage: p.forwardInboundMessage,
 		OnAction:  p.forwardInboundAction,
 		OnConfirm: p.sendConfirmPrompt,
 		OnStatus:  p.notifyStatus,
 	})
 	if err != nil {
-		p.notifyStatus("error", err.Error())
-		return ConfigureResult{OK: false, State: "error", Status: "error", Message: err.Error(), Error: err.Error()}, nil
+		return p.configureError(err.Error()), nil
 	}
 
 	p.mu.Lock()
@@ -194,8 +194,7 @@ func (p *Plugin) handleConfigure(ctx context.Context, raw json.RawMessage) (any,
 	p.mu.Unlock()
 
 	if err := bridge.Start(context.Background()); err != nil {
-		p.notifyStatus("error", err.Error())
-		return ConfigureResult{OK: false, State: "error", Status: "error", Message: err.Error(), Error: err.Error()}, nil
+		return p.configureError(err.Error()), nil
 	}
 	return ConfigureResult{OK: true, State: "connecting", Status: "connecting"}, nil
 }
@@ -209,35 +208,19 @@ func (p *Plugin) handleTest(ctx context.Context, raw json.RawMessage) (any, *RPC
 	}
 
 	p.mu.Lock()
-	domain := p.domain
-	baseURL := p.baseURL
-	appID := p.appID
-	appSecret := p.appSecret
-	proxyURL := p.proxyURL
+	cfg := p.conn
 	existing := p.cardkit
 	p.mu.Unlock()
 
 	override := len(params.Settings) > 0 || len(params.Secrets) > 0
 	if override {
-		domain = settingString(params.Settings, "domain", domain)
-		baseURL = settingString(params.Settings, "base_url", baseURL)
-		appID = settingString(params.Settings, "app_id", appID)
-		proxyURL = settingString(params.Settings, "proxy_url", proxyURL)
-		if sec := strings.TrimSpace(params.Secrets["app_secret"]); sec != "" {
-			appSecret = sec
-		}
+		cfg = cfg.withOverrides(params.Settings, params.Secrets)
 	}
 
 	ck := existing
 	if override || ck == nil {
 		var err error
-		ck, err = NewCardKitService(CardKitConfig{
-			Domain:    domain,
-			BaseURL:   baseURL,
-			AppID:     appID,
-			AppSecret: appSecret,
-			ProxyURL:  proxyURL,
-		})
+		ck, err = NewCardKitService(cfg.cardKitConfig())
 		if err != nil {
 			return TestResult{OK: false, Error: err.Error()}, nil
 		}
@@ -248,6 +231,18 @@ func (p *Plugin) handleTest(ctx context.Context, raw json.RawMessage) (any, *RPC
 		return TestResult{OK: false, LatencyMS: latency, Error: err.Error()}, nil
 	}
 	return TestResult{OK: true, LatencyMS: latency, Message: "Feishu credentials verified"}, nil
+}
+
+func newSurfaceRefResult(ref ExternalRef, rolledOver bool) SurfaceRefResult {
+	rawRef := ref.MarshalJSONString()
+	return SurfaceRefResult{
+		ExternalRefJSON: rawRef,
+		ExternalRef:     json.RawMessage(rawRef),
+		CardID:          ref.CardID,
+		MessageID:       ref.MessageID,
+		Sequence:        ref.Sequence,
+		RolledOver:      rolledOver,
+	}
 }
 
 func (p *Plugin) handleSurfacePublish(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
@@ -275,14 +270,7 @@ func (p *Plugin) handleSurfacePublish(ctx context.Context, raw json.RawMessage) 
 	if err != nil {
 		return nil, &RPCError{Code: -32002, Message: err.Error()}
 	}
-	rawRef := published.MarshalJSONString()
-	return SurfaceRefResult{
-		ExternalRefJSON: rawRef,
-		ExternalRef:     json.RawMessage(rawRef),
-		CardID:          published.CardID,
-		MessageID:       published.MessageID,
-		Sequence:        published.Sequence,
-	}, nil
+	return newSurfaceRefResult(published, false), nil
 }
 
 func (p *Plugin) handleSurfaceUpdate(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
@@ -311,15 +299,7 @@ func (p *Plugin) handleSurfaceUpdate(ctx context.Context, raw json.RawMessage) (
 	if err != nil {
 		return nil, &RPCError{Code: -32002, Message: err.Error()}
 	}
-	rawRef := updated.MarshalJSONString()
-	return SurfaceRefResult{
-		ExternalRefJSON: rawRef,
-		ExternalRef:     json.RawMessage(rawRef),
-		CardID:          updated.CardID,
-		MessageID:       updated.MessageID,
-		Sequence:        updated.Sequence,
-		RolledOver:      rolledOver,
-	}, nil
+	return newSurfaceRefResult(updated, rolledOver), nil
 }
 
 func (p *Plugin) handleSurfaceAlert(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
@@ -424,7 +404,7 @@ func (p *Plugin) makeImageResolver(ck *CardKitService, surfaceID string, ref *Ex
 			Width:      blk.Width,
 			Height:     blk.Height,
 		}, &res)
-		if err != nil || res.Unavailable || (!res.Available && strings.TrimSpace(res.PNGBase64) == "") || strings.TrimSpace(res.PNGBase64) == "" {
+		if err != nil || res.Unavailable || strings.TrimSpace(res.PNGBase64) == "" {
 			return "", err
 		}
 		pngBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(res.PNGBase64))
@@ -478,7 +458,7 @@ func (p *Plugin) sendConfirmPrompt(
 	if rpcErr != nil {
 		return fmt.Errorf("%s", rpcErr.Message)
 	}
-	cardBytes, err := marshalCardBytes(card)
+	cardBytes, err := json.Marshal(card)
 	if err != nil {
 		return err
 	}

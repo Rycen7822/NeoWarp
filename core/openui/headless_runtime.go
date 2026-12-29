@@ -16,26 +16,607 @@ import (
 const (
 	headlessQueryTimeout       = 5 * time.Second
 	headlessForcedQueryTimeout = 8 * time.Second
-	headlessMaxBackoffSeconds  = 30
-	headlessMaxToolCallRecords = 256
+	maxQueryBackoffSeconds     = 30
+	MaxToolCallRecords         = 256
 )
 
-type headlessQuerySlot struct {
-	result      any
-	loaded      bool
-	failed      bool
-	loading     bool
-	hasError    bool
-	errDiag     Diagnostic
-	lastArg     string
-	defSig      string
-	epoch       uint64
-	cancel      context.CancelFunc
-	status      string
-	updatedAt   string
-	updatedTime time.Time
-	errCount    int
-	idleSince   time.Time
+type QuerySlot struct {
+	Result      any
+	Loaded      bool
+	Failed      bool
+	Loading     bool
+	HasError    bool
+	ErrDiag     Diagnostic
+	LastArg     string
+	DefSig      string
+	Epoch       uint64
+	Cancel      context.CancelFunc
+	Status      string
+	UpdatedAt   string
+	UpdatedTime time.Time
+	ErrCount    int
+	IdleSince   time.Time
+}
+
+func (slot *QuerySlot) ApplyOutcome(name, toolName, sig string, res any, err error) bool {
+	slot.LastArg = sig
+	if err != nil {
+		slot.Failed = true
+		slot.ErrCount++
+		slot.Status = "error"
+		slot.IdleSince = time.Time{}
+		slot.HasError = true
+		slot.ErrDiag = Diagnostic{
+			Source:      "query",
+			Code:        "tool-error",
+			StatementID: name,
+			Component:   "Query",
+			ToolName:    toolName,
+			Message:     err.Error(),
+		}
+		return false
+	}
+	now := nowFunc()
+	slot.Result = res
+	slot.Loaded = true
+	slot.Failed = false
+	status, updatedAt := InspectLiveResult(res)
+	slot.Status = status
+	if status == "error" {
+		slot.ErrCount++
+		errMsg := "query reported error status"
+		if m, ok := res.(map[string]any); ok {
+			if rawErr, ok := m["error"].(string); ok && strings.TrimSpace(rawErr) != "" {
+				errMsg = strings.TrimSpace(rawErr)
+			}
+		}
+		slot.HasError = true
+		slot.ErrDiag = Diagnostic{
+			Source:      "query",
+			Code:        "tool-error",
+			StatementID: name,
+			Component:   "Query",
+			ToolName:    toolName,
+			Message:     errMsg,
+		}
+	} else {
+		slot.ErrCount = 0
+		slot.HasError = false
+		slot.ErrDiag = Diagnostic{}
+	}
+	if updatedAt == "" {
+		updatedAt = now.Format("15:04:05")
+	}
+	slot.UpdatedAt = updatedAt
+	slot.UpdatedTime = now
+	if status == "idle" {
+		if slot.IdleSince.IsZero() {
+			slot.IdleSince = now
+		}
+	} else {
+		slot.IdleSince = time.Time{}
+	}
+	return true
+}
+
+func EvalQueryRefreshSeconds(doc *Document, state EvalStateProvider, id string, qd *QueryDef) float64 {
+	if qd == nil {
+		return 0
+	}
+	if qd.RefreshExpr != nil && doc != nil && state != nil {
+		ev := newDocEvalContext(doc, state, false, nil)
+		return toNumber(ev.evalExpr(qd.RefreshExpr, id, false))
+	}
+	return qd.RefreshSeconds
+}
+
+func OrderedPollingQueryIDs(doc *Document, state EvalStateProvider) ([]string, map[string]float64) {
+	if doc == nil || len(doc.Queries) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(doc.Queries))
+	out := make([]string, 0, len(doc.Queries))
+	raw := make(map[string]float64, len(doc.Queries))
+	add := func(id string) {
+		qd := doc.Queries[id]
+		if qd == nil {
+			return
+		}
+		sec := EvalQueryRefreshSeconds(doc, state, id, qd)
+		if !IsPositiveRefresh(sec) {
+			return
+		}
+		out = append(out, id)
+		raw[id] = sec
+	}
+	for _, id := range doc.Order {
+		if doc.Queries[id] == nil {
+			continue
+		}
+		seen[id] = true
+		add(id)
+	}
+	if len(seen) < len(doc.Queries) {
+		for _, id := range slices.Sorted(maps.Keys(doc.Queries)) {
+			if !seen[id] {
+				add(id)
+			}
+		}
+	}
+	return out, raw
+}
+
+func EffectiveQueryRefreshSeconds(
+	id string,
+	rawRefresh float64,
+	pollingIDs []string,
+	p LivePolicy,
+	slot *QuerySlot,
+	ensureSlot func() *QuerySlot,
+) (int, bool) {
+	if !IsPositiveRefresh(rawRefresh) {
+		if ensureSlot != nil && slot != nil && slot.HasError && slot.ErrDiag.Code == "polling-limit-exceeded" {
+			slot.HasError = false
+			slot.ErrDiag = Diagnostic{}
+		}
+		return 0, false
+	}
+	rank := slices.Index(pollingIDs, id)
+	if rank < 0 {
+		return 0, false
+	}
+	if rank >= p.MaxPollingQueries {
+		if ensureSlot != nil {
+			s := ensureSlot()
+			s.HasError = true
+			s.ErrDiag = Diagnostic{
+				Source:      "query",
+				Code:        "polling-limit-exceeded",
+				StatementID: id,
+				Component:   "Query",
+				Severity:    "warning",
+				Message:     fmt.Sprintf("Polling query limit (%d) exceeded", p.MaxPollingQueries),
+			}
+		}
+		return 0, false
+	}
+	if ensureSlot != nil && slot != nil && slot.HasError && slot.ErrDiag.Code == "polling-limit-exceeded" {
+		slot.HasError = false
+		slot.ErrDiag = Diagnostic{}
+	}
+	status := ""
+	errCount := 0
+	var idleSince time.Time
+	if slot != nil {
+		status = slot.Status
+		errCount = slot.ErrCount
+		idleSince = slot.IdleSince
+	}
+	if p.AutoPauseInactive && status == "finished" {
+		return 0, false
+	}
+	rawSec := min(rawRefresh, 86400)
+	base := max(int(math.Ceil(rawSec)), p.MinRefreshSeconds)
+	sec := base
+	if errCount > 0 {
+		capSec := max(maxQueryBackoffSeconds, base)
+		backed := base * (1 << min(errCount, 6))
+		if backed > capSec {
+			backed = capSec
+		}
+		sec = backed
+	} else if status == "stopped" && p.IdleSlowdownSeconds > 0 {
+		if slow := max(15, base*4); slow > sec {
+			sec = slow
+		}
+	} else if status == "idle" && p.IdleSlowdownSeconds > 0 {
+		slow := max(5, base*2)
+		if !idleSince.IsZero() && nowFunc().Sub(idleSince) >= time.Duration(p.IdleSlowdownSeconds)*time.Second {
+			slow = max(15, base*4)
+		}
+		if slow > sec {
+			sec = slow
+		}
+	}
+	return sec, true
+}
+
+func AggregateLiveSummary[S any](
+	pollingIDs []string,
+	rawSecs map[string]float64,
+	p LivePolicy,
+	paused bool,
+	queries map[string]*S,
+	slotOf func(*S) *QuerySlot,
+) LiveQuerySummary {
+	if len(pollingIDs) == 0 {
+		return LiveQuerySummary{Status: "idle", Paused: paused}
+	}
+	limit := min(len(pollingIDs), p.MaxPollingQueries)
+	var (
+		intervalSec int
+		activeCount int
+		errorCount  int
+		lastUpdated string
+		lastTime    time.Time
+		hasLive     bool
+		hasIdle     bool
+		hasStopped  bool
+		hasError    bool
+		allFinished = limit > 0
+	)
+	for _, id := range pollingIDs[:limit] {
+		var slot *QuerySlot
+		if raw := queries[id]; raw != nil {
+			slot = slotOf(raw)
+		}
+		if secs, ok := EffectiveQueryRefreshSeconds(id, rawSecs[id], pollingIDs, p, slot, nil); ok {
+			activeCount++
+			if intervalSec == 0 || secs < intervalSec {
+				intervalSec = secs
+			}
+		}
+		status := ""
+		failed := false
+		errCnt := 0
+		updatedAt := ""
+		var updatedTime time.Time
+		if slot != nil {
+			status = slot.Status
+			failed = slot.Failed
+			errCnt = slot.ErrCount
+			updatedAt = slot.UpdatedAt
+			updatedTime = slot.UpdatedTime
+		}
+		if failed || errCnt > 0 || status == "error" {
+			hasError = true
+			allFinished = false
+			errorCount += max(errCnt, 1)
+		} else {
+			switch status {
+			case "finished":
+			case "idle":
+				hasIdle = true
+				allFinished = false
+			case "stopped":
+				hasStopped = true
+				allFinished = false
+			case "":
+				allFinished = false
+			default:
+				hasLive = true
+				allFinished = false
+			}
+		}
+		if updatedAt != "" && (lastUpdated == "" || !updatedTime.Before(lastTime)) {
+			lastUpdated = updatedAt
+			lastTime = updatedTime
+		}
+	}
+	summary := LiveQuerySummary{
+		IntervalSec: intervalSec,
+		LastUpdated: lastUpdated,
+		ErrorCount:  errorCount,
+		ActiveCount: activeCount,
+		Paused:      paused,
+	}
+	switch {
+	case paused:
+		summary.Status = "paused"
+		summary.ActiveCount = 0
+	case hasError:
+		summary.Status = "error"
+	case allFinished:
+		summary.Status = "finished"
+	case hasLive:
+		summary.Status = "live"
+	case hasIdle:
+		summary.Status = "idle"
+	case hasStopped:
+		summary.Status = "stopped"
+	default:
+		summary.Status = "idle"
+	}
+	return summary
+}
+
+func RecordToolCall(calls []ToolCallRecord, tool string, args map[string]any) []ToolCallRecord {
+	rec := ToolCallRecord{Tool: tool, Args: args}
+	if n := len(calls); n > 0 {
+		last := calls[n-1]
+		if last.Tool == rec.Tool && fmt.Sprintf("%v", last.Args) == fmt.Sprintf("%v", rec.Args) {
+			return calls
+		}
+	}
+	if len(calls) >= MaxToolCallRecords {
+		copy(calls, calls[1:])
+		calls[len(calls)-1] = rec
+		return calls
+	}
+	return append(calls, rec)
+}
+
+func CollectLoadingQueries[S any](queries map[string]*S, slotOf func(*S) *QuerySlot) []string {
+	var out []string
+	for id, raw := range queries {
+		if raw == nil {
+			continue
+		}
+		if slot := slotOf(raw); slot != nil && slot.Loading {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func CollectQueryDiagnostics[S any](queries map[string]*S, slotOf func(*S) *QuerySlot) (map[string]Diagnostic, []Diagnostic) {
+	byID := make(map[string]Diagnostic)
+	var ids []string
+	for id, raw := range queries {
+		if raw == nil {
+			continue
+		}
+		if slot := slotOf(raw); slot != nil && slot.HasError {
+			byID[id] = slot.ErrDiag
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return byID, nil
+	}
+	slices.Sort(ids)
+	list := make([]Diagnostic, 0, len(ids))
+	for _, id := range ids {
+		list = append(list, byID[id])
+	}
+	return byID, list
+}
+
+func querySlotIdentity(s *QuerySlot) *QuerySlot { return s }
+
+// FormStore holds form/page field values and state bindings; callers synchronize with their own mutex.
+type FormStore struct {
+	formFields   map[string]map[string]FormFieldValue
+	pageFields   map[string]FormFieldValue
+	formBindings map[string]map[string]string
+	pageBindings map[string]string
+}
+
+func NewFormStore() FormStore {
+	return FormStore{
+		formFields:   make(map[string]map[string]FormFieldValue),
+		pageFields:   make(map[string]FormFieldValue),
+		formBindings: make(map[string]map[string]string),
+		pageBindings: make(map[string]string),
+	}
+}
+
+func (fs *FormStore) ExistingValue(formName, fieldName string) (any, bool) {
+	if strings.TrimSpace(fieldName) == "" {
+		return nil, false
+	}
+	if formName == "" {
+		if fv, ok := fs.pageFields[fieldName]; ok {
+			return fv.Value, true
+		}
+		return nil, false
+	}
+	if fields := fs.formFields[formName]; fields != nil {
+		if fv, ok := fields[fieldName]; ok {
+			return fv.Value, true
+		}
+	}
+	return nil, false
+}
+
+func (fs *FormStore) Seed(formName, fieldName string, val any, componentType, boundVar string) {
+	if strings.TrimSpace(fieldName) == "" {
+		return
+	}
+	if componentType == "" {
+		componentType = "input"
+	}
+	if formName == "" {
+		if fs.pageFields == nil {
+			fs.pageFields = make(map[string]FormFieldValue)
+		}
+		if boundVar != "" {
+			if fs.pageBindings == nil {
+				fs.pageBindings = make(map[string]string)
+			}
+			fs.pageBindings[fieldName] = boundVar
+		}
+		if _, exists := fs.pageFields[fieldName]; !exists || boundVar != "" {
+			fs.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+		}
+		return
+	}
+	if fs.formFields == nil {
+		fs.formFields = make(map[string]map[string]FormFieldValue)
+	}
+	if fs.formFields[formName] == nil {
+		fs.formFields[formName] = make(map[string]FormFieldValue)
+	}
+	if boundVar != "" {
+		if fs.formBindings == nil {
+			fs.formBindings = make(map[string]map[string]string)
+		}
+		if fs.formBindings[formName] == nil {
+			fs.formBindings[formName] = make(map[string]string)
+		}
+		fs.formBindings[formName][fieldName] = boundVar
+	}
+	if _, exists := fs.formFields[formName][fieldName]; !exists || boundVar != "" {
+		fs.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+	}
+}
+
+func (fs *FormStore) Set(formName, fieldName string, val any, componentType string) {
+	if componentType == "" {
+		componentType = "input"
+	}
+	if formName == "" {
+		if fs.pageFields == nil {
+			fs.pageFields = make(map[string]FormFieldValue)
+		}
+		fs.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+		return
+	}
+	if fs.formFields == nil {
+		fs.formFields = make(map[string]map[string]FormFieldValue)
+	}
+	if fs.formFields[formName] == nil {
+		fs.formFields[formName] = make(map[string]FormFieldValue)
+	}
+	fs.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+}
+
+func (fs *FormStore) ResetBoundVar(stateVar string, def any) {
+	plainName := strings.TrimPrefix(stateVar, "$")
+	for formName, fields := range fs.formFields {
+		bindings := fs.formBindings[formName]
+		for fieldName, fv := range fields {
+			if (bindings != nil && bindings[fieldName] == stateVar) || fieldName == plainName {
+				if def == nil {
+					delete(fields, fieldName)
+				} else {
+					fv.Value = def
+					fields[fieldName] = fv
+				}
+			}
+		}
+	}
+	for fieldName, fv := range fs.pageFields {
+		if fs.pageBindings[fieldName] == stateVar || fieldName == plainName {
+			if def == nil {
+				delete(fs.pageFields, fieldName)
+			} else {
+				fv.Value = def
+				fs.pageFields[fieldName] = fv
+			}
+		}
+	}
+}
+
+func (fs *FormStore) Snapshot(
+	formName string,
+	readState func(string) (any, bool),
+	visitState func(func(string, any)),
+) map[string]any {
+	out := make(map[string]any)
+	if formName != "" {
+		fields := make(map[string]any)
+		for k, fv := range fs.formFields[formName] {
+			fields[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
+		}
+		for fieldName, boundVar := range fs.formBindings[formName] {
+			if _, exists := fields[fieldName]; exists {
+				continue
+			}
+			if readState != nil {
+				if v, ok := readState(boundVar); ok && v != nil {
+					fields[fieldName] = map[string]any{"value": v, "componentType": "input"}
+				}
+			}
+		}
+		out[formName] = fields
+		return out
+	}
+	if visitState != nil {
+		visitState(func(k string, v any) {
+			out[k] = v
+		})
+	}
+	for _, fn := range slices.Sorted(maps.Keys(fs.formFields)) {
+		for k, fv := range fs.formFields[fn] {
+			if _, exists := fs.pageFields[k]; exists {
+				continue
+			}
+			out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
+		}
+	}
+	for k, fv := range fs.pageFields {
+		out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
+	}
+	return out
+}
+
+func (fs *FormStore) ExportNamedForms() map[string]map[string]FormFieldValue {
+	if len(fs.formFields) == 0 {
+		return nil
+	}
+	namedForms := make(map[string]map[string]FormFieldValue, len(fs.formFields))
+	for fn, fields := range fs.formFields {
+		if len(fields) == 0 {
+			continue
+		}
+		cp := make(map[string]FormFieldValue, len(fields))
+		for k, fv := range fields {
+			cp[k] = FormFieldValue{
+				Value:         CloneSnapshotValue(fv.Value),
+				ComponentType: fv.ComponentType,
+			}
+		}
+		namedForms[fn] = cp
+	}
+	if len(namedForms) == 0 {
+		return nil
+	}
+	return namedForms
+}
+
+func (fs *FormStore) ImportSnapshot(namedForms map[string]map[string]FormFieldValue, formState map[string]any) {
+	namedFieldKeys := make(map[string]bool)
+	for fn, fields := range namedForms {
+		if fn == "" || len(fields) == 0 {
+			continue
+		}
+		if fs.formFields == nil {
+			fs.formFields = make(map[string]map[string]FormFieldValue)
+		}
+		if fs.formFields[fn] == nil {
+			fs.formFields[fn] = make(map[string]FormFieldValue, len(fields))
+		}
+		for k, fv := range fields {
+			if strings.TrimSpace(k) == "" {
+				continue
+			}
+			ct := fv.ComponentType
+			if ct == "" {
+				ct = "input"
+			}
+			fs.formFields[fn][k] = FormFieldValue{
+				Value:         CloneSnapshotValue(fv.Value),
+				ComponentType: ct,
+			}
+			namedFieldKeys[k] = true
+		}
+	}
+	for k, raw := range formState {
+		if strings.TrimSpace(k) == "" || strings.HasPrefix(k, "$") || namedFieldKeys[k] {
+			continue
+		}
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		val, hasVal := m["value"]
+		if !hasVal {
+			continue
+		}
+		ct, _ := m["componentType"].(string)
+		if ct == "" {
+			ct = "input"
+		}
+		if fs.pageFields == nil {
+			fs.pageFields = make(map[string]FormFieldValue)
+		}
+		fs.pageFields[k] = FormFieldValue{
+			Value:         CloneSnapshotValue(val),
+			ComponentType: ct,
+		}
+	}
 }
 
 // HeadlessRuntime executes OpenUI state, queries, mutations, and actions without UI dependencies.
@@ -45,11 +626,8 @@ type HeadlessRuntime struct {
 	state          map[string]any
 	defaults       map[string]any
 	userTouched    map[string]bool
-	formFields     map[string]map[string]FormFieldValue
-	pageFields     map[string]FormFieldValue
-	formBindings   map[string]map[string]string
-	pageBindings   map[string]string
-	queries        map[string]*headlessQuerySlot
+	forms          FormStore
+	queries        map[string]*QuerySlot
 	nextQueryEpoch uint64
 	globalEpoch    uint64
 	mutResults     map[string]MutationResult
@@ -69,17 +647,14 @@ func NewHeadlessRuntime(tools ToolHandler) *HeadlessRuntime {
 
 func NewHeadlessRuntimeCtx(tools ToolHandlerCtx) *HeadlessRuntime {
 	rt := &HeadlessRuntime{
-		state:        make(map[string]any),
-		defaults:     make(map[string]any),
-		userTouched:  make(map[string]bool),
-		formFields:   make(map[string]map[string]FormFieldValue),
-		pageFields:   make(map[string]FormFieldValue),
-		formBindings: make(map[string]map[string]string),
-		pageBindings: make(map[string]string),
-		queries:      make(map[string]*headlessQuerySlot),
-		mutResults:   make(map[string]MutationResult),
-		tools:        tools,
-		policy:       DefaultLivePolicy(),
+		state:       make(map[string]any),
+		defaults:    make(map[string]any),
+		userTouched: make(map[string]bool),
+		forms:       NewFormStore(),
+		queries:     make(map[string]*QuerySlot),
+		mutResults:  make(map[string]MutationResult),
+		tools:       tools,
+		policy:      DefaultLivePolicy(),
 	}
 	rt.rev.Store(1)
 	rt.docRev.Store(1)
@@ -103,8 +678,8 @@ func (rt *HeadlessRuntime) ReadQuery(name string) (any, bool) {
 	}
 	rt.mu.RLock()
 	slot := rt.queries[name]
-	if slot != nil && slot.loaded {
-		res := slot.result
+	if slot != nil && slot.Loaded {
+		res := slot.Result
 		rt.mu.RUnlock()
 		return res, true
 	}
@@ -241,11 +816,11 @@ func (rt *HeadlessRuntime) CancelInFlight() {
 			continue
 		}
 		rt.nextQueryEpoch++
-		slot.epoch = rt.nextQueryEpoch
-		slot.loading = false
-		if slot.cancel != nil {
-			cancels = append(cancels, slot.cancel)
-			slot.cancel = nil
+		slot.Epoch = rt.nextQueryEpoch
+		slot.Loading = false
+		if slot.Cancel != nil {
+			cancels = append(cancels, slot.Cancel)
+			slot.Cancel = nil
 		}
 	}
 	rt.mu.Unlock()
@@ -314,30 +889,7 @@ func (rt *HeadlessRuntime) ResetState(vars ...string) {
 		def := rt.defaults[name]
 		rt.state[name] = def
 		rt.userTouched[name] = true
-		plainName := strings.TrimPrefix(name, "$")
-		for formName, fields := range rt.formFields {
-			bindings := rt.formBindings[formName]
-			for fieldName, fv := range fields {
-				if (bindings != nil && bindings[fieldName] == name) || fieldName == plainName {
-					if def == nil {
-						delete(fields, fieldName)
-					} else {
-						fv.Value = def
-						fields[fieldName] = fv
-					}
-				}
-			}
-		}
-		for fieldName, fv := range rt.pageFields {
-			if rt.pageBindings[fieldName] == name || fieldName == plainName {
-				if def == nil {
-					delete(rt.pageFields, fieldName)
-				} else {
-					fv.Value = def
-					rt.pageFields[fieldName] = fv
-				}
-			}
-		}
+		rt.forms.ResetBoundVar(name, def)
 	}
 	rt.mu.Unlock()
 	rt.rev.Add(1)
@@ -358,54 +910,20 @@ func (rt *HeadlessRuntime) StateSnapshot() map[string]any {
 }
 
 func (rt *HeadlessRuntime) ExistingFormFieldValue(formName, fieldName string) (any, bool) {
-	if rt == nil || strings.TrimSpace(fieldName) == "" {
+	if rt == nil {
 		return nil, false
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	if formName == "" {
-		if fv, ok := rt.pageFields[fieldName]; ok {
-			return fv.Value, true
-		}
-		return nil, false
-	}
-	if fields := rt.formFields[formName]; fields != nil {
-		if fv, ok := fields[fieldName]; ok {
-			return fv.Value, true
-		}
-	}
-	return nil, false
+	return rt.forms.ExistingValue(formName, fieldName)
 }
 
 func (rt *HeadlessRuntime) SeedFormField(formName, fieldName string, val any, componentType, boundVar string) {
-	if rt == nil || strings.TrimSpace(fieldName) == "" {
+	if rt == nil {
 		return
 	}
-	if componentType == "" {
-		componentType = "input"
-	}
 	rt.mu.Lock()
-	if formName == "" {
-		if boundVar != "" {
-			rt.pageBindings[fieldName] = boundVar
-		}
-		if _, exists := rt.pageFields[fieldName]; !exists || boundVar != "" {
-			rt.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-		}
-	} else {
-		if rt.formFields[formName] == nil {
-			rt.formFields[formName] = make(map[string]FormFieldValue)
-		}
-		if boundVar != "" {
-			if rt.formBindings[formName] == nil {
-				rt.formBindings[formName] = make(map[string]string)
-			}
-			rt.formBindings[formName][fieldName] = boundVar
-		}
-		if _, exists := rt.formFields[formName][fieldName]; !exists || boundVar != "" {
-			rt.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-		}
-	}
+	rt.forms.Seed(formName, fieldName, val, componentType, boundVar)
 	rt.mu.Unlock()
 }
 
@@ -413,18 +931,8 @@ func (rt *HeadlessRuntime) SetFormField(formName, fieldName string, val any, com
 	if rt == nil {
 		return
 	}
-	if componentType == "" {
-		componentType = "input"
-	}
 	rt.mu.Lock()
-	if formName == "" {
-		rt.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-	} else {
-		if rt.formFields[formName] == nil {
-			rt.formFields[formName] = make(map[string]FormFieldValue)
-		}
-		rt.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-	}
+	rt.forms.Set(formName, fieldName, val, componentType)
 	rt.mu.Unlock()
 	rt.rev.Add(1)
 }
@@ -435,40 +943,18 @@ func (rt *HeadlessRuntime) FormStateSnapshot(formName string) map[string]any {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	out := make(map[string]any)
-	if formName != "" {
-		fields := make(map[string]any)
-		for k, fv := range rt.formFields[formName] {
-			fields[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
-		}
-		for fieldName, boundVar := range rt.formBindings[formName] {
-			if _, exists := fields[fieldName]; exists {
-				continue
+	return rt.forms.Snapshot(
+		formName,
+		func(k string) (any, bool) {
+			v, ok := rt.state[k]
+			return v, ok
+		},
+		func(fn func(string, any)) {
+			for k, v := range rt.state {
+				fn(k, v)
 			}
-			if v, ok := rt.state[boundVar]; ok && v != nil {
-				fields[fieldName] = map[string]any{"value": v, "componentType": "input"}
-			}
-		}
-		out[formName] = fields
-		return out
-	}
-	for k, v := range rt.state {
-		out[k] = v
-	}
-	if len(rt.formFields) > 0 {
-		for _, fn := range slices.Sorted(maps.Keys(rt.formFields)) {
-			for k, fv := range rt.formFields[fn] {
-				if _, exists := rt.pageFields[k]; exists {
-					continue
-				}
-				out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
-			}
-		}
-	}
-	for k, fv := range rt.pageFields {
-		out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
-	}
-	return out
+		},
+	)
 }
 
 func (rt *HeadlessRuntime) ToolCalls() []ToolCallRecord {
@@ -483,29 +969,13 @@ func (rt *HeadlessRuntime) ToolCalls() []ToolCallRecord {
 	return slices.Clone(rt.toolCalls)
 }
 
-func (rt *HeadlessRuntime) recordToolCallLocked(tool string, args map[string]any) {
-	rec := ToolCallRecord{Tool: tool, Args: args}
-	if n := len(rt.toolCalls); n > 0 {
-		last := rt.toolCalls[n-1]
-		if last.Tool == rec.Tool && fmt.Sprintf("%v", last.Args) == fmt.Sprintf("%v", rec.Args) {
-			return
-		}
-	}
-	if len(rt.toolCalls) >= headlessMaxToolCallRecords {
-		copy(rt.toolCalls, rt.toolCalls[1:])
-		rt.toolCalls[len(rt.toolCalls)-1] = rec
-		return
-	}
-	rt.toolCalls = append(rt.toolCalls, rec)
-}
-
-func (rt *HeadlessRuntime) querySlotLocked(id string) *headlessQuerySlot {
+func (rt *HeadlessRuntime) querySlotLocked(id string) *QuerySlot {
 	if rt.queries == nil {
-		rt.queries = make(map[string]*headlessQuerySlot)
+		rt.queries = make(map[string]*QuerySlot)
 	}
 	slot := rt.queries[id]
 	if slot == nil {
-		slot = &headlessQuerySlot{}
+		slot = &QuerySlot{}
 		rt.queries[id] = slot
 	}
 	return slot
@@ -522,10 +992,10 @@ func (rt *HeadlessRuntime) SyncDocument(doc *Document) {
 	if !doc.Streaming {
 		for id, slot := range rt.queries {
 			qd := doc.Queries[id]
-			if qd == nil || (slot.defSig != "" && slot.defSig != QueryDefSignature(qd)) {
-				if slot.cancel != nil {
-					staleCancels = append(staleCancels, slot.cancel)
-					slot.cancel = nil
+			if qd == nil || (slot.DefSig != "" && slot.DefSig != QueryDefSignature(qd)) {
+				if slot.Cancel != nil {
+					staleCancels = append(staleCancels, slot.Cancel)
+					slot.Cancel = nil
 				}
 				delete(rt.queries, id)
 			}
@@ -603,85 +1073,23 @@ func (rt *HeadlessRuntime) ApplyOpenUIContext(rawOrJSON string) bool {
 	return true
 }
 
-func (rt *HeadlessRuntime) applyQueryOutcomeLocked(name, toolName, sig string, res any, err error) bool {
-	slot := rt.querySlotLocked(name)
-	slot.lastArg = sig
-	if err != nil {
-		slot.failed = true
-		slot.errCount++
-		slot.status = "error"
-		slot.idleSince = time.Time{}
-		slot.hasError = true
-		slot.errDiag = Diagnostic{
-			Source:      "query",
-			Code:        "tool-error",
-			StatementID: name,
-			Component:   "Query",
-			ToolName:    toolName,
-			Message:     err.Error(),
-		}
-		return false
-	}
-	now := nowFunc()
-	slot.result = res
-	slot.loaded = true
-	slot.failed = false
-	status, updatedAt := InspectLiveResult(res)
-	slot.status = status
-	if status == "error" {
-		slot.errCount++
-		errMsg := "query reported error status"
-		if m, ok := res.(map[string]any); ok {
-			if rawErr, ok := m["error"].(string); ok && strings.TrimSpace(rawErr) != "" {
-				errMsg = strings.TrimSpace(rawErr)
-			}
-		}
-		slot.hasError = true
-		slot.errDiag = Diagnostic{
-			Source:      "query",
-			Code:        "tool-error",
-			StatementID: name,
-			Component:   "Query",
-			ToolName:    toolName,
-			Message:     errMsg,
-		}
-	} else {
-		slot.errCount = 0
-		slot.hasError = false
-		slot.errDiag = Diagnostic{}
-	}
-	if updatedAt == "" {
-		updatedAt = now.Format("15:04:05")
-	}
-	slot.updatedAt = updatedAt
-	slot.updatedTime = now
-	if status == "idle" {
-		if slot.idleSince.IsZero() {
-			slot.idleSince = now
-		}
-	} else {
-		slot.idleSince = time.Time{}
-	}
-	return true
-}
-
 func (rt *HeadlessRuntime) execQuery(doc *Document, tools ToolHandlerCtx, name string, qd *QueryDef, force, userForced bool) (bool, bool) {
 	toolName, argsMap := EvalToolTarget(doc, rt, name, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
 	defSig := QueryDefSignature(qd)
 	rt.mu.Lock()
 	slot := rt.querySlotLocked(name)
-	if !force && (slot.loaded || slot.failed) && slot.lastArg == sig {
+	if !force && (slot.Loaded || slot.Failed) && slot.LastArg == sig {
 		rt.mu.Unlock()
 		return false, false
 	}
-	prevCancel := slot.cancel
+	prevCancel := slot.Cancel
 	rt.nextQueryEpoch++
-	slot.epoch = rt.nextQueryEpoch
-	epoch := slot.epoch
+	slot.Epoch = rt.nextQueryEpoch
+	epoch := slot.Epoch
 	gEpoch := rt.globalEpoch
-	slot.defSig = defSig
-	slot.loading = true
+	slot.DefSig = defSig
+	slot.Loading = true
 	execTimeout := headlessQueryTimeout
 	if userForced {
 		execTimeout = headlessForcedQueryTimeout
@@ -690,8 +1098,8 @@ func (rt *HeadlessRuntime) execQuery(doc *Document, tools ToolHandlerCtx, name s
 	if userForced {
 		ctx = WithForcedRefresh(ctx)
 	}
-	slot.cancel = cancel
-	rt.recordToolCallLocked(toolName, argsMap)
+	slot.Cancel = cancel
+	rt.toolCalls = RecordToolCall(rt.toolCalls, toolName, argsMap)
 	rt.mu.Unlock()
 
 	if prevCancel != nil {
@@ -702,147 +1110,19 @@ func (rt *HeadlessRuntime) execQuery(doc *Document, tools ToolHandlerCtx, name s
 
 	rt.mu.Lock()
 	cur := rt.queries[name]
-	if rt.globalEpoch != gEpoch || cur == nil || cur.epoch != epoch {
+	if rt.globalEpoch != gEpoch || cur == nil || cur.Epoch != epoch {
 		rt.mu.Unlock()
 		return false, false
 	}
-	cur.loading = false
-	cur.cancel = nil
-	succeeded := rt.applyQueryOutcomeLocked(name, toolName, sig, res, err)
+	cur.Loading = false
+	cur.Cancel = nil
+	succeeded := cur.ApplyOutcome(name, toolName, sig, res, err)
 	rt.mu.Unlock()
 	return true, succeeded
 }
 
-func (rt *HeadlessRuntime) evalQueryRefreshSeconds(doc *Document, id string, qd *QueryDef) float64 {
-	if qd == nil {
-		return 0
-	}
-	if qd.RefreshExpr != nil && doc != nil && rt != nil {
-		ev := newDocEvalContext(doc, rt, false, nil)
-		return toNumber(ev.evalExpr(qd.RefreshExpr, id, false))
-	}
-	return qd.RefreshSeconds
-}
-
 func (rt *HeadlessRuntime) isPollingQuery(doc *Document, id string, qd *QueryDef) bool {
-	return IsPositiveRefresh(rt.evalQueryRefreshSeconds(doc, id, qd))
-}
-
-func (rt *HeadlessRuntime) orderedPollingQueryIDs(doc *Document) ([]string, map[string]float64) {
-	if doc == nil || len(doc.Queries) == 0 {
-		return nil, nil
-	}
-	seen := make(map[string]bool, len(doc.Queries))
-	out := make([]string, 0, len(doc.Queries))
-	raw := make(map[string]float64, len(doc.Queries))
-	add := func(id string) {
-		qd := doc.Queries[id]
-		if qd == nil {
-			return
-		}
-		sec := rt.evalQueryRefreshSeconds(doc, id, qd)
-		if !IsPositiveRefresh(sec) {
-			return
-		}
-		out = append(out, id)
-		raw[id] = sec
-	}
-	for _, id := range doc.Order {
-		if doc.Queries[id] == nil {
-			continue
-		}
-		seen[id] = true
-		add(id)
-	}
-	if len(seen) < len(doc.Queries) {
-		for _, id := range slices.Sorted(maps.Keys(doc.Queries)) {
-			if !seen[id] {
-				add(id)
-			}
-		}
-	}
-	return out, raw
-}
-
-func (rt *HeadlessRuntime) effectiveRefreshSecondsLocked(
-	id string,
-	rawRefresh float64,
-	pollingIDs []string,
-	p LivePolicy,
-	recordCapDiag bool,
-) (int, bool) {
-	doc := rt.doc
-	if doc == nil || len(doc.Queries) == 0 {
-		return 0, false
-	}
-	if !IsPositiveRefresh(rawRefresh) {
-		if recordCapDiag {
-			if slot := rt.queries[id]; slot != nil && slot.hasError && slot.errDiag.Code == "polling-limit-exceeded" {
-				slot.hasError = false
-				slot.errDiag = Diagnostic{}
-			}
-		}
-		return 0, false
-	}
-	rank := slices.Index(pollingIDs, id)
-	if rank < 0 {
-		return 0, false
-	}
-	if rank >= p.MaxPollingQueries {
-		if recordCapDiag {
-			slot := rt.querySlotLocked(id)
-			slot.hasError = true
-			slot.errDiag = Diagnostic{
-				Source:      "query",
-				Code:        "polling-limit-exceeded",
-				StatementID: id,
-				Component:   "Query",
-				Severity:    "warning",
-				Message:     fmt.Sprintf("Polling query limit (%d) exceeded", p.MaxPollingQueries),
-			}
-		}
-		return 0, false
-	}
-	slot := rt.queries[id]
-	if recordCapDiag && slot != nil && slot.hasError && slot.errDiag.Code == "polling-limit-exceeded" {
-		slot.hasError = false
-		slot.errDiag = Diagnostic{}
-	}
-	status := ""
-	errCount := 0
-	var idleSince time.Time
-	if slot != nil {
-		status = slot.status
-		errCount = slot.errCount
-		idleSince = slot.idleSince
-	}
-	if p.AutoPauseInactive && status == "finished" {
-		return 0, false
-	}
-	rawSec := min(rawRefresh, 86400)
-	base := max(int(math.Ceil(rawSec)), p.MinRefreshSeconds)
-	sec := base
-	if errCount > 0 {
-		capSec := max(headlessMaxBackoffSeconds, base)
-		backed := base * (1 << min(errCount, 6))
-		if backed > capSec {
-			backed = capSec
-		}
-		sec = backed
-	} else if status == "stopped" && p.IdleSlowdownSeconds > 0 {
-		if slow := max(15, base*4); slow > sec {
-			sec = slow
-		}
-	} else if status == "idle" && p.IdleSlowdownSeconds > 0 {
-		slow := max(5, base*2)
-		if !idleSince.IsZero() && nowFunc().Sub(idleSince) >= time.Duration(p.IdleSlowdownSeconds)*time.Second {
-			slow = max(15, base*4)
-		}
-		if slow > sec {
-			sec = slow
-		}
-	}
-	return sec, true
+	return IsPositiveRefresh(EvalQueryRefreshSeconds(doc, rt, id, qd))
 }
 
 func (rt *HeadlessRuntime) EffectiveRefreshSeconds(id string, policy LivePolicy) (int, bool) {
@@ -856,14 +1136,16 @@ func (rt *HeadlessRuntime) EffectiveRefreshSeconds(id string, policy LivePolicy)
 	if doc == nil {
 		return 0, false
 	}
-	pollingIDs, rawSecs := rt.orderedPollingQueryIDs(doc)
+	pollingIDs, rawSecs := OrderedPollingQueryIDs(doc, rt)
 	rawRefresh := rawSecs[id]
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.doc != doc {
+	if rt.doc != doc || len(doc.Queries) == 0 {
 		return 0, false
 	}
-	return rt.effectiveRefreshSecondsLocked(id, rawRefresh, pollingIDs, p, true)
+	return EffectiveQueryRefreshSeconds(id, rawRefresh, pollingIDs, p, rt.queries[id], func() *QuerySlot {
+		return rt.querySlotLocked(id)
+	})
 }
 
 func (rt *HeadlessRuntime) LiveSummary(policy LivePolicy) LiveQuerySummary {
@@ -875,98 +1157,16 @@ func (rt *HeadlessRuntime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 	rt.mu.RLock()
 	doc := rt.doc
 	rt.mu.RUnlock()
-	pollingIDs, rawSecs := rt.orderedPollingQueryIDs(doc)
+	pollingIDs, rawSecs := OrderedPollingQueryIDs(doc, rt)
 	if len(pollingIDs) == 0 {
 		return LiveQuerySummary{Status: "idle", Paused: paused}
 	}
-	limit := min(len(pollingIDs), p.MaxPollingQueries)
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
 	if rt.doc != doc {
 		return LiveQuerySummary{Status: "idle", Paused: paused}
 	}
-	var (
-		intervalSec int
-		activeCount int
-		errorCount  int
-		lastUpdated string
-		lastTime    time.Time
-		hasLive     bool
-		hasIdle     bool
-		hasStopped  bool
-		hasError    bool
-		allFinished = limit > 0
-	)
-	for _, id := range pollingIDs[:limit] {
-		if secs, ok := rt.effectiveRefreshSecondsLocked(id, rawSecs[id], pollingIDs, p, false); ok {
-			activeCount++
-			if intervalSec == 0 || secs < intervalSec {
-				intervalSec = secs
-			}
-		}
-		slot := rt.queries[id]
-		status := ""
-		failed := false
-		errCnt := 0
-		updatedAt := ""
-		var updatedTime time.Time
-		if slot != nil {
-			status = slot.status
-			failed = slot.failed
-			errCnt = slot.errCount
-			updatedAt = slot.updatedAt
-			updatedTime = slot.updatedTime
-		}
-		if failed || errCnt > 0 || status == "error" {
-			hasError = true
-			allFinished = false
-			errorCount += max(errCnt, 1)
-		} else {
-			switch status {
-			case "finished":
-			case "idle":
-				hasIdle = true
-				allFinished = false
-			case "stopped":
-				hasStopped = true
-				allFinished = false
-			case "":
-				allFinished = false
-			default:
-				hasLive = true
-				allFinished = false
-			}
-		}
-		if updatedAt != "" && (lastUpdated == "" || !updatedTime.Before(lastTime)) {
-			lastUpdated = updatedAt
-			lastTime = updatedTime
-		}
-	}
-	summary := LiveQuerySummary{
-		IntervalSec: intervalSec,
-		LastUpdated: lastUpdated,
-		ErrorCount:  errorCount,
-		ActiveCount: activeCount,
-		Paused:      paused,
-	}
-	switch {
-	case paused:
-		summary.Status = "paused"
-		summary.ActiveCount = 0
-	case hasError:
-		summary.Status = "error"
-	case allFinished:
-		summary.Status = "finished"
-	case hasLive:
-		summary.Status = "live"
-	case hasIdle:
-		summary.Status = "idle"
-	case hasStopped:
-		summary.Status = "stopped"
-	default:
-		summary.Status = "idle"
-	}
-	return summary
+	return AggregateLiveSummary(pollingIDs, rawSecs, p, paused, rt.queries, querySlotIdentity)
 }
 
 func (rt *HeadlessRuntime) QueryLoading() []string {
@@ -975,14 +1175,7 @@ func (rt *HeadlessRuntime) QueryLoading() []string {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	var out []string
-	for id, slot := range rt.queries {
-		if slot != nil && slot.loading {
-			out = append(out, id)
-		}
-	}
-	slices.Sort(out)
-	return out
+	return CollectLoadingQueries(rt.queries, querySlotIdentity)
 }
 
 func (rt *HeadlessRuntime) QueryErrors() map[string]Diagnostic {
@@ -991,13 +1184,8 @@ func (rt *HeadlessRuntime) QueryErrors() map[string]Diagnostic {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	out := make(map[string]Diagnostic)
-	for id, slot := range rt.queries {
-		if slot != nil && slot.hasError {
-			out[id] = slot.errDiag
-		}
-	}
-	return out
+	byID, _ := CollectQueryDiagnostics(rt.queries, querySlotIdentity)
+	return byID
 }
 
 func (rt *HeadlessRuntime) QueryErrorList() []Diagnostic {
@@ -1006,21 +1194,8 @@ func (rt *HeadlessRuntime) QueryErrorList() []Diagnostic {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	var ids []string
-	for id, slot := range rt.queries {
-		if slot != nil && slot.hasError {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	slices.Sort(ids)
-	out := make([]Diagnostic, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, rt.queries[id].errDiag)
-	}
-	return out
+	_, list := CollectQueryDiagnostics(rt.queries, querySlotIdentity)
+	return list
 }
 
 func (rt *HeadlessRuntime) RefreshScheduleSeconds() map[string]float64 {
@@ -1030,17 +1205,11 @@ func (rt *HeadlessRuntime) RefreshScheduleSeconds() map[string]float64 {
 	rt.mu.RLock()
 	doc := rt.doc
 	rt.mu.RUnlock()
-	out := make(map[string]float64)
-	if doc == nil || len(doc.Queries) == 0 {
-		return out
+	_, raw := OrderedPollingQueryIDs(doc, rt)
+	if raw == nil {
+		return map[string]float64{}
 	}
-	for id, qd := range doc.Queries {
-		sec := rt.evalQueryRefreshSeconds(doc, id, qd)
-		if IsPositiveRefresh(sec) {
-			out[id] = sec
-		}
-	}
-	return out
+	return raw
 }
 
 func (rt *HeadlessRuntime) queryBlockedByDep(queryID string, deps []string, blocked map[string]bool) bool {
@@ -1050,7 +1219,7 @@ func (rt *HeadlessRuntime) queryBlockedByDep(queryID string, deps []string, bloc
 		}
 		rt.mu.RLock()
 		slot := rt.queries[dep]
-		ok := slot != nil && slot.loaded && !slot.failed
+		ok := slot != nil && slot.Loaded && !slot.Failed
 		rt.mu.RUnlock()
 		if !ok {
 			return true
@@ -1154,7 +1323,7 @@ func (rt *HeadlessRuntime) runQueriesIfNeeded() {
 		}
 		rt.mu.RLock()
 		slot := rt.queries[name]
-		ready := slot != nil && slot.loaded && !slot.failed
+		ready := slot != nil && slot.Loaded && !slot.Failed
 		rt.mu.RUnlock()
 		if !ready {
 			blocked[name] = true
@@ -1164,34 +1333,6 @@ func (rt *HeadlessRuntime) runQueriesIfNeeded() {
 		rt.queryRev.Add(1)
 		rt.rev.Add(1)
 	}
-}
-
-func (rt *HeadlessRuntime) evalStepExpr(expr Expr, locals map[string]any) (any, bool) {
-	rt.mu.RLock()
-	doc := rt.doc
-	rt.mu.RUnlock()
-	if doc == nil {
-		return nil, false
-	}
-	return newDocEvalContext(doc, rt, false, locals).evalValue(expr, ""), true
-}
-
-func (rt *HeadlessRuntime) evalActionStepArgs(step ActionStep) []any {
-	if len(step.RawExprs) == 0 {
-		return step.Args
-	}
-	rt.mu.RLock()
-	doc := rt.doc
-	rt.mu.RUnlock()
-	if doc == nil {
-		return step.Args
-	}
-	ev := newDocEvalContext(doc, rt, false, step.locals)
-	out := make([]any, len(step.RawExprs))
-	for i, ex := range step.RawExprs {
-		out[i] = ev.evalValue(ex, "")
-	}
-	return out
 }
 
 func (rt *HeadlessRuntime) runStatementTarget(target string) bool {
@@ -1225,7 +1366,7 @@ func (rt *HeadlessRuntime) runStatementTarget(target string) bool {
 	}
 	toolName, argsMap := EvalToolTarget(doc, rt, target, md.ToolExpr, md.ArgsExpr)
 	rt.mu.Lock()
-	rt.recordToolCallLocked(toolName, argsMap)
+	rt.toolCalls = RecordToolCall(rt.toolCalls, toolName, argsMap)
 	rt.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), headlessQueryTimeout)
 	res, err := tools(ctx, toolName, CloneToolArgs(argsMap))
@@ -1250,43 +1391,8 @@ func (rt *HeadlessRuntime) DispatchAction(plan *ActionPlan, formName string, onE
 	if rt == nil || plan == nil {
 		return
 	}
-	emit := func(typ, msg string, params map[string]any) {
-		if onEvent != nil {
-			onEvent(ActionEvent{
-				Type:                 typ,
-				HumanFriendlyMessage: msg,
-				Params:               params,
-				FormName:             formName,
-				FormState:            rt.FormStateSnapshot(formName),
-			})
-		}
-	}
 	for _, step := range plan.Actions {
-		switch step.Action {
-		case "Set":
-			if len(step.Args) >= 2 {
-				if varName, ok := step.Args[0].(string); ok && strings.HasPrefix(varName, "$") {
-					val := step.Args[1]
-					if len(step.RawExprs) >= 2 {
-						if live, ok := rt.evalStepExpr(step.RawExprs[1], step.locals); ok {
-							val = live
-						}
-					}
-					if val == omitted {
-						val = nil
-					}
-					rt.SetState(varName, val)
-				}
-			}
-		case "Reset":
-			var names []string
-			for _, a := range step.Args {
-				if s, ok := a.(string); ok && strings.HasPrefix(s, "$") {
-					names = append(names, s)
-				}
-			}
-			rt.ResetState(names...)
-		case "Run":
+		if step.Action == "Run" {
 			if len(step.Args) == 0 {
 				continue
 			}
@@ -1294,58 +1400,8 @@ func (rt *HeadlessRuntime) DispatchAction(plan *ActionPlan, formName string, onE
 			if !rt.runStatementTarget(target) {
 				return
 			}
-		case "ToAssistant":
-			args := rt.evalActionStepArgs(step)
-			msg := ""
-			if len(args) >= 1 {
-				msg = toStringJS(args[0])
-			}
-			var params map[string]any
-			if len(args) >= 2 {
-				params = map[string]any{"context": args[1]}
-			}
-			emit("continue_conversation", msg, params)
-		case "OpenUrl":
-			args := rt.evalActionStepArgs(step)
-			u := ""
-			if len(args) >= 1 {
-				u = toStringJS(args[0])
-			}
-			if safeURL, allowed := SafeOpenURL(u); allowed {
-				emit("open_url", "", map[string]any{"url": safeURL})
-			}
-		case "CopyToClipboard":
-			rt.mu.RLock()
-			doc := rt.doc
-			rt.mu.RUnlock()
-			if doc != nil && doc.Library != nil {
-				if spec, ok := doc.Library.LookupAction(step.Action); ok {
-					if params, valid := BuildCustomActionParams(spec, rt.evalActionStepArgs(step)); valid {
-						emit(spec.Name, "", params)
-					}
-					continue
-				}
-			}
-			args := rt.evalActionStepArgs(step)
-			text := ""
-			if len(args) >= 1 && args[0] != nil {
-				text = toStringJS(args[0])
-			}
-			emit("copy_to_clipboard", "", map[string]any{"text": text})
-		default:
-			rt.mu.RLock()
-			doc := rt.doc
-			rt.mu.RUnlock()
-			if doc == nil || doc.Library == nil {
-				continue
-			}
-			spec, ok := doc.Library.LookupAction(step.Action)
-			if !ok {
-				continue
-			}
-			if params, valid := BuildCustomActionParams(spec, rt.evalActionStepArgs(step)); valid {
-				emit(spec.Name, "", params)
-			}
+			continue
 		}
+		DispatchActionStep(rt, step, formName, onEvent)
 	}
 }

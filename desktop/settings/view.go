@@ -2309,6 +2309,18 @@ func (v viewRenderer) renderChannelSchemaField(
 	})
 }
 
+func renderChannelCardSubSection(tokens kit.Tokens, gap float32, children func()) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(8, 0, 2, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+		s.Gap(gap),
+	).Children(children)
+}
+
 func (v viewRenderer) renderChannelBotBindingSection(
 	tokens kit.Tokens,
 	ch ChannelPluginSummary,
@@ -2318,15 +2330,8 @@ func (v viewRenderer) renderChannelBotBindingSection(
 		return
 	}
 	p := tokens.Palette
-	sep := float32(tokens.Ruler.PanelSeparatorWidth)
 
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(8, 0, 2, 0),
-		s.BorderWidth(sep, 0, 0, 0),
-		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
-		s.Gap(8),
-	).Children(func() {
+	renderChannelCardSubSection(tokens, 8, func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
@@ -2448,13 +2453,7 @@ func (v viewRenderer) renderChannelAllowedSenders(
 		draft.NewSenderInput.Set("")
 	}
 
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(8, 0, 2, 0),
-		s.BorderWidth(sep, 0, 0, 0),
-		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
-		s.Gap(6),
-	).Children(func() {
+	renderChannelCardSubSection(tokens, 6, func() {
 		ui.Text(v.T(i18n.KeySettingsChannelsAllowedSenders)).Style(
 			kit.ApplyUIFont(tokens.UIFont),
 			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
@@ -2545,13 +2544,7 @@ func (v viewRenderer) renderChannelPairingSection(
 	p := tokens.Palette
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
 
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(8, 0, 2, 0),
-		s.BorderWidth(sep, 0, 0, 0),
-		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
-		s.Gap(6),
-	).Children(func() {
+	renderChannelCardSubSection(tokens, 6, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			ui.Text(v.T(i18n.KeySettingsChannelsPairingHeading)).Style(
 				kit.ApplyUIFont(tokens.UIFont),

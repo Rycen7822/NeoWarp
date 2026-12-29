@@ -13,7 +13,18 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
 )
 
-var ErrNotFound = errors.New("channels: record not found")
+const (
+	surfaceSelectCols = `surface_id, channel_id, source_kind, source_id, external_thread_id,
+		external_ref_json, title, status, revision, last_hash,
+		min_interval_ms, paused, last_pushed_at, last_alert_at, created_at, updated_at`
+	chatBindingSelectCols = `channel_id, external_thread_id, chat_session_id, workspace_id,
+		sender_id, metadata_json, created_at, updated_at`
+)
+
+var (
+	ErrNotFound   = errors.New("channels: record not found")
+	errStoreDBNil = errors.New("channels: store db is nil")
+)
 
 // SurfaceRecord represents a persisted channel_surfaces row.
 type SurfaceRecord struct {
@@ -57,14 +68,14 @@ type Store struct {
 func NewStore(db *sql.DB) *Store {
 	return &Store{
 		db:  db,
-		now: func() time.Time { return time.Now().UTC() },
+		now: defaultClock(nil),
 	}
 }
 
 // UpsertSurface inserts or updates a channel_surfaces record.
 func (s *Store) UpsertSurface(ctx context.Context, rec SurfaceRecord) error {
 	if s == nil || s.db == nil {
-		return errors.New("channels: store db is nil")
+		return errStoreDBNil
 	}
 	if strings.TrimSpace(rec.SurfaceID) == "" || strings.TrimSpace(rec.ChannelID) == "" {
 		return errors.New("channels: surface_id and channel_id are required")
@@ -80,19 +91,10 @@ func (s *Store) UpsertSurface(ctx context.Context, rec SurfaceRecord) error {
 		status = channelv1.StatusRunning
 	}
 	refJSON := normalizeJSONObject(rec.ExternalRef)
-	minMs := rec.MinIntervalMs
-	if minMs < 0 {
-		minMs = 0
-	}
-	pausedInt := 0
-	if rec.Paused {
-		pausedInt = 1
-	}
+	minMs := max(rec.MinIntervalMs, 0)
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO channel_surfaces (
-			surface_id, channel_id, source_kind, source_id, external_thread_id,
-			external_ref_json, title, status, revision, last_hash,
-			min_interval_ms, paused, last_pushed_at, last_alert_at, created_at, updated_at
+			`+surfaceSelectCols+`
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(surface_id) DO UPDATE SET
 			channel_id = excluded.channel_id,
@@ -111,7 +113,7 @@ func (s *Store) UpsertSurface(ctx context.Context, rec SurfaceRecord) error {
 			updated_at = excluded.updated_at`,
 		rec.SurfaceID, strings.ToLower(strings.TrimSpace(rec.ChannelID)), sourceKind, rec.SourceID,
 		rec.ExternalThreadID, refJSON, rec.Title, string(status), rec.Revision, rec.LastHash,
-		minMs, pausedInt, formatOptionalTime(rec.LastPushedAt), formatOptionalTime(rec.LastAlertAt),
+		minMs, boolToInt(rec.Paused), formatOptionalTime(rec.LastPushedAt), formatOptionalTime(rec.LastAlertAt),
 		formatTime(rec.CreatedAt), formatTime(rec.UpdatedAt),
 	)
 	return err
@@ -120,14 +122,9 @@ func (s *Store) UpsertSurface(ctx context.Context, rec SurfaceRecord) error {
 // GetSurface fetches one channel_surfaces row by surfaceID.
 func (s *Store) GetSurface(ctx context.Context, surfaceID string) (SurfaceRecord, error) {
 	if s == nil || s.db == nil {
-		return SurfaceRecord{}, errors.New("channels: store db is nil")
+		return SurfaceRecord{}, errStoreDBNil
 	}
-	row := s.db.QueryRowContext(ctx, `
-		SELECT surface_id, channel_id, source_kind, source_id, external_thread_id,
-		       external_ref_json, title, status, revision, last_hash,
-		       min_interval_ms, paused, last_pushed_at, last_alert_at, created_at, updated_at
-		FROM channel_surfaces
-		WHERE surface_id = ?`, surfaceID)
+	row := s.db.QueryRowContext(ctx, "SELECT "+surfaceSelectCols+" FROM channel_surfaces WHERE surface_id = ?", surfaceID)
 	rec, err := scanSurfaceRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SurfaceRecord{}, ErrNotFound
@@ -138,29 +135,17 @@ func (s *Store) GetSurface(ctx context.Context, surfaceID string) (SurfaceRecord
 // ListSurfaces lists all channel_surfaces rows, optionally filtered by channelID.
 func (s *Store) ListSurfaces(ctx context.Context, channelID string) ([]SurfaceRecord, error) {
 	if s == nil || s.db == nil {
-		return nil, errors.New("channels: store db is nil")
+		return nil, errStoreDBNil
 	}
 	cid := strings.ToLower(strings.TrimSpace(channelID))
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if cid == "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT surface_id, channel_id, source_kind, source_id, external_thread_id,
-			       external_ref_json, title, status, revision, last_hash,
-			       min_interval_ms, paused, last_pushed_at, last_alert_at, created_at, updated_at
-			FROM channel_surfaces
-			ORDER BY updated_at DESC, surface_id ASC`)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT surface_id, channel_id, source_kind, source_id, external_thread_id,
-			       external_ref_json, title, status, revision, last_hash,
-			       min_interval_ms, paused, last_pushed_at, last_alert_at, created_at, updated_at
-			FROM channel_surfaces
-			WHERE channel_id = ?
-			ORDER BY updated_at DESC, surface_id ASC`, cid)
+	query := "SELECT " + surfaceSelectCols + " FROM channel_surfaces"
+	var args []any
+	if cid != "" {
+		query += " WHERE channel_id = ?"
+		args = append(args, cid)
 	}
+	query += " ORDER BY updated_at DESC, surface_id ASC"
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +174,7 @@ func (s *Store) UpdateSurfaceDelivery(
 	pushedAt time.Time,
 ) error {
 	if s == nil || s.db == nil {
-		return errors.New("channels: store db is nil")
+		return errStoreDBNil
 	}
 	if !status.Valid() {
 		status = channelv1.StatusRunning
@@ -198,7 +183,7 @@ func (s *Store) UpdateSurfaceDelivery(
 	if pushedAt.IsZero() {
 		pushedAt = now
 	}
-	res, err := s.db.ExecContext(ctx, `
+	return s.execRequireAffected(ctx, `
 		UPDATE channel_surfaces
 		SET external_ref_json = ?,
 		    title = CASE WHEN ? <> '' THEN ? ELSE title END,
@@ -211,65 +196,38 @@ func (s *Store) UpdateSurfaceDelivery(
 		normalizeJSONObject(ref), title, title, string(status), revision, hash,
 		formatTime(pushedAt), formatTime(now), surfaceID,
 	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // UpdateSurfacePaused sets the paused flag for a persisted surface.
 func (s *Store) UpdateSurfacePaused(ctx context.Context, surfaceID string, paused bool) error {
 	if s == nil || s.db == nil {
-		return errors.New("channels: store db is nil")
+		return errStoreDBNil
 	}
-	pausedInt := 0
-	if paused {
-		pausedInt = 1
-	}
-	res, err := s.db.ExecContext(ctx, `
+	return s.execRequireAffected(ctx, `
 		UPDATE channel_surfaces SET paused = ?, updated_at = ? WHERE surface_id = ?`,
-		pausedInt, formatTime(s.now().UTC()), surfaceID,
+		boolToInt(paused), formatTime(s.now().UTC()), surfaceID,
 	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // UpdateSurfaceAlertAt records the timestamp of the most recent alert emitted for surfaceID.
 func (s *Store) UpdateSurfaceAlertAt(ctx context.Context, surfaceID string, alertAt time.Time) error {
 	if s == nil || s.db == nil {
-		return errors.New("channels: store db is nil")
+		return errStoreDBNil
 	}
+	now := s.now().UTC()
 	if alertAt.IsZero() {
-		alertAt = s.now().UTC()
+		alertAt = now
 	}
-	res, err := s.db.ExecContext(ctx, `
+	return s.execRequireAffected(ctx, `
 		UPDATE channel_surfaces SET last_alert_at = ?, updated_at = ? WHERE surface_id = ?`,
-		formatTime(alertAt), formatTime(s.now().UTC()), surfaceID,
+		formatTime(alertAt), formatTime(now), surfaceID,
 	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // DeleteSurface deletes a channel_surfaces row by surfaceID.
 func (s *Store) DeleteSurface(ctx context.Context, surfaceID string) error {
 	if s == nil || s.db == nil {
-		return errors.New("channels: store db is nil")
+		return errStoreDBNil
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM channel_surfaces WHERE surface_id = ?`, surfaceID)
 	return err
@@ -278,7 +236,7 @@ func (s *Store) DeleteSurface(ctx context.Context, surfaceID string) error {
 // UpsertChatBinding inserts or updates a channel_chat_bindings mapping.
 func (s *Store) UpsertChatBinding(ctx context.Context, b ChatBinding) error {
 	if s == nil || s.db == nil {
-		return errors.New("channels: store db is nil")
+		return errStoreDBNil
 	}
 	cid := strings.ToLower(strings.TrimSpace(b.ChannelID))
 	tid := strings.TrimSpace(b.ExternalThreadID)
@@ -292,8 +250,7 @@ func (s *Store) UpsertChatBinding(ctx context.Context, b ChatBinding) error {
 	b.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO channel_chat_bindings (
-			channel_id, external_thread_id, chat_session_id, workspace_id,
-			sender_id, metadata_json, created_at, updated_at
+			`+chatBindingSelectCols+`
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(channel_id, external_thread_id) DO UPDATE SET
 			chat_session_id = excluded.chat_session_id,
@@ -310,77 +267,43 @@ func (s *Store) UpsertChatBinding(ctx context.Context, b ChatBinding) error {
 // GetChatBinding loads the binding for (channelID, externalThreadID).
 func (s *Store) GetChatBinding(ctx context.Context, channelID, externalThreadID string) (ChatBinding, error) {
 	if s == nil || s.db == nil {
-		return ChatBinding{}, errors.New("channels: store db is nil")
+		return ChatBinding{}, errStoreDBNil
 	}
-	var (
-		b       ChatBinding
-		metaStr string
-		cStr    string
-		uStr    string
-	)
-	err := s.db.QueryRowContext(ctx, `
-		SELECT channel_id, external_thread_id, chat_session_id, workspace_id,
-		       sender_id, metadata_json, created_at, updated_at
-		FROM channel_chat_bindings
-		WHERE channel_id = ? AND external_thread_id = ?`,
+	row := s.db.QueryRowContext(ctx,
+		"SELECT "+chatBindingSelectCols+" FROM channel_chat_bindings WHERE channel_id = ? AND external_thread_id = ?",
 		strings.ToLower(strings.TrimSpace(channelID)), strings.TrimSpace(externalThreadID),
-	).Scan(&b.ChannelID, &b.ExternalThreadID, &b.ChatSessionID, &b.WorkspaceID,
-		&b.SenderID, &metaStr, &cStr, &uStr)
+	)
+	b, err := scanChatBindingRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChatBinding{}, ErrNotFound
 	}
-	if err != nil {
-		return ChatBinding{}, err
-	}
-	b.Metadata = json.RawMessage(metaStr)
-	b.CreatedAt = parseOptionalTime(cStr)
-	b.UpdatedAt = parseOptionalTime(uStr)
-	return b, nil
+	return b, err
 }
 
 // ListChatBindings returns all chat bindings, optionally filtered by channelID.
 func (s *Store) ListChatBindings(ctx context.Context, channelID string) ([]ChatBinding, error) {
 	if s == nil || s.db == nil {
-		return nil, errors.New("channels: store db is nil")
+		return nil, errStoreDBNil
 	}
 	cid := strings.ToLower(strings.TrimSpace(channelID))
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if cid == "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT channel_id, external_thread_id, chat_session_id, workspace_id,
-			       sender_id, metadata_json, created_at, updated_at
-			FROM channel_chat_bindings
-			ORDER BY updated_at DESC, channel_id ASC, external_thread_id ASC`)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT channel_id, external_thread_id, chat_session_id, workspace_id,
-			       sender_id, metadata_json, created_at, updated_at
-			FROM channel_chat_bindings
-			WHERE channel_id = ?
-			ORDER BY updated_at DESC, external_thread_id ASC`, cid)
+	query := "SELECT " + chatBindingSelectCols + " FROM channel_chat_bindings"
+	var args []any
+	if cid != "" {
+		query += " WHERE channel_id = ?"
+		args = append(args, cid)
 	}
+	query += " ORDER BY updated_at DESC, channel_id ASC, external_thread_id ASC"
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []ChatBinding
 	for rows.Next() {
-		var (
-			b       ChatBinding
-			metaStr string
-			cStr    string
-			uStr    string
-		)
-		if err := rows.Scan(&b.ChannelID, &b.ExternalThreadID, &b.ChatSessionID, &b.WorkspaceID,
-			&b.SenderID, &metaStr, &cStr, &uStr); err != nil {
-			return nil, err
+		b, serr := scanChatBindingRow(rows)
+		if serr != nil {
+			return nil, serr
 		}
-		b.Metadata = json.RawMessage(metaStr)
-		b.CreatedAt = parseOptionalTime(cStr)
-		b.UpdatedAt = parseOptionalTime(uStr)
 		out = append(out, b)
 	}
 	return out, rows.Err()
@@ -389,7 +312,7 @@ func (s *Store) ListChatBindings(ctx context.Context, channelID string) ([]ChatB
 // DeleteChatBinding removes one channel_chat_bindings row.
 func (s *Store) DeleteChatBinding(ctx context.Context, channelID, externalThreadID string) error {
 	if s == nil || s.db == nil {
-		return errors.New("channels: store db is nil")
+		return errStoreDBNil
 	}
 	_, err := s.db.ExecContext(ctx, `
 		DELETE FROM channel_chat_bindings WHERE channel_id = ? AND external_thread_id = ?`,
@@ -401,7 +324,7 @@ func (s *Store) DeleteChatBinding(ctx context.Context, channelID, externalThread
 // RecordEventIfNew atomically records (channelID, eventID) and returns true only on first sight.
 func (s *Store) RecordEventIfNew(ctx context.Context, channelID, eventID, kind string, ttl time.Duration) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, errors.New("channels: store db is nil")
+		return false, errStoreDBNil
 	}
 	cid := strings.ToLower(strings.TrimSpace(channelID))
 	eid := strings.TrimSpace(eventID)
@@ -431,7 +354,7 @@ func (s *Store) RecordEventIfNew(ctx context.Context, channelID, eventID, kind s
 // PurgeExpiredEvents deletes expired rows from channel_event_dedup.
 func (s *Store) PurgeExpiredEvents(ctx context.Context) (int64, error) {
 	if s == nil || s.db == nil {
-		return 0, errors.New("channels: store db is nil")
+		return 0, errStoreDBNil
 	}
 	res, err := s.db.ExecContext(ctx, `
 		DELETE FROM channel_event_dedup WHERE expires_at <= ?`, formatTime(s.now().UTC()),
@@ -441,6 +364,18 @@ func (s *Store) PurgeExpiredEvents(ctx context.Context) (int64, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+func (s *Store) execRequireAffected(ctx context.Context, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 type rowScanner interface {
@@ -474,6 +409,32 @@ func scanSurfaceRow(row rowScanner) (SurfaceRecord, error) {
 	rec.CreatedAt = parseOptionalTime(createdStr)
 	rec.UpdatedAt = parseOptionalTime(updatedStr)
 	return rec, nil
+}
+
+func scanChatBindingRow(row rowScanner) (ChatBinding, error) {
+	var (
+		b       ChatBinding
+		metaStr string
+		cStr    string
+		uStr    string
+	)
+	if err := row.Scan(
+		&b.ChannelID, &b.ExternalThreadID, &b.ChatSessionID, &b.WorkspaceID,
+		&b.SenderID, &metaStr, &cStr, &uStr,
+	); err != nil {
+		return ChatBinding{}, err
+	}
+	b.Metadata = json.RawMessage(metaStr)
+	b.CreatedAt = parseOptionalTime(cStr)
+	b.UpdatedAt = parseOptionalTime(uStr)
+	return b, nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func normalizeSourceKind(raw string) string {

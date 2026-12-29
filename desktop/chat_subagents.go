@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 )
@@ -22,75 +23,9 @@ type subagentInvocation struct {
 	promptEpoch int
 }
 
-func normalizeSubagentToolBase(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" {
-		return ""
-	}
-	if idx := strings.LastIndex(s, "__"); idx >= 0 && idx+2 < len(s) {
-		s = s[idx+2:]
-	}
-	for _, sep := range []byte{':', '/', '.'} {
-		if idx := strings.LastIndexByte(s, sep); idx >= 0 && idx+1 < len(s) {
-			s = s[idx+1:]
-		}
-	}
-	return strings.TrimSpace(s)
-}
-
-func isSubagentKillToolName(raw string) bool {
-	base := normalizeSubagentToolBase(raw)
-	switch base {
-	case "kill_subagent", "close_subagent", "stop_subagent", "cancel_subagent",
-		"terminate_subagent", "delete_subagent", "remove_subagent", "shutdown_subagent",
-		"subagent_kill", "subagent_close", "subagent_stop", "subagent_cancel", "subagent_terminate",
-		"kill_agent", "killagent", "close_agent", "closeagent",
-		"stop_agent", "stopagent", "cancel_agent", "cancelagent",
-		"terminate_agent", "terminateagent", "delete_agent", "deleteagent",
-		"remove_agent", "removeagent", "interrupt_agent", "interruptagent",
-		"shutdown_agent", "shutdownagent",
-		"task_stop", "taskstop", "stop_task", "stoptask", "cancel_task", "kill_task",
-		"team_delete", "teamdelete", "swarm_kill":
-		return true
-	}
-	if strings.HasPrefix(base, "subagents_") {
-		rest := strings.TrimPrefix(base, "subagents_")
-		for _, pfx := range []string{"kill", "close", "stop", "cancel", "terminate", "delete", "remove", "interrupt", "shutdown"} {
-			if strings.HasPrefix(rest, pfx) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isSubagentToolName(raw string) bool {
-	base := normalizeSubagentToolBase(raw)
-	if base == "" || isSubagentKillToolName(base) {
-		return false
-	}
-	switch base {
-	case "agent", "task", "subtask", "subagent", "delegate",
-		"delegate_task", "delegatetask", "delegate_to_agent",
-		"invoke_subagent", "invokesubagent", "run_subagent", "call_subagent",
-		"start_subagent", "launch_subagent", "create_subagent", "dispatch_subagent",
-		"spawn_subagent", "spawnsubagent", "subagent_resume",
-		"collabagenttoolcall",
-		"spawn_agent", "spawnagent", "create_agent", "start_agent",
-		"launch_agent", "run_agent", "dispatch_agent",
-		"resume_agent", "resumeagent":
-		return true
-	}
-	if strings.HasPrefix(base, "subagents_") {
-		rest := strings.TrimPrefix(base, "subagents_")
-		for _, pfx := range []string{"spawn", "create", "start", "launch", "run", "resume", "delegate", "invoke"} {
-			if strings.HasPrefix(rest, pfx) {
-				return true
-			}
-		}
-	}
-	return false
-}
+func normalizeSubagentToolBase(raw string) string { return adapters.NormalizeToolBaseName(raw) }
+func isSubagentKillToolName(raw string) bool      { return adapters.IsSubagentKillToolName(raw) }
+func isSubagentToolName(raw string) bool          { return adapters.IsSubagentSpawnToolName(raw) }
 
 func firstSubagentNameInStates(m map[string]any) string {
 	if m == nil {
@@ -427,20 +362,20 @@ func firstSubagentID(maps ...map[string]any) string {
 
 func firstSubagentIDFromOutput(output string) string {
 	s := strings.TrimSpace(output)
-	if s == "" {
-		return ""
-	}
 	start := strings.IndexByte(s, '{')
 	end := strings.LastIndexByte(s, '}')
-	if start >= 0 && end > start {
-		var parsed any
-		if json.Unmarshal([]byte(s[start:end+1]), &parsed) == nil {
-			if id := findSubagentIDInAny(parsed, 0); id != "" {
-				return id
-			}
-		}
+	if start < 0 || end <= start {
+		return ""
 	}
-	return ""
+	var found string
+	adapters.WalkJSONMaps(json.RawMessage(s[start:end+1]), 4, func(m map[string]any) bool {
+		if id := firstJSONString(m, "agent_id", "agentId", "conversationId", "conversation_id", "receiverThreadId"); id != "" {
+			found = id
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func findSubagentIDInAny(v any, depth int) string {
@@ -982,12 +917,28 @@ func reconcileSubagentLifecycleRow(sess *chatui.SessionState, row *chatui.Messag
 	}
 }
 
-func reconcileManageSubagentsList(workers []chatui.WorkerEntry, out string, setStatus func(int, string)) {
-	start := strings.IndexByte(out, '[')
-	end := strings.LastIndexByte(out, ']')
+func unmarshalEmbeddedJSON(s string, openCh, closeCh byte, dst any) bool {
+	start := strings.IndexByte(s, openCh)
+	end := strings.LastIndexByte(s, closeCh)
 	if start < 0 || end <= start {
+		return false
+	}
+	return json.Unmarshal([]byte(s[start:end+1]), dst) == nil
+}
+
+func setWorkerStatusByID(workers []chatui.WorkerEntry, id, status string, setStatus func(int, string)) {
+	if id == "" || status == "" {
 		return
 	}
+	for wi, w := range workers {
+		if strings.EqualFold(w.ID, id) {
+			setStatus(wi, status)
+			return
+		}
+	}
+}
+
+func reconcileManageSubagentsList(workers []chatui.WorkerEntry, out string, setStatus func(int, string)) {
 	var entries []struct {
 		ConversationID string `json:"conversationId"`
 		AgentID        string `json:"agent_id"`
@@ -995,32 +946,19 @@ func reconcileManageSubagentsList(workers []chatui.WorkerEntry, out string, setS
 		State          string `json:"state"`
 		Status         string `json:"status"`
 	}
-	if json.Unmarshal([]byte(out[start:end+1]), &entries) != nil {
+	if !unmarshalEmbeddedJSON(out, '[', ']', &entries) {
 		return
 	}
 	for _, ent := range entries {
 		id := firstNonEmptyString(ent.ConversationID, ent.AgentID)
 		st := normalizeWorkerStatusToken(firstNonEmptyString(ent.State, ent.Status))
-		if id == "" || st == "" {
-			continue
-		}
-		for wi, w := range workers {
-			if strings.EqualFold(w.ID, id) {
-				setStatus(wi, st)
-				break
-			}
-		}
+		setWorkerStatusByID(workers, id, st, setStatus)
 	}
 }
 
 func reconcileWaitAgentOutput(workers []chatui.WorkerEntry, out string, setStatus func(int, string)) {
-	start := strings.IndexByte(out, '{')
-	end := strings.LastIndexByte(out, '}')
-	if start < 0 || end <= start {
-		return
-	}
 	var payload map[string]any
-	if json.Unmarshal([]byte(out[start:end+1]), &payload) != nil {
+	if !unmarshalEmbeddedJSON(out, '{', '}', &payload) {
 		return
 	}
 	states, ok := payload["agentsStates"].(map[string]any)
@@ -1035,14 +973,6 @@ func reconcileWaitAgentOutput(workers []chatui.WorkerEntry, out string, setStatu
 		case map[string]any:
 			st = normalizeWorkerStatusToken(firstJSONString(tv, "state", "status"))
 		}
-		if st == "" {
-			continue
-		}
-		for wi, w := range workers {
-			if strings.EqualFold(w.ID, rawID) {
-				setStatus(wi, st)
-				break
-			}
-		}
+		setWorkerStatusByID(workers, rawID, st, setStatus)
 	}
 }

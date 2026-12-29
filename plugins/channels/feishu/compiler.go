@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -215,38 +216,18 @@ func buildCardCandidate(
 		}
 	}
 	if cfg.truncated {
-		rawElements = append(rawElements, map[string]any{
-			"tag":        "markdown",
-			"element_id": idGen.next("trunc_notice"),
-			"content":    "⚠️ " + truncationNoticeText,
-		})
+		rawElements = append(rawElements, markdownElem(idGen.next("trunc_notice"), "⚠️ "+truncationNoticeText))
 	}
 	if len(rawElements) == 0 {
-		rawElements = append(rawElements, map[string]any{
-			"tag":        "markdown",
-			"element_id": idGen.next("empty_state"),
-			"content":    "No active surface blocks.",
-		})
+		rawElements = append(rawElements, markdownElem(idGen.next("empty_state"), "No active surface blocks."))
 	}
 
 	normalized, hoisted, flattened := NormalizeElements(rawElements)
 	capped, chartCount, tableCount := EnforceElementCounts(normalized)
 
-	card := map[string]any{
-		"schema": "2.0",
-		"config": map[string]any{
-			"update_multi": true,
-			"width_mode":   "fill",
-		},
-		"header": buildCardHeader(snap),
-		"body": map[string]any{
-			"direction": "vertical",
-			"padding":   "12px 12px 12px 12px",
-			"elements":  capped,
-		},
-	}
+	card := buildCard20(buildCardHeader(snap), capped)
 
-	rawJSON, err := marshalCardBytes(card)
+	rawJSON, err := json.Marshal(card)
 	if err != nil {
 		return CompiledCard{}, fmt.Errorf("feishu compiler: marshal card json: %w", err)
 	}
@@ -269,26 +250,10 @@ func buildCardCandidate(
 }
 
 func buildCardHeader(snap SurfaceSnapshot) map[string]any {
-	title := strings.TrimSpace(snap.Title)
-	if title == "" {
-		title = strings.TrimSpace(snap.SurfaceID)
-	}
-	if title == "" {
-		title = "NeoWarp Monitor"
-	}
-	header := map[string]any{
-		"template": statusHeaderTemplate(snap.Status),
-		"title": map[string]any{
-			"tag":     "plain_text",
-			"content": title,
-		},
-	}
-	sub := buildHeaderSubtitle(snap)
-	if sub != "" {
-		header["subtitle"] = map[string]any{
-			"tag":     "plain_text",
-			"content": sub,
-		}
+	title := firstNonEmpty(snap.Title, snap.SurfaceID, "NeoWarp Monitor")
+	header := simpleCardHeader(statusHeaderTemplate(snap.Status), title)
+	if sub := buildHeaderSubtitle(snap); sub != "" {
+		header["subtitle"] = plainText(sub)
 	}
 	if tag := statusHeaderTag(snap.Status); tag != nil {
 		header["text_tag_list"] = []map[string]any{tag}
@@ -330,27 +295,14 @@ func statusHeaderTag(status string) map[string]any {
 	if s == "" {
 		return nil
 	}
-	color := "blue"
-	label := strings.ToUpper(s)
-	switch s {
-	case "running":
-		color = "blue"
-	case "ok", "done", "completed", "success":
-		color = "green"
-	case "warn", "warning":
-		color = "orange"
-	case "error", "failed", "critical":
-		color = "red"
-	case "paused", "idle", "stopped":
+	color := statusHeaderTemplate(s)
+	if color == "grey" {
 		color = "neutral"
 	}
 	return map[string]any{
 		"tag":   "text_tag",
 		"color": color,
-		"text": map[string]any{
-			"tag":     "plain_text",
-			"content": label,
-		},
+		"text":  plainText(strings.ToUpper(s)),
 	}
 }
 
@@ -362,10 +314,7 @@ func compileBlock(
 	idGen *elementIDAllocator,
 	resolveOnce func(VisualFallbackBlock) string,
 ) map[string]any {
-	baseID := blk.NodeID
-	if strings.TrimSpace(baseID) == "" {
-		baseID = fmt.Sprintf("%s_%d", blk.Kind, idx)
-	}
+	baseID := firstNonEmpty(blk.NodeID, fmt.Sprintf("%s_%d", blk.Kind, idx))
 	elemID := idGen.next(baseID)
 
 	switch strings.ToLower(strings.TrimSpace(blk.Kind)) {
@@ -433,22 +382,10 @@ func compileMetricRow(items []MetricItem, elemID string, idGen *elementIDAllocat
 			"width":          "weighted",
 			"weight":         1,
 			"vertical_align": "top",
-			"elements": []map[string]any{
-				{
-					"tag":        "markdown",
-					"element_id": idGen.next(fmt.Sprintf("m_%d", i)),
-					"content":    b.String(),
-				},
-			},
+			"elements":       []map[string]any{markdownElem(idGen.next(fmt.Sprintf("m_%d", i)), b.String())},
 		})
 	}
-	return map[string]any{
-		"tag":                "column_set",
-		"element_id":         elemID,
-		"flex_mode":          columnFlexMode(len(cols)),
-		"horizontal_spacing": "8px",
-		"columns":            cols,
-	}
+	return buildWeightedColumnSet(elemID, cols)
 }
 
 func compileProgress(p ProgressBlock, elemID string) map[string]any {
@@ -470,10 +407,7 @@ func compileProgress(p ProgressBlock, elemID string) map[string]any {
 		filled = 10
 	}
 	bar := strings.Repeat("█", filled) + strings.Repeat("░", 10-filled)
-	label := strings.TrimSpace(p.Label)
-	if label == "" {
-		label = "Progress"
-	}
+	label := firstNonEmpty(p.Label, "Progress")
 	var meta []string
 	curStr := formatProgressBound(p.Current)
 	totStr := formatProgressBound(p.Total)
@@ -500,27 +434,19 @@ func compileProgress(p ProgressBlock, elemID string) map[string]any {
 	if len(meta) > 0 {
 		content += " · " + strings.Join(meta, " · ")
 	}
-	return map[string]any{
-		"tag":        "markdown",
-		"element_id": elemID,
-		"content":    content,
-	}
+	return markdownElem(elemID, content)
 }
 
 func compileMarkdown(m MarkdownBlock, elemID string, cfg compilePassConfig) map[string]any {
 	text := m.Content
 	if m.IsLog || looksLikeLogText(text) {
-		text, _ = trimLinesKeepTail(text, cfg.maxLogLines)
+		text = trimLinesKeepTail(text, cfg.maxLogLines)
 	}
-	text, _ = trimRunes(text, cfg.maxMarkdownRunes)
+	text = trimRunes(text, cfg.maxMarkdownRunes)
 	if strings.TrimSpace(m.Title) != "" {
 		text = fmt.Sprintf("**%s**\n%s", strings.TrimSpace(m.Title), text)
 	}
-	return map[string]any{
-		"tag":        "markdown",
-		"element_id": elemID,
-		"content":    text,
-	}
+	return markdownElem(elemID, text)
 }
 
 func compileCollapsible(
@@ -543,35 +469,21 @@ func compileCollapsible(
 			children = append(children, el)
 		}
 	}
-	title := strings.TrimSpace(c.Title)
-	if title == "" {
-		title = "Details"
-	}
+	title := firstNonEmpty(c.Title, "Details")
 	return map[string]any{
 		"tag":        "collapsible_panel",
 		"element_id": elemID,
 		"expanded":   c.Expanded,
-		"header": map[string]any{
-			"title": map[string]any{
-				"tag":     "plain_text",
-				"content": title,
-			},
-		},
-		"elements": children,
+		"header":     map[string]any{"title": plainText(title)},
+		"elements":   children,
 	}
 }
 
 func compileTable(tbl TableBlock, elemID string, maxRows int) map[string]any {
 	cols := make([]map[string]any, 0, len(tbl.Columns))
 	for i, col := range tbl.Columns {
-		name := strings.TrimSpace(col.Key)
-		if name == "" {
-			name = fmt.Sprintf("col_%d", i)
-		}
-		label := strings.TrimSpace(col.Label)
-		if label == "" {
-			label = name
-		}
+		name := firstNonEmpty(col.Key, fmt.Sprintf("col_%d", i))
+		label := firstNonEmpty(col.Label, name)
 		align := strings.ToLower(strings.TrimSpace(col.Align))
 		if align != "left" && align != "center" && align != "right" {
 			align = "left"
@@ -631,65 +543,32 @@ func compileVisualFallback(
 	resolveOnce func(VisualFallbackBlock) string,
 ) map[string]any {
 	if imgKey := resolveOnce(v); imgKey != "" {
-		alt := strings.TrimSpace(v.Title)
-		if alt == "" {
-			alt = strings.TrimSpace(v.TextSummary)
-		}
-		if alt == "" {
-			alt = fmt.Sprintf("%s preview", v.Kind)
-		}
+		alt := firstNonEmpty(v.Title, v.TextSummary, fmt.Sprintf("%s preview", v.Kind))
 		return map[string]any{
 			"tag":        "img",
 			"element_id": elemID,
 			"img_key":    imgKey,
 			"mode":       "fit_horizontal",
 			"preview":    true,
-			"alt": map[string]any{
-				"tag":     "plain_text",
-				"content": alt,
-			},
+			"alt":        plainText(alt),
 		}
 	}
 
-	title := strings.TrimSpace(v.Title)
-	if title == "" {
-		title = strings.ToUpper(strings.TrimSpace(v.Kind)) + " Summary"
-	}
-	summary := strings.TrimSpace(v.TextSummary)
-	if summary == "" {
-		summary = "Desktop preview unavailable; showing text fallback."
-	}
-	summary, _ = trimRunes(summary, maxRunes)
-	return map[string]any{
-		"tag":        "markdown",
-		"element_id": elemID,
-		"content":    fmt.Sprintf("**%s**\n%s", title, summary),
-	}
+	title := firstNonEmpty(v.Title, strings.ToUpper(strings.TrimSpace(v.Kind))+" Summary")
+	summary := trimRunes(firstNonEmpty(v.TextSummary, "Desktop preview unavailable; showing text fallback."), maxRunes)
+	return markdownElem(elemID, fmt.Sprintf("**%s**\n%s", title, summary))
 }
 
 func compileForm(surfaceID string, f FormBlock, elemID string, idGen *elementIDAllocator) map[string]any {
-	formName := strings.TrimSpace(f.FormID)
-	if formName == "" {
-		formName = strings.TrimSpace(f.Name)
-	}
-	if formName == "" {
-		formName = elemID
-	}
+	formName := firstNonEmpty(f.FormID, f.Name, elemID)
 	elements := make([]map[string]any, 0, len(f.Fields)+2)
 	if strings.TrimSpace(f.Title) != "" {
-		elements = append(elements, map[string]any{
-			"tag":        "markdown",
-			"element_id": idGen.next("f_title"),
-			"content":    "**" + strings.TrimSpace(f.Title) + "**",
-		})
+		elements = append(elements, markdownElem(idGen.next("f_title"), "**"+strings.TrimSpace(f.Title)+"**"))
 	}
 	for i, field := range f.Fields {
 		elements = append(elements, compileFormField(field, i, idGen))
 	}
-	submitLabel := strings.TrimSpace(f.SubmitLabel)
-	if submitLabel == "" {
-		submitLabel = "Submit"
-	}
+	submitLabel := firstNonEmpty(f.SubmitLabel, "Submit")
 	payload := map[string]any{
 		"surface_id": surfaceID,
 		"action_id":  f.ActionID,
@@ -697,23 +576,10 @@ func compileForm(surfaceID string, f FormBlock, elemID string, idGen *elementIDA
 	if len(f.Params) > 0 {
 		payload["params"] = f.Params
 	}
-	elements = append(elements, map[string]any{
-		"tag":              "button",
-		"element_id":       idGen.next("f_submit"),
-		"name":             "submit_btn",
-		"type":             "primary",
-		"form_action_type": "submit",
-		"text": map[string]any{
-			"tag":     "plain_text",
-			"content": submitLabel,
-		},
-		"behaviors": []map[string]any{
-			{
-				"type":  "callback",
-				"value": payload,
-			},
-		},
-	})
+	submitBtn := buildCallbackButton(idGen.next("f_submit"), "primary", submitLabel, payload)
+	submitBtn["name"] = "submit_btn"
+	submitBtn["form_action_type"] = "submit"
+	elements = append(elements, submitBtn)
 	return map[string]any{
 		"tag":        "form",
 		"element_id": elemID,
@@ -723,18 +589,9 @@ func compileForm(surfaceID string, f FormBlock, elemID string, idGen *elementIDA
 }
 
 func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[string]any {
-	name := strings.TrimSpace(field.Name)
-	if name == "" {
-		name = fmt.Sprintf("field_%d", idx)
-	}
-	label := strings.TrimSpace(field.Label)
-	if label == "" {
-		label = name
-	}
-	placeholder := strings.TrimSpace(field.Placeholder)
-	if placeholder == "" {
-		placeholder = label
-	}
+	name := firstNonEmpty(field.Name, fmt.Sprintf("field_%d", idx))
+	label := firstNonEmpty(field.Label, name)
+	placeholder := firstNonEmpty(field.Placeholder, label)
 	defVal := field.EffectiveDefault()
 	switch strings.ToLower(field.EffectiveKind()) {
 	case "select", "radio":
@@ -742,21 +599,15 @@ func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[s
 		for _, opt := range field.Options {
 			opts = append(opts, map[string]any{
 				"value": opt.Value,
-				"text": map[string]any{
-					"tag":     "plain_text",
-					"content": opt.Label,
-				},
+				"text":  plainText(opt.Label),
 			})
 		}
 		el := map[string]any{
-			"tag":        "select_static",
-			"element_id": idGen.next("sel_" + name),
-			"name":       name,
-			"placeholder": map[string]any{
-				"tag":     "plain_text",
-				"content": placeholder,
-			},
-			"options": opts,
+			"tag":         "select_static",
+			"element_id":  idGen.next("sel_" + name),
+			"name":        name,
+			"placeholder": plainText(placeholder),
+			"options":     opts,
 		}
 		if defVal != nil {
 			el["initial_option"] = fmt.Sprint(defVal)
@@ -764,13 +615,10 @@ func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[s
 		return el
 	case "date":
 		el := map[string]any{
-			"tag":        "date_picker",
-			"element_id": idGen.next("dt_" + name),
-			"name":       name,
-			"placeholder": map[string]any{
-				"tag":     "plain_text",
-				"content": placeholder,
-			},
+			"tag":         "date_picker",
+			"element_id":  idGen.next("dt_" + name),
+			"name":        name,
+			"placeholder": plainText(placeholder),
 		}
 		if defVal != nil {
 			el["initial_date"] = fmt.Sprint(defVal)
@@ -782,25 +630,16 @@ func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[s
 			"element_id": idGen.next("chk_" + name),
 			"name":       name,
 			"checked":    parseBoolDefault(defVal),
-			"text": map[string]any{
-				"tag":     "plain_text",
-				"content": label,
-			},
+			"text":       plainText(label),
 		}
 	default:
 		el := map[string]any{
-			"tag":        "input",
-			"element_id": idGen.next("inp_" + name),
-			"name":       name,
-			"required":   field.Required,
-			"label": map[string]any{
-				"tag":     "plain_text",
-				"content": label,
-			},
-			"placeholder": map[string]any{
-				"tag":     "plain_text",
-				"content": placeholder,
-			},
+			"tag":         "input",
+			"element_id":  idGen.next("inp_" + name),
+			"name":        name,
+			"required":    field.Required,
+			"label":       plainText(label),
+			"placeholder": plainText(placeholder),
 		}
 		if defVal != nil {
 			el["default_value"] = fmt.Sprint(defVal)
@@ -812,7 +651,6 @@ func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[s
 func compileActions(surfaceID string, items []ActionButton, elemID string, idGen *elementIDAllocator) map[string]any {
 	cols := make([]map[string]any, 0, len(items))
 	for i, act := range items {
-		btnType := mapButtonStyle(act.Style)
 		payload := map[string]any{
 			"surface_id":       surfaceID,
 			"action_id":        act.ActionID,
@@ -821,37 +659,14 @@ func compileActions(surfaceID string, items []ActionButton, elemID string, idGen
 		if len(act.Params) > 0 {
 			payload["params"] = act.Params
 		}
-		btn := map[string]any{
-			"tag":        "button",
-			"element_id": idGen.next(fmt.Sprintf("btn_%d", i)),
-			"type":       btnType,
-			"width":      "fill",
-			"text": map[string]any{
-				"tag":     "plain_text",
-				"content": act.Label,
-			},
-			"behaviors": []map[string]any{
-				{
-					"type":  "callback",
-					"value": payload,
-				},
-			},
-		}
+		btn := buildCallbackButton(idGen.next(fmt.Sprintf("btn_%d", i)), mapButtonStyle(act.Style), act.Label, payload)
+		btn["width"] = "fill"
 		if act.RequiresConfirm {
-			cTitle := strings.TrimSpace(act.ConfirmTitle)
-			if cTitle == "" {
-				cTitle = "Confirm Action"
-			}
-			cText := strings.TrimSpace(act.ConfirmMessage)
-			if cText == "" {
-				cText = strings.TrimSpace(act.ConfirmText)
-			}
-			if cText == "" {
-				cText = fmt.Sprintf("Confirm executing \"%s\"?", act.Label)
-			}
+			cTitle := firstNonEmpty(act.ConfirmTitle, "Confirm Action")
+			cText := firstNonEmpty(act.ConfirmMessage, act.ConfirmText, fmt.Sprintf("Confirm executing \"%s\"?", act.Label))
 			btn["confirm"] = map[string]any{
-				"title": map[string]any{"tag": "plain_text", "content": cTitle},
-				"text":  map[string]any{"tag": "plain_text", "content": cText},
+				"title": plainText(cTitle),
+				"text":  plainText(cText),
 			}
 		}
 		cols = append(cols, map[string]any{
@@ -861,13 +676,7 @@ func compileActions(surfaceID string, items []ActionButton, elemID string, idGen
 			"elements": []map[string]any{btn},
 		})
 	}
-	return map[string]any{
-		"tag":                "column_set",
-		"element_id":         elemID,
-		"flex_mode":          columnFlexMode(len(cols)),
-		"horizontal_spacing": "8px",
-		"columns":            cols,
-	}
+	return buildWeightedColumnSet(elemID, cols)
 }
 
 // CompileAlertCard builds a standalone Feishu Card JSON 2.0 anomaly alert card.
@@ -877,10 +686,7 @@ func CompileAlertCard(p SurfaceAlertParams) (string, error) {
 	if sev == "error" || sev == "critical" || sev == "high" {
 		template = "red"
 	}
-	title := strings.TrimSpace(p.Title)
-	if title == "" {
-		title = "NeoWarp Surface Alert"
-	}
+	title := firstNonEmpty(p.Title, "NeoWarp Surface Alert")
 	var lines []string
 	if strings.TrimSpace(p.Message) != "" {
 		lines = append(lines, p.Message)
@@ -897,36 +703,11 @@ func CompileAlertCard(p SurfaceAlertParams) (string, error) {
 	if strings.TrimSpace(p.Timestamp) != "" {
 		lines = append(lines, fmt.Sprintf("**Time:** `%s`", strings.TrimSpace(p.Timestamp)))
 	}
-	card := map[string]any{
-		"schema": "2.0",
-		"config": map[string]any{
-			"update_multi": true,
-			"width_mode":   "fill",
-		},
-		"header": map[string]any{
-			"template": template,
-			"title": map[string]any{
-				"tag":     "plain_text",
-				"content": title,
-			},
-		},
-		"body": map[string]any{
-			"direction": "vertical",
-			"padding":   "12px 12px 12px 12px",
-			"elements": []map[string]any{
-				{
-					"tag":        "markdown",
-					"element_id": "alert_body",
-					"content":    strings.Join(lines, "\n\n"),
-				},
-			},
-		},
-	}
-	raw, err := marshalCardBytes(card)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
+	card := buildCard20(
+		simpleCardHeader(template, title),
+		[]map[string]any{markdownElem("alert_body", strings.Join(lines, "\n\n"))},
+	)
+	return marshalCardString(card)
 }
 
 // CompileApprovalCard builds a Feishu Card JSON 2.0 approval prompt with Approve and Reject buttons.
@@ -935,18 +716,9 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 	if strings.EqualFold(strings.TrimSpace(p.RiskLevel), "high") || strings.EqualFold(strings.TrimSpace(p.RiskLevel), "critical") {
 		template = "red"
 	}
-	title := strings.TrimSpace(p.Title)
-	if title == "" {
-		title = "Approval Required"
-	}
-	approveID := strings.TrimSpace(p.ApproveActionID)
-	if approveID == "" {
-		approveID = "approval.approve"
-	}
-	rejectID := strings.TrimSpace(p.RejectActionID)
-	if rejectID == "" {
-		rejectID = "approval.deny"
-	}
+	title := firstNonEmpty(p.Title, "Approval Required")
+	approveID := firstNonEmpty(p.ApproveActionID, "approval.approve")
+	rejectID := firstNonEmpty(p.RejectActionID, "approval.deny")
 	var md strings.Builder
 	md.WriteString(strings.TrimSpace(p.Summary))
 	if strings.TrimSpace(p.Details) != "" {
@@ -962,7 +734,7 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 		md.WriteString(fmt.Sprintf("\n\n**Expires:** `%s`", strings.TrimSpace(p.ExpiresAt)))
 	}
 
-	approveParams := cloneAnyMap(p.Params)
+	approveParams := cloneMap(p.Params)
 	if approveParams == nil {
 		approveParams = make(map[string]any, 2)
 	}
@@ -971,7 +743,7 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 		approveParams["approval_id"] = strings.TrimSpace(p.ApprovalID)
 	}
 
-	rejectParams := cloneAnyMap(p.Params)
+	rejectParams := cloneMap(p.Params)
 	if rejectParams == nil {
 		rejectParams = make(map[string]any, 2)
 	}
@@ -999,50 +771,18 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 		},
 	}, idGen.next("approval_actions"), idGen)
 
-	card := map[string]any{
-		"schema": "2.0",
-		"config": map[string]any{
-			"update_multi": true,
-			"width_mode":   "fill",
-		},
-		"header": map[string]any{
-			"template": template,
-			"title": map[string]any{
-				"tag":     "plain_text",
-				"content": title,
-			},
-		},
-		"body": map[string]any{
-			"direction": "vertical",
-			"padding":   "12px 12px 12px 12px",
-			"elements": []map[string]any{
-				{
-					"tag":        "markdown",
-					"element_id": "approval_body",
-					"content":    md.String(),
-				},
-				actionRow,
-			},
-		},
-	}
-	raw, err := marshalCardBytes(card)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
+	card := buildCard20(
+		simpleCardHeader(template, title),
+		[]map[string]any{markdownElem("approval_body", md.String()), actionRow},
+	)
+	return marshalCardString(card)
 }
 
 // BuildConfirmCard builds an interactive Card JSON 2.0 prompt carrying confirm_token for 2-step confirmation.
 func BuildConfirmCard(params InboundActionParams, res InboundActionResult) map[string]any {
-	title := strings.TrimSpace(res.ConfirmTitle)
-	if title == "" {
-		title = "Confirm High-Risk Action"
-	}
-	msg := strings.TrimSpace(res.ConfirmMessage)
-	if msg == "" {
-		msg = fmt.Sprintf("Confirm executing `%s`?", params.ActionID)
-	}
-	confirmParams := cloneAnyMap(params.Params)
+	title := firstNonEmpty(res.ConfirmTitle, "Confirm High-Risk Action")
+	msg := firstNonEmpty(res.ConfirmMessage, fmt.Sprintf("Confirm executing `%s`?", params.ActionID))
+	confirmParams := cloneMap(params.Params)
 	if confirmParams == nil {
 		confirmParams = make(map[string]any, 1)
 	}
@@ -1054,78 +794,26 @@ func BuildConfirmCard(params InboundActionParams, res InboundActionResult) map[s
 		"params":     confirmParams,
 	}
 	if len(params.FormValues) > 0 {
-		confirmVal["form_values"] = cloneAnyMap(params.FormValues)
+		confirmVal["form_values"] = cloneMap(params.FormValues)
 	}
 	cancelVal := map[string]any{
 		"surface_id": params.SurfaceID,
 		"action_id":  confirmCancelActionID,
 	}
 
-	actionRow := map[string]any{
-		"tag":                "column_set",
-		"element_id":         "confirm_actions",
-		"flex_mode":          "bisect",
-		"horizontal_spacing": "8px",
-		"columns": []map[string]any{
-			{
-				"tag":    "column",
-				"width":  "weighted",
-				"weight": 1,
-				"elements": []map[string]any{
-					{
-						"tag":        "button",
-						"element_id": "btn_confirm",
-						"type":       "danger",
-						"width":      "fill",
-						"text":       map[string]any{"tag": "plain_text", "content": "Confirm"},
-						"behaviors":  []map[string]any{{"type": "callback", "value": confirmVal}},
-					},
-				},
-			},
-			{
-				"tag":    "column",
-				"width":  "weighted",
-				"weight": 1,
-				"elements": []map[string]any{
-					{
-						"tag":        "button",
-						"element_id": "btn_cancel",
-						"type":       "default",
-						"width":      "fill",
-						"text":       map[string]any{"tag": "plain_text", "content": "Cancel"},
-						"behaviors":  []map[string]any{{"type": "callback", "value": cancelVal}},
-					},
-				},
-			},
-		},
-	}
+	confirmBtn := buildCallbackButton("btn_confirm", "danger", "Confirm", confirmVal)
+	confirmBtn["width"] = "fill"
+	cancelBtn := buildCallbackButton("btn_cancel", "default", "Cancel", cancelVal)
+	cancelBtn["width"] = "fill"
+	actionRow := buildWeightedColumnSet("confirm_actions", []map[string]any{
+		{"tag": "column", "width": "weighted", "weight": 1, "elements": []map[string]any{confirmBtn}},
+		{"tag": "column", "width": "weighted", "weight": 1, "elements": []map[string]any{cancelBtn}},
+	})
 
-	return map[string]any{
-		"schema": "2.0",
-		"config": map[string]any{
-			"update_multi": true,
-			"width_mode":   "fill",
-		},
-		"header": map[string]any{
-			"template": "red",
-			"title": map[string]any{
-				"tag":     "plain_text",
-				"content": title,
-			},
-		},
-		"body": map[string]any{
-			"direction": "vertical",
-			"padding":   "12px 12px 12px 12px",
-			"elements": []map[string]any{
-				{
-					"tag":        "markdown",
-					"element_id": "confirm_body",
-					"content":    msg,
-				},
-				actionRow,
-			},
-		},
-	}
+	return buildCard20(
+		simpleCardHeader("red", title),
+		[]map[string]any{markdownElem("confirm_body", msg), actionRow},
+	)
 }
 
 // CompileChatStreamCard builds a Card JSON 2.0 chat reply card with optional streaming_mode enabled.
@@ -1133,26 +821,64 @@ func CompileChatStreamCard(text string, streaming bool) (string, error) {
 	if strings.TrimSpace(text) == "" {
 		text = "Thinking..."
 	}
+	card := buildCard20(nil, []map[string]any{markdownElem(defaultChatElementID, text)})
+	card["config"].(map[string]any)["streaming_mode"] = streaming
+	return marshalCardString(card)
+}
+
+func plainText(s string) map[string]any {
+	return map[string]any{"tag": "plain_text", "content": s}
+}
+
+func markdownElem(id, content string) map[string]any {
+	return map[string]any{"tag": "markdown", "element_id": id, "content": content}
+}
+
+func simpleCardHeader(template, title string) map[string]any {
+	return map[string]any{"template": template, "title": plainText(title)}
+}
+
+func buildCard20(header map[string]any, elements []map[string]any) map[string]any {
 	card := map[string]any{
 		"schema": "2.0",
 		"config": map[string]any{
-			"update_multi":   true,
-			"width_mode":     "fill",
-			"streaming_mode": streaming,
+			"update_multi": true,
+			"width_mode":   "fill",
 		},
 		"body": map[string]any{
 			"direction": "vertical",
 			"padding":   "12px 12px 12px 12px",
-			"elements": []map[string]any{
-				{
-					"tag":        "markdown",
-					"element_id": defaultChatElementID,
-					"content":    text,
-				},
-			},
+			"elements":  elements,
 		},
 	}
-	raw, err := marshalCardBytes(card)
+	if header != nil {
+		card["header"] = header
+	}
+	return card
+}
+
+func buildCallbackButton(elemID, btnType, label string, value map[string]any) map[string]any {
+	return map[string]any{
+		"tag":        "button",
+		"element_id": elemID,
+		"type":       btnType,
+		"text":       plainText(label),
+		"behaviors":  []map[string]any{{"type": "callback", "value": value}},
+	}
+}
+
+func buildWeightedColumnSet(elemID string, cols []map[string]any) map[string]any {
+	return map[string]any{
+		"tag":                "column_set",
+		"element_id":         elemID,
+		"flex_mode":          columnFlexMode(len(cols)),
+		"horizontal_spacing": "8px",
+		"columns":            cols,
+	}
+}
+
+func marshalCardString(card map[string]any) (string, error) {
+	raw, err := json.Marshal(card)
 	if err != nil {
 		return "", err
 	}
@@ -1266,17 +992,6 @@ func parseBoolDefault(v any) bool {
 	default:
 		return false
 	}
-}
-
-func cloneAnyMap(src map[string]any) map[string]any {
-	if len(src) == 0 {
-		return nil
-	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
 }
 
 type elementIDAllocator struct {

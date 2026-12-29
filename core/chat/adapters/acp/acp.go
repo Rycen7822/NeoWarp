@@ -170,7 +170,7 @@ type Session struct {
 	agyPollCancel      context.CancelFunc
 	agyPollDone        chan struct{}
 	subTail            *acpSubagentTailer
-	lastTitle          string
+	titles             adapters.TitleTracker
 	closedOnce         sync.Once
 }
 
@@ -606,12 +606,8 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	}
 	if initTitle := extractACPResponseTitle(resp); initTitle != "" {
 		s.emitTitleIfChanged(initTitle)
-	} else if s.spec.Agent == "antigravity" {
-		s.mu.Lock()
-		alreadyTitled := s.lastTitle != ""
-		sessID := s.sessionID
-		s.mu.Unlock()
-		if !alreadyTitled && sessID != "" {
+	} else if s.spec.Agent == "antigravity" && !s.titles.HasTitle() {
+		if sessID := s.SessionID(); sessID != "" {
 			if addr, csrf, ok := resolveAntigravityLSConfig(s.cfg.Env, s.cfg.WSLDistro); ok {
 				lsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 				title, gerr := AntigravityGetConversationTitle(lsCtx, addr, csrf, sessID)
@@ -647,23 +643,7 @@ func extractACPResponseTitle(resp map[string]any) string {
 }
 
 func (s *Session) emitTitleIfChanged(raw string) {
-	title := strings.TrimSpace(raw)
-	if title == "" {
-		return
-	}
-	s.mu.Lock()
-	if s.lastTitle == title {
-		s.mu.Unlock()
-		return
-	}
-	s.lastTitle = title
-	sessID := s.sessionID
-	s.mu.Unlock()
-	s.emit(adapters.SessionEvent{
-		Kind:      adapters.EventTitle,
-		SessionID: sessID,
-		Detail:    title,
-	})
+	s.titles.EmitIfChanged(s.cfg.OnEvent, s.SessionID(), raw)
 }
 
 func (s *Session) Authenticate(ctx context.Context, methodID string) error {
@@ -1104,9 +1084,7 @@ func (s *Session) SetTitle(ctx context.Context, title string) error {
 	for _, method := range methods {
 		err := s.peer.Call(ctx, method, params, nil)
 		if err == nil {
-			s.mu.Lock()
-			s.lastTitle = trimmed
-			s.mu.Unlock()
+			s.titles.Set(trimmed)
 			return nil
 		}
 		if isACPMethodNotFound(err) {
@@ -1119,9 +1097,7 @@ func (s *Session) SetTitle(ctx context.Context, title string) error {
 			if err := AntigravityUpdateConversationTitle(ctx, addr, csrf, sessID, trimmed); err != nil {
 				return err
 			}
-			s.mu.Lock()
-			s.lastTitle = trimmed
-			s.mu.Unlock()
+			s.titles.Set(trimmed)
 			return nil
 		}
 	}

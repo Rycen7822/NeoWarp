@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -120,7 +119,7 @@ func flattenToMaxDepth(
 	tag, _ := el["tag"].(string)
 	if !isContainerTag(tag) {
 		if !insideForm {
-			stripFormActionType(el)
+			delete(el, "form_action_type")
 		}
 		return []map[string]any{el}, nil, 0
 	}
@@ -133,17 +132,10 @@ func flattenToMaxDepth(
 			leaves, forms := collectLeavesAndForms(el, false)
 			return leaves, forms, 1
 		}
-		flattened := 0
 		var hoistedForms []map[string]any
+		flattened := 0
 		if children, ok := extractElementSlice(el["elements"]); ok {
-			next := make([]map[string]any, 0, len(children))
-			for _, child := range children {
-				sub, lf, f := flattenToMaxDepth(child, depth+1, maxDepth, true)
-				flattened += f
-				hoistedForms = append(hoistedForms, lf...)
-				next = append(next, sub...)
-			}
-			el["elements"] = next
+			el["elements"], hoistedForms, flattened = flattenChildSlice(children, depth+1, maxDepth, true)
 		}
 		return []map[string]any{el}, hoistedForms, flattened
 	}
@@ -153,22 +145,10 @@ func flattenToMaxDepth(
 			leaves, forms := collectLeavesAndForms(el, insideForm)
 			return leaves, forms, 1
 		}
-		flattened := 0
 		var hoistedForms []map[string]any
+		flattened := 0
 		if cols, ok := extractElementSlice(el["columns"]); ok {
-			for _, col := range cols {
-				if colChildren, ok := extractElementSlice(col["elements"]); ok {
-					next := make([]map[string]any, 0, len(colChildren))
-					for _, child := range colChildren {
-						sub, lf, f := flattenToMaxDepth(child, depth+2, maxDepth, insideForm)
-						flattened += f
-						hoistedForms = append(hoistedForms, lf...)
-						next = append(next, sub...)
-					}
-					col["elements"] = next
-				}
-			}
-			el["columns"] = cols
+			el["columns"], hoistedForms, flattened = flattenColumns(cols, depth+2, maxDepth, insideForm)
 		}
 		return []map[string]any{el}, hoistedForms, flattened
 	}
@@ -178,34 +158,56 @@ func flattenToMaxDepth(
 		return leaves, forms, 1
 	}
 
-	flattened := 0
 	var hoistedForms []map[string]any
+	flattened := 0
 	if children, ok := extractElementSlice(el["elements"]); ok {
-		next := make([]map[string]any, 0, len(children))
-		for _, child := range children {
-			sub, lf, f := flattenToMaxDepth(child, depth+1, maxDepth, insideForm)
-			flattened += f
-			hoistedForms = append(hoistedForms, lf...)
-			next = append(next, sub...)
-		}
+		next, lf, f := flattenChildSlice(children, depth+1, maxDepth, insideForm)
 		el["elements"] = next
+		hoistedForms = append(hoistedForms, lf...)
+		flattened += f
 	}
 	if cols, ok := extractElementSlice(el["columns"]); ok {
-		for _, col := range cols {
-			if colChildren, ok := extractElementSlice(col["elements"]); ok {
-				next := make([]map[string]any, 0, len(colChildren))
-				for _, child := range colChildren {
-					sub, lf, f := flattenToMaxDepth(child, depth+2, maxDepth, insideForm)
-					flattened += f
-					hoistedForms = append(hoistedForms, lf...)
-					next = append(next, sub...)
-				}
-				col["elements"] = next
-			}
-		}
-		el["columns"] = cols
+		nextCols, lf, f := flattenColumns(cols, depth+2, maxDepth, insideForm)
+		el["columns"] = nextCols
+		hoistedForms = append(hoistedForms, lf...)
+		flattened += f
 	}
 	return []map[string]any{el}, hoistedForms, flattened
+}
+
+func flattenChildSlice(
+	children []map[string]any,
+	depth, maxDepth int,
+	insideForm bool,
+) ([]map[string]any, []map[string]any, int) {
+	next := make([]map[string]any, 0, len(children))
+	var hoistedForms []map[string]any
+	flattened := 0
+	for _, child := range children {
+		sub, lf, f := flattenToMaxDepth(child, depth, maxDepth, insideForm)
+		flattened += f
+		hoistedForms = append(hoistedForms, lf...)
+		next = append(next, sub...)
+	}
+	return next, hoistedForms, flattened
+}
+
+func flattenColumns(
+	cols []map[string]any,
+	depth, maxDepth int,
+	insideForm bool,
+) ([]map[string]any, []map[string]any, int) {
+	var hoistedForms []map[string]any
+	flattened := 0
+	for _, col := range cols {
+		if colChildren, ok := extractElementSlice(col["elements"]); ok {
+			next, lf, f := flattenChildSlice(colChildren, depth, maxDepth, insideForm)
+			flattened += f
+			hoistedForms = append(hoistedForms, lf...)
+			col["elements"] = next
+		}
+	}
+	return cols, hoistedForms, flattened
 }
 
 func collectLeavesAndForms(el map[string]any, insideForm bool) ([]map[string]any, []map[string]any) {
@@ -215,7 +217,7 @@ func collectLeavesAndForms(el map[string]any, insideForm bool) ([]map[string]any
 	tag, _ := el["tag"].(string)
 	if !isContainerTag(tag) {
 		if !insideForm {
-			stripFormActionType(el)
+			delete(el, "form_action_type")
 		}
 		return []map[string]any{el}, nil
 	}
@@ -248,13 +250,6 @@ func collectLeavesAndForms(el map[string]any, insideForm bool) ([]map[string]any
 		}
 	}
 	return out, forms
-}
-
-func stripFormActionType(el map[string]any) {
-	if el == nil {
-		return
-	}
-	delete(el, "form_action_type")
 }
 
 func isContainerTag(tag string) bool {
@@ -322,13 +317,17 @@ func capChartsAndTables(el map[string]any, charts, tables *int) map[string]any {
 	return el
 }
 
-// CountCardElements recursively counts all elements inside a Feishu Card JSON 2.0 map.
-func CountCardElements(card map[string]any) int {
+func cardBodyElements(card map[string]any) ([]map[string]any, bool) {
 	body, ok := card["body"].(map[string]any)
 	if !ok {
-		return 0
+		return nil, false
 	}
-	elems, ok := extractElementSlice(body["elements"])
+	return extractElementSlice(body["elements"])
+}
+
+// CountCardElements recursively counts all elements inside a Feishu Card JSON 2.0 map.
+func CountCardElements(card map[string]any) int {
+	elems, ok := cardBodyElements(card)
 	if !ok {
 		return 0
 	}
@@ -359,11 +358,7 @@ func countElementsSlice(elems []map[string]any) int {
 
 // MeasureMaxNestingDepth returns the deepest container nesting level in card body elements.
 func MeasureMaxNestingDepth(card map[string]any) int {
-	body, ok := card["body"].(map[string]any)
-	if !ok {
-		return 0
-	}
-	elems, ok := extractElementSlice(body["elements"])
+	elems, ok := cardBodyElements(card)
 	if !ok {
 		return 0
 	}
@@ -408,79 +403,54 @@ func measureElemDepth(el map[string]any, depth int) int {
 
 // HasTableOrFormInsideCollapsible reports whether any table or form remains nested in a collapsible_panel.
 func HasTableOrFormInsideCollapsible(card map[string]any) bool {
-	body, ok := card["body"].(map[string]any)
+	elems, ok := cardBodyElements(card)
 	if !ok {
 		return false
 	}
-	elems, ok := extractElementSlice(body["elements"])
-	if !ok {
-		return false
-	}
-	return checkForbiddenNesting(elems, false)
+	return anyElementMatches(elems, false, "collapsible_panel", func(_ map[string]any, tag string, inside bool) bool {
+		return inside && (tag == "table" || tag == "form")
+	})
 }
 
 // HasOrphanedFormSubmitButton reports whether any element carries form_action_type outside a form container.
 func HasOrphanedFormSubmitButton(card map[string]any) bool {
-	body, ok := card["body"].(map[string]any)
+	elems, ok := cardBodyElements(card)
 	if !ok {
 		return false
 	}
-	elems, ok := extractElementSlice(body["elements"])
-	if !ok {
-		return false
-	}
-	return checkOrphanedFormAction(elems, false)
+	return anyElementMatches(elems, false, "form", func(el map[string]any, _ string, inside bool) bool {
+		if inside {
+			return false
+		}
+		_, has := el["form_action_type"]
+		return has
+	})
 }
 
-func checkOrphanedFormAction(elems []map[string]any, insideForm bool) bool {
-	for _, el := range elems {
-		if el == nil {
-			continue
-		}
-		if !insideForm {
-			if _, has := el["form_action_type"]; has {
-				return true
-			}
-		}
-		tag, _ := el["tag"].(string)
-		nextInside := insideForm || tag == "form"
-		if children, ok := extractElementSlice(el["elements"]); ok {
-			if checkOrphanedFormAction(children, nextInside) {
-				return true
-			}
-		}
-		if cols, ok := extractElementSlice(el["columns"]); ok {
-			for _, col := range cols {
-				if colChildren, ok := extractElementSlice(col["elements"]); ok {
-					if checkOrphanedFormAction(colChildren, nextInside) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-func checkForbiddenNesting(elems []map[string]any, insideCollapsible bool) bool {
+func anyElementMatches(
+	elems []map[string]any,
+	inside bool,
+	scopeTag string,
+	match func(el map[string]any, tag string, inside bool) bool,
+) bool {
 	for _, el := range elems {
 		if el == nil {
 			continue
 		}
 		tag, _ := el["tag"].(string)
-		if insideCollapsible && (tag == "table" || tag == "form") {
+		if match(el, tag, inside) {
 			return true
 		}
-		nextInside := insideCollapsible || tag == "collapsible_panel"
+		nextInside := inside || tag == scopeTag
 		if children, ok := extractElementSlice(el["elements"]); ok {
-			if checkForbiddenNesting(children, nextInside) {
+			if anyElementMatches(children, nextInside, scopeTag, match) {
 				return true
 			}
 		}
 		if cols, ok := extractElementSlice(el["columns"]); ok {
 			for _, col := range cols {
 				if colChildren, ok := extractElementSlice(col["elements"]); ok {
-					if checkForbiddenNesting(colChildren, nextInside) {
+					if anyElementMatches(colChildren, nextInside, scopeTag, match) {
 						return true
 					}
 				}
@@ -507,30 +477,26 @@ func extractElementSlice(raw any) ([]map[string]any, bool) {
 	}
 }
 
-func trimLinesKeepTail(text string, maxLines int) (string, bool) {
+func trimLinesKeepTail(text string, maxLines int) string {
 	if maxLines <= 0 {
-		return "", text != ""
+		return ""
 	}
 	lines := strings.Split(text, "\n")
 	if len(lines) <= maxLines {
-		return text, false
+		return text
 	}
 	tail := lines[len(lines)-maxLines:]
 	prefix := fmt.Sprintf("... (%d earlier lines trimmed)\n", len(lines)-maxLines)
-	return prefix + strings.Join(tail, "\n"), true
+	return prefix + strings.Join(tail, "\n")
 }
 
-func trimRunes(text string, maxRunes int) (string, bool) {
+func trimRunes(text string, maxRunes int) string {
 	runes := []rune(text)
 	if len(runes) <= maxRunes {
-		return text, false
+		return text
 	}
 	if maxRunes <= 4 {
-		return string(runes[:maxRunes]), true
+		return string(runes[:maxRunes])
 	}
-	return string(runes[:maxRunes-3]) + "...", true
-}
-
-func marshalCardBytes(card map[string]any) ([]byte, error) {
-	return json.Marshal(card)
+	return string(runes[:maxRunes-3]) + "..."
 }

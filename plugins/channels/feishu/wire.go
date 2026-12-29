@@ -176,8 +176,8 @@ type MetricRowBlock struct {
 
 // UnmarshalJSON accepts either an array of MetricItem or an object with items.
 func (m *MetricRowBlock) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	trimmed, ok := trimJSON(data)
+	if !ok {
 		return nil
 	}
 	if trimmed[0] == '[' {
@@ -218,8 +218,8 @@ type MarkdownBlock struct {
 
 // UnmarshalJSON accepts either a plain JSON string or a structured MarkdownBlock object.
 func (m *MarkdownBlock) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	trimmed, ok := trimJSON(data)
+	if !ok {
 		return nil
 	}
 	if trimmed[0] == '"' {
@@ -291,8 +291,8 @@ func (t *TableBlock) UnmarshalJSON(data []byte) error {
 	t.TotalRows = rt.TotalRows
 	t.Rows = make([]map[string]any, 0, len(rt.Rows))
 	for _, rawRow := range rt.Rows {
-		trimmed := bytes.TrimSpace(rawRow)
-		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed, ok := trimJSON(rawRow)
+		if !ok {
 			continue
 		}
 		if trimmed[0] == '[' {
@@ -302,10 +302,7 @@ func (t *TableBlock) UnmarshalJSON(data []byte) error {
 			}
 			rowMap := make(map[string]any, len(rt.Columns))
 			for idx, col := range rt.Columns {
-				key := strings.TrimSpace(col.Key)
-				if key == "" {
-					key = fmt.Sprintf("col_%d", idx)
-				}
+				key := firstNonEmpty(col.Key, fmt.Sprintf("col_%d", idx))
 				if idx < len(cells) {
 					rowMap[key] = cells[idx]
 				} else {
@@ -369,8 +366,8 @@ type FormOption struct {
 
 // UnmarshalJSON accepts either a plain string option (channelv1) or a {label,value} object.
 func (o *FormOption) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	trimmed, ok := trimJSON(data)
+	if !ok {
 		return nil
 	}
 	if trimmed[0] == '"' {
@@ -406,10 +403,7 @@ type FormField struct {
 
 // EffectiveKind returns the normalized field type from either Type (channelv1) or Kind.
 func (f FormField) EffectiveKind() string {
-	if strings.TrimSpace(f.Type) != "" {
-		return strings.TrimSpace(f.Type)
-	}
-	return strings.TrimSpace(f.Kind)
+	return firstNonEmpty(f.Type, f.Kind)
 }
 
 // EffectiveDefault returns the field's default value from DefaultValue (channelv1) or Default.
@@ -450,8 +444,8 @@ type ActionsBlock struct {
 
 // UnmarshalJSON accepts a JSON array or an object with buttons (channelv1) or items.
 func (a *ActionsBlock) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	trimmed, ok := trimJSON(data)
+	if !ok {
 		return nil
 	}
 	if trimmed[0] == '[' {
@@ -488,10 +482,7 @@ type SurfacePublishParams struct {
 
 // TargetThread returns the resolved external chat or receiver ID.
 func (p SurfacePublishParams) TargetThread() string {
-	if strings.TrimSpace(p.ExternalThreadID) != "" {
-		return strings.TrimSpace(p.ExternalThreadID)
-	}
-	return strings.TrimSpace(p.ThreadID)
+	return firstNonEmpty(p.ExternalThreadID, p.ThreadID)
 }
 
 // SurfaceUpdateParams requests an in-place update of a published monitoring card.
@@ -507,10 +498,7 @@ type SurfaceUpdateParams struct {
 
 // TargetThread returns the resolved external chat or receiver ID.
 func (p SurfaceUpdateParams) TargetThread() string {
-	if strings.TrimSpace(p.ExternalThreadID) != "" {
-		return strings.TrimSpace(p.ExternalThreadID)
-	}
-	return strings.TrimSpace(p.ThreadID)
+	return firstNonEmpty(p.ExternalThreadID, p.ThreadID)
 }
 
 // RawExternalRef returns the opaque external reference payload as a JSON string.
@@ -547,10 +535,7 @@ type SurfaceAlertParams struct {
 
 // TargetThread returns the resolved external chat or receiver ID.
 func (p SurfaceAlertParams) TargetThread() string {
-	if strings.TrimSpace(p.ExternalThreadID) != "" {
-		return strings.TrimSpace(p.ExternalThreadID)
-	}
-	return strings.TrimSpace(p.ThreadID)
+	return firstNonEmpty(p.ExternalThreadID, p.ThreadID)
 }
 
 // SurfaceAlertResult returns identifiers for the sent alert card.
@@ -576,10 +561,7 @@ type ChatReplyParams struct {
 
 // TargetThread returns the resolved external chat or receiver ID.
 func (p ChatReplyParams) TargetThread() string {
-	if strings.TrimSpace(p.ExternalThreadID) != "" {
-		return strings.TrimSpace(p.ExternalThreadID)
-	}
-	return strings.TrimSpace(p.ThreadID)
+	return firstNonEmpty(p.ExternalThreadID, p.ThreadID)
 }
 
 // RawExternalRef returns the opaque external reference payload as a JSON string.
@@ -618,10 +600,7 @@ type ApprovalPromptParams struct {
 
 // TargetThread returns the resolved external chat or receiver ID.
 func (p ApprovalPromptParams) TargetThread() string {
-	if strings.TrimSpace(p.ExternalThreadID) != "" {
-		return strings.TrimSpace(p.ExternalThreadID)
-	}
-	return strings.TrimSpace(p.ThreadID)
+	return firstNonEmpty(p.ExternalThreadID, p.ThreadID)
 }
 
 // ApprovalPromptResult returns identifiers for the sent approval card.
@@ -700,12 +679,40 @@ type CapturePreviewResult struct {
 	Error       string `json:"error,omitempty"`
 }
 
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func cloneMap[K comparable, V any](src map[K]V) map[K]V {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[K]V, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func trimJSON(raw []byte) ([]byte, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, false
+	}
+	return trimmed, true
+}
+
 func resolveRefPayload(asString string, asRaw json.RawMessage) string {
 	if s := strings.TrimSpace(asString); s != "" {
 		return s
 	}
-	trimmed := bytes.TrimSpace(asRaw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	trimmed, ok := trimJSON(asRaw)
+	if !ok {
 		return ""
 	}
 	if trimmed[0] == '"' {
@@ -796,13 +803,7 @@ func (p *WirePeer) Run() error {
 	defer func() {
 		p.cancel()
 		p.reqWG.Wait()
-		p.mu.Lock()
-		p.closed = true
-		for k, ch := range p.pending {
-			close(ch)
-			delete(p.pending, k)
-		}
-		p.mu.Unlock()
+		p.closePending()
 		close(p.done)
 	}()
 
@@ -824,6 +825,11 @@ func (p *WirePeer) Run() error {
 
 // Close cancels active requests and prevents further outbound writes.
 func (p *WirePeer) Close() {
+	p.closePending()
+	p.cancel()
+}
+
+func (p *WirePeer) closePending() {
 	p.mu.Lock()
 	p.closed = true
 	for k, ch := range p.pending {
@@ -831,12 +837,6 @@ func (p *WirePeer) Close() {
 		delete(p.pending, k)
 	}
 	p.mu.Unlock()
-	p.cancel()
-}
-
-// Done is closed when Run finishes.
-func (p *WirePeer) Done() <-chan struct{} {
-	return p.done
 }
 
 // WaitRequests waits for in-flight RPC handler goroutines to flush responses or ctx to expire.
@@ -905,8 +905,8 @@ func (p *WirePeer) Call(ctx context.Context, method string, params any, out any)
 		if res.err != nil {
 			return res.err
 		}
-		if out != nil && len(res.result) > 0 && !bytes.Equal(bytes.TrimSpace(res.result), []byte("null")) {
-			if err := json.Unmarshal(res.result, out); err != nil {
+		if trimmed, ok := trimJSON(res.result); out != nil && ok {
+			if err := json.Unmarshal(trimmed, out); err != nil {
 				return fmt.Errorf("feishu wire: decode %s result: %w", method, err)
 			}
 		}
@@ -945,8 +945,7 @@ func (p *WirePeer) dispatchLine(line []byte) {
 	if err := json.Unmarshal(line, &env); err != nil {
 		return
 	}
-	rawID := bytes.TrimSpace(env.ID)
-	hasID := len(rawID) > 0 && !bytes.Equal(rawID, []byte("null"))
+	rawID, hasID := trimJSON(env.ID)
 	if env.Method != "" {
 		if !hasID {
 			return

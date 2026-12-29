@@ -299,7 +299,7 @@ type Session struct {
 
 	mu                  sync.Mutex
 	sessionID           string
-	lastTitle           string
+	titles              adapters.TitleTracker
 	contextWindow       int64
 	instructionsTokens  int64
 	messageCount        int
@@ -835,32 +835,12 @@ func (s *Session) SetTitle(ctx context.Context, title string) error {
 		}
 		return err
 	}
-	s.mu.Lock()
-	s.lastTitle = trimmed
-	s.mu.Unlock()
+	s.titles.Set(trimmed)
 	return nil
 }
 
 func (s *Session) emitTitleIfChanged(raw string) {
-	title := strings.TrimSpace(raw)
-	if title == "" {
-		return
-	}
-	s.mu.Lock()
-	if s.lastTitle == title {
-		s.mu.Unlock()
-		return
-	}
-	s.lastTitle = title
-	sessID := s.sessionID
-	s.mu.Unlock()
-	if s.cfg.OnEvent != nil {
-		s.cfg.OnEvent(adapters.SessionEvent{
-			Kind:      adapters.EventTitle,
-			SessionID: sessID,
-			Detail:    title,
-		})
-	}
+	s.titles.EmitIfChanged(s.cfg.OnEvent, s.SessionID(), raw)
 }
 
 func (s *Session) syncSessionNameAsync() {
@@ -900,48 +880,27 @@ func AppendSessionNameToFile(sessionFile, title string) error {
 	unlock := pathguard.LockPath(cleanPath)
 	defer unlock()
 
-	parentID, needsNewline := readPiSessionTailInfo(cleanPath)
+	parentID := readPiSessionLastEntryID(cleanPath)
 	var idBytes [4]byte
 	_, _ = rand.Read(idBytes[:])
-	entry := map[string]any{
+	return adapters.AppendJSONLLine(cleanPath, map[string]any{
 		"type":      "session_info",
 		"id":        hex.EncodeToString(idBytes[:]),
 		"parentId":  parentID,
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"name":      strings.TrimSpace(title),
-	}
-	line, err := json.Marshal(entry)
-	if err != nil {
-		return err
-	}
-	var payload []byte
-	if needsNewline {
-		payload = append(payload, '\n')
-	}
-	payload = append(payload, line...)
-	payload = append(payload, '\n')
-
-	f, err := os.OpenFile(cleanPath, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	_, werr := f.Write(payload)
-	cerr := f.Close()
-	if werr != nil {
-		return werr
-	}
-	return cerr
+	})
 }
 
-func readPiSessionTailInfo(path string) (parentID any, needsNewline bool) {
+func readPiSessionLastEntryID(path string) any {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil || st.Size() == 0 {
-		return nil, false
+		return nil
 	}
 	const tailWindow = 64 * 1024
 	start := st.Size() - tailWindow
@@ -949,13 +908,12 @@ func readPiSessionTailInfo(path string) (parentID any, needsNewline bool) {
 		start = 0
 	}
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
-		return nil, false
+		return nil
 	}
 	buf, err := io.ReadAll(io.LimitReader(f, tailWindow+1))
 	if err != nil || len(buf) == 0 {
-		return nil, false
+		return nil
 	}
-	needsNewline = buf[len(buf)-1] != '\n'
 	lines := bytes.Split(buf, []byte{'\n'})
 	for i := len(lines) - 1; i >= 0; i-- {
 		trimmed := bytes.TrimSpace(lines[i])
@@ -967,10 +925,10 @@ func readPiSessionTailInfo(path string) (parentID any, needsNewline bool) {
 			ID   string `json:"id"`
 		}
 		if json.Unmarshal(trimmed, &rec) == nil && rec.Type != "session" && strings.TrimSpace(rec.ID) != "" {
-			return strings.TrimSpace(rec.ID), needsNewline
+			return strings.TrimSpace(rec.ID)
 		}
 	}
-	return nil, needsNewline
+	return nil
 }
 
 func (s *Session) Compact(ctx context.Context, instructions string) error {

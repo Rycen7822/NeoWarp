@@ -2618,8 +2618,6 @@ type preparedWireEvent struct {
 	tools              map[int]preparedToolItem
 }
 
-const wireEventSessionTitle = journal.WireEventSessionTitle
-
 type wireSessionTitlePayload struct {
 	SessionID string `json:"session_id,omitempty"`
 	Title     string `json:"title,omitempty"`
@@ -2655,50 +2653,37 @@ func parseWireSessionTitleJSON(raw []byte) (string, string, bool) {
 
 func parseRawChatEventSessionTitle(rawEvent json.RawMessage) (string, string, bool) {
 	var env struct {
-		Type             string          `json:"type"`
+		journal.WireEvent
 		Title            string          `json:"title,omitempty"`
 		Source           string          `json:"source,omitempty"`
 		Payload          json.RawMessage `json:"payload,omitempty"`
-		PayloadJSON      string          `json:"payload_json,omitempty"`
 		SessionTitleJSON string          `json:"session_title_json,omitempty"`
-		NoticeText       string          `json:"notice_text,omitempty"`
-		Items            []struct {
-			Text        string `json:"text,omitempty"`
-			PayloadJSON string `json:"payload_json,omitempty"`
-		} `json:"items,omitempty"`
 	}
-	if json.Unmarshal(rawEvent, &env) != nil || strings.TrimSpace(env.Type) != string(wireEventSessionTitle) {
+	if json.Unmarshal(rawEvent, &env) != nil {
 		return "", "", false
 	}
-	if title := strings.TrimSpace(env.Title); title != "" {
-		return title, strings.TrimSpace(env.Source), true
+	env.Type = journal.WireEventType(strings.TrimSpace(string(env.Type)))
+	if env.Type != journal.WireEventSessionTitle {
+		return "", "", false
 	}
-	for _, raw := range [][]byte{
-		env.Payload,
-		[]byte(env.PayloadJSON),
-		[]byte(env.SessionTitleJSON),
-		[]byte(env.NoticeText),
-	} {
+	srcFallback := strings.TrimSpace(env.Source)
+	if title := strings.TrimSpace(env.Title); title != "" {
+		return title, srcFallback, true
+	}
+	for _, raw := range [][]byte{env.Payload, []byte(env.PayloadJSON), []byte(env.SessionTitleJSON)} {
 		if title, src, ok := parseWireSessionTitleJSON(raw); ok {
 			return title, src, true
 		}
 	}
-	if plain := strings.TrimSpace(env.NoticeText); plain != "" && !strings.HasPrefix(plain, "{") {
-		return plain, strings.TrimSpace(env.Source), true
+	title, src, ok := parseWireEventSessionTitle(env.WireEvent)
+	if src == "" {
+		src = srcFallback
 	}
-	for _, it := range env.Items {
-		if title, src, ok := parseWireSessionTitleJSON([]byte(it.PayloadJSON)); ok {
-			return title, src, true
-		}
-		if plain := strings.TrimSpace(it.Text); plain != "" {
-			return plain, strings.TrimSpace(env.Source), true
-		}
-	}
-	return "", strings.TrimSpace(env.Source), true
+	return title, src, ok
 }
 
 func parseWireEventSessionTitle(ev journal.WireEvent) (string, string, bool) {
-	if ev.Type != wireEventSessionTitle {
+	if ev.Type != journal.WireEventSessionTitle {
 		return "", "", false
 	}
 	if raw := strings.TrimSpace(ev.PayloadJSON); raw != "" {

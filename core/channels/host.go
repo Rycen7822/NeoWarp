@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -122,15 +121,14 @@ type managedChannel struct {
 	host     *PluginHost
 	manifest channelv1.Manifest
 
-	mu           sync.Mutex
-	gen          uint64
-	enabled      bool
-	cfg          channelv1.ConfigureParams
-	inst         *pluginInstance
-	stopLoop     context.CancelFunc
-	loopDone     chan struct{}
-	status       ChannelRuntimeStatus
-	restartCount int
+	mu       sync.Mutex
+	gen      uint64
+	enabled  bool
+	cfg      channelv1.ConfigureParams
+	inst     *pluginInstance
+	stopLoop context.CancelFunc
+	loopDone chan struct{}
+	status   ChannelRuntimeStatus
 }
 
 // NewHost creates a PluginHost with bounded startup, call, shutdown, and restart settings.
@@ -144,14 +142,11 @@ func NewHost(opts HostOptions) *PluginHost {
 		stableDuration:  defaultDuration(opts.StableDuration, DefaultStableDuration),
 		launcher:        opts.Launcher,
 		handlers:        opts.Handlers,
-		now:             opts.Clock,
+		now:             defaultClock(opts.Clock),
 		channels:        make(map[string]*managedChannel),
 	}
 	if h.launcher == nil {
 		h.launcher = launchSubprocessTransport
-	}
-	if h.now == nil {
-		h.now = func() time.Time { return time.Now().UTC() }
 	}
 	return h
 }
@@ -218,20 +213,13 @@ func (h *PluginHost) LoadManifests(dataDir string) (int, error) {
 
 // ListManifests returns a sorted defensive copy of registered channel manifests.
 func (h *PluginHost) ListManifests() []channelv1.Manifest {
-	h.mu.Lock()
-	ids := make([]string, 0, len(h.channels))
-	for id := range h.channels {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	out := make([]channelv1.Manifest, 0, len(ids))
-	for _, id := range ids {
-		mc := h.channels[id]
+	list := h.sortedChannels()
+	out := make([]channelv1.Manifest, 0, len(list))
+	for _, mc := range list {
 		mc.mu.Lock()
 		out = append(out, CloneManifest(mc.manifest))
 		mc.mu.Unlock()
 	}
-	h.mu.Unlock()
 	return out
 }
 
@@ -243,7 +231,8 @@ func (h *PluginHost) Configure(ctx context.Context, channelID string, cfg channe
 	}
 	cfgCopy := cloneConfigureParams(cfg)
 	if !cfgCopy.Enabled {
-		return mc.disable(ctx, "disabled")
+		mc.disable(ctx, "disabled")
+		return nil
 	}
 	return mc.enableAndConfigure(ctx, cfgCopy)
 }
@@ -259,32 +248,25 @@ func (h *PluginHost) TestConnection(
 		return channelv1.TestResult{}, err
 	}
 	inst := mc.currentInstance()
-	if inst != nil {
-		callCtx, cancel := withDefaultTimeout(ctx, h.callTimeout)
-		defer cancel()
-		var res channelv1.TestResult
-		if err := inst.peer.Call(callCtx, channelv1.MethodChannelTest, params, &res); err != nil {
+	if inst == nil {
+		mc.mu.Lock()
+		manifest := CloneManifest(mc.manifest)
+		mc.mu.Unlock()
+
+		startCtx, cancel := withDefaultTimeout(ctx, h.startupTimeout)
+		ephemeral, _, err := h.spawnAndInitialize(startCtx, manifest, nil)
+		cancel()
+		if err != nil {
 			return channelv1.TestResult{}, err
 		}
-		return res, nil
+		defer ephemeral.shutdown(h.shutdownTimeout, "test_complete")
+		inst = ephemeral
 	}
-
-	mc.mu.Lock()
-	manifest := CloneManifest(mc.manifest)
-	mc.mu.Unlock()
-
-	startCtx, cancel := withDefaultTimeout(ctx, h.startupTimeout)
-	defer cancel()
-	ephemeral, _, err := h.spawnAndInitialize(startCtx, manifest, nil)
-	if err != nil {
-		return channelv1.TestResult{}, err
-	}
-	defer ephemeral.shutdown(h.shutdownTimeout, "test_complete")
 
 	callCtx, callCancel := withDefaultTimeout(ctx, h.callTimeout)
 	defer callCancel()
 	var res channelv1.TestResult
-	if err := ephemeral.peer.Call(callCtx, channelv1.MethodChannelTest, params, &res); err != nil {
+	if err := inst.peer.Call(callCtx, channelv1.MethodChannelTest, params, &res); err != nil {
 		return channelv1.TestResult{}, err
 	}
 	return res, nil
@@ -359,20 +341,13 @@ func (h *PluginHost) Status(channelID string) (ChannelRuntimeStatus, bool) {
 
 // AllStatuses returns runtime status snapshots for all registered channels sorted by ID.
 func (h *PluginHost) AllStatuses() []ChannelRuntimeStatus {
-	h.mu.Lock()
-	ids := make([]string, 0, len(h.channels))
-	for id := range h.channels {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	out := make([]ChannelRuntimeStatus, 0, len(ids))
-	for _, id := range ids {
-		mc := h.channels[id]
+	list := h.sortedChannels()
+	out := make([]ChannelRuntimeStatus, 0, len(list))
+	for _, mc := range list {
 		mc.mu.Lock()
 		out = append(out, mc.status)
 		mc.mu.Unlock()
 	}
-	h.mu.Unlock()
 	return out
 }
 
@@ -386,24 +361,27 @@ func (h *PluginHost) ShutdownAll(ctx context.Context) error {
 	}
 	h.mu.Unlock()
 
-	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		errs []error
-	)
+	var wg sync.WaitGroup
 	for _, mc := range list {
 		wg.Add(1)
 		go func(c *managedChannel) {
 			defer wg.Done()
-			if err := c.disable(ctx, "daemon_drain"); err != nil {
-				mu.Lock()
-				errs = append(errs, err)
-				mu.Unlock()
-			}
+			c.disable(ctx, "daemon_drain")
 		}(mc)
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return nil
+}
+
+func (h *PluginHost) sortedChannels() []*managedChannel {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := slices.Sorted(maps.Keys(h.channels))
+	out := make([]*managedChannel, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, h.channels[id])
+	}
+	return out
 }
 
 func (h *PluginHost) lookupChannel(channelID string) (*managedChannel, error) {
@@ -465,9 +443,7 @@ func (mc *managedChannel) enableAndConfigure(ctx context.Context, cfg channelv1.
 		}
 	}
 
-	if err := mc.stopSupervisor(ctx, "reconfigure"); err != nil {
-		return err
-	}
+	mc.stopSupervisor(ctx, "reconfigure")
 
 	mc.mu.Lock()
 	mc.gen++
@@ -515,24 +491,23 @@ func (mc *managedChannel) enableAndConfigure(ctx context.Context, cfg channelv1.
 	return nil
 }
 
-func (mc *managedChannel) disable(ctx context.Context, reason string) error {
+func (mc *managedChannel) disable(ctx context.Context, reason string) {
 	mc.mu.Lock()
 	mc.gen++
 	mc.enabled = false
 	mc.status.Enabled = false
 	mc.mu.Unlock()
 
-	err := mc.stopSupervisor(ctx, reason)
+	mc.stopSupervisor(ctx, reason)
 
 	mc.mu.Lock()
 	mc.status.State = channelv1.StateDisconnected
 	mc.status.PID = 0
 	mc.status.UpdatedAt = mc.host.now()
 	mc.mu.Unlock()
-	return err
 }
 
-func (mc *managedChannel) stopSupervisor(ctx context.Context, reason string) error {
+func (mc *managedChannel) stopSupervisor(ctx context.Context, reason string) {
 	mc.mu.Lock()
 	inst := mc.inst
 	mc.inst = nil
@@ -559,7 +534,6 @@ func (mc *managedChannel) stopSupervisor(ctx context.Context, reason string) err
 	if loopDone != nil {
 		<-loopDone
 	}
-	return nil
 }
 
 func (mc *managedChannel) superviseLoop(
@@ -597,8 +571,7 @@ func (mc *managedChannel) superviseLoop(
 		if mc.inst == current {
 			mc.inst = nil
 		}
-		mc.restartCount++
-		mc.status.RestartCount = mc.restartCount
+		mc.status.RestartCount++
 		mc.status.PID = 0
 		mc.status.State = channelv1.StateError
 		if readErr != nil {
@@ -840,50 +813,38 @@ func (h *PluginHost) handleRequest(
 
 	switch method {
 	case channelv1.MethodInboundMessage:
-		var req channelv1.InboundMessageParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &jsonlrpc.RPCError{Code: -32602, Message: "invalid inbound.message params"}
-		}
-		if handlers.OnInboundMessage == nil {
-			return channelv1.InboundMessageResult{Accepted: false, Error: "inbound message handler not configured"}, nil
-		}
-		res, err := handlers.OnInboundMessage(ctx, channelID, req)
-		if err != nil {
-			return nil, &jsonlrpc.RPCError{Code: -32000, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchInboundRequest(ctx, channelID, method, params, handlers.OnInboundMessage,
+			channelv1.InboundMessageResult{Accepted: false, Error: "inbound message handler not configured"})
 	case channelv1.MethodInboundAction:
-		var req channelv1.InboundActionParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &jsonlrpc.RPCError{Code: -32602, Message: "invalid inbound.action params"}
-		}
-		if handlers.OnInboundAction == nil {
-			return channelv1.InboundActionResult{OK: false, Error: "inbound action handler not configured"}, nil
-		}
-		res, err := handlers.OnInboundAction(ctx, channelID, req)
-		if err != nil {
-			return nil, &jsonlrpc.RPCError{Code: -32000, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchInboundRequest(ctx, channelID, method, params, handlers.OnInboundAction,
+			channelv1.InboundActionResult{OK: false, Error: "inbound action handler not configured"})
 	case channelv1.MethodHostCapturePreview:
-		var req channelv1.CapturePreviewParams
-		if err := json.Unmarshal(params, &req); err != nil {
-			return nil, &jsonlrpc.RPCError{Code: -32602, Message: "invalid host.capture_preview params"}
-		}
-		if handlers.OnCapturePreview == nil {
-			return channelv1.CapturePreviewResult{Available: false, Reason: "unavailable"}, nil
-		}
-		res, err := handlers.OnCapturePreview(ctx, channelID, req)
-		if err != nil {
-			return nil, &jsonlrpc.RPCError{Code: -32000, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchInboundRequest(ctx, channelID, method, params, handlers.OnCapturePreview,
+			channelv1.CapturePreviewResult{Available: false, Reason: "unavailable"})
 	default:
 		return nil, &jsonlrpc.RPCError{Code: -32601, Message: "method not found: " + method}
 	}
+}
+
+func dispatchInboundRequest[Req, Res any](
+	ctx context.Context,
+	channelID, method string,
+	params json.RawMessage,
+	handler func(context.Context, string, Req) (Res, error),
+	fallback Res,
+) (any, *jsonlrpc.RPCError) {
+	var req Req
+	if err := json.Unmarshal(params, &req); err != nil {
+		return nil, &jsonlrpc.RPCError{Code: -32602, Message: "invalid " + method + " params"}
+	}
+	if handler == nil {
+		return fallback, nil
+	}
+	res, err := handler(ctx, channelID, req)
+	if err != nil {
+		return nil, &jsonlrpc.RPCError{Code: -32000, Message: err.Error()}
+	}
+	return res, nil
 }
 
 func (inst *pluginInstance) shutdown(timeout time.Duration, reason string) {
@@ -1066,6 +1027,13 @@ func defaultDuration(v, fallback time.Duration) time.Duration {
 		return v
 	}
 	return fallback
+}
+
+func defaultClock(clock func() time.Time) func() time.Time {
+	if clock != nil {
+		return clock
+	}
+	return func() time.Time { return time.Now().UTC() }
 }
 
 func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {

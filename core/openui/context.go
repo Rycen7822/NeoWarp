@@ -46,18 +46,21 @@ func IsPositiveRefresh(sec float64) bool {
 	return sec > 0 && !math.IsNaN(sec) && !math.IsInf(sec, 0)
 }
 
-func CloneSnapshotValue(v any) any {
+func cloneValue(v any, depth int) any {
+	if depth > 32 || v == nil {
+		return v
+	}
 	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			out[k] = CloneSnapshotValue(val)
+			out[k] = cloneValue(val, depth+1)
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = CloneSnapshotValue(item)
+			out[i] = cloneValue(item, depth+1)
 		}
 		return out
 	case []string:
@@ -71,33 +74,15 @@ func CloneSnapshotValue(v any) any {
 	}
 }
 
-func cloneToolValue(v any, depth int) any {
-	if depth > 32 || v == nil {
-		return v
-	}
-	switch x := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = cloneToolValue(val, depth+1)
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, val := range x {
-			out[i] = cloneToolValue(val, depth+1)
-		}
-		return out
-	default:
-		return v
-	}
+func CloneSnapshotValue(v any) any {
+	return cloneValue(v, 0)
 }
 
 func CloneToolArgs(args map[string]any) map[string]any {
 	if args == nil {
 		return nil
 	}
-	out, _ := cloneToolValue(args, 0).(map[string]any)
+	out, _ := cloneValue(args, 0).(map[string]any)
 	return out
 }
 
@@ -338,6 +323,111 @@ func BuildCustomActionParams(spec *ActionSpec, args []any) (map[string]any, bool
 	return params, true
 }
 
+type ActionStepHost interface {
+	EvalStateProvider
+	CurrentDocument() *Document
+	SetState(stateVar string, val any)
+	ResetState(vars ...string)
+	FormStateSnapshot(formName string) map[string]any
+}
+
+func EvalActionStepArgs(doc *Document, state EvalStateProvider, step ActionStep) []any {
+	if len(step.RawExprs) == 0 || doc == nil {
+		return step.Args
+	}
+	ev := newDocEvalContext(doc, state, false, step.locals)
+	out := make([]any, len(step.RawExprs))
+	for i, ex := range step.RawExprs {
+		out[i] = ev.evalValue(ex, "")
+	}
+	return out
+}
+
+func DispatchActionStep(host ActionStepHost, step ActionStep, formName string, onEvent func(ActionEvent)) {
+	emit := func(typ, msg string, params map[string]any) {
+		if onEvent != nil {
+			onEvent(ActionEvent{
+				Type:                 typ,
+				HumanFriendlyMessage: msg,
+				Params:               params,
+				FormName:             formName,
+				FormState:            host.FormStateSnapshot(formName),
+			})
+		}
+	}
+	dispatchCustom := func(doc *Document) bool {
+		if doc == nil || doc.Library == nil {
+			return false
+		}
+		spec, ok := doc.Library.LookupAction(step.Action)
+		if !ok {
+			return false
+		}
+		if params, valid := BuildCustomActionParams(spec, EvalActionStepArgs(doc, host, step)); valid {
+			emit(spec.Name, "", params)
+		}
+		return true
+	}
+	switch step.Action {
+	case "Set":
+		if len(step.Args) >= 2 {
+			if varName, ok := step.Args[0].(string); ok && strings.HasPrefix(varName, "$") {
+				val := step.Args[1]
+				if len(step.RawExprs) >= 2 {
+					if doc := host.CurrentDocument(); doc != nil {
+						val = newDocEvalContext(doc, host, false, step.locals).evalValue(step.RawExprs[1], "")
+					}
+				}
+				if val == omitted {
+					val = nil
+				}
+				host.SetState(varName, val)
+			}
+		}
+	case "Reset":
+		var names []string
+		for _, a := range step.Args {
+			if s, ok := a.(string); ok && strings.HasPrefix(s, "$") {
+				names = append(names, s)
+			}
+		}
+		host.ResetState(names...)
+	case "ToAssistant":
+		args := EvalActionStepArgs(host.CurrentDocument(), host, step)
+		msg := ""
+		if len(args) >= 1 {
+			msg = toStringJS(args[0])
+		}
+		var params map[string]any
+		if len(args) >= 2 {
+			params = map[string]any{"context": args[1]}
+		}
+		emit("continue_conversation", msg, params)
+	case "OpenUrl":
+		args := EvalActionStepArgs(host.CurrentDocument(), host, step)
+		u := ""
+		if len(args) >= 1 {
+			u = toStringJS(args[0])
+		}
+		if safeURL, allowed := SafeOpenURL(u); allowed {
+			emit("open_url", "", map[string]any{"url": safeURL})
+		}
+	case "CopyToClipboard":
+		doc := host.CurrentDocument()
+		if dispatchCustom(doc) {
+			return
+		}
+		args := EvalActionStepArgs(doc, host, step)
+		text := ""
+		if len(args) >= 1 && args[0] != nil {
+			text = toStringJS(args[0])
+		}
+		emit("copy_to_clipboard", "", map[string]any{"text": text})
+	default:
+		dispatchCustom(host.CurrentDocument())
+	}
+}
+
 func SafeOpenURL(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -542,13 +632,8 @@ func FormatActionMessage(ev ActionEvent) string {
 				flat[cleanKey] = txt
 			}
 		}
-		keys := make([]string, 0, len(flat))
-		for k := range flat {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		var lines []string
-		for _, k := range keys {
+		lines := make([]string, 0, len(flat))
+		for _, k := range slices.Sorted(maps.Keys(flat)) {
 			lines = append(lines, fmt.Sprintf("- %s: %s", k, flat[k]))
 		}
 		if len(lines) > 0 {

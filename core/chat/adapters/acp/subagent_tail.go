@@ -69,18 +69,28 @@ func (t *acpSubagentTailer) observeTool(toolCallID, toolName string, rawOut json
 	})
 }
 
-func extractACPSubagentID(raw json.RawMessage) string {
+func findInACPJSON(raw json.RawMessage, keys []string, resolve func(string) string) string {
+	matchMap := func(m map[string]any) string {
+		v := adapters.FirstStringField(m, keys...)
+		if v == "" {
+			return ""
+		}
+		if resolve != nil {
+			return resolve(v)
+		}
+		return v
+	}
 	var found string
 	adapters.WalkJSONMaps(raw, 5, func(tv map[string]any) bool {
-		if id := adapters.FirstStringField(tv, "conversationId", "conversation_id", "agent_id", "agentId", "subagent_id"); id != "" {
-			found = id
+		if v := matchMap(tv); v != "" {
+			found = v
 			return false
 		}
 		for _, k := range []string{"text", "output", "content", "result"} {
 			if s, ok := tv[k].(string); ok {
 				if sub := extractEmbeddedJSONMap(s); sub != nil {
-					if id := adapters.FirstStringField(sub, "conversationId", "conversation_id", "agent_id", "agentId", "subagent_id"); id != "" {
-						found = id
+					if v := matchMap(sub); v != "" {
+						found = v
 						return false
 					}
 				}
@@ -92,11 +102,15 @@ func extractACPSubagentID(raw json.RawMessage) string {
 		var rawStr string
 		if json.Unmarshal(raw, &rawStr) == nil {
 			if sub := extractEmbeddedJSONMap(rawStr); sub != nil {
-				found = adapters.FirstStringField(sub, "conversationId", "conversation_id", "agent_id", "agentId", "subagent_id")
+				found = matchMap(sub)
 			}
 		}
 	}
 	return found
+}
+
+func extractACPSubagentID(raw json.RawMessage) string {
+	return findInACPJSON(raw, []string{"conversationId", "conversation_id", "agent_id", "agentId", "subagent_id"}, nil)
 }
 
 func extractEmbeddedJSONMap(s string) map[string]any {
@@ -150,8 +164,7 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath string
 }
 
 type acpSubagentTailState struct {
-	sentToParent bool
-	emittedDone  bool
+	emittedDone bool
 }
 
 func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []byte, st *acpSubagentTailState) {
@@ -193,9 +206,11 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 				Delta:           content,
 			})
 		}
-		status := strings.ToLower(strings.TrimSpace(adapters.FirstStringField(rec, "status")))
-		hasToolCalls := hasNonEmptySlice(rec["tool_calls"])
-		if status == "done" && !hasToolCalls && st != nil && st.sentToParent && !st.emittedDone {
+		return
+	}
+	if typ == "generic" {
+		content := adapters.FirstStringField(rec, "content", "text")
+		if strings.Contains(content, "Message sent to \"") && st != nil && !st.emittedDone {
 			st.emittedDone = true
 			t.emit(adapters.SessionEvent{
 				Kind:            adapters.EventTurnCompleted,
@@ -203,24 +218,6 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 				ProducerAgentID: agentID,
 				StopReason:      "done",
 			})
-		}
-		return
-	}
-	if typ == "generic" {
-		content := adapters.FirstStringField(rec, "content", "text")
-		if strings.Contains(content, "Message sent to \"") {
-			if st != nil {
-				st.sentToParent = true
-				if !st.emittedDone {
-					st.emittedDone = true
-					t.emit(adapters.SessionEvent{
-						Kind:            adapters.EventTurnCompleted,
-						SessionID:       sessID,
-						ProducerAgentID: agentID,
-						StopReason:      "done",
-					})
-				}
-			}
 		}
 		return
 	}
@@ -272,18 +269,8 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 	}
 }
 
-func hasNonEmptySlice(v any) bool {
-	if s, ok := v.([]any); ok {
-		return len(s) > 0
-	}
-	return false
-}
-
 func extractACPLogFilePath(raw json.RawMessage, wslDistro string) string {
-	tryURI := func(rawURI string) string {
-		if rawURI == "" {
-			return ""
-		}
+	return findInACPJSON(raw, []string{"logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path"}, func(rawURI string) string {
 		local, checkRoot := resolveACPLogFilePath(rawURI, wslDistro)
 		if local == "" {
 			return ""
@@ -296,34 +283,7 @@ func extractACPLogFilePath(raw json.RawMessage, wslDistro string) string {
 			return local
 		}
 		return ""
-	}
-	var found string
-	adapters.WalkJSONMaps(raw, 5, func(tv map[string]any) bool {
-		if p := tryURI(adapters.FirstStringField(tv, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path")); p != "" {
-			found = p
-			return false
-		}
-		for _, k := range []string{"text", "output", "content", "result"} {
-			if s, ok := tv[k].(string); ok {
-				if sub := extractEmbeddedJSONMap(s); sub != nil {
-					if p := tryURI(adapters.FirstStringField(sub, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path")); p != "" {
-						found = p
-						return false
-					}
-				}
-			}
-		}
-		return true
 	})
-	if found == "" {
-		var rawStr string
-		if json.Unmarshal(raw, &rawStr) == nil {
-			if sub := extractEmbeddedJSONMap(rawStr); sub != nil {
-				found = tryURI(adapters.FirstStringField(sub, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path"))
-			}
-		}
-	}
-	return found
 }
 
 func decodeLocalFileURI(raw, wslDistro string) string {

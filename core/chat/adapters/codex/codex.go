@@ -406,7 +406,7 @@ type Session struct {
 	mode                   adapters.PermissionMode
 	model                  string
 	effort                 string
-	lastTitle              string
+	titles                 adapters.TitleTracker
 	pendingTitle           string
 	hasPendingTitle        bool
 	pendingTitleGen        uint64
@@ -959,8 +959,8 @@ func (s *Session) SetTitle(ctx context.Context, title string) error {
 		s.pendingTitle = ""
 		s.hasPendingTitle = false
 	}
-	s.lastTitle = trimmed
 	s.mu.Unlock()
+	s.titles.Set(trimmed)
 	return nil
 }
 
@@ -997,35 +997,20 @@ func (s *Session) flushPendingTitleAsync() {
 			return
 		}
 		s.mu.Lock()
-		if s.pendingTitleGen == gen {
+		matched := s.pendingTitleGen == gen
+		if matched {
 			s.pendingTitle = ""
 			s.hasPendingTitle = false
-			s.lastTitle = title
 		}
 		s.mu.Unlock()
+		if matched {
+			s.titles.Set(title)
+		}
 	}()
 }
 
 func (s *Session) emitTitleIfChanged(raw string) {
-	title := strings.TrimSpace(raw)
-	if title == "" {
-		return
-	}
-	s.mu.Lock()
-	if s.lastTitle == title {
-		s.mu.Unlock()
-		return
-	}
-	s.lastTitle = title
-	sessID := s.id
-	s.mu.Unlock()
-	if s.cfg.OnEvent != nil {
-		s.cfg.OnEvent(adapters.SessionEvent{
-			Kind:      adapters.EventTitle,
-			SessionID: sessID,
-			Detail:    title,
-		})
-	}
+	s.titles.EmitIfChanged(s.cfg.OnEvent, s.SessionID(), raw)
 }
 
 func (s *Session) Close(_ context.Context) error {

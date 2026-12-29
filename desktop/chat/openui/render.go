@@ -904,12 +904,12 @@ func (rc *renderCtx) renderMemoComponent(node *ComponentNode, renderStatic func(
 
 func (rc *renderCtx) liveEvalContext(locals map[string]any) *coreopenui.Evaluator {
 	if len(locals) > 0 || rc.rt == nil {
-		return newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, locals)
+		return coreopenui.NewDocEvaluator(rc.doc, rc.rt.evalState(), rc.doc.Streaming, locals)
 	}
 	curRev := rc.rt.evalSeq.Load()
 	ev := rc.evalCache
 	if ev == nil || !ev.Ready() {
-		ev = newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, nil)
+		ev = coreopenui.NewDocEvaluator(rc.doc, rc.rt.evalState(), rc.doc.Streaming, nil)
 		rc.evalCache = ev
 		rc.evalCacheRev = curRev
 	} else if rc.evalCacheRev != curRev {

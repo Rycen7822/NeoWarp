@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,22 +19,19 @@ import (
 const (
 	queryExecTimeout       = 5 * time.Second
 	forcedQueryExecTimeout = 8 * time.Second
-	maxBackoffSeconds      = 30
 )
 
 type formValidatorEntry struct {
 	fn func() bool
 }
 
+type signalUpdate struct {
+	sig *ui.Signal[any]
+	val any
+}
+
 type querySlot struct {
-	result           any
-	loaded           bool
-	failed           bool
-	loading          bool
-	hasError         bool
-	errDiag          Diagnostic
-	lastArg          string
-	defSig           string
+	coreopenui.QuerySlot
 	inFlight         bool
 	inFlightSig      string
 	inFlightUser     bool
@@ -43,14 +39,9 @@ type querySlot struct {
 	needsRefetchUser bool
 	done             []func(bool)
 	refetchDone      []func(bool)
-	epoch            uint64
-	cancel           context.CancelFunc
-	status           string
-	updatedAt        string
-	updatedTime      time.Time
-	errCount         int
-	idleSince        time.Time
 }
+
+func querySlotPtr(s *querySlot) *coreopenui.QuerySlot { return &s.QuerySlot }
 
 type Runtime struct {
 	mu             sync.RWMutex
@@ -59,10 +50,7 @@ type Runtime struct {
 	signals        map[string]*ui.Signal[any]
 	defaults       map[string]any
 	userTouched    map[string]bool
-	formFields     map[string]map[string]FormFieldValue
-	pageFields     map[string]FormFieldValue
-	formBindings   map[string]map[string]string
-	pageBindings   map[string]string
+	forms          coreopenui.FormStore
 	formValidators map[string]map[string]*formValidatorEntry
 	queries        map[string]*querySlot
 	nextQueryEpoch uint64
@@ -94,10 +82,7 @@ func NewRuntimeCtx(tools ToolHandlerCtx) *Runtime {
 		signals:        make(map[string]*ui.Signal[any]),
 		defaults:       make(map[string]any),
 		userTouched:    make(map[string]bool),
-		formFields:     make(map[string]map[string]FormFieldValue),
-		pageFields:     make(map[string]FormFieldValue),
-		formBindings:   make(map[string]map[string]string),
-		pageBindings:   make(map[string]string),
+		forms:          coreopenui.NewFormStore(),
 		formValidators: make(map[string]map[string]*formValidatorEntry),
 		queries:        make(map[string]*querySlot),
 		mutCancel:      make(map[uint64]context.CancelFunc),
@@ -130,8 +115,8 @@ func (rt *Runtime) querySlotLocked(id string) *querySlot {
 
 func (rt *Runtime) bumpQueryEpochLocked(slot *querySlot) uint64 {
 	rt.nextQueryEpoch++
-	slot.epoch = rt.nextQueryEpoch
-	return slot.epoch
+	slot.Epoch = rt.nextQueryEpoch
+	return slot.Epoch
 }
 
 func (rt *Runtime) clearInFlightLocked(slot *querySlot) (context.CancelFunc, []func(bool)) {
@@ -139,14 +124,14 @@ func (rt *Runtime) clearInFlightLocked(slot *querySlot) (context.CancelFunc, []f
 		return nil, nil
 	}
 	rt.bumpQueryEpochLocked(slot)
-	cancel := slot.cancel
+	cancel := slot.Cancel
 	var cbs []func(bool)
 	if len(slot.done) > 0 || len(slot.refetchDone) > 0 {
 		cbs = make([]func(bool), 0, len(slot.done)+len(slot.refetchDone))
 		cbs = append(cbs, slot.done...)
 		cbs = append(cbs, slot.refetchDone...)
 	}
-	slot.cancel = nil
+	slot.Cancel = nil
 	slot.inFlight = false
 	slot.inFlightSig = ""
 	slot.inFlightUser = false
@@ -154,7 +139,7 @@ func (rt *Runtime) clearInFlightLocked(slot *querySlot) (context.CancelFunc, []f
 	slot.needsRefetchUser = false
 	slot.done = nil
 	slot.refetchDone = nil
-	slot.loading = false
+	slot.Loading = false
 	return cancel, cbs
 }
 
@@ -181,8 +166,8 @@ func (rt *Runtime) ReadQuery(name string) (any, bool) {
 	}
 	rt.mu.RLock()
 	slot := rt.queries[name]
-	if slot != nil && slot.loaded {
-		res := slot.result
+	if slot != nil && slot.Loaded {
+		res := slot.Result
 		rt.mu.RUnlock()
 		return res, true
 	}
@@ -510,11 +495,7 @@ func (rt *Runtime) SyncState(values map[string]any) bool {
 	if rt == nil || len(values) == 0 {
 		return false
 	}
-	type sigUpdate struct {
-		sig *ui.Signal[any]
-		val any
-	}
-	var updates []sigUpdate
+	var updates []signalUpdate
 	changed := false
 
 	rt.mu.Lock()
@@ -522,7 +503,7 @@ func (rt *Runtime) SyncState(values map[string]any) bool {
 		if !strings.HasPrefix(k, "$") || len(k) < 2 {
 			continue
 		}
-		val := cloneSnapshotValue(values[k])
+		val := coreopenui.CloneSnapshotValue(values[k])
 		sig, exists := rt.signals[k]
 		if !exists {
 			rt.signals[k] = ui.NewSignalFunc[any](val, nil)
@@ -530,7 +511,7 @@ func (rt *Runtime) SyncState(values map[string]any) bool {
 			continue
 		}
 		if !reflect.DeepEqual(sig.Peek(), val) {
-			updates = append(updates, sigUpdate{sig: sig, val: val})
+			updates = append(updates, signalUpdate{sig: sig, val: val})
 			changed = true
 		}
 	}
@@ -573,30 +554,7 @@ func (rt *Runtime) ResetState(vars ...string) {
 		rt.mu.Lock()
 		def := rt.defaults[name]
 		rt.userTouched[name] = true
-		plainName := strings.TrimPrefix(name, "$")
-		for formName, fields := range rt.formFields {
-			bindings := rt.formBindings[formName]
-			for fieldName, fv := range fields {
-				if (bindings != nil && bindings[fieldName] == name) || fieldName == plainName {
-					if def == nil {
-						delete(fields, fieldName)
-					} else {
-						fv.Value = def
-						fields[fieldName] = fv
-					}
-				}
-			}
-		}
-		for fieldName, fv := range rt.pageFields {
-			if rt.pageBindings[fieldName] == name || fieldName == plainName {
-				if def == nil {
-					delete(rt.pageFields, fieldName)
-				} else {
-					fv.Value = def
-					rt.pageFields[fieldName] = fv
-				}
-			}
-		}
+		rt.forms.ResetBoundVar(name, def)
 		rt.mu.Unlock()
 		rt.evalSeq.Add(1)
 		rt.Signal(name).Set(def)
@@ -616,54 +574,20 @@ func (rt *Runtime) StateSnapshot() map[string]any {
 }
 
 func (rt *Runtime) ExistingFormFieldValue(formName, fieldName string) (any, bool) {
-	if rt == nil || strings.TrimSpace(fieldName) == "" {
+	if rt == nil {
 		return nil, false
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	if formName == "" {
-		if fv, ok := rt.pageFields[fieldName]; ok {
-			return fv.Value, true
-		}
-		return nil, false
-	}
-	if fields := rt.formFields[formName]; fields != nil {
-		if fv, ok := fields[fieldName]; ok {
-			return fv.Value, true
-		}
-	}
-	return nil, false
+	return rt.forms.ExistingValue(formName, fieldName)
 }
 
 func (rt *Runtime) SeedFormField(formName, fieldName string, val any, componentType, boundVar string) {
-	if rt == nil || strings.TrimSpace(fieldName) == "" {
+	if rt == nil {
 		return
 	}
-	if componentType == "" {
-		componentType = "input"
-	}
 	rt.mu.Lock()
-	if formName == "" {
-		if boundVar != "" {
-			rt.pageBindings[fieldName] = boundVar
-		}
-		if _, exists := rt.pageFields[fieldName]; !exists || boundVar != "" {
-			rt.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-		}
-	} else {
-		if rt.formFields[formName] == nil {
-			rt.formFields[formName] = make(map[string]FormFieldValue)
-		}
-		if boundVar != "" {
-			if rt.formBindings[formName] == nil {
-				rt.formBindings[formName] = make(map[string]string)
-			}
-			rt.formBindings[formName][fieldName] = boundVar
-		}
-		if _, exists := rt.formFields[formName][fieldName]; !exists || boundVar != "" {
-			rt.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-		}
-	}
+	rt.forms.Seed(formName, fieldName, val, componentType, boundVar)
 	rt.mu.Unlock()
 }
 
@@ -671,18 +595,8 @@ func (rt *Runtime) syncFormFieldQuiet(formName, fieldName string, val any, compo
 	if rt == nil || strings.TrimSpace(fieldName) == "" {
 		return
 	}
-	if componentType == "" {
-		componentType = "input"
-	}
 	rt.mu.Lock()
-	if formName == "" {
-		rt.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-	} else {
-		if rt.formFields[formName] == nil {
-			rt.formFields[formName] = make(map[string]FormFieldValue)
-		}
-		rt.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-	}
+	rt.forms.Set(formName, fieldName, val, componentType)
 	rt.mu.Unlock()
 }
 
@@ -732,18 +646,11 @@ func (rt *Runtime) ValidateForm(formName string) bool {
 }
 
 func (rt *Runtime) SetFormField(formName, fieldName string, val any, componentType string) {
-	if componentType == "" {
-		componentType = "input"
+	if rt == nil {
+		return
 	}
 	rt.mu.Lock()
-	if formName == "" {
-		rt.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-	} else {
-		if rt.formFields[formName] == nil {
-			rt.formFields[formName] = make(map[string]FormFieldValue)
-		}
-		rt.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-	}
+	rt.forms.Set(formName, fieldName, val, componentType)
 	rt.mu.Unlock()
 	rt.bumpRevision()
 }
@@ -751,47 +658,20 @@ func (rt *Runtime) SetFormField(formName, fieldName string, val any, componentTy
 func (rt *Runtime) FormStateSnapshot(formName string) map[string]any {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	out := make(map[string]any)
-	if formName != "" {
-		fields := make(map[string]any)
-		for k, fv := range rt.formFields[formName] {
-			fields[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
-		}
-		for fieldName, boundVar := range rt.formBindings[formName] {
-			if _, exists := fields[fieldName]; exists {
-				continue
+	return rt.forms.Snapshot(
+		formName,
+		func(k string) (any, bool) {
+			if sig := rt.signals[k]; sig != nil {
+				return sig.Peek(), true
 			}
-			if sig := rt.signals[boundVar]; sig != nil {
-				if v := sig.Peek(); v != nil {
-					fields[fieldName] = map[string]any{"value": v, "componentType": "input"}
-				}
+			return nil, false
+		},
+		func(fn func(string, any)) {
+			for k, sig := range rt.signals {
+				fn(k, sig.Peek())
 			}
-		}
-		out[formName] = fields
-		return out
-	}
-	for k, sig := range rt.signals {
-		out[k] = sig.Peek()
-	}
-	if len(rt.formFields) > 0 {
-		formNames := make([]string, 0, len(rt.formFields))
-		for fn := range rt.formFields {
-			formNames = append(formNames, fn)
-		}
-		slices.Sort(formNames)
-		for _, fn := range formNames {
-			for k, fv := range rt.formFields[fn] {
-				if _, exists := rt.pageFields[k]; exists {
-					continue
-				}
-				out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
-			}
-		}
-	}
-	for k, fv := range rt.pageFields {
-		out[k] = map[string]any{"value": fv.Value, "componentType": fv.ComponentType}
-	}
-	return out
+		},
+	)
 }
 
 // RuntimeSnapshot captures JSON-serializable interactive state for an OpenUI Runtime.
@@ -813,26 +693,10 @@ func (rt *Runtime) ExportRuntimeSnapshot() RuntimeSnapshot {
 	state := make(map[string]any, len(rt.signals))
 	for k, sig := range rt.signals {
 		if sig != nil {
-			state[k] = cloneSnapshotValue(sig.Peek())
+			state[k] = coreopenui.CloneSnapshotValue(sig.Peek())
 		}
 	}
-	var namedForms map[string]map[string]FormFieldValue
-	if len(rt.formFields) > 0 {
-		namedForms = make(map[string]map[string]FormFieldValue, len(rt.formFields))
-		for fn, fields := range rt.formFields {
-			if len(fields) == 0 {
-				continue
-			}
-			cp := make(map[string]FormFieldValue, len(fields))
-			for k, fv := range fields {
-				cp[k] = FormFieldValue{
-					Value:         cloneSnapshotValue(fv.Value),
-					ComponentType: fv.ComponentType,
-				}
-			}
-			namedForms[fn] = cp
-		}
-	}
+	namedForms := rt.forms.ExportNamedForms()
 	var widgets map[string]any
 	if len(rt.widgetStates) > 0 {
 		widgets = make(map[string]any, len(rt.widgetStates))
@@ -849,14 +713,11 @@ func (rt *Runtime) ExportRuntimeSnapshot() RuntimeSnapshot {
 	if len(formSnap) > 0 {
 		cleanFormState = make(map[string]any, len(formSnap))
 		for k, v := range formSnap {
-			cleanFormState[k] = cloneSnapshotValue(v)
+			cleanFormState[k] = coreopenui.CloneSnapshotValue(v)
 		}
 	}
 	if len(state) == 0 {
 		state = nil
-	}
-	if len(namedForms) == 0 {
-		namedForms = nil
 	}
 	if len(widgets) == 0 {
 		widgets = nil
@@ -875,16 +736,12 @@ func (rt *Runtime) ImportRuntimeSnapshot(snap RuntimeSnapshot) {
 	if rt == nil {
 		return
 	}
-	type sigUpdate struct {
-		sig *ui.Signal[any]
-		val any
-	}
-	var updates []sigUpdate
+	var updates []signalUpdate
 	stateChanged := false
 
 	rt.mu.Lock()
 	for k, v := range snap.State {
-		cloned := cloneSnapshotValue(v)
+		cloned := coreopenui.CloneSnapshotValue(v)
 		rt.userTouched[k] = true
 		sig, exists := rt.signals[k]
 		if !exists {
@@ -893,59 +750,12 @@ func (rt *Runtime) ImportRuntimeSnapshot(snap RuntimeSnapshot) {
 			continue
 		}
 		if !reflect.DeepEqual(sig.Peek(), cloned) {
-			updates = append(updates, sigUpdate{sig: sig, val: cloned})
+			updates = append(updates, signalUpdate{sig: sig, val: cloned})
 			stateChanged = true
 		}
 	}
 
-	namedFieldKeys := make(map[string]bool)
-	for fn, fields := range snap.NamedForms {
-		if fn == "" || len(fields) == 0 {
-			continue
-		}
-		if rt.formFields[fn] == nil {
-			rt.formFields[fn] = make(map[string]FormFieldValue, len(fields))
-		}
-		for k, fv := range fields {
-			if strings.TrimSpace(k) == "" {
-				continue
-			}
-			ct := fv.ComponentType
-			if ct == "" {
-				ct = "input"
-			}
-			rt.formFields[fn][k] = FormFieldValue{
-				Value:         cloneSnapshotValue(fv.Value),
-				ComponentType: ct,
-			}
-			namedFieldKeys[k] = true
-		}
-	}
-
-	for k, raw := range snap.FormState {
-		if strings.TrimSpace(k) == "" || strings.HasPrefix(k, "$") {
-			continue
-		}
-		if namedFieldKeys[k] {
-			continue
-		}
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
-		val, hasVal := m["value"]
-		if !hasVal {
-			continue
-		}
-		ct, _ := m["componentType"].(string)
-		if ct == "" {
-			ct = "input"
-		}
-		rt.pageFields[k] = FormFieldValue{
-			Value:         cloneSnapshotValue(val),
-			ComponentType: ct,
-		}
-	}
+	rt.forms.ImportSnapshot(snap.NamedForms, snap.FormState)
 
 	var widgetUpdates []func()
 	mounted := rt.mounted
@@ -963,35 +773,19 @@ func (rt *Runtime) ImportRuntimeSnapshot(snap RuntimeSnapshot) {
 
 	for _, u := range updates {
 		rt.evalSeq.Add(1)
-		if mounted {
-			u.sig.Set(u.val)
-		} else {
-			u.sig.OwnedWrite().Set(u.val)
-		}
+		writeSignal(u.sig, u.val, mounted)
 	}
 	for _, fn := range widgetUpdates {
 		fn()
 	}
 	if rt.livePaused != nil && rt.livePaused.Peek() != snap.LivePaused {
-		if mounted {
-			rt.livePaused.Set(snap.LivePaused)
-		} else {
-			rt.livePaused.OwnedWrite().Set(snap.LivePaused)
-		}
+		writeSignal(rt.livePaused, snap.LivePaused, mounted)
 	}
-	if mounted {
-		rt.bumpRevision()
-	} else {
-		rt.evalSeq.Add(1)
-		rt.rev.OwnedWrite().Set(rt.rev.Peek() + 1)
-	}
+	rt.evalSeq.Add(1)
+	writeSignal(rt.rev, rt.rev.Peek()+1, mounted)
 	if stateChanged && hasQueries {
 		rt.runQueriesForInteraction()
 	}
-}
-
-func cloneSnapshotValue(v any) any {
-	return coreopenui.CloneSnapshotValue(v)
 }
 
 func encodeWidgetState(raw any) (any, bool) {
@@ -1015,17 +809,14 @@ func encodeWidgetState(raw any) (any, bool) {
 		if w == nil {
 			return nil, false
 		}
-		sortSt := tableSortState{}
-		if w.sortSig != nil {
-			sortSt = w.sortSig.Peek()
-		}
+		sortSt := peekSig(w.sortSig)
 		return map[string]any{
 			"kind":       "table",
-			"search":     peekStringSig(w.searchSig),
+			"search":     peekSig(w.searchSig),
 			"sort_col":   sortSt.col,
 			"sort_dir":   sortSt.dir,
-			"page":       peekIntSig(w.pageSig),
-			"chart_mode": peekBoolSig(w.chartModeSig),
+			"page":       peekSig(w.pageSig),
+			"chart_mode": peekSig(w.chartModeSig),
 		}, true
 	case *editableTableWidgetState:
 		if w == nil {
@@ -1051,8 +842,8 @@ func encodeWidgetState(raw any) (any, bool) {
 		}
 		return map[string]any{
 			"kind":    "timer",
-			"sec":     peekIntSig(w.secSig),
-			"running": peekBoolSig(w.runningSig),
+			"sec":     peekSig(w.secSig),
+			"running": peekSig(w.runningSig),
 		}, true
 	case *flashcardWidgetState:
 		if w == nil {
@@ -1060,8 +851,8 @@ func encodeWidgetState(raw any) (any, bool) {
 		}
 		return map[string]any{
 			"kind":      "flashcard",
-			"flipped":   peekBoolSig(w.flipped),
-			"show_hint": peekBoolSig(w.showHint),
+			"flipped":   peekSig(w.flipped),
+			"show_hint": peekSig(w.showHint),
 		}, true
 	case map[string]float64:
 		cp := make(map[string]any, len(w))
@@ -1070,26 +861,36 @@ func encodeWidgetState(raw any) (any, bool) {
 		}
 		return map[string]any{"kind": "float_map", "value": cp}, true
 	case string, bool, int, int64, float64, map[string]any, []any:
-		return cloneSnapshotValue(w), true
+		return coreopenui.CloneSnapshotValue(w), true
 	default:
 		return nil, false
 	}
 }
 
-func setSigDeferred[T any](sig *ui.Signal[T], val T, mounted bool) func() {
-	return func() {
-		if mounted {
-			sig.Set(val)
-		} else {
-			sig.OwnedWrite().Set(val)
-		}
+func peekSig[T any](sig *ui.Signal[T]) T {
+	if sig == nil {
+		var zero T
+		return zero
 	}
+	return sig.Peek()
+}
+
+func writeSignal[T any](sig *ui.Signal[T], val T, mounted bool) {
+	if mounted {
+		sig.Set(val)
+	} else {
+		sig.OwnedWrite().Set(val)
+	}
+}
+
+func setSigDeferred[T any](sig *ui.Signal[T], val T, mounted bool) func() {
+	return func() { writeSignal(sig, val, mounted) }
 }
 
 func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any, mounted bool) []func() {
 	m, ok := raw.(map[string]any)
 	if !ok {
-		rt.widgetStates[key] = cloneSnapshotValue(raw)
+		rt.widgetStates[key] = coreopenui.CloneSnapshotValue(raw)
 		return nil
 	}
 	var deferred []func()
@@ -1221,30 +1022,9 @@ func applyWidgetStateSnapshotLocked(rt *Runtime, key string, raw any, mounted bo
 		}
 		rt.widgetStates[key] = out
 	default:
-		rt.widgetStates[key] = cloneSnapshotValue(raw)
+		rt.widgetStates[key] = coreopenui.CloneSnapshotValue(raw)
 	}
 	return deferred
-}
-
-func peekStringSig(sig *ui.Signal[string]) string {
-	if sig == nil {
-		return ""
-	}
-	return sig.Peek()
-}
-
-func peekIntSig(sig *ui.Signal[int]) int {
-	if sig == nil {
-		return 0
-	}
-	return sig.Peek()
-}
-
-func peekBoolSig(sig *ui.Signal[bool]) bool {
-	if sig == nil {
-		return false
-	}
-	return sig.Peek()
 }
 
 func snapshotInt(v any) int {
@@ -1273,17 +1053,8 @@ func (rt *Runtime) ToolCalls() []ToolCallRecord {
 	return slices.Clone(rt.toolCalls)
 }
 
-type pendingDefault struct {
-	sig *ui.Signal[any]
-	val any
-}
-
-func queryDefSignature(qd *QueryDef) string {
-	return coreopenui.QueryDefSignature(qd)
-}
-
-func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pendingDefault, bool) {
-	var updates []pendingDefault
+func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]signalUpdate, bool) {
+	var updates []signalUpdate
 	var staleCancels []context.CancelFunc
 	var staleDone []func(bool)
 	rt.mu.Lock()
@@ -1295,7 +1066,7 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 	if !doc.Streaming {
 		for id, slot := range rt.queries {
 			qd := doc.Queries[id]
-			if qd == nil || (slot.defSig != "" && slot.defSig != queryDefSignature(qd)) {
+			if qd == nil || (slot.DefSig != "" && slot.DefSig != coreopenui.QueryDefSignature(qd)) {
 				cancel, cbs := rt.clearInFlightLocked(slot)
 				if cancel != nil {
 					staleCancels = append(staleCancels, cancel)
@@ -1327,7 +1098,7 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 			continue
 		}
 		if !rt.userTouched[k] && !reflect.DeepEqual(sig.Peek(), def) {
-			updates = append(updates, pendingDefault{sig: sig, val: def})
+			updates = append(updates, signalUpdate{sig: sig, val: def})
 		}
 	}
 	for k, val := range ctxState {
@@ -1340,7 +1111,7 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 			continue
 		}
 		if !reflect.DeepEqual(sig.Peek(), val) {
-			updates = append(updates, pendingDefault{sig: sig, val: val})
+			updates = append(updates, signalUpdate{sig: sig, val: val})
 		}
 	}
 	rt.mu.Unlock()
@@ -1393,7 +1164,7 @@ func (rt *Runtime) docMatchesLiveState(doc *Document) bool {
 		return false
 	}
 	for _, slot := range rt.queries {
-		if slot.loaded {
+		if slot.Loaded {
 			return false
 		}
 	}
@@ -1415,6 +1186,19 @@ func (rt *Runtime) docMatchesLiveState(doc *Document) bool {
 	return true
 }
 
+func (rt *Runtime) evaluateDoc(doc *Document) *Document {
+	res := coreopenui.EvaluateStatements(
+		doc.Library,
+		doc.Statements,
+		doc.Order,
+		doc.Incomplete,
+		doc.Streaming,
+		rt.evalState(),
+	)
+	res.ContextJSON = doc.ContextJSON
+	return res
+}
+
 func (rt *Runtime) evaluateForRender() *Document {
 	rt.mu.RLock()
 	doc := rt.doc
@@ -1425,16 +1209,7 @@ func (rt *Runtime) evaluateForRender() *Document {
 	if rt.docMatchesLiveState(doc) {
 		return doc
 	}
-	res := evaluateParsedStatements(
-		doc.Library,
-		doc.Statements,
-		doc.Order,
-		doc.Incomplete,
-		doc.Streaming,
-		rt,
-	)
-	res.ContextJSON = doc.ContextJSON
-	return res
+	return rt.evaluateDoc(doc)
 }
 
 func (rt *Runtime) EvaluateCurrent() *Document {
@@ -1444,16 +1219,7 @@ func (rt *Runtime) EvaluateCurrent() *Document {
 	if doc == nil {
 		return nil
 	}
-	res := evaluateParsedStatements(
-		doc.Library,
-		doc.Statements,
-		doc.Order,
-		doc.Incomplete,
-		doc.Streaming,
-		rt,
-	)
-	res.ContextJSON = doc.ContextJSON
-	return res
+	return rt.evaluateDoc(doc)
 }
 
 func (rt *Runtime) bumpRevision() {
@@ -1467,22 +1233,8 @@ func (rt *Runtime) bumpQueryRevision() {
 	rt.bumpRevision()
 }
 
-const maxToolCallRecords = 256
-
 func (rt *Runtime) recordToolCallLocked(tool string, args map[string]any) {
-	rec := ToolCallRecord{Tool: tool, Args: args}
-	if n := len(rt.toolCalls); n > 0 {
-		last := rt.toolCalls[n-1]
-		if last.Tool == rec.Tool && fmt.Sprintf("%v", last.Args) == fmt.Sprintf("%v", rec.Args) {
-			return
-		}
-	}
-	if len(rt.toolCalls) >= maxToolCallRecords {
-		copy(rt.toolCalls, rt.toolCalls[1:])
-		rt.toolCalls[len(rt.toolCalls)-1] = rec
-		return
-	}
-	rt.toolCalls = append(rt.toolCalls, rec)
+	rt.toolCalls = coreopenui.RecordToolCall(rt.toolCalls, tool, args)
 }
 
 func (rt *Runtime) recordToolCall(tool string, args map[string]any) {
@@ -1491,92 +1243,14 @@ func (rt *Runtime) recordToolCall(tool string, args map[string]any) {
 	rt.mu.Unlock()
 }
 
-func cloneToolArgs(args map[string]any) map[string]any {
-	return coreopenui.CloneToolArgs(args)
-}
-
-func inspectLiveResult(res any) (status, updatedAt string) {
-	return coreopenui.InspectLiveResult(res)
-}
-
-func (rt *Runtime) applyQueryOutcomeLocked(name, toolName, sig string, res any, err error) bool {
-	slot := rt.querySlotLocked(name)
-	slot.lastArg = sig
-	if err != nil {
-		slot.failed = true
-		slot.errCount++
-		slot.status = "error"
-		slot.idleSince = time.Time{}
-		slot.hasError = true
-		slot.errDiag = Diagnostic{
-			Source:      "query",
-			Code:        "tool-error",
-			StatementID: name,
-			Component:   "Query",
-			ToolName:    toolName,
-			Message:     err.Error(),
-		}
-		return false
-	}
-	now := nowFunc()
-	slot.result = res
-	slot.loaded = true
-	slot.failed = false
-	status, updatedAt := inspectLiveResult(res)
-	slot.status = status
-	if status == "error" {
-		slot.errCount++
-		errMsg := "query reported error status"
-		if m, ok := res.(map[string]any); ok {
-			if rawErr, ok := m["error"].(string); ok && strings.TrimSpace(rawErr) != "" {
-				errMsg = strings.TrimSpace(rawErr)
-			}
-		}
-		slot.hasError = true
-		slot.errDiag = Diagnostic{
-			Source:      "query",
-			Code:        "tool-error",
-			StatementID: name,
-			Component:   "Query",
-			ToolName:    toolName,
-			Message:     errMsg,
-		}
-	} else {
-		slot.errCount = 0
-		slot.hasError = false
-		slot.errDiag = Diagnostic{}
-	}
-	if updatedAt == "" {
-		updatedAt = now.Format("15:04:05")
-	}
-	slot.updatedAt = updatedAt
-	slot.updatedTime = now
-	if status == "idle" {
-		if slot.idleSince.IsZero() {
-			slot.idleSince = now
-		}
-	} else {
-		slot.idleSince = time.Time{}
-	}
-	return true
-}
-
-func evalToolTarget(doc *Document, rt *Runtime, id string, toolExpr, argsExpr Expr) (string, map[string]any) {
-	var state coreopenui.EvalStateProvider
-	if rt != nil {
-		state = rt
-	}
-	return coreopenui.EvalToolTarget(doc, state, id, toolExpr, argsExpr)
-}
-
 func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, qd *QueryDef, force, userForced bool) (executed, succeeded bool) {
-	toolName, argsMap := evalToolTarget(doc, rt, name, qd.ToolExpr, qd.ArgsExpr)
+	toolName, argsMap := coreopenui.EvalToolTarget(doc, rt.evalState(), name, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
-	defSig := queryDefSignature(qd)
+	defSig := coreopenui.QueryDefSignature(qd)
 	rt.mu.Lock()
 	slot := rt.querySlotLocked(name)
 	if !force {
-		if (slot.loaded || slot.failed) && slot.lastArg == sig {
+		if (slot.Loaded || slot.Failed) && slot.LastArg == sig {
 			if !slot.inFlight || slot.inFlightSig == sig {
 				rt.mu.Unlock()
 				return false, false
@@ -1591,10 +1265,10 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, q
 		}
 	}
 	prevCancel, staleDone := rt.clearInFlightLocked(slot)
-	epoch := slot.epoch
+	epoch := slot.Epoch
 	gEpoch := rt.globalEpoch
-	slot.defSig = defSig
-	slot.loading = true
+	slot.DefSig = defSig
+	slot.Loading = true
 	rt.recordToolCallLocked(toolName, argsMap)
 	rt.mu.Unlock()
 	if prevCancel != nil {
@@ -1609,16 +1283,16 @@ func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, q
 	if userForced {
 		ctx = WithForcedRefresh(ctx)
 	}
-	res, err := tools(ctx, toolName, cloneToolArgs(argsMap))
+	res, err := tools(ctx, toolName, coreopenui.CloneToolArgs(argsMap))
 	cancel()
 	rt.mu.Lock()
 	cur := rt.queries[name]
-	if rt.globalEpoch != gEpoch || cur == nil || cur.epoch != epoch {
+	if rt.globalEpoch != gEpoch || cur == nil || cur.Epoch != epoch {
 		rt.mu.Unlock()
 		return false, false
 	}
-	cur.loading = false
-	succeeded = rt.applyQueryOutcomeLocked(name, toolName, sig, res, err)
+	cur.Loading = false
+	succeeded = cur.ApplyOutcome(name, toolName, sig, res, err)
 	rt.mu.Unlock()
 	return true, succeeded
 }
@@ -1641,7 +1315,7 @@ func (rt *Runtime) queryEpochOf(id string) uint64 {
 	rt.mu.RLock()
 	var ep uint64
 	if slot := rt.queries[id]; slot != nil {
-		ep = slot.epoch
+		ep = slot.Epoch
 	}
 	rt.mu.RUnlock()
 	return ep
@@ -1661,7 +1335,7 @@ func (rt *Runtime) isQueryBlocked(id string) bool {
 	if qd == nil {
 		return false
 	}
-	return rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil)
+	return rt.queryBlockedByDep(id, coreopenui.CollectQueryDeps(doc, qd), nil)
 }
 
 func (rt *Runtime) hasToolHandler() bool {
@@ -1674,23 +1348,8 @@ func (rt *Runtime) hasToolHandler() bool {
 	return ok
 }
 
-func isPositiveRefresh(sec float64) bool {
-	return coreopenui.IsPositiveRefresh(sec)
-}
-
-func (rt *Runtime) evalQueryRefreshSeconds(doc *Document, id string, qd *QueryDef) float64 {
-	if qd == nil {
-		return 0
-	}
-	if qd.RefreshExpr != nil && doc != nil && rt != nil {
-		ev := newDocEvalContext(doc, rt, false, nil)
-		return toNumber(ev.EvalExpr(qd.RefreshExpr, id, false))
-	}
-	return qd.RefreshSeconds
-}
-
 func (rt *Runtime) isPollingQuery(doc *Document, id string, qd *QueryDef) bool {
-	return isPositiveRefresh(rt.evalQueryRefreshSeconds(doc, id, qd))
+	return coreopenui.IsPositiveRefresh(coreopenui.EvalQueryRefreshSeconds(doc, rt.evalState(), id, qd))
 }
 
 func (rt *Runtime) hasDynamicRefreshExpr() bool {
@@ -1713,126 +1372,6 @@ func (rt *Runtime) hasDynamicRefreshExpr() bool {
 	return false
 }
 
-func (rt *Runtime) orderedPollingQueryIDs(doc *Document) ([]string, map[string]float64) {
-	if doc == nil || len(doc.Queries) == 0 {
-		return nil, nil
-	}
-	seen := make(map[string]bool, len(doc.Queries))
-	out := make([]string, 0, len(doc.Queries))
-	raw := make(map[string]float64, len(doc.Queries))
-	add := func(id string) {
-		qd := doc.Queries[id]
-		if qd == nil {
-			return
-		}
-		sec := rt.evalQueryRefreshSeconds(doc, id, qd)
-		if !isPositiveRefresh(sec) {
-			return
-		}
-		out = append(out, id)
-		raw[id] = sec
-	}
-	for _, id := range doc.Order {
-		if doc.Queries[id] == nil {
-			continue
-		}
-		seen[id] = true
-		add(id)
-	}
-	if len(seen) < len(doc.Queries) {
-		for _, id := range slices.Sorted(maps.Keys(doc.Queries)) {
-			if seen[id] {
-				continue
-			}
-			add(id)
-		}
-	}
-	return out, raw
-}
-
-func (rt *Runtime) effectiveRefreshSecondsLocked(
-	id string,
-	rawRefresh float64,
-	pollingIDs []string,
-	p LivePolicy,
-	recordCapDiag bool,
-) (int, bool) {
-	doc := rt.doc
-	if doc == nil || len(doc.Queries) == 0 {
-		return 0, false
-	}
-	if !isPositiveRefresh(rawRefresh) {
-		if recordCapDiag {
-			if slot := rt.queries[id]; slot != nil && slot.hasError && slot.errDiag.Code == "polling-limit-exceeded" {
-				slot.hasError = false
-				slot.errDiag = Diagnostic{}
-			}
-		}
-		return 0, false
-	}
-	rank := slices.Index(pollingIDs, id)
-	if rank < 0 {
-		return 0, false
-	}
-	if rank >= p.MaxPollingQueries {
-		if recordCapDiag {
-			slot := rt.querySlotLocked(id)
-			slot.hasError = true
-			slot.errDiag = Diagnostic{
-				Source:      "query",
-				Code:        "polling-limit-exceeded",
-				StatementID: id,
-				Component:   "Query",
-				Severity:    "warning",
-				Message:     fmt.Sprintf("Polling query limit (%d) exceeded", p.MaxPollingQueries),
-			}
-		}
-		return 0, false
-	}
-	slot := rt.queries[id]
-	if recordCapDiag && slot != nil && slot.hasError && slot.errDiag.Code == "polling-limit-exceeded" {
-		slot.hasError = false
-		slot.errDiag = Diagnostic{}
-	}
-	status := ""
-	errCount := 0
-	var idleSince time.Time
-	if slot != nil {
-		status = slot.status
-		errCount = slot.errCount
-		idleSince = slot.idleSince
-	}
-	if p.AutoPauseInactive && status == "finished" {
-		return 0, false
-	}
-	rawSec := min(rawRefresh, 86400)
-	base := max(int(math.Ceil(rawSec)), p.MinRefreshSeconds)
-	sec := base
-	if errCount > 0 {
-		capSec := max(maxBackoffSeconds, base)
-		backed := base * (1 << min(errCount, 6))
-		if backed > capSec {
-			backed = capSec
-		}
-		sec = backed
-	} else if status == "stopped" && p.IdleSlowdownSeconds > 0 {
-		if slow := max(15, base*4); slow > sec {
-			sec = slow
-		}
-	} else if status == "idle" && p.IdleSlowdownSeconds > 0 {
-		slow := max(5, base*2)
-		if !idleSince.IsZero() {
-			if nowFunc().Sub(idleSince) >= time.Duration(p.IdleSlowdownSeconds)*time.Second {
-				slow = max(15, base*4)
-			}
-		}
-		if slow > sec {
-			sec = slow
-		}
-	}
-	return sec, true
-}
-
 // EffectiveRefreshSeconds computes the policy-enforced refresh cadence for query id.
 func (rt *Runtime) EffectiveRefreshSeconds(id string, policy LivePolicy) (int, bool) {
 	if rt == nil || id == "" {
@@ -1845,14 +1384,20 @@ func (rt *Runtime) EffectiveRefreshSeconds(id string, policy LivePolicy) (int, b
 	if doc == nil {
 		return 0, false
 	}
-	pollingIDs, rawSecs := rt.orderedPollingQueryIDs(doc)
+	pollingIDs, rawSecs := coreopenui.OrderedPollingQueryIDs(doc, rt.evalState())
 	rawRefresh := rawSecs[id]
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if rt.doc != doc {
+	if rt.doc != doc || len(doc.Queries) == 0 {
 		return 0, false
 	}
-	return rt.effectiveRefreshSecondsLocked(id, rawRefresh, pollingIDs, p, true)
+	var slot *coreopenui.QuerySlot
+	if existing := rt.queries[id]; existing != nil {
+		slot = &existing.QuerySlot
+	}
+	return coreopenui.EffectiveQueryRefreshSeconds(id, rawRefresh, pollingIDs, p, slot, func() *coreopenui.QuerySlot {
+		return &rt.querySlotLocked(id).QuerySlot
+	})
 }
 
 // LiveSummary aggregates status, active cadence, error count, and last update for polling queries.
@@ -1865,101 +1410,16 @@ func (rt *Runtime) LiveSummary(policy LivePolicy) LiveQuerySummary {
 	rt.mu.RLock()
 	doc := rt.doc
 	rt.mu.RUnlock()
-	pollingIDs, rawSecs := rt.orderedPollingQueryIDs(doc)
+	pollingIDs, rawSecs := coreopenui.OrderedPollingQueryIDs(doc, rt.evalState())
 	if len(pollingIDs) == 0 {
 		return LiveQuerySummary{Status: "idle", Paused: paused}
 	}
-	limit := min(len(pollingIDs), p.MaxPollingQueries)
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
 	if rt.doc != doc {
 		return LiveQuerySummary{Status: "idle", Paused: paused}
 	}
-
-	var (
-		intervalSec int
-		activeCount int
-		errorCount  int
-		lastUpdated string
-		lastTime    time.Time
-		hasLive     bool
-		hasIdle     bool
-		hasStopped  bool
-		hasError    bool
-		allFinished = limit > 0
-	)
-	for _, id := range pollingIDs[:limit] {
-		if secs, ok := rt.effectiveRefreshSecondsLocked(id, rawSecs[id], pollingIDs, p, false); ok {
-			activeCount++
-			if intervalSec == 0 || secs < intervalSec {
-				intervalSec = secs
-			}
-		}
-		slot := rt.queries[id]
-		status := ""
-		failed := false
-		errCnt := 0
-		updatedAt := ""
-		var updatedTime time.Time
-		if slot != nil {
-			status = slot.status
-			failed = slot.failed
-			errCnt = slot.errCount
-			updatedAt = slot.updatedAt
-			updatedTime = slot.updatedTime
-		}
-		if failed || errCnt > 0 || status == "error" {
-			hasError = true
-			allFinished = false
-			errorCount += max(errCnt, 1)
-		} else {
-			switch status {
-			case "finished":
-			case "idle":
-				hasIdle = true
-				allFinished = false
-			case "stopped":
-				hasStopped = true
-				allFinished = false
-			case "":
-				allFinished = false
-			default:
-				hasLive = true
-				allFinished = false
-			}
-		}
-		if updatedAt != "" {
-			if lastUpdated == "" || !updatedTime.Before(lastTime) {
-				lastUpdated = updatedAt
-				lastTime = updatedTime
-			}
-		}
-	}
-	summary := LiveQuerySummary{
-		IntervalSec: intervalSec,
-		LastUpdated: lastUpdated,
-		ErrorCount:  errorCount,
-		ActiveCount: activeCount,
-		Paused:      paused,
-	}
-	switch {
-	case paused:
-		summary.Status = "paused"
-		summary.ActiveCount = 0
-	case hasError:
-		summary.Status = "error"
-	case allFinished:
-		summary.Status = "finished"
-	case hasLive:
-		summary.Status = "live"
-	case hasIdle:
-		summary.Status = "idle"
-	case hasStopped:
-		summary.Status = "stopped"
-	default:
-		summary.Status = "idle"
-	}
-	return summary
+	return coreopenui.AggregateLiveSummary(pollingIDs, rawSecs, p, paused, rt.queries, querySlotPtr)
 }
 
 func (rt *Runtime) launchQueryAsync(
@@ -1983,10 +1443,10 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	postUI func(func()),
 	onDone ...func(bool),
 ) bool {
-	toolName, argsMap := evalToolTarget(doc, rt, id, qd.ToolExpr, qd.ArgsExpr)
+	toolName, argsMap := coreopenui.EvalToolTarget(doc, rt.evalState(), id, qd.ToolExpr, qd.ArgsExpr)
 	sig := toolName + ":" + fmt.Sprintf("%v", argsMap)
-	defSig := queryDefSignature(qd)
-	clonedArgs := cloneToolArgs(argsMap)
+	defSig := coreopenui.QueryDefSignature(qd)
+	clonedArgs := coreopenui.CloneToolArgs(argsMap)
 
 	var nonNilDone []func(bool)
 	for _, cb := range onDone {
@@ -2001,7 +1461,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	rt.mu.Lock()
 	slot := rt.querySlotLocked(id)
 	if !force {
-		if (slot.loaded || slot.failed) && slot.lastArg == sig {
+		if (slot.Loaded || slot.Failed) && slot.LastArg == sig {
 			cancelledStale := false
 			if slot.inFlight && slot.inFlightSig != sig {
 				cancelledStale = true
@@ -2037,11 +1497,11 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 			return true
 		}
 	}
-	slot.defSig = defSig
+	slot.DefSig = defSig
 	slot.inFlight = true
 	slot.inFlightSig = sig
 	slot.inFlightUser = userForced
-	slot.loading = true
+	slot.Loading = true
 	slot.needsRefetch = false
 	slot.needsRefetchUser = false
 	if len(nonNilDone) > 0 {
@@ -2057,7 +1517,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 	if userForced {
 		ctx = WithForcedRefresh(ctx)
 	}
-	slot.cancel = cancel
+	slot.Cancel = cancel
 	rt.recordToolCallLocked(toolName, argsMap)
 	rt.mu.Unlock()
 
@@ -2073,15 +1533,15 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 		uiCommit := func() ([]func(bool), bool) {
 			rt.mu.Lock()
 			cur := rt.queries[id]
-			if rt.globalEpoch != gEpoch || cur == nil || cur.epoch != epoch {
+			if rt.globalEpoch != gEpoch || cur == nil || cur.Epoch != epoch {
 				rt.mu.Unlock()
 				return nil, false
 			}
 			cur.inFlight = false
 			cur.inFlightSig = ""
 			cur.inFlightUser = false
-			cur.loading = false
-			cur.cancel = nil
+			cur.Loading = false
+			cur.Cancel = nil
 			doneCallbacks := cur.done
 			cur.done = nil
 			refetch := cur.needsRefetch
@@ -2094,7 +1554,7 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 				rt.mu.Unlock()
 				return append(doneCallbacks, refetchDone...), false
 			}
-			succeeded := rt.applyQueryOutcomeLocked(id, toolName, sig, res, err)
+			succeeded := cur.ApplyOutcome(id, toolName, sig, res, err)
 			rt.mu.Unlock()
 
 			if succeeded {
@@ -2111,15 +1571,15 @@ func (rt *Runtime) launchQueryAsyncWithDone(
 		dropCommit := func() {
 			rt.mu.Lock()
 			cur := rt.queries[id]
-			if rt.globalEpoch != gEpoch || cur == nil || cur.epoch != epoch {
+			if rt.globalEpoch != gEpoch || cur == nil || cur.Epoch != epoch {
 				rt.mu.Unlock()
 				return
 			}
 			cur.inFlight = false
 			cur.inFlightSig = ""
 			cur.inFlightUser = false
-			cur.loading = false
-			cur.cancel = nil
+			cur.Loading = false
+			cur.Cancel = nil
 			doneCallbacks := append(cur.done, cur.refetchDone...)
 			cur.done = nil
 			cur.refetchDone = nil
@@ -2147,7 +1607,7 @@ func (rt *Runtime) triggerDependentsAsync(parentID string, userForced bool, post
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
-	order, depsByQuery := topoOrderQueries(doc)
+	order, depsByQuery := coreopenui.TopoOrderQueries(doc)
 	for _, childID := range order {
 		deps := depsByQuery[childID]
 		if !slices.Contains(deps, parentID) {
@@ -2182,7 +1642,7 @@ func (rt *Runtime) refreshQueryAsyncWithDone(id string, userForced bool, postUI 
 	if !ok || qd == nil {
 		return false
 	}
-	if rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil) {
+	if rt.queryBlockedByDep(id, coreopenui.CollectQueryDeps(doc, qd), nil) {
 		return false
 	}
 	return rt.launchQueryAsyncWithDone(doc, tools, id, qd, true, userForced, postUI, onDone...)
@@ -2213,7 +1673,7 @@ func (rt *Runtime) refreshPollingNowAsync(postUI func(func()), includeFinished b
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
-	pollingIDs, _ := rt.orderedPollingQueryIDs(doc)
+	pollingIDs, _ := coreopenui.OrderedPollingQueryIDs(doc, rt.evalState())
 	if len(pollingIDs) == 0 {
 		return
 	}
@@ -2224,12 +1684,12 @@ func (rt *Runtime) refreshPollingNowAsync(postUI func(func()), includeFinished b
 	rt.mu.Lock()
 	for _, id := range pollingIDs {
 		slot := rt.queries[id]
-		if !includeFinished && p.AutoPauseInactive && slot != nil && slot.status == "finished" {
+		if !includeFinished && p.AutoPauseInactive && slot != nil && slot.Status == "finished" {
 			continue
 		}
 		targetSet[id] = true
 		if includeFinished && slot != nil {
-			slot.errCount = 0
+			slot.ErrCount = 0
 		}
 	}
 	rt.mu.Unlock()
@@ -2237,7 +1697,7 @@ func (rt *Runtime) refreshPollingNowAsync(postUI func(func()), includeFinished b
 		return
 	}
 
-	order, depsByQuery := topoOrderQueries(doc)
+	order, depsByQuery := coreopenui.TopoOrderQueries(doc)
 	for _, id := range order {
 		if !targetSet[id] {
 			continue
@@ -2270,7 +1730,7 @@ func (rt *Runtime) runQueriesIfNeededAsync(postUI func(func())) {
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
-	order, depsByQuery := topoOrderQueries(doc)
+	order, depsByQuery := coreopenui.TopoOrderQueries(doc)
 	for _, id := range order {
 		qd := doc.Queries[id]
 		if qd == nil || (paused && rt.isPollingQuery(doc, id, qd)) || rt.queryBlockedByDep(id, depsByQuery[id], nil) {
@@ -2287,17 +1747,7 @@ func (rt *Runtime) QueryLoading() []string {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	if len(rt.queries) == 0 {
-		return nil
-	}
-	var out []string
-	for id, slot := range rt.queries {
-		if slot != nil && slot.loading {
-			out = append(out, id)
-		}
-	}
-	slices.Sort(out)
-	return out
+	return coreopenui.CollectLoadingQueries(rt.queries, querySlotPtr)
 }
 
 func (rt *Runtime) QueryErrors() map[string]Diagnostic {
@@ -2306,13 +1756,8 @@ func (rt *Runtime) QueryErrors() map[string]Diagnostic {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	out := make(map[string]Diagnostic)
-	for id, slot := range rt.queries {
-		if slot != nil && slot.hasError {
-			out[id] = slot.errDiag
-		}
-	}
-	return out
+	byID, _ := coreopenui.CollectQueryDiagnostics(rt.queries, querySlotPtr)
+	return byID
 }
 
 func (rt *Runtime) QueryErrorList() []Diagnostic {
@@ -2321,24 +1766,8 @@ func (rt *Runtime) QueryErrorList() []Diagnostic {
 	}
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	if len(rt.queries) == 0 {
-		return nil
-	}
-	var ids []string
-	for id, slot := range rt.queries {
-		if slot != nil && slot.hasError {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	slices.Sort(ids)
-	out := make([]Diagnostic, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, rt.queries[id].errDiag)
-	}
-	return out
+	_, list := coreopenui.CollectQueryDiagnostics(rt.queries, querySlotPtr)
+	return list
 }
 
 // RefreshScheduleSeconds returns positive per-query RefreshSeconds intervals for UI-timer scheduling.
@@ -2349,18 +1778,11 @@ func (rt *Runtime) RefreshScheduleSeconds() map[string]float64 {
 	rt.mu.RLock()
 	doc := rt.doc
 	rt.mu.RUnlock()
-	out := make(map[string]float64)
-	if doc == nil || len(doc.Queries) == 0 {
-		return out
+	_, raw := coreopenui.OrderedPollingQueryIDs(doc, rt.evalState())
+	if raw == nil {
+		return map[string]float64{}
 	}
-	for id, qd := range doc.Queries {
-		sec := rt.evalQueryRefreshSeconds(doc, id, qd)
-		if !isPositiveRefresh(sec) {
-			continue
-		}
-		out[id] = sec
-	}
-	return out
+	return raw
 }
 
 // RefreshQuery forces immediate re-execution of query id, returning true if it ran and succeeded.
@@ -2376,7 +1798,7 @@ func (rt *Runtime) RefreshQuery(id string) bool {
 		return false
 	}
 	qd, ok := doc.Queries[id]
-	if !ok || qd == nil || rt.queryBlockedByDep(id, collectQueryDeps(doc, qd), nil) {
+	if !ok || qd == nil || rt.queryBlockedByDep(id, coreopenui.CollectQueryDeps(doc, qd), nil) {
 		return false
 	}
 	ran, succeeded := rt.execQuery(doc, tools, id, qd, true, true)
@@ -2415,7 +1837,7 @@ func (rt *Runtime) RefreshDueQueries(ids ...string) bool {
 	if len(target) == 0 {
 		return false
 	}
-	order, depsByQuery := topoOrderQueries(doc)
+	order, depsByQuery := coreopenui.TopoOrderQueries(doc)
 	anyRan := false
 	for _, id := range order {
 		if !target[id] || rt.queryBlockedByDep(id, depsByQuery[id], nil) {
@@ -2443,7 +1865,7 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	if doc == nil || doc.Streaming || tools == nil || len(doc.Queries) == 0 {
 		return
 	}
-	order, depsByQuery := topoOrderQueries(doc)
+	order, depsByQuery := coreopenui.TopoOrderQueries(doc)
 	blocked := make(map[string]bool, len(doc.Queries))
 	anyChanged := false
 	for _, name := range order {
@@ -2458,7 +1880,7 @@ func (rt *Runtime) runQueriesIfNeeded() {
 		}
 		rt.mu.RLock()
 		slot := rt.queries[name]
-		ready := slot != nil && slot.loaded && !slot.failed
+		ready := slot != nil && slot.Loaded && !slot.Failed
 		rt.mu.RUnlock()
 		if !ready {
 			blocked[name] = true
@@ -2469,14 +1891,6 @@ func (rt *Runtime) runQueriesIfNeeded() {
 	}
 }
 
-func collectQueryDeps(doc *Document, qd *QueryDef) []string {
-	return coreopenui.CollectQueryDeps(doc, qd)
-}
-
-func topoOrderQueries(doc *Document) ([]string, map[string][]string) {
-	return coreopenui.TopoOrderQueries(doc)
-}
-
 func (rt *Runtime) queryBlockedByDep(queryID string, deps []string, blocked map[string]bool) bool {
 	for _, dep := range deps {
 		if dep == queryID || blocked[dep] {
@@ -2484,7 +1898,7 @@ func (rt *Runtime) queryBlockedByDep(queryID string, deps []string, blocked map[
 		}
 		rt.mu.RLock()
 		slot := rt.queries[dep]
-		ok := slot != nil && slot.loaded && !slot.failed
+		ok := slot != nil && slot.Loaded && !slot.Failed
 		rt.mu.RUnlock()
 		if !ok {
 			return true
@@ -2502,45 +1916,8 @@ func (rt *Runtime) DispatchAction(plan *ActionPlan, formName string, onEvent fun
 }
 
 func (rt *Runtime) dispatchActionSteps(steps []ActionStep, formName string, onEvent func(ActionEvent)) {
-	emit := func(typ, msg string, params map[string]any) {
-		if onEvent != nil {
-			onEvent(ActionEvent{
-				Type:                 typ,
-				HumanFriendlyMessage: msg,
-				Params:               params,
-				FormName:             formName,
-				FormState:            rt.FormStateSnapshot(formName),
-			})
-		}
-	}
 	for idx, step := range steps {
-		switch step.Action {
-		case "Set":
-			if len(step.Args) >= 2 {
-				if varName, ok := step.Args[0].(string); ok && strings.HasPrefix(varName, "$") {
-					val := step.Args[1]
-					if len(step.RawExprs) >= 2 {
-						if live, ok := rt.evalStepExpr(step.RawExprs[1], step.Locals()); ok {
-							val = live
-						}
-					}
-					if val == omitted {
-						val = nil
-					}
-					rt.SetState(varName, val)
-				}
-			}
-
-		case "Reset":
-			var names []string
-			for _, a := range step.Args {
-				if s, ok := a.(string); ok && strings.HasPrefix(s, "$") {
-					names = append(names, s)
-				}
-			}
-			rt.ResetState(names...)
-
-		case "Run":
+		if step.Action == "Run" {
 			if len(step.Args) == 0 {
 				continue
 			}
@@ -2557,97 +1934,10 @@ func (rt *Runtime) dispatchActionSteps(steps []ActionStep, formName string, onEv
 			if !rt.runStatementTarget(target) {
 				return
 			}
-
-		case "ToAssistant":
-			args := rt.evalActionStepArgs(step)
-			msg := ""
-			if len(args) >= 1 {
-				msg = toStringJS(args[0])
-			}
-			var params map[string]any
-			if len(args) >= 2 {
-				params = map[string]any{"context": args[1]}
-			}
-			emit("continue_conversation", msg, params)
-
-		case "OpenUrl":
-			args := rt.evalActionStepArgs(step)
-			u := ""
-			if len(args) >= 1 {
-				u = toStringJS(args[0])
-			}
-			if safeURL, allowed := SafeOpenURL(u); allowed {
-				emit("open_url", "", map[string]any{"url": safeURL})
-			}
-
-		case "CopyToClipboard":
-			rt.mu.RLock()
-			doc := rt.doc
-			rt.mu.RUnlock()
-			if doc != nil && doc.Library != nil {
-				if spec, ok := doc.Library.LookupAction(step.Action); ok {
-					if params, valid := buildCustomActionParams(spec, rt.evalActionStepArgs(step)); valid {
-						emit(spec.Name, "", params)
-					}
-					continue
-				}
-			}
-			args := rt.evalActionStepArgs(step)
-			text := ""
-			if len(args) >= 1 && args[0] != nil {
-				text = toStringJS(args[0])
-			}
-			emit("copy_to_clipboard", "", map[string]any{"text": text})
-
-		default:
-			rt.mu.RLock()
-			doc := rt.doc
-			rt.mu.RUnlock()
-			if doc == nil || doc.Library == nil {
-				continue
-			}
-			spec, ok := doc.Library.LookupAction(step.Action)
-			if !ok {
-				continue
-			}
-			if params, valid := buildCustomActionParams(spec, rt.evalActionStepArgs(step)); valid {
-				emit(spec.Name, "", params)
-			}
+			continue
 		}
+		coreopenui.DispatchActionStep(rt, step, formName, onEvent)
 	}
-}
-
-func (rt *Runtime) newStepEvalContext(locals map[string]any) *coreopenui.Evaluator {
-	rt.mu.RLock()
-	doc := rt.doc
-	rt.mu.RUnlock()
-	if doc == nil {
-		return nil
-	}
-	return newDocEvalContext(doc, rt, false, locals)
-}
-
-func (rt *Runtime) evalStepExpr(expr Expr, locals map[string]any) (any, bool) {
-	ev := rt.newStepEvalContext(locals)
-	if ev == nil {
-		return nil, false
-	}
-	return ev.EvalValue(expr, ""), true
-}
-
-func (rt *Runtime) evalActionStepArgs(step ActionStep) []any {
-	if len(step.RawExprs) == 0 {
-		return step.Args
-	}
-	ev := rt.newStepEvalContext(step.Locals())
-	if ev == nil {
-		return step.Args
-	}
-	out := make([]any, len(step.RawExprs))
-	for i, ex := range step.RawExprs {
-		out[i] = ev.EvalValue(ex, "")
-	}
-	return out
 }
 
 func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), done func(bool)) {
@@ -2691,8 +1981,8 @@ func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), d
 		}
 		return
 	}
-	toolName, argsMap := evalToolTarget(doc, rt, target, md.ToolExpr, md.ArgsExpr)
-	clonedArgs := cloneToolArgs(argsMap)
+	toolName, argsMap := coreopenui.EvalToolTarget(doc, rt.evalState(), target, md.ToolExpr, md.ArgsExpr)
+	clonedArgs := coreopenui.CloneToolArgs(argsMap)
 	ctx, cancel := context.WithTimeout(context.Background(), queryExecTimeout)
 	rt.mu.Lock()
 	rt.nextMutSeq++
@@ -2770,10 +2060,10 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 		rt.bumpQueryRevision()
 		return false
 	}
-	toolName, argsMap := evalToolTarget(doc, rt, target, md.ToolExpr, md.ArgsExpr)
+	toolName, argsMap := coreopenui.EvalToolTarget(doc, rt.evalState(), target, md.ToolExpr, md.ArgsExpr)
 	rt.recordToolCall(toolName, argsMap)
 	ctx, cancel := context.WithTimeout(context.Background(), queryExecTimeout)
-	res, err := tools(ctx, toolName, cloneToolArgs(argsMap))
+	res, err := tools(ctx, toolName, coreopenui.CloneToolArgs(argsMap))
 	cancel()
 	rt.mu.Lock()
 	if err != nil {
@@ -2786,10 +2076,6 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 	rt.mu.Unlock()
 	rt.bumpQueryRevision()
 	return true
-}
-
-func buildCustomActionParams(spec *ActionSpec, args []any) (map[string]any, bool) {
-	return coreopenui.BuildCustomActionParams(spec, args)
 }
 
 // ApplyOpenUIContext hydrates $state signals from a context envelope/JSON and runs affected queries.

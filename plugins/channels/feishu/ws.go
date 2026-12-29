@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -66,7 +63,6 @@ type WSBridgeConfig struct {
 type WSBridge struct {
 	cfg        WSBridgeConfig
 	ackTimeout time.Duration
-	dispatcher *dispatcher.EventDispatcher
 	client     *larkws.Client
 
 	mu     sync.Mutex
@@ -101,7 +97,6 @@ func NewWSBridge(cfg WSBridgeConfig) (*WSBridge, error) {
 		larkevent.WithLogger(newStderrLarkLogger()),
 		larkevent.WithLogLevel(larkcore.LogLevelWarn),
 	)
-	b.dispatcher = evDispatcher
 
 	wsClient := larkws.NewClient(
 		cfg.AppID,
@@ -240,14 +235,10 @@ func (b *WSBridge) HandleCardActionEvent(
 ) (*callback.CardActionTriggerResponse, error) {
 	params := buildInboundActionParams(event)
 	if params.ActionID == confirmCancelActionID {
-		return &callback.CardActionTriggerResponse{
-			Toast: &callback.Toast{Type: "info", Content: "Action cancelled"},
-		}, nil
+		return toastResponse("info", "Action cancelled"), nil
 	}
 	if b.cfg.OnAction == nil {
-		return &callback.CardActionTriggerResponse{
-			Toast: &callback.Toast{Type: "info", Content: FallbackActionToastText},
-		}, nil
+		return toastResponse("info", FallbackActionToastText), nil
 	}
 
 	type outcome struct {
@@ -263,58 +254,25 @@ func (b *WSBridge) HandleCardActionEvent(
 	}()
 
 	start := time.Now()
-	timer := time.NewTimer(b.ackTimeout)
-	defer timer.Stop()
+	waitCtx, cancel := context.WithTimeout(ctx, b.ackTimeout)
+	defer cancel()
 
 	select {
 	case out := <-ch:
 		if out.err != nil {
-			errText := strings.TrimSpace(out.err.Error())
-			if errText == "" {
-				errText = FallbackActionToastText
-			}
-			return &callback.CardActionTriggerResponse{
-				Toast: &callback.Toast{Type: "error", Content: errText},
-			}, nil
+			return toastResponse("error", firstNonEmpty(out.err.Error(), FallbackActionToastText)), nil
 		}
 		if out.res.NeedsConfirm && strings.TrimSpace(out.res.ConfirmToken) != "" {
 			return b.handleConfirmActionResponse(ctx, params, out.res, b.ackTimeout-time.Since(start)), nil
 		}
 		if !out.res.OK {
-			toastText := strings.TrimSpace(out.res.Toast)
-			if toastText == "" {
-				toastText = strings.TrimSpace(out.res.Error)
-			}
-			if toastText == "" {
-				toastText = strings.TrimSpace(out.res.Message)
-			}
-			if toastText == "" {
-				toastText = "Action failed"
-			}
-			toastType := normalizeToastTypeWithDefault(out.res.ToastType, "error")
-			return &callback.CardActionTriggerResponse{
-				Toast: &callback.Toast{Type: toastType, Content: toastText},
-			}, nil
+			toastText := firstNonEmpty(out.res.Toast, out.res.Error, out.res.Message, "Action failed")
+			return toastResponse(normalizeToastTypeWithDefault(out.res.ToastType, "error"), toastText), nil
 		}
-		toastText := strings.TrimSpace(out.res.Toast)
-		if toastText == "" {
-			toastText = strings.TrimSpace(out.res.Message)
-		}
-		if toastText == "" {
-			toastText = "OK"
-		}
-		toastType := normalizeToastTypeWithDefault(out.res.ToastType, "info")
-		return &callback.CardActionTriggerResponse{
-			Toast: &callback.Toast{Type: toastType, Content: toastText},
-		}, nil
-	case <-timer.C:
-		return &callback.CardActionTriggerResponse{
-			Toast: &callback.Toast{Type: "info", Content: FallbackActionToastText},
-		}, nil
-	case <-ctx.Done():
-		return &callback.CardActionTriggerResponse{
-			Toast: &callback.Toast{Type: "info", Content: FallbackActionToastText},
-		}, nil
+		toastText := firstNonEmpty(out.res.Toast, out.res.Message, "OK")
+		return toastResponse(normalizeToastTypeWithDefault(out.res.ToastType, "info"), toastText), nil
+	case <-waitCtx.Done():
+		return toastResponse("info", FallbackActionToastText), nil
 	}
 }
 
@@ -325,13 +283,7 @@ func (b *WSBridge) handleConfirmActionResponse(
 	remaining time.Duration,
 ) *callback.CardActionTriggerResponse {
 	confirmCard := BuildConfirmCard(params, res)
-	toastText := strings.TrimSpace(res.Toast)
-	if toastText == "" {
-		toastText = strings.TrimSpace(res.ConfirmTitle)
-	}
-	if toastText == "" {
-		toastText = "Confirmation required"
-	}
+	toastText := firstNonEmpty(res.Toast, res.ConfirmTitle, "Confirmation required")
 	toastType := normalizeToastTypeWithDefault(res.ToastType, "warning")
 
 	if b.cfg.OnConfirm != nil {
@@ -342,38 +294,29 @@ func (b *WSBridge) handleConfirmActionResponse(
 			errCh <- b.cfg.OnConfirm(sendCtx, params, res, confirmCard)
 		}()
 		waitCap := min(remaining, 500*time.Millisecond)
-		if waitCap > 0 {
-			t := time.NewTimer(waitCap)
-			defer t.Stop()
-			select {
-			case err := <-errCh:
-				if err == nil {
-					return &callback.CardActionTriggerResponse{
-						Toast: &callback.Toast{Type: toastType, Content: toastText},
-					}
-				}
-			case <-t.C:
-				return &callback.CardActionTriggerResponse{
-					Toast: &callback.Toast{Type: toastType, Content: toastText},
-				}
-			case <-ctx.Done():
-				return &callback.CardActionTriggerResponse{
-					Toast: &callback.Toast{Type: toastType, Content: toastText},
-				}
+		if waitCap <= 0 {
+			return toastResponse(toastType, toastText)
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, waitCap)
+		defer cancel()
+		select {
+		case err := <-errCh:
+			if err == nil {
+				return toastResponse(toastType, toastText)
 			}
-		} else {
-			return &callback.CardActionTriggerResponse{
-				Toast: &callback.Toast{Type: toastType, Content: toastText},
-			}
+		case <-waitCtx.Done():
+			return toastResponse(toastType, toastText)
 		}
 	}
 
+	resp := toastResponse(toastType, toastText)
+	resp.Card = &callback.Card{Type: "raw", Data: confirmCard}
+	return resp
+}
+
+func toastResponse(toastType, content string) *callback.CardActionTriggerResponse {
 	return &callback.CardActionTriggerResponse{
-		Toast: &callback.Toast{Type: toastType, Content: toastText},
-		Card: &callback.Card{
-			Type: "raw",
-			Data: confirmCard,
-		},
+		Toast: &callback.Toast{Type: toastType, Content: content},
 	}
 }
 
@@ -384,20 +327,16 @@ func (b *WSBridge) emitStatus(status, errMsg string) {
 }
 
 func buildInboundActionParams(event *callback.CardActionTriggerEvent) InboundActionParams {
-	var params InboundActionParams
+	params := InboundActionParams{
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
 	if event == nil {
-		if params.Timestamp == "" {
-			params.Timestamp = time.Now().UTC().Format(time.RFC3339)
-		}
 		return params
 	}
 	if event.EventV2Base != nil && event.EventV2Base.Header != nil {
 		params.EventID = event.EventV2Base.Header.EventID
 	}
 	if event.Event == nil {
-		if params.Timestamp == "" {
-			params.Timestamp = time.Now().UTC().Format(time.RFC3339)
-		}
 		return params
 	}
 	if event.Event.Operator != nil {
@@ -421,11 +360,11 @@ func buildInboundActionParams(event *callback.CardActionTriggerEvent) InboundAct
 			}
 			if len(params.FormValues) == 0 {
 				if fv, ok := val["form_values"].(map[string]any); ok && len(fv) > 0 {
-					params.FormValues = cloneAnyMap(fv)
+					params.FormValues = cloneMap(fv)
 				}
 			}
 			if sub, ok := val["params"].(map[string]any); ok {
-				merged := cloneAnyMap(sub)
+				merged := cloneMap(sub)
 				if req, ok := val["requires_confirm"].(bool); ok && req {
 					if merged == nil {
 						merged = make(map[string]any, 1)
@@ -448,9 +387,6 @@ func buildInboundActionParams(event *callback.CardActionTriggerEvent) InboundAct
 			params.ActionID = act.Name
 		}
 	}
-	if params.Timestamp == "" {
-		params.Timestamp = time.Now().UTC().Format(time.RFC3339)
-	}
 	return params
 }
 
@@ -471,26 +407,23 @@ func extractMessageText(msgType, rawContent string) string {
 }
 
 func normalizeToastTypeWithDefault(raw, fallback string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch s := strings.ToLower(strings.TrimSpace(raw)); s {
 	case "success", "info", "warning", "error":
-		return strings.ToLower(strings.TrimSpace(raw))
+		return s
 	default:
-		if fallback != "" {
-			return fallback
-		}
-		return "info"
+		return firstNonEmpty(fallback, "info")
 	}
 }
 
 func buildWebSocketDialer(proxyURL string) (*websocket.Dialer, error) {
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 15 * time.Second
-	if strings.TrimSpace(proxyURL) != "" {
-		parsed, err := url.Parse(strings.TrimSpace(proxyURL))
-		if err != nil {
-			return nil, fmt.Errorf("invalid proxy_url %q: %w", proxyURL, err)
-		}
-		dialer.Proxy = http.ProxyURL(parsed)
+	proxyFn, err := parseProxyFunc(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	if proxyFn != nil {
+		dialer.Proxy = proxyFn
 	}
 	return &dialer, nil
 }

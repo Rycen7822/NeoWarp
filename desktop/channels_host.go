@@ -13,18 +13,19 @@ import (
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 const (
-	MethodChannelList          = "channel.list"
-	MethodChannelConfigure     = "channel.configure"
-	MethodChannelTest          = "channel.test"
-	MethodChannelPairingCreate = "channel.pairing.create"
-	MethodChannelWatchStart    = "channel.watch.start"
-	MethodChannelWatchStop     = "channel.watch.stop"
-	MethodChannelWatchList     = "channel.watch.list"
-	MethodChannelStatusEvent   = "channel.status"
+	MethodChannelList          = rpcv1.MethodChannelList
+	MethodChannelConfigure     = rpcv1.MethodChannelConfigure
+	MethodChannelTest          = rpcv1.MethodChannelTest
+	MethodChannelPairingCreate = rpcv1.MethodChannelPairingCreate
+	MethodChannelWatchStart    = rpcv1.MethodChannelWatchStart
+	MethodChannelWatchStop     = rpcv1.MethodChannelWatchStop
+	MethodChannelWatchList     = rpcv1.MethodChannelWatchList
+	MethodChannelStatusEvent   = rpcv1.MethodChannelStatusEvent
 	ChannelEventTopic          = "channel"
 )
 
@@ -33,145 +34,27 @@ var (
 	errChannelHostNil   = errors.New("desktop: ADEHost is nil")
 )
 
-type ChannelCapabilities struct {
-	RealtimeSurface bool `json:"realtime_surface,omitempty"`
-	NativeChart     bool `json:"native_chart,omitempty"`
-	StreamingChat   bool `json:"streaming_chat,omitempty"`
-	ImageUpload     bool `json:"image_upload,omitempty"`
-	ApprovalCard    bool `json:"approval_card,omitempty"`
-}
-
-type ChannelLimits struct {
-	MinUpdateIntervalMs int `json:"min_update_interval_ms,omitempty"`
-	MaxChartPoints      int `json:"max_chart_points,omitempty"`
-	MaxChartsPerSurface int `json:"max_charts_per_surface,omitempty"`
-	MaxTablesPerSurface int `json:"max_tables_per_surface,omitempty"`
-}
-
-type ChannelConfigField struct {
-	Key      string   `json:"key"`
-	Type     string   `json:"type"`
-	Enum     []string `json:"enum,omitempty"`
-	Required bool     `json:"required,omitempty"`
-	Default  any      `json:"default,omitempty"`
-	LabelKey string   `json:"label_key,omitempty"`
-}
-
-type ChannelSummary struct {
-	ID                string               `json:"id"`
-	DisplayName       string               `json:"display_name,omitempty"`
-	Enabled           bool                 `json:"enabled"`
-	State             string               `json:"state,omitempty"`
-	StatusMessage     string               `json:"status_message,omitempty"`
-	LatencyMs         int64                `json:"latency_ms,omitempty"`
-	Capabilities      ChannelCapabilities  `json:"capabilities,omitempty"`
-	Limits            ChannelLimits        `json:"limits,omitempty"`
-	ConfigSchema      []ChannelConfigField `json:"config_schema,omitempty"`
-	Settings          map[string]any       `json:"settings,omitempty"`
-	ConfiguredSecrets []string             `json:"configured_secrets,omitempty"`
-	AllowedSenders    []string             `json:"allowed_senders,omitempty"`
-	DefaultBotID      string               `json:"default_bot_id,omitempty"`
-	BotSessionMode    string               `json:"bot_session_mode,omitempty"`
-	ActiveWatches     int                  `json:"active_watches,omitempty"`
-}
-
-type ChannelListResult struct {
-	Channels []ChannelSummary `json:"channels"`
-}
-
-type ChannelConfigureParams struct {
-	ChannelID      string            `json:"channel_id"`
-	Enabled        bool              `json:"enabled"`
-	Settings       map[string]any    `json:"settings,omitempty"`
-	Secrets        map[string]string `json:"secrets,omitempty"`
-	AllowedSenders []string          `json:"allowed_senders,omitempty"`
-	DefaultBotID   *string           `json:"default_bot_id,omitempty"`
-	BotSessionMode string            `json:"bot_session_mode,omitempty"`
-}
-
-type ChannelConfigureResult struct {
-	OK      bool   `json:"ok"`
-	State   string `json:"state,omitempty"`
-	Message string `json:"message,omitempty"`
-}
-
-type ChannelTestParams struct {
-	ChannelID string            `json:"channel_id"`
-	Settings  map[string]any    `json:"settings,omitempty"`
-	Secrets   map[string]string `json:"secrets,omitempty"`
-}
-
-type ChannelTestResult struct {
-	OK        bool   `json:"ok"`
-	LatencyMs int64  `json:"latency_ms,omitempty"`
-	Message   string `json:"message,omitempty"`
-	Error     string `json:"error,omitempty"`
-}
-
-type ChannelPairingCreateParams struct {
-	ChannelID string `json:"channel_id"`
-}
-
-type ChannelPairingCreateResult struct {
-	Code      string `json:"code"`
-	ExpiresAt string `json:"expires_at,omitempty"`
-}
-
-type ChannelWatchStartParams struct {
-	ChannelID        string `json:"channel_id"`
-	SourceKind       string `json:"source_kind"`
-	SourceID         string `json:"source_id"`
-	ExternalThreadID string `json:"external_thread_id,omitempty"`
-	RefreshSec       int    `json:"refresh_sec,omitempty"`
-}
-
-type ChannelWatchStartResult struct {
-	WatchID          string `json:"watch_id"`
-	ExternalThreadID string `json:"external_thread_id,omitempty"`
-	Active           bool   `json:"active"`
-}
-
-type ChannelWatchStopParams struct {
-	WatchID    string `json:"watch_id,omitempty"`
-	ChannelID  string `json:"channel_id,omitempty"`
-	SourceKind string `json:"source_kind,omitempty"`
-	SourceID   string `json:"source_id,omitempty"`
-}
-
-type ChannelWatchStopResult struct {
-	OK      bool `json:"ok"`
-	Stopped int  `json:"stopped,omitempty"`
-}
-
-type ChannelWatchListParams struct {
-	ChannelID  string `json:"channel_id,omitempty"`
-	SourceKind string `json:"source_kind,omitempty"`
-	SourceID   string `json:"source_id,omitempty"`
-}
-
-type ChannelWatchSummary struct {
-	WatchID          string `json:"watch_id"`
-	ChannelID        string `json:"channel_id"`
-	SourceKind       string `json:"source_kind"`
-	SourceID         string `json:"source_id"`
-	ExternalThreadID string `json:"external_thread_id,omitempty"`
-	RefreshSec       int    `json:"refresh_sec,omitempty"`
-	Paused           bool   `json:"paused,omitempty"`
-	UpdatedAt        string `json:"updated_at,omitempty"`
-}
-
-type ChannelWatchListResult struct {
-	Watches []ChannelWatchSummary `json:"watches"`
-}
-
-type ChannelStatusEvent struct {
-	ChannelID     string `json:"channel_id"`
-	State         string `json:"state"`
-	StatusMessage string `json:"status_message,omitempty"`
-	LatencyMs     int64  `json:"latency_ms,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Timestamp     string `json:"timestamp,omitempty"`
-}
+type (
+	ChannelCapabilities        = channelv1.Capabilities
+	ChannelLimits              = channelv1.Limits
+	ChannelConfigField         = channelv1.ConfigField
+	ChannelSummary             = rpcv1.ChannelSummary
+	ChannelListResult          = rpcv1.ChannelListResult
+	ChannelConfigureParams     = rpcv1.ChannelConfigureParams
+	ChannelConfigureResult     = rpcv1.ChannelConfigureResult
+	ChannelTestParams          = rpcv1.ChannelTestParams
+	ChannelTestResult          = rpcv1.ChannelTestResult
+	ChannelPairingCreateParams = rpcv1.ChannelPairingCreateParams
+	ChannelPairingCreateResult = rpcv1.ChannelPairingCreateResult
+	ChannelWatchStartParams    = rpcv1.ChannelWatchStartParams
+	ChannelWatchStartResult    = rpcv1.ChannelWatchStartResult
+	ChannelWatchStopParams     = rpcv1.ChannelWatchStopParams
+	ChannelWatchStopResult     = rpcv1.ChannelWatchStopResult
+	ChannelWatchListParams     = rpcv1.ChannelWatchListParams
+	ChannelWatchSummary        = rpcv1.ChannelWatchSummary
+	ChannelWatchListResult     = rpcv1.ChannelWatchListResult
+	ChannelStatusEvent         = rpcv1.ChannelStatusEvent
+)
 
 // ChannelRPCClient wraps neowarpd's generic remote channel plugin RPCs.
 type ChannelRPCClient struct {
@@ -379,12 +262,16 @@ func (h *ADEHost) handleChannelStatusPayload(raw json.RawMessage) {
 	if len(raw) == 0 {
 		return
 	}
-	var ev ChannelStatusEvent
-	if json.Unmarshal(raw, &ev) != nil || strings.TrimSpace(ev.ChannelID) == "" {
+	var payload struct {
+		ChannelStatusEvent
+		Error string `json:"error,omitempty"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || strings.TrimSpace(payload.ChannelID) == "" {
 		return
 	}
-	if strings.TrimSpace(ev.StatusMessage) == "" && strings.TrimSpace(ev.Error) != "" {
-		ev.StatusMessage = strings.TrimSpace(ev.Error)
+	ev := payload.ChannelStatusEvent
+	if strings.TrimSpace(ev.StatusMessage) == "" && strings.TrimSpace(payload.Error) != "" {
+		ev.StatusMessage = strings.TrimSpace(payload.Error)
 	}
 	if strings.TrimSpace(ev.State) == "" && strings.TrimSpace(ev.StatusMessage) == "" {
 		return
@@ -399,7 +286,7 @@ func toSettingsChannelSummaries(list []ChannelSummary) []settingsui.ChannelPlugi
 		for _, f := range ch.ConfigSchema {
 			fields = append(fields, settingsui.ChannelConfigField{
 				Key:      f.Key,
-				Type:     f.Type,
+				Type:     string(f.Type),
 				Enum:     append([]string(nil), f.Enum...),
 				Required: f.Required,
 				Default:  f.Default,
@@ -466,6 +353,16 @@ func toBoardRemoteWatches(list []ChannelWatchSummary) []boards.RemoteWatchInfo {
 	return out
 }
 
+func newChannelBotOption(id, slug, name, agent string, paused bool) settingsui.ChannelBotOption {
+	return settingsui.ChannelBotOption{
+		ID:     strings.TrimSpace(id),
+		Slug:   strings.TrimSpace(slug),
+		Name:   strings.TrimSpace(name),
+		Agent:  strings.TrimSpace(agent),
+		Paused: paused,
+	}
+}
+
 func fetchChannelBotOptions(ctx context.Context, client *ipc.Client) ([]settingsui.ChannelBotOption, error) {
 	if client == nil {
 		return nil, errChannelClientNil
@@ -476,13 +373,7 @@ func fetchChannelBotOptions(ctx context.Context, client *ipc.Client) ([]settings
 	}
 	out := make([]settingsui.ChannelBotOption, 0, len(res.Bots))
 	for _, b := range res.Bots {
-		out = append(out, settingsui.ChannelBotOption{
-			ID:     strings.TrimSpace(b.ID),
-			Slug:   strings.TrimSpace(b.Slug),
-			Name:   strings.TrimSpace(b.Name),
-			Agent:  strings.TrimSpace(b.Agent),
-			Paused: b.Paused,
-		})
+		out = append(out, newChannelBotOption(b.ID, b.Slug, b.Name, b.Agent, b.Paused))
 	}
 	return out, nil
 }
@@ -491,35 +382,9 @@ func (sh *Shell) refreshChannelsOnConnect(client *ipc.Client) {
 	if sh == nil || client == nil || sh.closed.Load() {
 		return
 	}
-	seq := sh.channelsSeq.Add(1)
-	wseq := sh.boardWatchesSeq.Add(1)
-	go func() {
-		if sh.closed.Load() {
-			return
-		}
-		rpcCli := NewChannelRPCClient(client)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		channels, chErr := rpcCli.ListChannels(ctx)
-		watches, wErr := rpcCli.ListChannelWatches(ctx, ChannelWatchListParams{SourceKind: "board"})
-		botOpts, bErr := fetchChannelBotOptions(ctx, client)
-		if sh.closed.Load() {
-			return
-		}
-		sh.postSurfaceUI(func() {
-			if bErr == nil && sh.settingsState != nil {
-				sh.settingsState.SyncChannelBotOptions(botOpts)
-			}
-			if chErr == nil && sh.channelsSeq.Load() == seq {
-				sh.applyChannelsListUI(channels, false)
-			}
-			if wErr == nil && sh.boardWatchesSeq.Load() == wseq {
-				if sh.boardRemoteWatchesSig != nil {
-					sh.boardRemoteWatchesSig.Set(toBoardRemoteWatches(watches))
-				}
-			}
-		})
-	}()
+	sh.refreshChannelsWithClient(func(context.Context) (*ipc.Client, error) {
+		return client, nil
+	}, 5*time.Second, false, false)
 }
 
 func (sh *Shell) refreshChannelsPassiveAsync() {
@@ -537,31 +402,54 @@ func (sh *Shell) refreshChannelsAsync(allowSpawn, forceHydrate bool) {
 		return
 	}
 	ade := sh.wb.ade
+	sh.refreshChannelsWithClient(func(ctx context.Context) (*ipc.Client, error) {
+		if cli := ade.DaemonClient(); cli != nil {
+			return cli, nil
+		}
+		if !allowSpawn {
+			return nil, errChannelClientNil
+		}
+		return ade.EnsureDaemonRunning(ctx, nil)
+	}, 6*time.Second, forceHydrate, true)
+}
+
+func (sh *Shell) refreshChannelsWithClient(
+	resolveClient func(context.Context) (*ipc.Client, error),
+	timeout time.Duration,
+	forceHydrate, reportErr bool,
+) {
 	seq := sh.channelsSeq.Add(1)
 	wseq := sh.boardWatchesSeq.Add(1)
 	go func() {
 		if sh.closed.Load() {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		channels, err := ade.ListChannels(ctx, allowSpawn)
-		var watches []ChannelWatchSummary
-		var wErr error
-		var botOpts []settingsui.ChannelBotOption
-		var bErr error
-		if err == nil {
-			watches, wErr = ade.ListChannelWatches(ctx, ChannelWatchListParams{SourceKind: "board"}, false)
-			botOpts, bErr = fetchChannelBotOptions(ctx, ade.DaemonClient())
+		client, err := resolveClient(ctx)
+		var (
+			channels []ChannelSummary
+			watches  []ChannelWatchSummary
+			botOpts  []settingsui.ChannelBotOption
+			wErr     = errChannelClientNil
+			bErr     = errChannelClientNil
+		)
+		if err == nil && client != nil {
+			rpcCli := NewChannelRPCClient(client)
+			channels, err = rpcCli.ListChannels(ctx)
+			if err == nil || !reportErr {
+				watches, wErr = rpcCli.ListChannelWatches(ctx, ChannelWatchListParams{SourceKind: "board"})
+				botOpts, bErr = fetchChannelBotOptions(ctx, client)
+			}
 		}
 		if sh.closed.Load() {
 			return
 		}
 		sh.postSurfaceUI(func() {
-			if sh.channelsSeq.Load() != seq {
+			if reportErr && sh.channelsSeq.Load() != seq {
 				return
 			}
-			if err != nil {
+			if err != nil && reportErr {
 				if sh.settingsState != nil && sh.settingsState.ChannelsError != nil {
 					if errors.Is(err, errChannelClientNil) {
 						sh.settingsState.ChannelsError.Set(sh.T(i18n.KeySettingsChannelsDaemonOffline))
@@ -574,7 +462,9 @@ func (sh *Shell) refreshChannelsAsync(allowSpawn, forceHydrate bool) {
 			if bErr == nil && sh.settingsState != nil {
 				sh.settingsState.SyncChannelBotOptions(botOpts)
 			}
-			sh.applyChannelsListUI(channels, forceHydrate)
+			if err == nil && sh.channelsSeq.Load() == seq {
+				sh.applyChannelsListUI(channels, forceHydrate)
+			}
 			if wErr == nil && sh.boardWatchesSeq.Load() == wseq && sh.boardRemoteWatchesSig != nil {
 				sh.boardRemoteWatchesSig.Set(toBoardRemoteWatches(watches))
 			}
@@ -593,13 +483,7 @@ func (sh *Shell) applyChannelsListUI(channels []ChannelSummary, forceHydrate boo
 				if curBots := mod.State.Bots.Peek(); len(curBots) > 0 {
 					opts := make([]settingsui.ChannelBotOption, 0, len(curBots))
 					for _, b := range curBots {
-						opts = append(opts, settingsui.ChannelBotOption{
-							ID:     strings.TrimSpace(b.ID),
-							Slug:   strings.TrimSpace(b.Slug),
-							Name:   strings.TrimSpace(b.Name),
-							Agent:  strings.TrimSpace(b.Agent),
-							Paused: b.Paused,
-						})
+						opts = append(opts, newChannelBotOption(b.ID, b.Slug, b.Name, b.Agent, b.Paused))
 					}
 					sh.settingsState.SyncChannelBotOptions(opts)
 				}

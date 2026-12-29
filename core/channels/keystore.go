@@ -8,10 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -196,12 +197,7 @@ func (s *SecretStore) HasKeys(channelID string) ([]string, error) {
 	if len(slot) == 0 {
 		return nil, nil
 	}
-	keys := make([]string, 0, len(slot))
-	for k := range slot {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys, nil
+	return slices.Sorted(maps.Keys(slot)), nil
 }
 
 // Delete removes one secret key from channelID atomically.

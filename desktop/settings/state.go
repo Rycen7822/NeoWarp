@@ -211,8 +211,20 @@ func parseChannelFieldBool(val any) bool {
 	}
 }
 
+func hydrateFieldSignal[T comparable](fields map[string]*ui.Signal[T], key string, val T, force bool) {
+	if sig, ok := fields[key]; !ok {
+		fields[key] = ui.NewSignal(val)
+	} else if force {
+		sig.Set(val)
+	}
+}
+
 // ChannelDraft returns or initializes the UI-thread form draft for ch.
 func (st *State) ChannelDraft(ch ChannelPluginSummary) *ChannelCardDraft {
+	return st.channelDraft(ch, false)
+}
+
+func (st *State) channelDraft(ch ChannelPluginSummary, force bool) *ChannelCardDraft {
 	if st == nil {
 		return nil
 	}
@@ -238,8 +250,9 @@ func (st *State) ChannelDraft(ch ChannelPluginSummary) *ChannelCardDraft {
 			PairingCopied:  ui.NewSignal(false),
 		}
 		st.channelDrafts[ch.ID] = d
+		force = false
 	}
-	hydrateChannelDraft(d, ch, false)
+	hydrateChannelDraft(d, ch, force)
 	d.Initialized = true
 	return d
 }
@@ -265,35 +278,17 @@ func hydrateChannelDraft(d *ChannelCardDraft, ch ChannelPluginSummary, force boo
 		}
 		switch f.Type {
 		case "secret":
-			if sig, ok := d.SecretFields[f.Key]; !ok {
-				d.SecretFields[f.Key] = ui.NewSignal("")
-			} else if force {
-				sig.Set("")
-			}
+			hydrateFieldSignal(d.SecretFields, f.Key, "", force)
 		case "bool":
-			bv := parseChannelFieldBool(raw)
-			if sig, ok := d.BoolFields[f.Key]; !ok {
-				d.BoolFields[f.Key] = ui.NewSignal(bv)
-			} else if force {
-				sig.Set(bv)
-			}
+			hydrateFieldSignal(d.BoolFields, f.Key, parseChannelFieldBool(raw), force)
 		case "enum":
 			ev := strings.TrimSpace(formatChannelFieldString(raw))
 			if ev == "" && len(f.Enum) > 0 {
 				ev = f.Enum[0]
 			}
-			if sig, ok := d.EnumFields[f.Key]; !ok {
-				d.EnumFields[f.Key] = ui.NewSignal(ev)
-			} else if force {
-				sig.Set(ev)
-			}
+			hydrateFieldSignal(d.EnumFields, f.Key, ev, force)
 		default:
-			sv := formatChannelFieldString(raw)
-			if sig, ok := d.TextFields[f.Key]; !ok {
-				d.TextFields[f.Key] = ui.NewSignal(sv)
-			} else if force {
-				sig.Set(sv)
-			}
+			hydrateFieldSignal(d.TextFields, f.Key, formatChannelFieldString(raw), force)
 		}
 	}
 }
@@ -306,10 +301,7 @@ func (st *State) SyncChannels(list []ChannelPluginSummary, forceHydrate bool) {
 	cloned := make([]ChannelPluginSummary, len(list))
 	copy(cloned, list)
 	for _, ch := range cloned {
-		d := st.ChannelDraft(ch)
-		if forceHydrate {
-			hydrateChannelDraft(d, ch, true)
-		}
+		st.channelDraft(ch, forceHydrate)
 	}
 	st.Channels.Set(cloned)
 }
