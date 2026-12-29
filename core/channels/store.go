@@ -480,7 +480,7 @@ func normalizeSourceKind(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "widget":
 		return "widget"
-	case "custom":
+	case "custom", "adhoc":
 		return "custom"
 	default:
 		return "board"

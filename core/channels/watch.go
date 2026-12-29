@@ -22,6 +22,7 @@ const (
 	DefaultIdleSlowdownAfter = 30 * time.Second
 	DefaultMaxIdleInterval   = 15 * time.Second
 	DefaultAlertCooldown     = 60 * time.Second
+	defaultDedupPurgeEvery   = time.Hour
 )
 
 // EvaluateRequest identifies the local board or widget to evaluate into a SurfaceSnapshot.
@@ -105,10 +106,11 @@ type WatchManager struct {
 	tickInterval      time.Duration
 	now               func() time.Time
 
-	mu       sync.Mutex
-	entries  map[string]*watchedEntry
-	stopLoop context.CancelFunc
-	loopDone chan struct{}
+	mu          sync.Mutex
+	entries     map[string]*watchedEntry
+	lastPurgeAt time.Time
+	stopLoop    context.CancelFunc
+	loopDone    chan struct{}
 }
 
 // NewWatchManager creates a WatchManager with platform-agnostic evaluation and delivery hooks.
@@ -194,6 +196,7 @@ func (m *WatchManager) Start(ctx context.Context) error {
 	if _, err := m.LoadFromStore(ctx); err != nil {
 		return err
 	}
+	m.maybePurgeExpiredEvents(ctx)
 	m.mu.Lock()
 	if m.stopLoop != nil {
 		m.mu.Unlock()
@@ -371,6 +374,7 @@ func (m *WatchManager) CapturePreview(
 
 // TickOnce evaluates every due unpaused surface respecting throttle and idle slowdown windows.
 func (m *WatchManager) TickOnce(ctx context.Context) error {
+	m.maybePurgeExpiredEvents(ctx)
 	now := m.now()
 	var dueIDs []string
 	m.mu.Lock()
@@ -589,6 +593,21 @@ func (m *WatchManager) markEvaluated(surfaceID string, now time.Time) {
 		cur.lastEvalAt = now
 	}
 	m.mu.Unlock()
+}
+
+func (m *WatchManager) maybePurgeExpiredEvents(ctx context.Context) {
+	if m == nil || m.store == nil {
+		return
+	}
+	now := m.now()
+	m.mu.Lock()
+	if !m.lastPurgeAt.IsZero() && now.Sub(m.lastPurgeAt) < defaultDedupPurgeEvery {
+		m.mu.Unlock()
+		return
+	}
+	m.lastPurgeAt = now
+	m.mu.Unlock()
+	_, _ = m.store.PurgeExpiredEvents(ctx)
 }
 
 func (m *WatchManager) getRecordOr(surfaceID string, fallback SurfaceRecord) SurfaceRecord {

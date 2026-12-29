@@ -16,7 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/livestream"
+	"github.com/Rycen7822/NeoWarp/core/openui"
 	"github.com/Rycen7822/NeoWarp/platform/store"
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
 )
@@ -874,4 +877,214 @@ func runMockChannelHelperMain() {
 	peer.Start()
 	<-peer.Done()
 	os.Exit(0)
+}
+
+func TestChannelOpenUISurfaceEvaluatorAndConvert(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	logPath := filepath.Join(dataDir, "train.jsonl")
+	initialLines := "{\"step\":1,\"loss\":1.5}\n{\"step\":2,\"loss\":1.0}\n"
+	if err := os.WriteFile(logPath, []byte(initialLines), 0o600); err != nil {
+		t.Fatalf("write jsonl: %v", err)
+	}
+	src := strings.Join([]string{
+		fmt.Sprintf(`m = Query("stream.parse", {source: "file", path: %q, format: "jsonl", x_field: "step", alert_pattern: "OOM|NaN"}, {}, 3)`, logPath),
+		`root = Card("Train Board", [`,
+		`  Stat("Loss", m.latest.loss),`,
+		`  LineChart(m.labels, [Series("Loss", m.columns.loss)], "Loss Curve")`,
+		`])`,
+	}, "\n")
+	board, err := home.PinBoard(dataDir, home.BoardRecord{
+		ID:           "board-train-1",
+		Title:        "Train Board",
+		OpenUISource: src,
+	})
+	if err != nil {
+		t.Fatalf("PinBoard: %v", err)
+	}
+
+	reg := livestream.NewRegistry(livestream.Options{})
+	t.Cleanup(reg.Close)
+	eval := NewOpenUISurfaceEvaluator(OpenUIEvaluatorOptions{
+		DataDir:    dataDir,
+		Livestream: reg,
+	})
+	t.Cleanup(eval.Close)
+
+	sources, err := eval.ListSources(ctx)
+	if err != nil || len(sources) != 1 || sources[0].SourceID != board.ID {
+		t.Fatalf("ListSources = (%+v, %v)", sources, err)
+	}
+
+	snap1, err := eval.EvaluateSurface(ctx, EvaluateRequest{
+		SurfaceID:  "surf-eval-1",
+		SourceKind: "board",
+		SourceID:   board.ID,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateSurface 1: %v", err)
+	}
+	if snap1.ContentHash == "" || snap1.Title != "Train Board" {
+		t.Fatalf("unexpected snap1 header: %+v", snap1)
+	}
+	var chartPts []channelv1.ChartPoint
+	for _, b := range snap1.Blocks {
+		if b.Kind == channelv1.BlockChart && b.Chart != nil && len(b.Chart.Series) > 0 {
+			chartPts = b.Chart.Series[0].Points
+		}
+	}
+	if len(chartPts) != 2 || fmt.Sprint(chartPts[0].X) != "1" || chartPts[1].Y != 1.0 {
+		t.Fatalf("chart points = %+v, want 2 points with X=\"1\" and Y=1.0", chartPts)
+	}
+
+	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("open append: %v", err)
+	}
+	_, _ = f.WriteString("{\"step\":3,\"loss\":0.4}\nERROR: CUDA OOM NaN\n")
+	_ = f.Close()
+
+	snap2, err := eval.EvaluateSurface(ctx, EvaluateRequest{
+		SurfaceID:  "surf-eval-1",
+		SourceKind: "board",
+		SourceID:   board.ID,
+	})
+	if err != nil {
+		t.Fatalf("EvaluateSurface 2: %v", err)
+	}
+	if snap2.ContentHash == snap1.ContentHash {
+		t.Fatal("expected ContentHash to change after new metrics")
+	}
+	if snap2.Status != channelv1.StatusError {
+		t.Fatalf("expected StatusError after OOM/NaN alert line, got %q", snap2.Status)
+	}
+
+	yVal := 42.0
+	converted := ConvertSurfaceModel(openui.SurfaceModel{
+		SurfaceID: "s-conv",
+		Title:     "Conv",
+		Status:    "ok",
+		Blocks: []openui.SurfaceBlock{
+			{NodeID: "md1", Kind: openui.BlockMarkdown, Markdown: "hello"},
+			{NodeID: "t1", Kind: openui.BlockTable, Table: &openui.SurfaceTable{
+				Title:   "T",
+				Columns: []openui.SurfaceTableColumn{{Key: "k", Label: "Key"}, {Key: "v", Label: "Val", Kind: "number"}},
+				Rows:    []map[string]any{{"k": "a", "v": 10.5}},
+			}},
+			{NodeID: "c1", Kind: openui.BlockChart, Chart: &openui.SurfaceChart{
+				ChartType:  "bar",
+				Categories: []string{"catA"},
+				Series:     []openui.SurfaceChartSeries{{Name: "S1", Points: []openui.SurfaceChartPoint{{X: 0, Y: &yVal}}}},
+			}},
+			{NodeID: "f1", Kind: openui.BlockForm, Form: &openui.SurfaceForm{
+				Name:         "cfg",
+				SubmitAction: "cfg.save",
+				Fields: []openui.SurfaceFormField{{
+					Name: "mode", FieldType: "select", Options: []openui.SurfaceFormOption{{Value: "fast", Label: "Fast"}},
+				}},
+			}},
+			{NodeID: "a1", Kind: openui.BlockActions, Actions: []openui.SurfaceAction{{ActionID: "go", Label: "Go"}}},
+		},
+	})
+	if converted.ContentHash == "" || len(converted.Blocks) != 5 {
+		t.Fatalf("ConvertSurfaceModel = %+v", converted)
+	}
+	if converted.Blocks[1].Table.Rows[0][1] != "10.5" || converted.Blocks[2].Chart.Series[0].Points[0].X != "catA" {
+		t.Fatalf("unexpected converted table/chart: %+v %+v", converted.Blocks[1].Table, converted.Blocks[2].Chart)
+	}
+}
+
+func TestChannelSecurityFixesAndConfigureRejection(t *testing.T) {
+	ctx := context.Background()
+	chStore := openChannelTestStore(t)
+
+	rejectLauncher := func(manifest channelv1.Manifest) (*PluginTransport, error) {
+		hostR, pluginW := io.Pipe()
+		pluginR, hostW := io.Pipe()
+		peer := jsonlrpc.NewPeerPaused(pluginR, pluginW, jsonlrpc.StreamCloser(pluginR, pluginW), jsonlrpc.Config{
+			OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case channelv1.MethodChannelInitialize:
+					return channelv1.InitializeResult{ProtocolVersion: 1, PluginID: manifest.ID}, nil
+				case channelv1.MethodChannelConfigure:
+					return channelv1.ConfigureResult{OK: false, State: channelv1.StateError, Message: "missing secret"}, nil
+				case channelv1.MethodChannelShutdown:
+					return channelv1.ShutdownResult{OK: true}, nil
+				default:
+					return nil, &jsonlrpc.RPCError{Code: -32601, Message: "unknown"}
+				}
+			},
+		})
+		peer.Start()
+		return &PluginTransport{
+			Reader: hostR,
+			Writer: hostW,
+			Close: func(_ time.Duration) error {
+				_ = hostW.Close()
+				_ = hostR.Close()
+				_ = peer.Close()
+				<-peer.Done()
+				return nil
+			},
+		}, nil
+	}
+	host := NewHost(HostOptions{Launcher: rejectLauncher, ShutdownTimeout: 200 * time.Millisecond})
+	_ = host.RegisterManifest(channelv1.Manifest{ProtocolVersion: 1, ID: "rej", Command: "rej"})
+	t.Cleanup(func() { _ = host.ShutdownAll(context.Background()) })
+
+	err := host.Configure(ctx, "rej", channelv1.ConfigureParams{Enabled: true})
+	if err == nil || !strings.Contains(err.Error(), "missing secret") {
+		t.Fatalf("expected Configure error for OK=false, got %v", err)
+	}
+	st, _ := host.Status("rej")
+	if st.State != channelv1.StateError || !strings.Contains(st.LastError, "missing secret") {
+		t.Fatalf("expected LastError preserved on rejected configure, got %+v", st)
+	}
+
+	allow := NewMemoryAllowlist(map[string][]string{"chan-a": {"u1"}, "chan-b": {"u2"}})
+	chatB := &fakeChatBridge{}
+	wm := NewWatchManager(WatchOptions{Store: chStore})
+	router := NewRouter(RouterOptions{Store: chStore, Watch: wm, Allowlist: allow, Chat: chatB})
+
+	pair, err := router.GeneratePairingCode("chan-a", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("GeneratePairingCode: %v", err)
+	}
+	for i := range maxPairingCodeAttempts {
+		res, _ := router.HandleInboundMessage(ctx, "chan-a", channelv1.InboundMessageParams{
+			EventID: fmt.Sprintf("brute-%d", i), SenderID: "evil", Text: "/bind 000000",
+		})
+		if res.Accepted {
+			t.Fatalf("wrong pairing code accepted at attempt %d", i)
+		}
+	}
+	resLocked, _ := router.HandleInboundMessage(ctx, "chan-a", channelv1.InboundMessageParams{
+		EventID: "brute-after", SenderID: "owner", Text: "/bind " + pair.Code,
+	})
+	if resLocked.Accepted {
+		t.Fatal("expected pairing code to be invalidated after max failed attempts")
+	}
+
+	_ = chStore.UpsertSurface(ctx, SurfaceRecord{
+		SurfaceID: "surf-a", ChannelID: "chan-a", SourceKind: "board", SourceID: "b1", ExternalThreadID: "t1",
+	})
+	crossRes, _ := router.HandleInboundAction(ctx, "chan-b", channelv1.InboundActionParams{
+		EventID: "cross-1", SurfaceID: "surf-a", ActionID: "surface.pause", SenderID: "u2",
+	})
+	if crossRes.OK {
+		t.Fatalf("expected cross-channel surface mutation to fail, got %+v", crossRes)
+	}
+
+	emptyAppr, _ := router.HandleInboundAction(ctx, "chan-a", channelv1.InboundActionParams{
+		EventID: "appr-empty", ActionID: "approval.reject", SenderID: "u1", Params: map[string]any{},
+	})
+	if emptyAppr.OK {
+		t.Fatalf("expected empty approval_id to fail, got %+v", emptyAppr)
+	}
+	validDeny, _ := router.HandleInboundAction(ctx, "chan-a", channelv1.InboundActionParams{
+		EventID: "appr-reject", ActionID: "approval.reject", SenderID: "u1", Params: map[string]any{"approval_id": "ap-1"},
+	})
+	if !validDeny.OK || len(chatB.approvals) != 1 || chatB.approvals[0].Approve {
+		t.Fatalf("expected approval.reject alias to resolve deny, got %+v approvals=%+v", validDeny, chatB.approvals)
+	}
 }

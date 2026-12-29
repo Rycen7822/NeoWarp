@@ -1,0 +1,1287 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	"github.com/Rycen7822/NeoWarp/core/channels"
+	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
+	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/controlspec"
+	"github.com/Rycen7822/NeoWarp/core/feeds"
+	"github.com/Rycen7822/NeoWarp/core/livestream"
+	"github.com/Rycen7822/NeoWarp/core/openui"
+	"github.com/Rycen7822/NeoWarp/core/projects"
+	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/core/sqliteinspect"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+)
+
+const (
+	channelChatStreamTimeout = 15 * time.Minute
+	channelChatFlushInterval = 500 * time.Millisecond
+)
+
+type channelsRuntime struct {
+	d          *Daemon
+	host       *channels.PluginHost
+	secrets    *channels.SecretStore
+	store      *channels.Store
+	evaluator  *channels.OpenUISurfaceEvaluator
+	watch      *channels.WatchManager
+	router     *channels.Router
+	allowlist  *daemonChannelAllowlist
+	chatBridge *daemonChannelChatBridge
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+	shutOnce   sync.Once
+}
+
+func (rt *channelsRuntime) Shutdown(ctx context.Context) error {
+	if rt == nil {
+		return nil
+	}
+	var err error
+	rt.shutOnce.Do(func() {
+		if rt.lifeCancel != nil {
+			rt.lifeCancel()
+		}
+		if rt.watch != nil {
+			rt.watch.Stop()
+		}
+		if rt.evaluator != nil {
+			rt.evaluator.Close()
+		}
+		if rt.host != nil {
+			shutCtx := ctx
+			if shutCtx == nil {
+				var cancel context.CancelFunc
+				shutCtx, cancel = context.WithTimeout(context.Background(), channels.DefaultShutdownTimeout)
+				defer cancel()
+			}
+			err = rt.host.ShutdownAll(shutCtx)
+		}
+	})
+	return err
+}
+
+func (d *Daemon) loadSettingsForDaemon(ctx context.Context) config.Settings {
+	fs, err := config.NewFileStore(d.cfg.DataDir)
+	if err != nil {
+		return config.DefaultSettings()
+	}
+	st, err := fs.Load(ctx)
+	if err != nil {
+		return config.DefaultSettings()
+	}
+	return st
+}
+
+func daemonLivestreamPolicy(st config.Settings) livestream.Policy {
+	return livestream.Policy{
+		DefaultMaxPoints:    st.EffectiveLiveUIMaxPoints(),
+		IdleSlowdownSec:     st.EffectiveLiveUIIdleSlowdownSec(),
+		LoopbackHTTPEnabled: st.EffectiveLiveUILoopbackHTTPEnabled(),
+	}
+}
+
+func daemonOpenUILivePolicy(st config.Settings) openui.LivePolicy {
+	return openui.LivePolicy{
+		MinRefreshSeconds:   st.EffectiveLiveUIMinRefreshSec(),
+		IdleSlowdownSeconds: st.EffectiveLiveUIIdleSlowdownSec(),
+		AutoPauseInactive:   st.EffectiveLiveUIAutoPauseInactive(),
+		MaxPollingQueries:   openui.DefaultLivePolicy().MaxPollingQueries,
+	}.Normalize()
+}
+
+func (d *Daemon) ensureLivestreamRegistry() *livestream.Registry {
+	d.svcMu.Lock()
+	defer d.svcMu.Unlock()
+	if d.svcDraining || d.draining.Load() {
+		return nil
+	}
+	if d.livestreamReg != nil {
+		return d.livestreamReg
+	}
+	st := d.loadSettingsForDaemon(context.Background())
+	probe := projects.NewWSLProbe("", nil)
+	reg := livestream.NewRegistry(livestream.Options{
+		Policy: daemonLivestreamPolicy(st),
+		IsWSLDistroRunning: func(ctx context.Context, distro string) bool {
+			if d.draining.Load() {
+				return false
+			}
+			state, err := probe.DistroState(ctx, distro)
+			return err == nil && state == projects.DistroRunning
+		},
+		SQLiteQueryRO: func(ctx context.Context, dbPath, query string, maxRows, timeoutMS int) (livestream.SQLiteQueryResult, error) {
+			out, err := sqliteinspect.QueryRO(ctx, dbPath, query, maxRows, timeoutMS)
+			if err != nil {
+				return livestream.SQLiteQueryResult{}, err
+			}
+			return livestream.SQLiteQueryResult{
+				Path:      out.Path,
+				Columns:   out.Columns,
+				Rows:      out.Rows,
+				RowCount:  out.RowCount,
+				Truncated: out.Truncated,
+				Latest:    out.Latest,
+			}, nil
+		},
+	})
+	d.livestreamReg = reg
+	return reg
+}
+
+func (d *Daemon) updateLivestreamPolicy(st config.Settings) {
+	d.svcMu.Lock()
+	reg := d.livestreamReg
+	d.svcMu.Unlock()
+	if reg != nil {
+		reg.SetPolicy(daemonLivestreamPolicy(st))
+	}
+}
+
+func (d *Daemon) closeLivestreamRegistry() {
+	d.svcMu.Lock()
+	reg := d.livestreamReg
+	d.livestreamReg = nil
+	d.svcMu.Unlock()
+	if reg != nil {
+		reg.Close()
+	}
+}
+
+func (d *Daemon) daemonFeedRead(ctx context.Context, args map[string]any) (any, error) {
+	sup := d.ensureFeedSupervisor()
+	if sup == nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	rawID, _ := args["id"].(string)
+	if strings.TrimSpace(rawID) == "" {
+		rawID, _ = args["feed_id"].(string)
+	}
+	feedID := strings.TrimSpace(rawID)
+	if feedID == "" {
+		return nil, livestream.ErrToolNotAllowed
+	}
+	var metrics []string
+	switch v := args["metrics"].(type) {
+	case []string:
+		metrics = v
+	case []any:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				metrics = append(metrics, s)
+			}
+		}
+	}
+	target := d.resolveTargetWithHydration(ctx, sup, feedID, "", "")
+	var (
+		snap feeds.Snapshot
+		err  error
+	)
+	if openui.IsForcedRefresh(ctx) {
+		snap, err = sup.Refresh(ctx, target, metrics)
+	} else {
+		snap, err = sup.Read(ctx, target, metrics)
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+type daemonTerminalReader struct {
+	d *Daemon
+}
+
+func (r daemonTerminalReader) ListPanes() []livestream.TerminalPaneInfo {
+	if r.d == nil || r.d.server == nil || !r.d.server.HasDesktop() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	var res struct {
+		Panes []struct {
+			PaneID      string `json:"pane_id"`
+			Title       string `json:"title"`
+			CWD         string `json:"cwd"`
+			Active      bool   `json:"active"`
+			HasTerminal bool   `json:"has_terminal"`
+		} `json:"panes"`
+	}
+	if err := r.d.server.CallDesktop(ctx, rpcv1.MethodDesktopTerminalOp, map[string]any{
+		"op":   "terminal.list",
+		"args": map[string]any{},
+	}, &res); err != nil {
+		return nil
+	}
+	out := make([]livestream.TerminalPaneInfo, 0, len(res.Panes))
+	for _, p := range res.Panes {
+		out = append(out, livestream.TerminalPaneInfo{
+			PaneID:  p.PaneID,
+			Title:   p.Title,
+			CWD:     p.CWD,
+			Running: p.HasTerminal,
+			Active:  p.Active,
+		})
+	}
+	return out
+}
+
+func (r daemonTerminalReader) ReadPane(paneID string) (string, string, bool, bool) {
+	if r.d == nil || r.d.server == nil || !r.d.server.HasDesktop() {
+		return "", "", false, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	var res struct {
+		PaneID string `json:"pane_id"`
+		Text   string `json:"text"`
+	}
+	if err := r.d.server.CallDesktop(ctx, rpcv1.MethodDesktopTerminalOp, map[string]any{
+		"op":   "terminal.read",
+		"args": map[string]any{"pane_id": paneID, "lines": 200},
+	}, &res); err != nil {
+		return "", "", false, false
+	}
+	title := res.PaneID
+	if title == "" {
+		title = paneID
+	}
+	return res.Text, title, true, true
+}
+
+type daemonPreviewCapturer struct {
+	d *Daemon
+}
+
+func (c daemonPreviewCapturer) CapturePreview(
+	ctx context.Context,
+	req channelv1.CapturePreviewParams,
+) (channelv1.CapturePreviewResult, error) {
+	exec := c.d.effectiveUIExecutor()
+	if exec == nil {
+		return channelv1.CapturePreviewResult{Available: false, Reason: "desktop_offline"}, nil
+	}
+	capCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	receipt, err := exec.ExecuteUIAction(capCtx, control.UIActionRequest{
+		Kind:          control.UIActionPreviewCapture,
+		CaptureKind:   req.Kind,
+		CaptureSource: req.Source,
+		CaptureWidth:  req.Width,
+		CaptureHeight: req.Height,
+		CaptureDark:   strings.EqualFold(strings.TrimSpace(req.Theme), "dark"),
+	})
+	if err != nil {
+		if errors.Is(err, control.ErrRendererUnavailable) || errors.Is(err, ipc.ErrNoDesktopRegistered) {
+			return channelv1.CapturePreviewResult{Available: false, Reason: "desktop_offline"}, nil
+		}
+		return channelv1.CapturePreviewResult{Available: false, Reason: err.Error()}, nil
+	}
+	if strings.TrimSpace(receipt.CapturePNGBase64) == "" {
+		return channelv1.CapturePreviewResult{Available: false, Reason: "empty_capture"}, nil
+	}
+	return channelv1.CapturePreviewResult{
+		Available: true,
+		MIMEType:  "image/png",
+		PNGBase64: receipt.CapturePNGBase64,
+		Width:     receipt.CaptureWidth,
+		Height:    receipt.CaptureHeight,
+	}, nil
+}
+
+type daemonChannelAllowlist struct {
+	mu      sync.Mutex
+	dataDir string
+}
+
+func (a *daemonChannelAllowlist) AllowedSenders(channelID string) []string {
+	cid := strings.ToLower(strings.TrimSpace(channelID))
+	if cid == "" {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fs, err := config.NewFileStore(a.dataDir)
+	if err != nil {
+		return nil
+	}
+	st, err := fs.Load(context.Background())
+	if err != nil {
+		return nil
+	}
+	cfg, ok := st.Channels[cid]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(cfg.AllowedSenders)
+}
+
+func (a *daemonChannelAllowlist) AddAllowedSender(ctx context.Context, channelID, senderID string) error {
+	cid := strings.ToLower(strings.TrimSpace(channelID))
+	sid := strings.TrimSpace(senderID)
+	if cid == "" || sid == "" {
+		return errors.New("channels: channel_id and sender_id are required")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fs, err := config.NewFileStore(a.dataDir)
+	if err != nil {
+		return err
+	}
+	st, err := fs.Load(ctx)
+	if err != nil && !errors.Is(err, config.ErrCorruptFile) {
+		return err
+	}
+	if st.Channels == nil {
+		st.Channels = make(map[string]config.ChannelConfig)
+	}
+	cfg := st.Channels[cid].Clone()
+	if !slices.Contains(cfg.AllowedSenders, sid) {
+		cfg.AllowedSenders = append(cfg.AllowedSenders, sid)
+	}
+	st.Channels[cid] = cfg.Normalized()
+	return fs.Save(ctx, st)
+}
+
+type daemonChannelChatBridge struct {
+	d       *Daemon
+	host    *channels.PluginHost
+	lifeCtx context.Context
+}
+
+func (b *daemonChannelChatBridge) ListSessions(ctx context.Context) ([]channels.ChatSessionSummary, error) {
+	svc, err := b.d.ensureChatService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := svc.ListSessions(ctx, chat.ListSessionsRequest{Limit: 20})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]channels.ChatSessionSummary, 0, len(sessions))
+	for _, s := range sessions {
+		title := strings.TrimSpace(s.Title)
+		if title == "" {
+			title = s.ID
+		}
+		out = append(out, channels.ChatSessionSummary{
+			SessionID:   s.ID,
+			Title:       title,
+			WorkspaceID: s.WorkspaceID,
+			Status:      s.ClaimStatus,
+		})
+	}
+	return out, nil
+}
+
+func (b *daemonChannelChatBridge) SendMessage(
+	ctx context.Context,
+	req channels.ChatForwardRequest,
+) (channels.ChatForwardResult, error) {
+	svc, err := b.d.ensureChatService(ctx)
+	if err != nil {
+		return channels.ChatForwardResult{}, err
+	}
+	sessionID := strings.TrimSpace(req.ChatSessionID)
+	workspaceID := ""
+	if sessionID != "" {
+		if snap, gerr := svc.GetSession(ctx, sessionID); gerr == nil && snap.Session.ClosedAt.IsZero() {
+			workspaceID = snap.Session.WorkspaceID
+		} else {
+			sessionID = ""
+		}
+	}
+	if sessionID == "" {
+		settings := b.d.loadSettingsForDaemon(ctx)
+		snap, cerr := svc.CreateSession(ctx, chat.CreateSessionRequest{
+			ProviderKind: settings.EffectiveChatDefaultAgent(),
+			Title:        fmt.Sprintf("Channel %s", req.ChannelID),
+		})
+		if cerr != nil {
+			return channels.ChatForwardResult{}, cerr
+		}
+		sessionID = snap.Session.ID
+		workspaceID = snap.Session.WorkspaceID
+	}
+
+	replyID := newChannelShortID("reply")
+	subID := "channel-reply:" + replyID
+	stream := newChannelReplyStreamer(b.lifeCtx, b.host, svc, sessionID, subID, replyID, req.ChannelID, req.ExternalThreadID)
+	stream.Start()
+
+	if _, serr := svc.Send(ctx, chat.SendRequest{
+		SessionID: sessionID,
+		Text:      req.Text,
+		Mode:      delivery.ModeQueue,
+	}); serr != nil {
+		stream.Abort(serr.Error())
+		return channels.ChatForwardResult{}, serr
+	}
+	return channels.ChatForwardResult{
+		ChatSessionID: sessionID,
+		WorkspaceID:   workspaceID,
+	}, nil
+}
+
+func (b *daemonChannelChatBridge) ResolveApproval(_ context.Context, req channels.ApprovalDecisionRequest) error {
+	eng := b.d.policyEngine()
+	if eng == nil {
+		return errors.New("policy engine unavailable")
+	}
+	actor := fmt.Sprintf("channel:%s:%s", req.ChannelID, req.SenderID)
+	if req.Approve {
+		_, err := eng.Approve(req.ApprovalID, policy.ApproveOptions{
+			ApprovedBy: actor,
+			SingleUse:  true,
+			Note:       req.Reason,
+		})
+		return err
+	}
+	return eng.Deny(req.ApprovalID, actor, req.Reason)
+}
+
+type channelReplyUpdate struct {
+	text string
+	done bool
+	err  string
+}
+
+type channelReplyStreamer struct {
+	parentCtx context.Context
+	host      *channels.PluginHost
+	svc       *chat.Service
+	sessionID string
+	subID     string
+	replyID   string
+	channelID string
+	threadID  string
+
+	mu        sync.Mutex
+	itemOrder []string
+	itemTexts map[string]string
+	seenRun   bool
+	closed    bool
+	updates   chan channelReplyUpdate
+	abortCh   chan string
+	abortOnce sync.Once
+}
+
+func newChannelReplyStreamer(
+	parentCtx context.Context,
+	host *channels.PluginHost,
+	svc *chat.Service,
+	sessionID, subID, replyID, channelID, threadID string,
+) *channelReplyStreamer {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	return &channelReplyStreamer{
+		parentCtx: parentCtx,
+		host:      host,
+		svc:       svc,
+		sessionID: sessionID,
+		subID:     subID,
+		replyID:   replyID,
+		channelID: channelID,
+		threadID:  threadID,
+		itemTexts: make(map[string]string),
+		updates:   make(chan channelReplyUpdate, 1),
+		abortCh:   make(chan string, 1),
+	}
+}
+
+func (s *channelReplyStreamer) Start() {
+	s.svc.SubscribeWire(s.sessionID, s.subID, s.onWireEvent)
+	go s.run()
+}
+
+func (s *channelReplyStreamer) Abort(errMsg string) {
+	s.abortOnce.Do(func() {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		select {
+		case s.abortCh <- errMsg:
+		default:
+		}
+	})
+}
+
+func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if ev.TurnRunning {
+		s.seenRun = true
+	}
+	changed := false
+	for _, it := range ev.Items {
+		if !strings.EqualFold(it.Role, "assistant") || it.ItemID == "" {
+			continue
+		}
+		if it.Kind != chatjournal.ItemKindMessage {
+			continue
+		}
+		cur, exists := s.itemTexts[it.ItemID]
+		if !exists {
+			s.itemOrder = append(s.itemOrder, it.ItemID)
+		}
+		if it.TextAppend != nil {
+			if it.TextAppend.From >= 0 && it.TextAppend.From <= len(cur) {
+				cur = cur[:it.TextAppend.From] + it.TextAppend.Text
+			} else {
+				cur += it.TextAppend.Text
+			}
+			s.itemTexts[it.ItemID] = cur
+			changed = true
+		} else if it.Text != "" {
+			s.itemTexts[it.ItemID] = it.Text
+			changed = true
+		}
+	}
+	done := ev.Type == chatjournal.WireEventEnd || (s.seenRun && !ev.TurnRunning && len(s.itemOrder) > 0)
+	if !changed && !done {
+		return true
+	}
+	text := s.buildCombinedTextLocked()
+	if done {
+		s.closed = true
+	}
+	select {
+	case <-s.updates:
+	default:
+	}
+	s.updates <- channelReplyUpdate{text: text, done: done}
+	return !done
+}
+
+func (s *channelReplyStreamer) buildCombinedTextLocked() string {
+	var parts []string
+	for _, id := range s.itemOrder {
+		if txt := strings.TrimSpace(s.itemTexts[id]); txt != "" {
+			parts = append(parts, txt)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (s *channelReplyStreamer) run() {
+	ctx, cancel := context.WithTimeout(s.parentCtx, channelChatStreamTimeout)
+	defer cancel()
+	ticker := time.NewTicker(channelChatFlushInterval)
+	defer ticker.Stop()
+
+	var (
+		extRef   json.RawMessage
+		started  bool
+		lastSent string
+		latest   string
+		dirty    bool
+	)
+	sendReply := func(phase channelv1.ChatReplyPhase, text, errMsg string) {
+		if s.host == nil || strings.TrimSpace(s.threadID) == "" {
+			return
+		}
+		callCtx, callCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		res, err := s.host.ReplyChat(callCtx, s.channelID, channelv1.ChatReplyParams{
+			ReplyID:          s.replyID,
+			ExternalThreadID: s.threadID,
+			ExternalRef:      extRef,
+			Phase:            phase,
+			Text:             text,
+			Error:            errMsg,
+		})
+		callCancel()
+		if err == nil && len(res.ExternalRef) > 0 {
+			extRef = res.ExternalRef
+		}
+	}
+
+	for {
+		select {
+		case errMsg := <-s.abortCh:
+			if started || errMsg != "" {
+				sendReply(channelv1.ChatReplyError, latest, errMsg)
+			}
+			return
+		case <-ctx.Done():
+			if started {
+				sendReply(channelv1.ChatReplyFinish, latest, "")
+			}
+			return
+		case upd := <-s.updates:
+			latest = upd.text
+			dirty = latest != lastSent
+			if upd.done {
+				if latest != "" || started {
+					sendReply(channelv1.ChatReplyFinish, latest, upd.err)
+				}
+				return
+			}
+			if !started && latest != "" {
+				started = true
+				lastSent = latest
+				dirty = false
+				sendReply(channelv1.ChatReplyStart, latest, "")
+			}
+		case <-ticker.C:
+			if !dirty || latest == "" {
+				continue
+			}
+			phase := channelv1.ChatReplyDelta
+			if !started {
+				phase = channelv1.ChatReplyStart
+				started = true
+			}
+			lastSent = latest
+			dirty = false
+			sendReply(phase, latest, "")
+		}
+	}
+}
+
+func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, error) {
+	d.svcMu.Lock()
+	if d.channelsRT != nil {
+		rt := d.channelsRT
+		d.svcMu.Unlock()
+		return rt, nil
+	}
+	if d.svcDraining || d.draining.Load() {
+		d.svcMu.Unlock()
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	db, err := d.ensureLazyDBLocked(ctx)
+	d.svcMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	dataDir, err := d.surfaceDataDir()
+	if err != nil || strings.TrimSpace(dataDir) == "" {
+		dataDir = d.cfg.DataDir
+	}
+	reg := d.ensureLivestreamRegistry()
+	settings := d.loadSettingsForDaemon(ctx)
+
+	chStore := channels.NewStore(db)
+	secrets := channels.NewSecretStore(dataDir, nil)
+	host := channels.NewHost(channels.HostOptions{})
+	_, _ = host.LoadManifests(dataDir)
+
+	evaluator := channels.NewOpenUISurfaceEvaluator(channels.OpenUIEvaluatorOptions{
+		DataDir:    dataDir,
+		Livestream: reg,
+		TerminalReader: func() livestream.TerminalReader {
+			if d.server == nil || !d.server.HasDesktop() {
+				return nil
+			}
+			return daemonTerminalReader{d: d}
+		},
+		FeedRead:     d.daemonFeedRead,
+		ListBotHomes: d.listBotHomeDirsForPrompts,
+		Policy:       daemonOpenUILivePolicy(settings),
+	})
+	watch := channels.NewWatchManager(channels.WatchOptions{
+		Store:     chStore,
+		Evaluator: evaluator,
+		Deliverer: host,
+		Previewer: daemonPreviewCapturer{d: d},
+	})
+	lifeCtx, lifeCancel := context.WithCancel(context.Background())
+	allowlist := &daemonChannelAllowlist{dataDir: dataDir}
+	chatBridge := &daemonChannelChatBridge{d: d, host: host, lifeCtx: lifeCtx}
+	router := channels.NewRouter(channels.RouterOptions{
+		Store:          chStore,
+		Host:           host,
+		Watch:          watch,
+		Allowlist:      allowlist,
+		Chat:           chatBridge,
+		ActionExecutor: d.executeChannelSurfaceAction,
+	})
+
+	handlers := router.InboundHandlers()
+	handlers.OnStatus = func(channelID string, note channelv1.ChannelStatusNotification) {
+		d.publishChannelStatusEvent(channelID, note.State, firstNonEmptyStr(note.Error, note.Details), note.LatencyMs)
+	}
+	host.SetInboundHandlers(handlers)
+
+	rt := &channelsRuntime{
+		d:          d,
+		host:       host,
+		secrets:    secrets,
+		store:      chStore,
+		evaluator:  evaluator,
+		watch:      watch,
+		router:     router,
+		allowlist:  allowlist,
+		chatBridge: chatBridge,
+		lifeCtx:    lifeCtx,
+		lifeCancel: lifeCancel,
+	}
+
+	d.svcMu.Lock()
+	if d.svcDraining || d.draining.Load() {
+		d.svcMu.Unlock()
+		_ = rt.Shutdown(context.Background())
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	if d.channelsRT != nil {
+		existing := d.channelsRT
+		d.svcMu.Unlock()
+		_ = rt.Shutdown(context.Background())
+		return existing, nil
+	}
+	d.channelsRT = rt
+	d.svcMu.Unlock()
+
+	if err := watch.Start(ctx); err != nil && d.logger != nil {
+		d.logger.Warn("start channel watch manager", "err", err)
+	}
+	return rt, nil
+}
+
+func (d *Daemon) startEnabledChannels(ctx context.Context) {
+	if d == nil || d.cfg.Role == RoleTools {
+		return
+	}
+	st := d.loadSettingsForDaemon(ctx)
+	hasEnabled := false
+	for _, c := range st.Channels {
+		if c.Enabled {
+			hasEnabled = true
+			break
+		}
+	}
+	if !hasEnabled {
+		return
+	}
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		if d.logger != nil {
+			d.logger.Warn("init channels runtime on startup", "err", err)
+		}
+		return
+	}
+	for _, m := range rt.host.ListManifests() {
+		cfg, ok := st.Channels[m.ID]
+		if !ok || !cfg.Enabled {
+			continue
+		}
+		secrets, _ := rt.secrets.GetChannelSecrets(m.ID)
+		if cerr := rt.host.Configure(ctx, m.ID, channelv1.ConfigureParams{
+			Enabled:  true,
+			Settings: stripSecretSettings(m.ConfigSchema, cfg.Settings),
+			Secrets:  secrets,
+		}); cerr != nil && d.logger != nil {
+			d.logger.Warn("autostart channel plugin failed", "channel", m.ID, "err", cerr)
+		}
+	}
+}
+
+func (d *Daemon) shutdownChannels(ctx context.Context) {
+	if d == nil {
+		return
+	}
+	d.svcMu.Lock()
+	rt := d.channelsRT
+	d.channelsRT = nil
+	d.svcMu.Unlock()
+	if rt != nil {
+		_ = rt.Shutdown(ctx)
+	}
+}
+
+func (d *Daemon) reloadChannelManifests(dataDir string) (string, int, error) {
+	d.svcMu.Lock()
+	rt := d.channelsRT
+	d.svcMu.Unlock()
+	if rt == nil {
+		list, err := channels.DiscoverManifests(dataDir)
+		return "channels", len(list), err
+	}
+	n, err := rt.host.LoadManifests(dataDir)
+	return "channels", n, err
+}
+
+func (d *Daemon) executeChannelSurfaceAction(
+	ctx context.Context,
+	channelID string,
+	params channelv1.InboundActionParams,
+) (channelv1.InboundActionResult, error) {
+	switch strings.ToLower(strings.TrimSpace(params.ActionID)) {
+	case "terminal.send":
+		if d.server == nil || !d.server.HasDesktop() {
+			return channelv1.InboundActionResult{OK: false, Error: "desktop terminal offline"}, nil
+		}
+		op, ok := controlspec.LookupByName("terminal.send")
+		if !ok {
+			return channelv1.InboundActionResult{OK: false, Error: "terminal.send unavailable"}, nil
+		}
+		if _, err := d.dispatchTerminalOp(ctx, op, params.Params); err != nil {
+			return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
+		}
+		return channelv1.InboundActionResult{OK: true, Toast: "Command sent"}, nil
+	default:
+		if d.server != nil {
+			_, _ = d.server.PublishEvent("channel", "channel.action", map[string]any{
+				"channel_id":  channelID,
+				"surface_id":  params.SurfaceID,
+				"action_id":   params.ActionID,
+				"sender_id":   params.SenderID,
+				"form_values": params.FormValues,
+				"params":      params.Params,
+			})
+		}
+		return channelv1.InboundActionResult{OK: true, Toast: "Action received"}, nil
+	}
+}
+
+func (d *Daemon) publishChannelStatusEvent(
+	channelID string,
+	state channelv1.ConnectionState,
+	msg string,
+	latencyMs int64,
+) {
+	if d == nil || d.server == nil || d.draining.Load() {
+		return
+	}
+	ev := rpcv1.ChannelStatusEvent{
+		ChannelID:     strings.ToLower(strings.TrimSpace(channelID)),
+		State:         string(state),
+		StatusMessage: strings.TrimSpace(msg),
+		LatencyMs:     latencyMs,
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
+	}
+	_, _ = d.server.PublishEvent("channel", rpcv1.MethodChannelStatusEvent, ev)
+}
+
+func (d *Daemon) registerChannelMethods() {
+	d.server.Register(rpcv1.MethodChannelList, d.handleChannelList)
+	d.server.Register(rpcv1.MethodChannelConfigure, d.handleChannelConfigure)
+	d.server.Register(rpcv1.MethodChannelTest, d.handleChannelTest)
+	d.server.Register(rpcv1.MethodChannelPairingCreate, d.handleChannelPairingCreate)
+	d.server.Register(rpcv1.MethodChannelWatchStart, d.handleChannelWatchStart)
+	d.server.Register(rpcv1.MethodChannelWatchStop, d.handleChannelWatchStop)
+	d.server.Register(rpcv1.MethodChannelWatchList, d.handleChannelWatchList)
+}
+
+func (d *Daemon) handleChannelList(ctx context.Context, _ json.RawMessage) (any, error) {
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = rt.host.LoadManifests(d.cfg.DataDir)
+	manifests := rt.host.ListManifests()
+	settings := d.loadSettingsForDaemon(ctx)
+
+	watchCounts := make(map[string]int)
+	if watches, werr := rt.watch.ListWatches(ctx, ""); werr == nil {
+		for _, w := range watches {
+			if !w.Paused {
+				watchCounts[w.ChannelID]++
+			}
+		}
+	}
+
+	out := make([]rpcv1.ChannelSummary, 0, len(manifests))
+	for _, m := range manifests {
+		cfg := settings.Channels[m.ID]
+		st, _ := rt.host.Status(m.ID)
+		state := string(st.State)
+		if state == "" {
+			state = string(channelv1.StateDisconnected)
+		}
+		statusMsg := firstNonEmptyStr(st.LastError, st.Details)
+		configuredSecrets, _ := rt.secrets.HasKeys(m.ID)
+		out = append(out, rpcv1.ChannelSummary{
+			ID:                m.ID,
+			DisplayName:       m.DisplayName,
+			Enabled:           cfg.Enabled,
+			State:             state,
+			StatusMessage:     statusMsg,
+			LatencyMs:         st.LatencyMs,
+			Capabilities:      m.Capabilities,
+			Limits:            m.Limits,
+			ConfigSchema:      m.ConfigSchema,
+			Settings:          stripSecretSettings(m.ConfigSchema, cfg.Settings),
+			ConfiguredSecrets: configuredSecrets,
+			AllowedSenders:    slices.Clone(cfg.AllowedSenders),
+			ActiveWatches:     watchCounts[m.ID],
+		})
+	}
+	return rpcv1.ChannelListResult{Channels: out}, nil
+}
+
+func (d *Daemon) handleChannelConfigure(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.ChannelConfigureParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	cid := strings.ToLower(strings.TrimSpace(params.ChannelID))
+	if cid == "" {
+		return nil, invalidParamsErr(errors.New("channel_id is required"))
+	}
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = rt.host.LoadManifests(d.cfg.DataDir)
+	manifest, ok := findManifestByID(rt.host.ListManifests(), cid)
+	if !ok {
+		return nil, rpcErr(rpcv1.CodeNotFound, channels.ErrChannelNotFound.Error())
+	}
+
+	nonEmptySecrets := make(map[string]string)
+	for k, v := range params.Secrets {
+		if tk := strings.TrimSpace(k); tk != "" && strings.TrimSpace(v) != "" {
+			nonEmptySecrets[tk] = v
+		}
+	}
+	if len(nonEmptySecrets) > 0 {
+		if err := rt.secrets.SetAll(cid, nonEmptySecrets); err != nil {
+			return nil, err
+		}
+	}
+
+	cleanSettings := stripSecretSettings(manifest.ConfigSchema, params.Settings)
+	fs, err := config.NewFileStore(d.cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	st, err := fs.Load(ctx)
+	if err != nil && !errors.Is(err, config.ErrCorruptFile) {
+		return nil, err
+	}
+	if st.Channels == nil {
+		st.Channels = make(map[string]config.ChannelConfig)
+	}
+	prev := st.Channels[cid]
+	nextSenders := params.AllowedSenders
+	if nextSenders == nil {
+		nextSenders = prev.AllowedSenders
+	}
+	st.Channels[cid] = config.ChannelConfig{
+		Enabled:        params.Enabled,
+		Settings:       cleanSettings,
+		AllowedSenders: nextSenders,
+	}.Normalized()
+	if err := fs.Save(ctx, st); err != nil {
+		return nil, err
+	}
+
+	var allSecrets map[string]string
+	if params.Enabled {
+		allSecrets, err = rt.secrets.GetChannelSecrets(cid)
+		if err != nil && !errors.Is(err, channels.ErrKeystoreUnavailable) {
+			return nil, err
+		}
+	}
+
+	cfgErr := rt.host.Configure(ctx, cid, channelv1.ConfigureParams{
+		Enabled:  params.Enabled,
+		Settings: cleanSettings,
+		Secrets:  allSecrets,
+	})
+	status, _ := rt.host.Status(cid)
+	if cfgErr != nil {
+		d.publishChannelStatusEvent(cid, channelv1.StateError, cfgErr.Error(), status.LatencyMs)
+		return rpcv1.ChannelConfigureResult{
+			OK:      false,
+			State:   string(channelv1.StateError),
+			Message: cfgErr.Error(),
+		}, nil
+	}
+	msg := firstNonEmptyStr(status.Details, status.LastError)
+	d.publishChannelStatusEvent(cid, status.State, msg, status.LatencyMs)
+	return rpcv1.ChannelConfigureResult{
+		OK:      true,
+		State:   string(status.State),
+		Message: msg,
+	}, nil
+}
+
+func (d *Daemon) handleChannelTest(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.ChannelTestParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	cid := strings.ToLower(strings.TrimSpace(params.ChannelID))
+	if cid == "" {
+		return nil, invalidParamsErr(errors.New("channel_id is required"))
+	}
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = rt.host.LoadManifests(d.cfg.DataDir)
+	manifest, ok := findManifestByID(rt.host.ListManifests(), cid)
+	if !ok {
+		return nil, rpcErr(rpcv1.CodeNotFound, channels.ErrChannelNotFound.Error())
+	}
+
+	persisted := d.loadSettingsForDaemon(ctx).Channels[cid]
+	mergedSettings := make(map[string]any)
+	maps.Copy(mergedSettings, stripSecretSettings(manifest.ConfigSchema, persisted.Settings))
+	maps.Copy(mergedSettings, stripSecretSettings(manifest.ConfigSchema, params.Settings))
+
+	mergedSecrets := make(map[string]string)
+	if storedSecrets, serr := rt.secrets.GetChannelSecrets(cid); serr == nil {
+		maps.Copy(mergedSecrets, storedSecrets)
+	}
+	for k, v := range params.Secrets {
+		if tk := strings.TrimSpace(k); tk != "" && strings.TrimSpace(v) != "" {
+			mergedSecrets[tk] = v
+		}
+	}
+
+	res, err := rt.host.TestConnection(ctx, cid, channelv1.TestParams{
+		Settings: mergedSettings,
+		Secrets:  mergedSecrets,
+	})
+	if err != nil {
+		return rpcv1.ChannelTestResult{OK: false, Error: err.Error()}, nil
+	}
+	return rpcv1.ChannelTestResult{
+		OK:        res.OK,
+		LatencyMs: res.LatencyMs,
+		Message:   res.Message,
+		Error:     res.Error,
+	}, nil
+}
+
+func (d *Daemon) handleChannelPairingCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.ChannelPairingCreateParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	cid := strings.ToLower(strings.TrimSpace(params.ChannelID))
+	if cid == "" {
+		return nil, invalidParamsErr(errors.New("channel_id is required"))
+	}
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pc, err := rt.router.GeneratePairingCode(cid, channels.DefaultPairingCodeTTL)
+	if err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	return rpcv1.ChannelPairingCreateResult{
+		Code:      pc.Code,
+		ExpiresAt: pc.ExpiresAt.UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func (d *Daemon) handleChannelWatchStart(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.ChannelWatchStartParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	cid := strings.ToLower(strings.TrimSpace(params.ChannelID))
+	srcID := strings.TrimSpace(params.SourceID)
+	if cid == "" || srcID == "" {
+		return nil, invalidParamsErr(errors.New("channel_id and source_id are required"))
+	}
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	threadID := strings.TrimSpace(params.ExternalThreadID)
+	if threadID == "" {
+		if bindings, berr := rt.store.ListChatBindings(ctx, cid); berr == nil && len(bindings) > 0 {
+			threadID = strings.TrimSpace(bindings[0].ExternalThreadID)
+		}
+	}
+	if threadID == "" {
+		return nil, invalidParamsErr(errors.New("external_thread_id is required"))
+	}
+	minIntervalMs := 0
+	if params.RefreshSec > 0 {
+		minIntervalMs = params.RefreshSec * 1000
+	}
+	rec, err := rt.watch.Watch(ctx, channels.WatchRequest{
+		ChannelID:        cid,
+		SourceKind:       params.SourceKind,
+		SourceID:         srcID,
+		ExternalThreadID: threadID,
+		MinIntervalMs:    minIntervalMs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rpcv1.ChannelWatchStartResult{
+		WatchID:          rec.SurfaceID,
+		ExternalThreadID: rec.ExternalThreadID,
+		Active:           !rec.Paused,
+	}, nil
+}
+
+func (d *Daemon) handleChannelWatchStop(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.ChannelWatchStopParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if wid := strings.TrimSpace(params.WatchID); wid != "" {
+		if err := rt.watch.Unwatch(ctx, wid); err != nil {
+			if errors.Is(err, channels.ErrNotFound) {
+				return rpcv1.ChannelWatchStopResult{OK: true, Stopped: 0}, nil
+			}
+			return nil, err
+		}
+		return rpcv1.ChannelWatchStopResult{OK: true, Stopped: 1}, nil
+	}
+
+	watches, err := rt.watch.ListWatches(ctx, params.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	wantKind := canonicalWatchKindFilter(params.SourceKind)
+	wantSrc := strings.TrimSpace(params.SourceID)
+	stopped := 0
+	for _, w := range watches {
+		if wantKind != "" && canonicalWatchKindFilter(w.SourceKind) != wantKind {
+			continue
+		}
+		if wantSrc != "" && w.SourceID != wantSrc {
+			continue
+		}
+		if err := rt.watch.Unwatch(ctx, w.SurfaceID); err == nil {
+			stopped++
+		}
+	}
+	return rpcv1.ChannelWatchStopResult{OK: true, Stopped: stopped}, nil
+}
+
+func (d *Daemon) handleChannelWatchList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.ChannelWatchListParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	watches, err := rt.watch.ListWatches(ctx, params.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	wantKind := canonicalWatchKindFilter(params.SourceKind)
+	wantSrc := strings.TrimSpace(params.SourceID)
+	out := make([]rpcv1.ChannelWatchSummary, 0, len(watches))
+	for _, w := range watches {
+		if wantKind != "" && canonicalWatchKindFilter(w.SourceKind) != wantKind {
+			continue
+		}
+		if wantSrc != "" && w.SourceID != wantSrc {
+			continue
+		}
+		refreshSec := w.MinIntervalMs / 1000
+		if refreshSec <= 0 {
+			refreshSec = int(channels.DefaultWatchInterval / time.Second)
+		}
+		out = append(out, rpcv1.ChannelWatchSummary{
+			WatchID:          w.SurfaceID,
+			ChannelID:        w.ChannelID,
+			SourceKind:       wireWatchSourceKind(w.SourceKind),
+			SourceID:         w.SourceID,
+			ExternalThreadID: w.ExternalThreadID,
+			RefreshSec:       refreshSec,
+			Paused:           w.Paused,
+			UpdatedAt:        w.UpdatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return rpcv1.ChannelWatchListResult{Watches: out}, nil
+}
+
+func findManifestByID(list []channelv1.Manifest, id string) (channelv1.Manifest, bool) {
+	for _, m := range list {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return channelv1.Manifest{}, false
+}
+
+func stripSecretSettings(schema []channelv1.ConfigField, settings map[string]any) map[string]any {
+	if len(settings) == 0 {
+		return nil
+	}
+	secretKeys := make(map[string]struct{})
+	for _, f := range schema {
+		if f.Type == channelv1.ConfigFieldSecret {
+			secretKeys[f.Key] = struct{}{}
+		}
+	}
+	out := make(map[string]any, len(settings))
+	for k, v := range settings {
+		if _, isSecret := secretKeys[k]; isSecret {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func canonicalWatchKindFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "widget":
+		return "widget"
+	case "adhoc", "custom":
+		return "custom"
+	default:
+		return "board"
+	}
+}
+
+func wireWatchSourceKind(stored string) string {
+	if strings.EqualFold(strings.TrimSpace(stored), "custom") {
+		return "adhoc"
+	}
+	return stored
+}
+
+func newChannelShortID(prefix string) string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	}
+	return prefix + "-" + hex.EncodeToString(b[:])
+}

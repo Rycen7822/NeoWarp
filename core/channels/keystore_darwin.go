@@ -54,17 +54,25 @@ func loadOrCreateDarwinKey() ([]byte, error) {
 		return nil, err
 	}
 	secret := base64.StdEncoding.EncodeToString(key)
-	_, addErr := runDarwinSecurity("add-generic-password", "-U", "-s", darwinKeychainService, "-a", darwinKeychainAccount, "-w", secret)
-	if addErr != nil {
+	stdinCmd := fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n",
+		darwinKeychainService, darwinKeychainAccount, secret)
+	if _, addErr := runDarwinSecurityStdin(stdinCmd, "-i"); addErr != nil {
 		return nil, addErr
 	}
 	return key, nil
 }
 
 func runDarwinSecurity(args ...string) (string, error) {
+	return runDarwinSecurityStdin("", args...)
+}
+
+func runDarwinSecurityStdin(stdin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), darwinKeychainTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "security", args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

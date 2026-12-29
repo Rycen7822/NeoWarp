@@ -458,6 +458,9 @@ func (mc *managedChannel) enableAndConfigure(ctx context.Context, cfg channelv1.
 		var res channelv1.ConfigureResult
 		if err := existing.peer.Call(callCtx, channelv1.MethodChannelConfigure, cfg, &res); err == nil {
 			mc.applyConfigureResult(res)
+			if !res.OK {
+				return configureRejectedError(res)
+			}
 			return nil
 		}
 	}
@@ -606,30 +609,37 @@ func (mc *managedChannel) superviseLoop(
 		mc.status.UpdatedAt = mc.host.now()
 		mc.mu.Unlock()
 
-		timer := time.NewTimer(backoff)
-		select {
-		case <-loopCtx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		backoff = min(backoff*2, mc.host.maxBackoff)
+		var nextInst *pluginInstance
+		var initRes channelv1.InitializeResult
+		var cfgRes channelv1.ConfigureResult
+		for {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-loopCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, mc.host.maxBackoff)
 
-		mc.mu.Lock()
-		if mc.gen != myGen || !mc.enabled || loopCtx.Err() != nil {
+			mc.mu.Lock()
+			if mc.gen != myGen || !mc.enabled || loopCtx.Err() != nil {
+				mc.mu.Unlock()
+				return
+			}
+			manifest := CloneManifest(mc.manifest)
+			cfg := cloneConfigureParams(mc.cfg)
+			mc.status.State = channelv1.StateConnecting
+			mc.status.UpdatedAt = mc.host.now()
 			mc.mu.Unlock()
-			return
-		}
-		manifest := CloneManifest(mc.manifest)
-		cfg := cloneConfigureParams(mc.cfg)
-		mc.status.State = channelv1.StateConnecting
-		mc.status.UpdatedAt = mc.host.now()
-		mc.mu.Unlock()
 
-		startCtx, cancel := context.WithTimeout(loopCtx, mc.host.startupTimeout)
-		nextInst, initRes, cfgRes, err := mc.host.startConfiguredInstance(startCtx, manifest, cfg, mc)
-		cancel()
-		if err != nil {
+			startCtx, cancel := context.WithTimeout(loopCtx, mc.host.startupTimeout)
+			var err error
+			nextInst, initRes, cfgRes, err = mc.host.startConfiguredInstance(startCtx, manifest, cfg, mc)
+			cancel()
+			if err == nil {
+				break
+			}
 			mc.mu.Lock()
 			if mc.gen == myGen {
 				mc.status.State = channelv1.StateError
@@ -640,7 +650,6 @@ func (mc *managedChannel) superviseLoop(
 			if loopCtx.Err() != nil {
 				return
 			}
-			continue
 		}
 
 		mc.mu.Lock()
@@ -679,14 +688,31 @@ func (mc *managedChannel) applyInitAndConfigureLocked(
 
 func (mc *managedChannel) applyConfigureResult(res channelv1.ConfigureResult) {
 	mc.mu.Lock()
-	if res.State.Valid() {
-		mc.status.State = res.State
+	if !res.OK {
+		mc.status.State = channelv1.StateError
+		mc.status.LastError = configureRejectedMessage(res)
+	} else {
+		if res.State.Valid() {
+			mc.status.State = res.State
+		}
+		mc.status.LastError = ""
 	}
 	if res.Message != "" {
 		mc.status.Details = res.Message
 	}
 	mc.status.UpdatedAt = mc.host.now()
 	mc.mu.Unlock()
+}
+
+func configureRejectedMessage(res channelv1.ConfigureResult) string {
+	if msg := strings.TrimSpace(res.Message); msg != "" {
+		return msg
+	}
+	return "channel plugin rejected configuration"
+}
+
+func configureRejectedError(res channelv1.ConfigureResult) error {
+	return errors.New("channels: " + configureRejectedMessage(res))
 }
 
 func (h *PluginHost) startConfiguredInstance(
@@ -708,6 +734,10 @@ func (h *PluginHost) startConfiguredInstance(
 	if cfgErr != nil {
 		inst.shutdown(h.shutdownTimeout, "configure_failed")
 		return nil, channelv1.InitializeResult{}, channelv1.ConfigureResult{}, annotateStderr(cfgErr, inst.transport.Stderr)
+	}
+	if !cfgRes.OK {
+		inst.shutdown(h.shutdownTimeout, "configure_rejected")
+		return nil, channelv1.InitializeResult{}, cfgRes, configureRejectedError(cfgRes)
 	}
 	return inst, initRes, cfgRes, nil
 }

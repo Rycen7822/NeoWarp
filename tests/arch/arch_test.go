@@ -76,6 +76,8 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/core/livestream",
 				modulePrefix + "/core/feeds",
 				modulePrefix + "/core/sqliteinspect",
+				modulePrefix + "/core/channels",
+				modulePrefix + "/protocol/channelv1",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -197,6 +199,21 @@ func architectureRules() []boundaryRule {
 				Contains: []string{"ghostty", "libghostty", "webview", "webkit"},
 			},
 		},
+		{
+			Name: "core-and-main-binaries-no-channel-im-sdk",
+			TargetPrefixes: []string{
+				modulePrefix + "/core",
+				modulePrefix + "/desktop",
+				modulePrefix + "/cmd/neowarp",
+				modulePrefix + "/cmd/neowarpd",
+				modulePrefix + "/protocol",
+			},
+			Forbid: forbiddenSpec{
+				Prefix: []string{
+					"github.com/larksuite/oapi-sdk-go",
+				},
+			},
+		},
 	}
 }
 
@@ -273,7 +290,7 @@ func TestImportGraphBoundaries(t *testing.T) {
 	repoRoot := findRepoRoot(t)
 	pkgs := listPackages(
 		t, repoRoot, []string{"mygo_nowebview"}, "", "", true,
-		"./cmd/...", "./desktop/...", "./core/...", "./runtime/...", "./platform/...",
+		"./cmd/...", "./desktop/...", "./core/...", "./runtime/...", "./platform/...", "./protocol/...",
 	)
 
 	rules := architectureRules()
@@ -425,6 +442,36 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			pkg:      modulePrefix + "/core/livestream",
 			dep:      mygoPrefix + "/ui",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "channels imports mygo ui",
+			pkg:      modulePrefix + "/core/channels",
+			dep:      mygoPrefix + "/ui",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "channelv1 imports desktop",
+			pkg:      modulePrefix + "/protocol/channelv1",
+			dep:      modulePrefix + "/desktop",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "channels imports lark oapi sdk",
+			pkg:      modulePrefix + "/core/channels",
+			dep:      "github.com/larksuite/oapi-sdk-go/v3",
+			wantRule: "core-and-main-binaries-no-channel-im-sdk",
+		},
+		{
+			name:     "desktop imports lark oapi sdk",
+			pkg:      modulePrefix + "/desktop",
+			dep:      "github.com/larksuite/oapi-sdk-go/v3",
+			wantRule: "core-and-main-binaries-no-channel-im-sdk",
+		},
+		{
+			name:     "neowarpd imports lark oapi sdk",
+			pkg:      modulePrefix + "/cmd/neowarpd",
+			dep:      "github.com/larksuite/oapi-sdk-go/v3",
+			wantRule: "core-and-main-binaries-no-channel-im-sdk",
 		},
 		{
 			name:     "neowarpd imports mygo ui",

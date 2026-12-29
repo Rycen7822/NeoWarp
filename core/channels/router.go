@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	DefaultPairingCodeTTL = 5 * time.Minute
-	DefaultConfirmTTL     = 60 * time.Second
-	DefaultDedupTTL       = 24 * time.Hour
-	DefaultActionTimeout  = 1400 * time.Millisecond
+	DefaultPairingCodeTTL  = 5 * time.Minute
+	DefaultConfirmTTL      = 60 * time.Second
+	DefaultDedupTTL        = 24 * time.Hour
+	DefaultActionTimeout   = 1400 * time.Millisecond
+	maxPairingCodeAttempts = 5
 )
 
 var (
@@ -123,9 +124,10 @@ type ActionExecutor func(ctx context.Context, channelID string, params channelv1
 
 // PairingCode is a one-time 6-digit code authorizing a sender via /bind <code>.
 type PairingCode struct {
-	ChannelID string
-	Code      string
-	ExpiresAt time.Time
+	ChannelID      string
+	Code           string
+	ExpiresAt      time.Time
+	FailedAttempts int
 }
 
 // RouterOptions configures Router dependencies, security hooks, and timing bounds.
@@ -233,6 +235,25 @@ func (r *Router) HandleInboundMessage(
 	params channelv1.InboundMessageParams,
 ) (channelv1.InboundMessageResult, error) {
 	cid := strings.ToLower(strings.TrimSpace(channelID))
+	text := strings.TrimSpace(params.Text)
+	if code, isBind := parseBindCommand(text); isBind {
+		if r.store != nil && strings.TrimSpace(params.EventID) != "" {
+			isNew, err := r.store.RecordEventIfNew(ctx, cid, params.EventID, "message", r.dedupTTL)
+			if err != nil {
+				return channelv1.InboundMessageResult{}, err
+			}
+			if !isNew {
+				return channelv1.InboundMessageResult{Accepted: false}, nil
+			}
+		}
+		return r.handleBind(ctx, cid, params, code)
+	}
+	if !r.isAllowedSender(cid, params.SenderID) {
+		return channelv1.InboundMessageResult{
+			Accepted: false,
+			Error:    ErrUnauthorizedSender.Error(),
+		}, nil
+	}
 	if r.store != nil && strings.TrimSpace(params.EventID) != "" {
 		isNew, err := r.store.RecordEventIfNew(ctx, cid, params.EventID, "message", r.dedupTTL)
 		if err != nil {
@@ -241,17 +262,6 @@ func (r *Router) HandleInboundMessage(
 		if !isNew {
 			return channelv1.InboundMessageResult{Accepted: false}, nil
 		}
-	}
-
-	text := strings.TrimSpace(params.Text)
-	if code, isBind := parseBindCommand(text); isBind {
-		return r.handleBind(ctx, cid, params, code)
-	}
-	if !r.isAllowedSender(cid, params.SenderID) {
-		return channelv1.InboundMessageResult{
-			Accepted: false,
-			Error:    ErrUnauthorizedSender.Error(),
-		}, nil
 	}
 	if strings.HasPrefix(text, "/") {
 		return r.handleCommand(ctx, cid, params, text)
@@ -269,6 +279,12 @@ func (r *Router) HandleInboundAction(
 	actCtx, cancel := context.WithTimeout(nonNilCtx(ctx), r.actionTimeout)
 	defer cancel()
 
+	if !r.isAllowedSender(cid, params.SenderID) {
+		return channelv1.InboundActionResult{
+			OK:    false,
+			Error: ErrUnauthorizedSender.Error(),
+		}, nil
+	}
 	if r.store != nil && strings.TrimSpace(params.EventID) != "" {
 		isNew, err := r.store.RecordEventIfNew(actCtx, cid, params.EventID, "action", r.dedupTTL)
 		if err != nil {
@@ -277,13 +293,6 @@ func (r *Router) HandleInboundAction(
 		if !isNew {
 			return channelv1.InboundActionResult{OK: true, Toast: "Already processed"}, nil
 		}
-	}
-
-	if !r.isAllowedSender(cid, params.SenderID) {
-		return channelv1.InboundActionResult{
-			OK:    false,
-			Error: ErrUnauthorizedSender.Error(),
-		}, nil
 	}
 
 	if r.isHighRisk(params.ActionID, params.Params) {
@@ -335,6 +344,13 @@ func (r *Router) handleBind(
 	matched := ok && now.Before(pc.ExpiresAt) && subtle.ConstantTimeCompare([]byte(pc.Code), []byte(code)) == 1
 	if matched {
 		delete(r.pairings, channelID)
+	} else if ok {
+		pc.FailedAttempts++
+		if !now.Before(pc.ExpiresAt) || pc.FailedAttempts >= maxPairingCodeAttempts {
+			delete(r.pairings, channelID)
+		} else {
+			r.pairings[channelID] = pc
+		}
 	}
 	r.mu.Unlock()
 
@@ -435,6 +451,9 @@ func (r *Router) handleCommand(
 		}
 		if len(args) == 0 {
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Usage: /unwatch <surface_id>"}, nil
+		}
+		if err := r.verifySurfaceOwnership(ctx, channelID, args[0]); err != nil {
+			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Unwatch failed: " + err.Error()}, nil
 		}
 		if err := r.watch.Unwatch(ctx, args[0]); err != nil {
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Unwatch failed: " + err.Error()}, nil
@@ -629,6 +648,24 @@ func (r *Router) verifyAndConsumeConfirm(
 	return nil
 }
 
+func (r *Router) verifySurfaceOwnership(ctx context.Context, channelID, surfaceID string) error {
+	sid := strings.TrimSpace(surfaceID)
+	if sid == "" {
+		return ErrNotFound
+	}
+	if r.store == nil {
+		return nil
+	}
+	rec, err := r.store.GetSurface(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(rec.ChannelID, strings.TrimSpace(channelID)) {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (r *Router) executeActionBounded(
 	actCtx context.Context,
 	channelID string,
@@ -637,6 +674,9 @@ func (r *Router) executeActionBounded(
 	switch strings.ToLower(strings.TrimSpace(params.ActionID)) {
 	case "surface.refresh":
 		if r.watch == nil || strings.TrimSpace(params.SurfaceID) == "" {
+			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
+		}
+		if err := r.verifySurfaceOwnership(actCtx, channelID, params.SurfaceID); err != nil {
 			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
 		}
 		go func() {
@@ -650,6 +690,9 @@ func (r *Router) executeActionBounded(
 		if r.watch == nil {
 			return channelv1.InboundActionResult{OK: false, Error: "watch manager unavailable"}, nil
 		}
+		if err := r.verifySurfaceOwnership(actCtx, channelID, params.SurfaceID); err != nil {
+			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
+		}
 		if err := r.watch.SetPaused(actCtx, params.SurfaceID, true); err != nil {
 			return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
 		}
@@ -658,6 +701,9 @@ func (r *Router) executeActionBounded(
 	case "surface.resume":
 		if r.watch == nil {
 			return channelv1.InboundActionResult{OK: false, Error: "watch manager unavailable"}, nil
+		}
+		if err := r.verifySurfaceOwnership(actCtx, channelID, params.SurfaceID); err != nil {
+			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
 		}
 		if err := r.watch.SetPaused(actCtx, params.SurfaceID, false); err != nil {
 			return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
@@ -668,16 +714,23 @@ func (r *Router) executeActionBounded(
 		if r.watch == nil {
 			return channelv1.InboundActionResult{OK: false, Error: "watch manager unavailable"}, nil
 		}
+		if err := r.verifySurfaceOwnership(actCtx, channelID, params.SurfaceID); err != nil {
+			return channelv1.InboundActionResult{OK: false, Error: "surface not found"}, nil
+		}
 		if err := r.watch.Unwatch(actCtx, params.SurfaceID); err != nil {
 			return channelv1.InboundActionResult{OK: false, Error: err.Error()}, nil
 		}
 		return channelv1.InboundActionResult{OK: true, Toast: "Surface unwatched"}, nil
 
-	case "approval.approve", "approval.deny":
+	case "approval.approve", "approval.deny", "approval.reject":
 		if r.chat == nil {
 			return channelv1.InboundActionResult{OK: false, Error: "chat bridge unavailable"}, nil
 		}
 		approvalID, _ := params.Params["approval_id"].(string)
+		approvalID = strings.TrimSpace(approvalID)
+		if approvalID == "" {
+			return channelv1.InboundActionResult{OK: false, Error: "approval_id is required"}, nil
+		}
 		reason, _ := params.Params["reason"].(string)
 		approve := strings.EqualFold(params.ActionID, "approval.approve")
 		if err := r.chat.ResolveApproval(actCtx, ApprovalDecisionRequest{

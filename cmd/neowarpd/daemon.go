@@ -34,6 +34,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/feeds"
+	"github.com/Rycen7822/NeoWarp/core/livestream"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
@@ -214,6 +215,8 @@ type Daemon struct {
 	chatSvc               *chat.Service
 	botsSvc               *botsservice.Service
 	projectsSvc           *projects.Service
+	livestreamReg         *livestream.Registry
+	channelsRT            *channelsRuntime
 	feedSup               *feeds.Supervisor
 	feedUnsub             func()
 	feedStateReset        func(string)
@@ -476,6 +479,9 @@ func newDaemonWithOptions(
 	if d.cfg.Role != RoleTools && d.hasPendingAgentHandoff() {
 		_, _ = d.ensureChatService(ctx)
 	}
+	if d.cfg.Role != RoleTools {
+		d.startEnabledChannels(ctx)
+	}
 	d.refreshIdleTimer()
 	return d, nil
 }
@@ -686,6 +692,10 @@ func (d *Daemon) onIdleTimerFired(gen uint64) {
 }
 
 func (d *Daemon) closeLazyServices() {
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	d.shutdownChannels(shutCtx)
+	shutCancel()
+
 	d.svcMu.Lock()
 	d.svcDraining = true
 	chatSvc := d.chatSvc
@@ -710,6 +720,7 @@ func (d *Daemon) closeLazyServices() {
 	d.closeEdgeClient()
 	d.closeSwarmWatchers()
 	d.closeFeedSupervisor()
+	d.closeLivestreamRegistry()
 }
 
 func (d *Daemon) policyEngine() *policy.Engine {
@@ -860,6 +871,7 @@ func (d *Daemon) registerMethods() {
 		d.registerProjectsMethods()
 		d.registerSQLiteMethods()
 		d.registerControlMethods()
+		d.registerChannelMethods()
 	default:
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
@@ -871,6 +883,7 @@ func (d *Daemon) registerMethods() {
 		d.registerSQLiteMethods()
 		d.registerControlMethods()
 		d.registerFeedMethods()
+		d.registerChannelMethods()
 	}
 }
 
@@ -1053,6 +1066,9 @@ func (d *Daemon) beginHandoffDrain(ctx context.Context, ws daemonWorkStats) (rpc
 	}
 	d.handoffMu.Unlock()
 
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	d.shutdownChannels(shutCtx)
+	shutCancel()
 	d.closeFeedSupervisor()
 	d.svcMu.Lock()
 	botsSvc := d.botsSvc
@@ -1205,6 +1221,9 @@ func (d *Daemon) initDeclarativeOverlays() {
 		err := home.ReloadOverrides()
 		return "bots-home", len(home.BuiltinWarehouseTemplates()), err
 	})
+	d.RegisterReloadConfigHook(func(dataDir string) (string, int, error) {
+		return d.reloadChannelManifests(dataDir)
+	})
 	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
 		if d.agentMgr == nil {
 			return "agent-host", 0, nil
@@ -1242,6 +1261,7 @@ func (d *Daemon) handleDaemonReloadConfig(ctx context.Context, raw json.RawMessa
 	externalEnabled := settings.EffectiveAgentSelfControlExternalClients()
 	autoApprove := settings.BotsAutoApproveUIActions
 	d.autoApproveUI.Store(autoApprove)
+	d.updateLivestreamPolicy(settings)
 	if d.mcpSrv != nil {
 		d.controlMu.Lock()
 		d.mcpSrv.SetPolicy(pluginEnabled, externalEnabled)
@@ -1755,9 +1775,10 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 
 	d.draining.Store(true)
 	d.stopDBShrinkTimer()
-	d.closeLazyServices()
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	d.shutdownChannels(dctx)
+	d.closeLazyServices()
 
 	rep := rpcv1.DaemonDrainResult{DrainedCleanly: true}
 	if d.db != nil {
