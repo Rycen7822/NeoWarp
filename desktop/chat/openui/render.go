@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	coreopenui "github.com/Rycen7822/NeoWarp/core/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/mathview"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/svgview"
@@ -262,7 +263,7 @@ type renderCtx struct {
 	suppressCardFrame bool
 	suppressCardBump  bool
 	depsCache         map[Expr]reactiveDeps
-	evalCache         *evalContext
+	evalCache         *coreopenui.Evaluator
 	evalCacheRev      uint64
 	scopePath         string
 	scopeOcc          map[string]int
@@ -875,14 +876,14 @@ func (rc *renderCtx) renderReactiveExpr(expr Expr, stmtID, formName string, loca
 }
 
 func (rc *renderCtx) renderMemoComponent(node *ComponentNode, renderStatic func(*ComponentNode)) bool {
-	if node == nil || node.rawExpr == nil {
+	if node == nil || node.RawExpr() == nil {
 		return false
 	}
-	deps := rc.depsFor(node.rawExpr)
+	deps := rc.depsFor(node.RawExpr())
 	if deps.empty() {
 		return false
 	}
-	call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+	call, stmtID, locals := node.RawExpr(), node.StatementID, node.Locals()
 	scope := rc.nextScope("dyn")
 	depth := rc.surfaceDepth
 	nodeMemo := ui.NewMemoFunc(func() *ComponentNode {
@@ -901,28 +902,21 @@ func (rc *renderCtx) renderMemoComponent(node *ComponentNode, renderStatic func(
 	return true
 }
 
-func (rc *renderCtx) liveEvalContext(locals map[string]any) *evalContext {
+func (rc *renderCtx) liveEvalContext(locals map[string]any) *coreopenui.Evaluator {
 	if len(locals) > 0 || rc.rt == nil {
 		return newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, locals)
 	}
 	curRev := rc.rt.evalSeq.Load()
 	ev := rc.evalCache
-	if ev == nil || ev.stmts == nil {
+	if ev == nil || !ev.Ready() {
 		ev = newDocEvalContext(rc.doc, rc.rt, rc.doc.Streaming, nil)
 		rc.evalCache = ev
 		rc.evalCacheRev = curRev
 	} else if rc.evalCacheRev != curRev {
-		clear(ev.memo)
-		clear(ev.visiting)
-		clear(ev.unresolved)
-		ev.errors = ev.errors[:0]
+		ev.ResetMemo()
 		rc.evalCacheRev = curRev
 	}
-	ev.depth = 0
-	ev.steps = 0
-	ev.eachIters = 0
-	ev.stringBytes = 0
-	ev.budgetExceeded = false
+	ev.ResetBudget()
 	return ev
 }
 
@@ -930,7 +924,7 @@ func (rc *renderCtx) evalLive(expr Expr, stmtID string, locals map[string]any) a
 	if rc.doc == nil || expr == nil {
 		return nil
 	}
-	return rc.liveEvalContext(locals).evalExpr(expr, stmtID, true)
+	return rc.liveEvalContext(locals).EvalExpr(expr, stmtID, true)
 }
 
 func (rc *renderCtx) evalComponentLive(call *CallExpr, stmtID string, locals map[string]any) *ComponentNode {
@@ -938,7 +932,7 @@ func (rc *renderCtx) evalComponentLive(call *CallExpr, stmtID string, locals map
 		return nil
 	}
 	ev := rc.liveEvalContext(locals)
-	if cn, ok := ev.evalComponentCall(call, stmtID, true).(*ComponentNode); ok {
+	if cn, ok := ev.EvalComponentCall(call, stmtID, true).(*ComponentNode); ok {
 		return cn
 	}
 	return nil
@@ -955,10 +949,10 @@ func sameComponentNodeDepth(a, b *ComponentNode, depth int) bool {
 	if a == nil || b == nil || depth > 32 {
 		return false
 	}
-	if a.Type != b.Type || a.StatementID != b.StatementID || a.rawExpr != b.rawExpr {
+	if a.Type != b.Type || a.StatementID != b.StatementID || a.RawExpr() != b.RawExpr() {
 		return false
 	}
-	return sameMapAnyDepth(a.Props, b.Props, depth+1) && sameMapAnyDepth(a.locals, b.locals, depth+1)
+	return sameMapAnyDepth(a.Props, b.Props, depth+1) && sameMapAnyDepth(a.Locals(), b.Locals(), depth+1)
 }
 
 func sameOpenUIValue(a, b any) bool {
@@ -1010,7 +1004,7 @@ func sameOpenUIValueDepth(a, b any, depth int) bool {
 			if xa.Action != ya.Action ||
 				!slices.Equal(xa.RawExprs, ya.RawExprs) ||
 				!sameAnySliceDepth(xa.Args, ya.Args, depth+1) ||
-				!sameMapAnyDepth(xa.locals, ya.locals, depth+1) {
+				!sameMapAnyDepth(xa.Locals(), ya.Locals(), depth+1) {
 				return false
 			}
 		}
@@ -1069,14 +1063,14 @@ func sameMapAnyDepth(a, b map[string]any, depth int) bool {
 }
 
 func (rc *renderCtx) propExpr(node *ComponentNode, propName string) Expr {
-	if node == nil || node.rawExpr == nil || rc.doc == nil || rc.doc.Library == nil {
+	if node == nil || node.RawExpr() == nil || rc.doc == nil || rc.doc.Library == nil {
 		return nil
 	}
 	spec, ok := rc.doc.Library.LookupComponent(node.Type)
 	if !ok {
 		return nil
 	}
-	argExprs, _ := resolveComponentArgExprs(node.rawExpr, spec)
+	argExprs, _ := resolveComponentArgExprs(node.RawExpr(), spec)
 	for i, ps := range spec.Props {
 		if ps.Name == propName {
 			if i < len(argExprs) {
@@ -1098,7 +1092,7 @@ func (rc *renderCtx) reactiveStringGetter(node *ComponentNode, propName string) 
 		return nil
 	}
 	stmtID := node.StatementID
-	locals := node.locals
+	locals := node.Locals()
 	return func() string {
 		rc.trackDeps(deps)
 		val := rc.evalLive(ex, stmtID, locals)
@@ -1527,7 +1521,7 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 			if usePreEval {
 				cachedVal = preEval[i]
 			}
-			rc.renderChildExpr(elExpr, node.StatementID, formName, node.locals, cachedVal, inRow)
+			rc.renderChildExpr(elExpr, node.StatementID, formName, node.Locals(), cachedVal, inRow)
 		}
 		return
 	}
@@ -1535,7 +1529,7 @@ func (rc *renderCtx) renderChildrenProp(node *ComponentNode, propName, formName 
 		rc.renderDynamicValue(node.Props[propName], formName, inRow)
 		return
 	}
-	if rc.renderReactiveExpr(chExpr, node.StatementID, formName, node.locals) {
+	if rc.renderReactiveExpr(chExpr, node.StatementID, formName, node.Locals()) {
 		return
 	}
 	rc.renderDynamicValue(node.Props[propName], formName, inRow)
@@ -1747,13 +1741,13 @@ func (rc *renderCtx) renderGridNode(node *ComponentNode, formName string) {
 			if usePreEval {
 				cachedVal = preEval[idx]
 			}
-			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.locals, cachedVal, false)
+			rc.renderChildExpr(arr.Elements[idx], node.StatementID, formName, node.Locals(), cachedVal, false)
 		})
 		return
 	}
 	if rawChExpr != nil {
 		if deps := rc.depsFor(rawChExpr); !deps.empty() {
-			stmtID, locals := node.StatementID, node.locals
+			stmtID, locals := node.StatementID, node.Locals()
 			scope := rc.nextScope("dyn")
 			depth := rc.surfaceDepth
 			chMemo := ui.NewMemoFunc(func() any {
@@ -2254,7 +2248,7 @@ func (rc *renderCtx) renderSelectNode(node *ComponentNode, formName string) {
 	}
 	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
 		if deps := rc.depsFor(itemsExpr); !deps.empty() {
-			stmtID, locals := node.StatementID, node.locals
+			stmtID, locals := node.StatementID, node.Locals()
 			rc.renderDynamicDeps(deps, func() {
 				renderOpts(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
 			})
@@ -2464,7 +2458,7 @@ func (rc *renderCtx) renderButtonNode(node *ComponentNode, formName string) {
 		}
 		liveLabel := label
 		if ex := rc.propExpr(node, "label"); ex != nil {
-			if v := rc.evalLive(ex, node.StatementID, node.locals); v != nil && v != omitted {
+			if v := rc.evalLive(ex, node.StatementID, node.Locals()); v != nil && v != omitted {
 				liveLabel = toStringJS(v)
 			}
 		}

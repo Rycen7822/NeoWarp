@@ -323,7 +323,7 @@ func (rc *renderCtx) renderStepperNode(node *ComponentNode, formName string) {
 
 func parseTimeOrNow(raw any) time.Time {
 	if pd, err := parseDateInput(raw); err == nil {
-		return time.Date(pd.year, pd.month, pd.day, 0, 0, 0, 0, time.UTC)
+		return time.Date(pd.Year, pd.Month, pd.Day, 0, 0, 0, 0, time.UTC)
 	}
 	n := nowFunc().UTC()
 	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)
@@ -344,7 +344,7 @@ func (rc *renderCtx) renderDatePickerNode(node *ComponentNode, formName string) 
 			func() string { return concatStringJS(stateSig.Get()) },
 			func(v, _ string) {
 				if pd, err := parseDateInput(v); err == nil {
-					t := time.Date(pd.year, pd.month, pd.day, 0, 0, 0, 0, time.UTC)
+					t := time.Date(pd.Year, pd.Month, pd.Day, 0, 0, 0, 0, time.UTC)
 					if !dateSig.Peek().Equal(t) {
 						dateSig.Set(t)
 					}
@@ -404,14 +404,14 @@ func (rc *renderCtx) renderDateRangePickerNode(node *ComponentNode, formName str
 				cur := rangeSig.Peek()
 				changed := false
 				if pd, err := parseDateInput(l); err == nil {
-					t := time.Date(pd.year, pd.month, pd.day, 0, 0, 0, 0, time.UTC)
+					t := time.Date(pd.Year, pd.Month, pd.Day, 0, 0, 0, 0, time.UTC)
 					if !cur.Start.Equal(t) {
 						cur.Start = t
 						changed = true
 					}
 				}
 				if pd, err := parseDateInput(r); err == nil {
-					t := time.Date(pd.year, pd.month, pd.day, 0, 0, 0, 0, time.UTC)
+					t := time.Date(pd.Year, pd.Month, pd.Day, 0, 0, 0, 0, time.UTC)
 					if !cur.End.Equal(t) {
 						cur.End = t
 						changed = true
@@ -603,7 +603,7 @@ func (rc *renderCtx) renderComboboxNode(node *ComponentNode, formName string) {
 	}
 	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
 		if deps := rc.depsFor(itemsExpr); !deps.empty() {
-			stmtID, locals := node.StatementID, node.locals
+			stmtID, locals := node.StatementID, node.Locals()
 			rc.renderDynamicDeps(deps, func() {
 				renderWithOpts(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
 			})
@@ -686,7 +686,7 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 		})
 	}
 	if !itemsDeps.empty() {
-		stmtID, locals := node.StatementID, node.locals
+		stmtID, locals := node.StatementID, node.Locals()
 		rc.renderDynamicDeps(itemsDeps, func() {
 			renderSegs(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
 		})
@@ -767,7 +767,7 @@ func (rc *renderCtx) renderRadioGroupNode(node *ComponentNode, formName string) 
 		}
 		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
 			if deps := rc.depsFor(itemsExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.locals
+				stmtID, locals := node.StatementID, node.Locals()
 				rc.renderDynamicDeps(deps, func() {
 					renderOptions(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
 				})
@@ -809,7 +809,7 @@ func (rc *renderCtx) renderChoiceNode(node *ComponentNode, formName string) {
 	noteSig := chState.noteSig
 	itemsExpr := rc.propExpr(node, "items")
 	itemsDeps := rc.depsFor(itemsExpr)
-	stmtID, locals := node.StatementID, node.locals
+	stmtID, locals := node.StatementID, node.Locals()
 	currentOpts := func() []selectOption {
 		if itemsExpr != nil && !itemsDeps.empty() {
 			rc.trackDeps(itemsDeps)
@@ -968,7 +968,7 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 
 	itemsExpr := rc.propExpr(node, "items")
 	itemsDeps := rc.depsFor(itemsExpr)
-	stmtID, locals := node.StatementID, node.locals
+	stmtID, locals := node.StatementID, node.Locals()
 	renderChipsList := func(renderOne func(opt selectOption)) {
 		if itemsExpr != nil && !itemsDeps.empty() {
 			rc.renderDynamicDeps(itemsDeps, func() {
@@ -1170,7 +1170,7 @@ func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string)
 		}
 		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
 			if deps := rc.depsFor(itemsExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.locals
+				stmtID, locals := node.StatementID, node.Locals()
 				rc.renderDynamicDeps(deps, func() {
 					renderCards(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
 				})
@@ -1288,7 +1288,7 @@ func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName st
 		}
 		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
 			if deps := rc.depsFor(itemsExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.locals
+				stmtID, locals := node.StatementID, node.Locals()
 				rc.renderDynamicDeps(deps, func() {
 					renderItems(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
 				})
@@ -1318,7 +1318,7 @@ func (rc *renderCtx) renderPressableNode(node *ComponentNode, formName string) {
 	selBvar := boundVarName(node.Props["selected"])
 	selExpr := rc.propExpr(node, "selected")
 	selDeps := rc.depsFor(selExpr)
-	stmtID, locals := node.StatementID, node.locals
+	stmtID, locals := node.StatementID, node.Locals()
 	isSelected := func() bool {
 		if selBvar != "" {
 			return toBool(rc.rt.Signal(selBvar).Get())

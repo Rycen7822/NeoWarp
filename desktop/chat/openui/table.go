@@ -118,7 +118,7 @@ func compareTableCells(a, b any) int {
 		pa, errA := parseDateInput(a)
 		pb, errB := parseDateInput(b)
 		if errA == nil && errB == nil {
-			return cmp.Compare(pa.dayNum, pb.dayNum)
+			return cmp.Compare(pa.DayNum, pb.DayNum)
 		}
 	}
 	return localeCompare(concatStringJS(a), concatStringJS(b))
@@ -135,8 +135,8 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 	ot := rc.ot
 	t := rc.t
 	var deps reactiveDeps
-	if node.rawExpr != nil {
-		deps = rc.depsFor(node.rawExpr)
+	if node.RawExpr() != nil {
+		deps = rc.depsFor(node.RawExpr())
 	}
 	initCols := toNodeSlice(node.Props["columns"])
 	if len(initCols) == 0 && deps.empty() {
@@ -165,7 +165,7 @@ func (rc *renderCtx) renderTableNode(node *ComponentNode) {
 	chartModeSig := wState.chartModeSig
 
 	searchable := toBool(node.Props["searchable"])
-	call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+	call, stmtID, locals := node.RawExpr(), node.StatementID, node.Locals()
 	var tableNodeMemo ui.Reader[*ComponentNode]
 	if !deps.empty() && call != nil {
 		tableNodeMemo = ui.NewMemoFunc(func() *ComponentNode {
@@ -655,7 +655,7 @@ func (rc *renderCtx) renderEditableTableNode(node *ComponentNode, formName strin
 		}
 	}
 	if !deps.empty() {
-		stmtID, locals := node.StatementID, node.locals
+		stmtID, locals := node.StatementID, node.Locals()
 		rc.renderDynamicDeps(deps, func() {
 			_ = wState.resetRev.Get()
 			colNames := extractStringList(asAnySlice(node.Props["columns"]))

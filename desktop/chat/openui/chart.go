@@ -51,7 +51,7 @@ func (rc *renderCtx) resolveChartTypeRaw(node *ComponentNode) string {
 		return raw
 	}
 	if ex := rc.propExpr(node, "type"); ex != nil {
-		v := rc.evalLive(ex, node.StatementID, node.locals)
+		v := rc.evalLive(ex, node.StatementID, node.Locals())
 		if v != nil && v != omitted {
 			return strings.TrimSpace(toStringJS(v))
 		}

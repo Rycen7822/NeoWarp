@@ -72,6 +72,7 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/core/bots/service",
 				modulePrefix + "/core/projects",
 				modulePrefix + "/core/openuilang",
+				modulePrefix + "/core/openui",
 				modulePrefix + "/core/livestream",
 				modulePrefix + "/core/feeds",
 				modulePrefix + "/core/sqliteinspect",

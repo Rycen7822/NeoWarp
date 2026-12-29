@@ -23,7 +23,14 @@ const (
 	maxHistBins    = 500
 )
 
-var nowFunc = time.Now
+var NowFunc = time.Now
+
+func nowFunc() time.Time {
+	if NowFunc == nil {
+		return time.Now()
+	}
+	return NowFunc()
+}
 
 type stdlibFn func(e *evalContext, stmtID string, args []any) (any, error)
 
@@ -99,9 +106,61 @@ func StdlibFunctionNames() []string {
 	return slices.Sorted(maps.Keys(stdlibFuncs))
 }
 
+func IsStdlibFunc(name string) bool {
+	return isStdlibFunc(name)
+}
+
 func isStdlibFunc(name string) bool {
 	_, ok := stdlibFuncs[name]
 	return ok
+}
+
+func ParseNumber(v any) (float64, bool) {
+	return stdNum(v)
+}
+
+func FormatValue(v any, formatKind string) (any, error) {
+	return fnFormat(nil, "", []any{v, formatKind})
+}
+
+func AllocateShares(total float64, weights []any, decimals float64) (any, error) {
+	return fnAllocate(nil, "", []any{total, weights, decimals})
+}
+
+func FormatGroupedNumber(n float64, minFrac, maxFrac int) string {
+	return formatGroupedNumber(n, minFrac, maxFrac)
+}
+
+func LooksLikeISODate(v any) bool {
+	return looksLikeISODate(v)
+}
+
+func ParseColorChannels(raw string) ([3]int, bool) {
+	return parseColorChannels(raw)
+}
+
+type ParsedDate struct {
+	Year    int
+	Month   time.Month
+	Day     int
+	DayNum  int64
+	Instant time.Time
+	HasTime bool
+}
+
+func ParseDateInput(v any) (ParsedDate, error) {
+	pd, err := parseDateInput(v)
+	if err != nil {
+		return ParsedDate{}, err
+	}
+	return ParsedDate{
+		Year:    pd.year,
+		Month:   pd.month,
+		Day:     pd.day,
+		DayNum:  pd.dayNum,
+		Instant: pd.instant,
+		HasTime: pd.hasTime,
+	}, nil
 }
 
 func (e *evalContext) evalStdlibFunc(call *CallExpr, stmtID string) any {

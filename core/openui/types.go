@@ -14,6 +14,20 @@ type ComponentNode struct {
 	locals      map[string]any
 }
 
+func (n *ComponentNode) RawExpr() *CallExpr {
+	if n == nil {
+		return nil
+	}
+	return n.rawExpr
+}
+
+func (n *ComponentNode) Locals() map[string]any {
+	if n == nil {
+		return nil
+	}
+	return n.locals
+}
+
 type BindingRef struct {
 	Var string
 }
@@ -23,6 +37,17 @@ type ActionStep struct {
 	Args     []any
 	RawExprs []Expr
 	locals   map[string]any
+}
+
+func (s ActionStep) Locals() map[string]any {
+	return s.locals
+}
+
+// EvalStateProvider exposes live $state, Query, and Mutation values during evaluation.
+type EvalStateProvider interface {
+	ReadState(name string) (val any, ok bool)
+	ReadQuery(name string) (val any, loaded bool)
+	ReadMutation(name string) (status string, data any, errMsg any, ok bool)
 }
 
 type ActionPlan struct {
@@ -138,15 +163,22 @@ type LiveQuerySummary struct {
 	Paused      bool
 }
 
-type mutationResult struct {
-	status string
-	data   any
-	errMsg any
+type MutationResult struct {
+	Status string
+	Data   any
+	ErrMsg any
 }
 
-type omittedValue struct{}
+type OmittedValue struct{}
 
-var omitted = omittedValue{}
+var Omitted = OmittedValue{}
+
+func IsOmitted(v any) bool {
+	_, ok := v.(OmittedValue)
+	return ok
+}
+
+var omitted = Omitted
 
 const (
 	maxSummarizeNodes = 5000
@@ -214,6 +246,10 @@ func (b *summarizeBudget) charge(n int) bool {
 		return false
 	}
 	return true
+}
+
+func SummarizeValue(v any) any {
+	return summarizeValue(v)
 }
 
 func summarizeValue(v any) any {

@@ -30,7 +30,7 @@ type evalContext struct {
 	stmts            map[string]*Statement
 	order            []string
 	streaming        bool
-	rt               *Runtime
+	state            EvalStateProvider
 	stateDefaults    map[string]any
 	readOnlyDefaults bool
 	queries          map[string]*QueryDef
@@ -48,6 +48,76 @@ type evalContext struct {
 	budgetExceeded   bool
 }
 
+// Evaluator evaluates OpenUI expressions against a Document and optional EvalStateProvider.
+type Evaluator struct {
+	ctx *evalContext
+}
+
+func NewDocEvaluator(doc *Document, state EvalStateProvider, streaming bool, locals map[string]any) *Evaluator {
+	return &Evaluator{ctx: newDocEvalContext(doc, state, streaming, locals)}
+}
+
+func (ev *Evaluator) EvalExpr(expr Expr, stmtID string, valuePos bool) any {
+	if ev == nil || ev.ctx == nil {
+		return nil
+	}
+	return ev.ctx.evalExpr(expr, stmtID, valuePos)
+}
+
+func (ev *Evaluator) EvalValue(expr Expr, stmtID string) any {
+	if ev == nil || ev.ctx == nil {
+		return nil
+	}
+	return ev.ctx.evalValue(expr, stmtID)
+}
+
+func (ev *Evaluator) EvalComponentCall(call *CallExpr, stmtID string, valuePos bool) any {
+	if ev == nil || ev.ctx == nil {
+		return nil
+	}
+	return ev.ctx.evalComponentCall(call, stmtID, valuePos)
+}
+
+func (ev *Evaluator) Ready() bool {
+	return ev != nil && ev.ctx != nil && ev.ctx.stmts != nil
+}
+
+func (ev *Evaluator) ResetMemo() {
+	if ev == nil || ev.ctx == nil {
+		return
+	}
+	clear(ev.ctx.memo)
+	clear(ev.ctx.visiting)
+	clear(ev.ctx.unresolved)
+	ev.ctx.errors = ev.ctx.errors[:0]
+}
+
+func (ev *Evaluator) ResetBudget() {
+	if ev == nil || ev.ctx == nil {
+		return
+	}
+	ev.ctx.depth = 0
+	ev.ctx.steps = 0
+	ev.ctx.eachIters = 0
+	ev.ctx.stringBytes = 0
+	ev.ctx.budgetExceeded = false
+}
+
+func EvaluateStatements(
+	lib *LibrarySpec,
+	stmts map[string]*Statement,
+	order []string,
+	incomplete bool,
+	streaming bool,
+	state EvalStateProvider,
+) *Document {
+	return evaluateParsedStatements(lib, stmts, order, incomplete, streaming, state)
+}
+
+func ApplyPropFallback(dst map[string]any, ps PropSpec, onMissingRequired func()) bool {
+	return applyPropFallback(dst, ps, onMissingRequired)
+}
+
 func applyPropFallback(dst map[string]any, ps PropSpec, onMissingRequired func()) bool {
 	if ps.HasDefault {
 		dst[ps.Name] = ps.Default
@@ -62,7 +132,7 @@ func applyPropFallback(dst map[string]any, ps PropSpec, onMissingRequired func()
 	return false
 }
 
-func newDocEvalContext(doc *Document, rt *Runtime, streaming bool, locals map[string]any) *evalContext {
+func newDocEvalContext(doc *Document, state EvalStateProvider, streaming bool, locals map[string]any) *evalContext {
 	lib := doc.Library
 	if lib == nil {
 		lib = DefaultNeoWarpLibrary()
@@ -72,7 +142,7 @@ func newDocEvalContext(doc *Document, rt *Runtime, streaming bool, locals map[st
 		stmts:            doc.Statements,
 		order:            doc.Order,
 		streaming:        streaming,
-		rt:               rt,
+		state:            state,
 		stateDefaults:    doc.StateDefaults,
 		readOnlyDefaults: true,
 		queries:          doc.Queries,
@@ -86,7 +156,7 @@ func newEvalContext(
 	stmts map[string]*Statement,
 	order []string,
 	streaming bool,
-	rt *Runtime,
+	state EvalStateProvider,
 ) *evalContext {
 	if lib == nil {
 		lib = DefaultNeoWarpLibrary()
@@ -96,7 +166,7 @@ func newEvalContext(
 		stmts:         stmts,
 		order:         order,
 		streaming:     streaming,
-		rt:            rt,
+		state:         state,
 		stateDefaults: make(map[string]any),
 		queries:       make(map[string]*QueryDef),
 		mutations:     make(map[string]*MutationDef),
@@ -197,9 +267,9 @@ func evaluateParsedStatements(
 	order []string,
 	incomplete bool,
 	streaming bool,
-	rt *Runtime,
+	state EvalStateProvider,
 ) *Document {
-	ev := newEvalContext(lib, stmts, order, streaming, rt)
+	ev := newEvalContext(lib, stmts, order, streaming, state)
 
 	for _, qd := range ev.queries {
 		ev.markExprReachable(qd.ToolExpr)
@@ -334,14 +404,10 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 		return nil
 	}
 	if st.Kind == StmtQuery {
-		if e.rt != nil {
-			e.rt.mu.RLock()
-			if slot := e.rt.queries[name]; slot != nil && slot.loaded {
-				res := slot.result
-				e.rt.mu.RUnlock()
+		if e.state != nil {
+			if res, loaded := e.state.ReadQuery(name); loaded {
 				return res
 			}
-			e.rt.mu.RUnlock()
 		}
 		if qd := e.queries[name]; qd != nil && qd.DefaultExpr != nil {
 			return e.evalExpr(qd.DefaultExpr, name, false)
@@ -349,13 +415,10 @@ func (e *evalContext) evalStatement(name string, valuePos bool) any {
 		return nil
 	}
 	if st.Kind == StmtMutation {
-		if e.rt != nil {
-			e.rt.mu.RLock()
-			if res, ok := e.rt.mutResults[name]; ok {
-				e.rt.mu.RUnlock()
-				return map[string]any{"status": res.status, "data": res.data, "error": res.errMsg}
+		if e.state != nil {
+			if status, data, errMsg, ok := e.state.ReadMutation(name); ok {
+				return map[string]any{"status": status, "data": data, "error": errMsg}
 			}
-			e.rt.mu.RUnlock()
 		}
 		return map[string]any{"status": "idle", "data": nil, "error": nil}
 	}
@@ -516,17 +579,14 @@ func (e *evalContext) evalExpr(expr Expr, stmtID string, valuePos bool) any {
 }
 
 func (e *evalContext) readState(name string) any {
-	if e.rt != nil {
+	if e.state != nil {
 		if !e.readOnlyDefaults {
 			if _, exists := e.stateDefaults[name]; !exists {
 				e.stateDefaults[name] = nil
 			}
 		}
-		e.rt.mu.RLock()
-		sig, ok := e.rt.signals[name]
-		e.rt.mu.RUnlock()
-		if ok {
-			return sig.Peek()
+		if val, ok := e.state.ReadState(name); ok {
+			return val
 		}
 	}
 	val, exists := e.stateDefaults[name]
@@ -847,6 +907,10 @@ func matchObjectProps(obj *ObjectExpr, props []PropSpec) ([]Expr, bool) {
 	return out, true
 }
 
+func ResolveComponentArgExprs(call *CallExpr, spec *ComponentSpec) ([]Expr, bool) {
+	return resolveComponentArgExprs(call, spec)
+}
+
 func resolveComponentArgExprs(call *CallExpr, spec *ComponentSpec) ([]Expr, bool) {
 	if call == nil || spec == nil || len(spec.Props) == 0 {
 		return nil, false
@@ -1042,6 +1106,10 @@ func (e *evalContext) validatePropValue(
 	return val, true
 }
 
+func ValueMatchesType(val any, ps PropSpec, streaming bool) bool {
+	return valueMatchesType(val, ps, streaming)
+}
+
 func valueMatchesType(val any, ps PropSpec, streaming bool) bool {
 	if ps.ComponentSlot {
 		cn, ok := val.(*ComponentNode)
@@ -1090,6 +1158,10 @@ func valueMatchesType(val any, ps PropSpec, streaming bool) bool {
 	}
 }
 
+func IsBuiltinFunc(name string) bool {
+	return isBuiltinFunc(name)
+}
+
 func isBuiltinFunc(name string) bool {
 	switch name {
 	case "Count", "First", "Last", "Sum", "Avg", "Min", "Max",
@@ -1097,6 +1169,10 @@ func isBuiltinFunc(name string) bool {
 		return true
 	}
 	return false
+}
+
+func IsBuiltinAction(name string) bool {
+	return isBuiltinAction(name)
 }
 
 func isBuiltinAction(name string) bool {
@@ -1403,6 +1479,10 @@ func strictParseNumber(v any) (float64, bool) {
 	return 0, false
 }
 
+func LocaleCompare(a, b string) int {
+	return localeCompare(a, b)
+}
+
 func localeCompare(a, b string) int {
 	ra, rb := []rune(a), []rune(b)
 	n := min(len(ra), len(rb))
@@ -1645,6 +1725,14 @@ func looseEqual(a, b any) bool {
 	}
 	return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
 }
+
+func SanitizeFiniteFloat(f float64) float64 { return sanitizeFiniteFloat(f) }
+func ToNumber(v any) float64                { return toNumber(v) }
+func ToBool(v any) bool                     { return toBool(v) }
+func ToStringJS(v any) string               { return toStringJS(v) }
+func ConcatStringJS(v any) string           { return concatStringJS(v) }
+func FormatNumberJS(n float64) string       { return formatNumberJS(n) }
+func ToMapAny(v any) map[string]any         { return toMapAny(v) }
 
 func toMapAny(v any) map[string]any {
 	if m, ok := v.(map[string]any); ok {

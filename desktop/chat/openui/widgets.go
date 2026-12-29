@@ -508,7 +508,7 @@ func (rc *renderCtx) renderTreeNode(node *ComponentNode) {
 	ui.Column().Role(ui.RoleTree).Label("Tree").Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
 		if nodesExpr := rc.propExpr(node, "nodes"); nodesExpr != nil {
 			if deps := rc.depsFor(nodesExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.locals
+				stmtID, locals := node.StatementID, node.Locals()
 				rc.renderDynamicDeps(deps, func() {
 					renderLevel(asAnySlice(rc.evalLive(nodesExpr, stmtID, locals)), 0, treeKey)
 				})
@@ -536,7 +536,7 @@ func formatRelativeTimeText(t kit.Tokens, raw any, now time.Time) string {
 	if now.IsZero() {
 		now = nowFunc()
 	}
-	diff := now.Sub(pd.instant)
+	diff := now.Sub(pd.Instant)
 	future := diff < 0
 	if future {
 		diff = -diff
@@ -951,7 +951,7 @@ func (rc *renderCtx) renderTimerNode(node *ComponentNode) {
 		)
 	} else if secExpr := rc.propExpr(node, "seconds"); secExpr != nil {
 		if deps := rc.depsFor(secExpr); !deps.empty() {
-			stmtID, locals := node.StatementID, node.locals
+			stmtID, locals := node.StatementID, node.Locals()
 			ui.Watch(
 				func() int {
 					rc.trackDeps(deps)
@@ -1312,7 +1312,7 @@ func (rc *renderCtx) renderBreakdownNode(node *ComponentNode, formName string) {
 			lastRaw := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, "bd"), func() map[string]float64 {
 				return make(map[string]float64)
 			})
-			call, stmtID, locals := node.rawExpr, node.StatementID, node.locals
+			call, stmtID, locals := node.RawExpr(), node.StatementID, node.Locals()
 			rc.renderDynamicDeps(deps, func() {
 				cur := node
 				if call != nil {

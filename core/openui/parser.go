@@ -37,7 +37,9 @@ type (
 	Statement      = openuilang.Statement
 )
 
-const maxParseDepth = openuilang.MaxParseDepth
+const MaxParseDepth = openuilang.MaxParseDepth
+
+const maxParseDepth = MaxParseDepth
 
 func PrepareSource(raw string) string { return openuilang.PrepareSource(raw) }
 func SplitStatements(prepared string, eof bool) ([]string, string) {
@@ -93,6 +95,10 @@ func SerializeTree(root *ComponentNode, lib *LibrarySpec, stateDefaults map[stri
 		}
 	}
 	return s.buf.String()
+}
+
+func SerializeValue(v any, lib *LibrarySpec) string {
+	return serializeValue(v, lib)
 }
 
 func serializeValue(v any, lib *LibrarySpec) string {

@@ -6,16 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
-	"github.com/Rycen7822/NeoWarp/core/openuilang"
+	coreopenui "github.com/Rycen7822/NeoWarp/core/openui"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,25 +22,6 @@ const (
 	forcedQueryExecTimeout = 8 * time.Second
 	maxBackoffSeconds      = 30
 )
-
-type forcedRefreshCtxKey struct{}
-
-// WithForcedRefresh marks a query context as a user-initiated manual refresh.
-func WithForcedRefresh(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, forcedRefreshCtxKey{}, true)
-}
-
-// IsForcedRefresh reports whether ctx originated from a manual user refresh action.
-func IsForcedRefresh(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, _ := ctx.Value(forcedRefreshCtxKey{}).(bool)
-	return v
-}
 
 type formValidatorEntry struct {
 	fn func() bool
@@ -106,17 +85,8 @@ type Runtime struct {
 	evalSeq        atomic.Uint64
 }
 
-func wrapToolHandler(fn ToolHandler) ToolHandlerCtx {
-	if fn == nil {
-		return nil
-	}
-	return func(_ context.Context, tool string, args map[string]any) (any, error) {
-		return fn(tool, args)
-	}
-}
-
 func NewRuntime(tools ToolHandler) *Runtime {
-	return NewRuntimeCtx(wrapToolHandler(tools))
+	return NewRuntimeCtx(coreopenui.WrapToolHandler(tools))
 }
 
 func NewRuntimeCtx(tools ToolHandlerCtx) *Runtime {
@@ -189,7 +159,48 @@ func (rt *Runtime) clearInFlightLocked(slot *querySlot) (context.CancelFunc, []f
 }
 
 func (rt *Runtime) SetToolHandler(fn ToolHandler) {
-	rt.SetToolHandlerCtx(wrapToolHandler(fn))
+	rt.SetToolHandlerCtx(coreopenui.WrapToolHandler(fn))
+}
+
+func (rt *Runtime) ReadState(name string) (any, bool) {
+	if rt == nil {
+		return nil, false
+	}
+	rt.mu.RLock()
+	sig, ok := rt.signals[name]
+	rt.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	return sig.Peek(), true
+}
+
+func (rt *Runtime) ReadQuery(name string) (any, bool) {
+	if rt == nil {
+		return nil, false
+	}
+	rt.mu.RLock()
+	slot := rt.queries[name]
+	if slot != nil && slot.loaded {
+		res := slot.result
+		rt.mu.RUnlock()
+		return res, true
+	}
+	rt.mu.RUnlock()
+	return nil, false
+}
+
+func (rt *Runtime) ReadMutation(name string) (string, any, any, bool) {
+	if rt == nil {
+		return "", nil, nil, false
+	}
+	rt.mu.RLock()
+	res, ok := rt.mutResults[name]
+	rt.mu.RUnlock()
+	if !ok {
+		return "", nil, nil, false
+	}
+	return res.Status, res.Data, res.ErrMsg, true
 }
 
 func (rt *Runtime) SetToolHandlerCtx(fn ToolHandlerCtx) {
@@ -980,28 +991,7 @@ func (rt *Runtime) ImportRuntimeSnapshot(snap RuntimeSnapshot) {
 }
 
 func cloneSnapshotValue(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = cloneSnapshotValue(val)
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, item := range x {
-			out[i] = cloneSnapshotValue(item)
-		}
-		return out
-	case []string:
-		return slices.Clone(x)
-	case map[string]string:
-		return maps.Clone(x)
-	case map[string]float64:
-		return maps.Clone(x)
-	default:
-		return v
-	}
+	return coreopenui.CloneSnapshotValue(v)
 }
 
 func encodeWidgetState(raw any) (any, bool) {
@@ -1288,108 +1278,8 @@ type pendingDefault struct {
 	val any
 }
 
-func writeExprSignature(b *strings.Builder, ex Expr) {
-	if ex == nil {
-		b.WriteString("nil")
-		return
-	}
-	switch x := ex.(type) {
-	case *openuilang.LiteralExpr:
-		fmt.Fprintf(b, "L(%T:%v)", x.Value, x.Value)
-	case *openuilang.RefExpr:
-		b.WriteString("R(")
-		b.WriteString(x.Name)
-		b.WriteByte(')')
-	case *openuilang.ArrayExpr:
-		b.WriteByte('[')
-		for i, el := range x.Elements {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeExprSignature(b, el)
-		}
-		b.WriteByte(']')
-	case *openuilang.ObjectExpr:
-		b.WriteByte('{')
-		for i, ent := range x.Entries {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.WriteString(ent.Key)
-			b.WriteByte(':')
-			writeExprSignature(b, ent.Value)
-		}
-		b.WriteByte('}')
-	case *openuilang.CallExpr:
-		if x.IsFunc {
-			b.WriteByte('@')
-		}
-		b.WriteString(x.Name)
-		b.WriteByte('(')
-		for i, arg := range x.Args {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			writeExprSignature(b, arg)
-		}
-		b.WriteByte(')')
-	case *openuilang.UnaryExpr:
-		b.WriteString("U(")
-		b.WriteString(x.Op)
-		b.WriteByte(',')
-		writeExprSignature(b, x.Operand)
-		b.WriteByte(')')
-	case *openuilang.BinaryExpr:
-		b.WriteString("B(")
-		b.WriteString(x.Op)
-		b.WriteByte(',')
-		writeExprSignature(b, x.Left)
-		b.WriteByte(',')
-		writeExprSignature(b, x.Right)
-		b.WriteByte(')')
-	case *openuilang.TernaryExpr:
-		b.WriteString("T(")
-		writeExprSignature(b, x.Cond)
-		b.WriteByte(',')
-		writeExprSignature(b, x.Then)
-		b.WriteByte(',')
-		writeExprSignature(b, x.Else)
-		b.WriteByte(')')
-	case *openuilang.MemberExpr:
-		writeExprSignature(b, x.Target)
-		b.WriteByte('.')
-		b.WriteString(x.Field)
-	case *openuilang.IndexExpr:
-		writeExprSignature(b, x.Target)
-		b.WriteByte('[')
-		writeExprSignature(b, x.Index)
-		b.WriteByte(']')
-	case *openuilang.BindAssignExpr:
-		b.WriteString("BA(")
-		b.WriteString(x.Name)
-		b.WriteByte(',')
-		writeExprSignature(b, x.Value)
-		b.WriteByte(')')
-	default:
-		fmt.Fprintf(b, "%T", ex)
-	}
-}
-
 func queryDefSignature(qd *QueryDef) string {
-	if qd == nil {
-		return ""
-	}
-	var b strings.Builder
-	writeExprSignature(&b, qd.ToolExpr)
-	b.WriteByte('|')
-	writeExprSignature(&b, qd.ArgsExpr)
-	b.WriteByte('|')
-	if qd.RefreshExpr != nil {
-		writeExprSignature(&b, qd.RefreshExpr)
-	} else {
-		fmt.Fprintf(&b, "%g", qd.RefreshSeconds)
-	}
-	return b.String()
+	return coreopenui.QueryDefSignature(qd)
 }
 
 func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pendingDefault, bool) {
@@ -1424,7 +1314,7 @@ func (rt *Runtime) applyDocumentDefaults(doc *Document, skipIfSame bool) ([]pend
 	}
 	var ctxState map[string]any
 	if strings.TrimSpace(doc.ContextJSON) != "" {
-		ctxState = extractContextStateMap(doc.ContextJSON)
+		ctxState = coreopenui.ExtractContextStateMap(doc.ContextJSON)
 	}
 	for k, def := range doc.StateDefaults {
 		rt.defaults[k] = def
@@ -1601,60 +1491,12 @@ func (rt *Runtime) recordToolCall(tool string, args map[string]any) {
 	rt.mu.Unlock()
 }
 
-func cloneToolValue(v any, depth int) any {
-	if depth > 32 || v == nil {
-		return v
-	}
-	switch x := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = cloneToolValue(val, depth+1)
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, val := range x {
-			out[i] = cloneToolValue(val, depth+1)
-		}
-		return out
-	default:
-		return v
-	}
-}
-
 func cloneToolArgs(args map[string]any) map[string]any {
-	if args == nil {
-		return nil
-	}
-	out, _ := cloneToolValue(args, 0).(map[string]any)
-	return out
+	return coreopenui.CloneToolArgs(args)
 }
 
 func inspectLiveResult(res any) (status, updatedAt string) {
-	status = "live"
-	m, ok := res.(map[string]any)
-	if !ok {
-		return status, ""
-	}
-	if raw, ok := m["status"].(string); ok {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "finished", "exited":
-			status = "finished"
-		case "idle":
-			status = "idle"
-		case "stopped", "idle_grace", "paused", "stale":
-			status = "stopped"
-		case "error", "wsl_stopped":
-			status = "error"
-		case "live", "running", "starting":
-			status = "live"
-		}
-	}
-	if ts, ok := m["updated_at"].(string); ok {
-		updatedAt = strings.TrimSpace(ts)
-	}
-	return status, updatedAt
+	return coreopenui.InspectLiveResult(res)
 }
 
 func (rt *Runtime) applyQueryOutcomeLocked(name, toolName, sig string, res any, err error) bool {
@@ -1720,8 +1562,11 @@ func (rt *Runtime) applyQueryOutcomeLocked(name, toolName, sig string, res any, 
 }
 
 func evalToolTarget(doc *Document, rt *Runtime, id string, toolExpr, argsExpr Expr) (string, map[string]any) {
-	ev := newDocEvalContext(doc, rt, false, nil)
-	return toStringJS(ev.evalExpr(toolExpr, id, false)), toMapAny(ev.evalExpr(argsExpr, id, false))
+	var state coreopenui.EvalStateProvider
+	if rt != nil {
+		state = rt
+	}
+	return coreopenui.EvalToolTarget(doc, state, id, toolExpr, argsExpr)
 }
 
 func (rt *Runtime) execQuery(doc *Document, tools ToolHandlerCtx, name string, qd *QueryDef, force, userForced bool) (executed, succeeded bool) {
@@ -1830,7 +1675,7 @@ func (rt *Runtime) hasToolHandler() bool {
 }
 
 func isPositiveRefresh(sec float64) bool {
-	return sec > 0 && !math.IsNaN(sec) && !math.IsInf(sec, 0)
+	return coreopenui.IsPositiveRefresh(sec)
 }
 
 func (rt *Runtime) evalQueryRefreshSeconds(doc *Document, id string, qd *QueryDef) float64 {
@@ -1839,7 +1684,7 @@ func (rt *Runtime) evalQueryRefreshSeconds(doc *Document, id string, qd *QueryDe
 	}
 	if qd.RefreshExpr != nil && doc != nil && rt != nil {
 		ev := newDocEvalContext(doc, rt, false, nil)
-		return toNumber(ev.evalExpr(qd.RefreshExpr, id, false))
+		return toNumber(ev.EvalExpr(qd.RefreshExpr, id, false))
 	}
 	return qd.RefreshSeconds
 }
@@ -2625,83 +2470,11 @@ func (rt *Runtime) runQueriesIfNeeded() {
 }
 
 func collectQueryDeps(doc *Document, qd *QueryDef) []string {
-	refs := append(openuilang.CollectExprRefs(qd.ToolExpr), openuilang.CollectExprRefs(qd.ArgsExpr)...)
-	visited := make(map[string]bool)
-	depSet := make(map[string]bool)
-	var deps []string
-	var walk func(name string)
-	walk = func(name string) {
-		if visited[name] {
-			return
-		}
-		visited[name] = true
-		if _, isQ := doc.Queries[name]; isQ {
-			if !depSet[name] {
-				depSet[name] = true
-				deps = append(deps, name)
-			}
-			return
-		}
-		if st, ok := doc.Statements[name]; ok && st != nil {
-			for _, sub := range openuilang.CollectExprRefs(st.Expr) {
-				walk(sub)
-			}
-		}
-	}
-	for _, r := range refs {
-		walk(r)
-	}
-	return deps
+	return coreopenui.CollectQueryDeps(doc, qd)
 }
 
 func topoOrderQueries(doc *Document) ([]string, map[string][]string) {
-	if doc == nil || len(doc.Queries) == 0 {
-		return nil, nil
-	}
-	orderIdx := make(map[string]int, len(doc.Queries))
-	queryNames := make([]string, 0, len(doc.Queries))
-	for _, name := range doc.Order {
-		if _, ok := doc.Queries[name]; ok {
-			orderIdx[name] = len(queryNames)
-			queryNames = append(queryNames, name)
-		}
-	}
-	depsByQuery := make(map[string][]string, len(queryNames))
-	inDegree := make(map[string]int, len(queryNames))
-	dependents := make(map[string][]string, len(queryNames))
-	for _, name := range queryNames {
-		deps := collectQueryDeps(doc, doc.Queries[name])
-		depsByQuery[name] = deps
-		inDegree[name] = len(deps)
-		for _, dep := range deps {
-			dependents[dep] = append(dependents[dep], name)
-		}
-	}
-	ready := make([]string, 0, len(queryNames))
-	for _, name := range queryNames {
-		if inDegree[name] == 0 {
-			ready = append(ready, name)
-		}
-	}
-	ordered := make([]string, 0, len(queryNames))
-	for len(ready) > 0 {
-		bestPos := 0
-		for i := 1; i < len(ready); i++ {
-			if orderIdx[ready[i]] < orderIdx[ready[bestPos]] {
-				bestPos = i
-			}
-		}
-		cur := ready[bestPos]
-		ready = append(ready[:bestPos], ready[bestPos+1:]...)
-		ordered = append(ordered, cur)
-		for _, dep := range dependents[cur] {
-			inDegree[dep]--
-			if inDegree[dep] == 0 {
-				ready = append(ready, dep)
-			}
-		}
-	}
-	return ordered, depsByQuery
+	return coreopenui.TopoOrderQueries(doc)
 }
 
 func (rt *Runtime) queryBlockedByDep(queryID string, deps []string, blocked map[string]bool) bool {
@@ -2747,7 +2520,7 @@ func (rt *Runtime) dispatchActionSteps(steps []ActionStep, formName string, onEv
 				if varName, ok := step.Args[0].(string); ok && strings.HasPrefix(varName, "$") {
 					val := step.Args[1]
 					if len(step.RawExprs) >= 2 {
-						if live, ok := rt.evalStepExpr(step.RawExprs[1], step.locals); ok {
+						if live, ok := rt.evalStepExpr(step.RawExprs[1], step.Locals()); ok {
 							val = live
 						}
 					}
@@ -2803,7 +2576,7 @@ func (rt *Runtime) dispatchActionSteps(steps []ActionStep, formName string, onEv
 			if len(args) >= 1 {
 				u = toStringJS(args[0])
 			}
-			if safeURL, allowed := validateOpenURL(u); allowed {
+			if safeURL, allowed := SafeOpenURL(u); allowed {
 				emit("open_url", "", map[string]any{"url": safeURL})
 			}
 
@@ -2844,7 +2617,7 @@ func (rt *Runtime) dispatchActionSteps(steps []ActionStep, formName string, onEv
 	}
 }
 
-func (rt *Runtime) newStepEvalContext(locals map[string]any) *evalContext {
+func (rt *Runtime) newStepEvalContext(locals map[string]any) *coreopenui.Evaluator {
 	rt.mu.RLock()
 	doc := rt.doc
 	rt.mu.RUnlock()
@@ -2859,20 +2632,20 @@ func (rt *Runtime) evalStepExpr(expr Expr, locals map[string]any) (any, bool) {
 	if ev == nil {
 		return nil, false
 	}
-	return ev.evalValue(expr, ""), true
+	return ev.EvalValue(expr, ""), true
 }
 
 func (rt *Runtime) evalActionStepArgs(step ActionStep) []any {
 	if len(step.RawExprs) == 0 {
 		return step.Args
 	}
-	ev := rt.newStepEvalContext(step.locals)
+	ev := rt.newStepEvalContext(step.Locals())
 	if ev == nil {
 		return step.Args
 	}
 	out := make([]any, len(step.RawExprs))
 	for i, ex := range step.RawExprs {
-		out[i] = ev.evalValue(ex, "")
+		out[i] = ev.EvalValue(ex, "")
 	}
 	return out
 }
@@ -2910,7 +2683,7 @@ func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), d
 	}
 	if tools == nil {
 		rt.mu.Lock()
-		rt.mutResults[target] = mutationResult{status: "error", errMsg: "tool not found"}
+		rt.mutResults[target] = mutationResult{Status: "error", ErrMsg: "tool not found"}
 		rt.mu.Unlock()
 		rt.bumpQueryRevision()
 		if done != nil {
@@ -2942,7 +2715,7 @@ func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), d
 				return
 			}
 			if err != nil {
-				rt.mutResults[target] = mutationResult{status: "error", errMsg: err.Error()}
+				rt.mutResults[target] = mutationResult{Status: "error", ErrMsg: err.Error()}
 				rt.mu.Unlock()
 				rt.bumpQueryRevision()
 				if done != nil {
@@ -2950,7 +2723,7 @@ func (rt *Runtime) runStatementTargetAsync(target string, postUI func(func()), d
 				}
 				return
 			}
-			rt.mutResults[target] = mutationResult{status: "success", data: res}
+			rt.mutResults[target] = mutationResult{Status: "success", Data: res}
 			rt.mu.Unlock()
 			rt.bumpQueryRevision()
 			if done != nil {
@@ -2992,7 +2765,7 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 	}
 	if tools == nil {
 		rt.mu.Lock()
-		rt.mutResults[target] = mutationResult{status: "error", errMsg: "tool not found"}
+		rt.mutResults[target] = mutationResult{Status: "error", ErrMsg: "tool not found"}
 		rt.mu.Unlock()
 		rt.bumpQueryRevision()
 		return false
@@ -3004,197 +2777,19 @@ func (rt *Runtime) runStatementTarget(target string) bool {
 	cancel()
 	rt.mu.Lock()
 	if err != nil {
-		rt.mutResults[target] = mutationResult{status: "error", errMsg: err.Error()}
+		rt.mutResults[target] = mutationResult{Status: "error", ErrMsg: err.Error()}
 		rt.mu.Unlock()
 		rt.bumpQueryRevision()
 		return false
 	}
-	rt.mutResults[target] = mutationResult{status: "success", data: res}
+	rt.mutResults[target] = mutationResult{Status: "success", Data: res}
 	rt.mu.Unlock()
 	rt.bumpQueryRevision()
 	return true
 }
 
 func buildCustomActionParams(spec *ActionSpec, args []any) (map[string]any, bool) {
-	params := make(map[string]any, len(spec.Params))
-	for i, ps := range spec.Params {
-		var val any
-		hasArg := i < len(args)
-		if hasArg {
-			val = args[i]
-		}
-		if !hasArg || val == nil {
-			if applyPropFallback(params, ps, nil) {
-				return nil, false
-			}
-			continue
-		}
-		if !valueMatchesType(val, ps, false) {
-			return nil, false
-		}
-		params[ps.Name] = val
-	}
-	return params, true
-}
-
-func validateOpenURL(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", false
-	}
-	for _, r := range trimmed {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return "", false
-		}
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil {
-		return "", false
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if (scheme != "http" && scheme != "https") || strings.TrimSpace(parsed.Hostname()) == "" {
-		return "", false
-	}
-	return trimmed, true
-}
-
-func SafeOpenURL(raw string) (string, bool) {
-	return validateOpenURL(raw)
-}
-
-// ExtractOpenUIContext returns the last ]]>openui:context section following the last content marker.
-func ExtractOpenUIContext(raw string) (string, bool) {
-	if !strings.Contains(raw, "]]>openui:") {
-		return "", false
-	}
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	lines := strings.Split(norm, "\n")
-	type sec struct {
-		kind  string
-		lines []string
-	}
-	sections := []sec{{kind: ""}}
-	for _, ln := range lines {
-		if strings.HasPrefix(ln, "]]>openui:") {
-			tag := strings.TrimPrefix(ln, "]]>openui:")
-			kind, _, _ := strings.Cut(tag, "?")
-			kind = strings.TrimSpace(kind)
-			if kind == "end" {
-				sections = append(sections, sec{kind: "end"})
-				continue
-			}
-			sections = append(sections, sec{kind: kind})
-			continue
-		}
-		sections[len(sections)-1].lines = append(sections[len(sections)-1].lines, ln)
-	}
-	winContent := 0
-	for i, s := range sections {
-		if s.kind == "content" {
-			winContent = i
-		}
-	}
-	winContext := -1
-	for i, s := range sections {
-		if s.kind == "context" {
-			winContext = i
-		}
-	}
-	if winContext < 0 || (winContent > 0 && winContext < winContent) {
-		return "", false
-	}
-	return strings.TrimSpace(strings.Join(sections[winContext].lines, "\n")), true
-}
-
-// ParseOpenUIContext extracts and decodes ]]>openui:context, returning (decodedOrNil, raw, found).
-func ParseOpenUIContext(raw string) (any, string, bool) {
-	rawCtx, found := ExtractOpenUIContext(raw)
-	if !found {
-		return nil, "", false
-	}
-	if rawCtx == "" {
-		return nil, "", true
-	}
-	var parsed any
-	if err := json.Unmarshal([]byte(rawCtx), &parsed); err != nil {
-		return nil, rawCtx, true
-	}
-	return parsed, rawCtx, true
-}
-
-func FormatOpenUIContext(content string, ctx any, includeEnd bool) (string, error) {
-	var b strings.Builder
-	b.WriteString("]]>openui:content\n")
-	b.WriteString(content)
-	if ctx != nil {
-		var payload string
-		if s, ok := ctx.(string); ok {
-			payload = strings.TrimSpace(s)
-		} else {
-			raw, err := json.Marshal(ctx)
-			if err != nil {
-				return "", err
-			}
-			payload = string(raw)
-		}
-		if payload != "" {
-			b.WriteString("\n]]>openui:context\n")
-			b.WriteString(payload)
-		}
-	}
-	if includeEnd {
-		b.WriteString("\n]]>openui:end")
-	}
-	return b.String(), nil
-}
-
-func ParseBatchWithContext(lib *LibrarySpec, source string) *Document {
-	doc := ParseBatch(lib, source)
-	if doc != nil {
-		if ctxJSON, ok := ExtractOpenUIContext(source); ok {
-			doc.ContextJSON = ctxJSON
-		}
-	}
-	return doc
-}
-
-func extractContextStateMap(rawOrJSON string) map[string]any {
-	payload := strings.TrimSpace(rawOrJSON)
-	if extracted, ok := ExtractOpenUIContext(payload); ok {
-		payload = extracted
-	}
-	if payload == "" {
-		return nil
-	}
-	var decoded any
-	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
-		return nil
-	}
-	out := make(map[string]any)
-	collectStateObj := func(m map[string]any) {
-		for k, v := range m {
-			if !strings.HasPrefix(k, "$") || len(k) < 2 {
-				continue
-			}
-			if wrapped, ok := v.(map[string]any); ok {
-				if inner, has := wrapped["value"]; has {
-					v = inner
-				}
-			}
-			out[k] = v
-		}
-	}
-	switch x := decoded.(type) {
-	case map[string]any:
-		collectStateObj(x)
-	case []any:
-		for _, item := range x {
-			if m, ok := item.(map[string]any); ok {
-				collectStateObj(m)
-			}
-		}
-	}
-	return out
+	return coreopenui.BuildCustomActionParams(spec, args)
 }
 
 // ApplyOpenUIContext hydrates $state signals from a context envelope/JSON and runs affected queries.
@@ -3202,7 +2797,7 @@ func (rt *Runtime) ApplyOpenUIContext(rawOrJSON string) bool {
 	if rt == nil {
 		return false
 	}
-	stateMap := extractContextStateMap(rawOrJSON)
+	stateMap := coreopenui.ExtractContextStateMap(rawOrJSON)
 	if len(stateMap) == 0 {
 		return false
 	}
@@ -3216,90 +2811,4 @@ func (rt *Runtime) ApplyOpenUIContext(rawOrJSON string) bool {
 	rt.bumpRevision()
 	rt.runQueriesForInteraction()
 	return true
-}
-
-// FormatActionMessage formats ev and its captured form fields into a deterministic reply message.
-func FormatActionMessage(ev ActionEvent) string {
-	var b strings.Builder
-	msg := strings.TrimSpace(ev.HumanFriendlyMessage)
-	if msg != "" {
-		b.WriteString(msg)
-	}
-	if len(ev.FormState) > 0 {
-		fields := ev.FormState
-		if name := strings.TrimSpace(ev.FormName); name != "" {
-			if nested, ok := ev.FormState[name].(map[string]any); ok {
-				fields = nested
-			} else {
-				fields = nil
-			}
-		}
-		plainKeys := make(map[string]bool, len(fields))
-		for k := range fields {
-			if !strings.HasPrefix(k, "$") {
-				if clean := strings.TrimSpace(k); clean != "" {
-					plainKeys[clean] = true
-				}
-			}
-		}
-		flat := make(map[string]string, len(fields))
-		for k, rawVal := range fields {
-			isDollar := strings.HasPrefix(k, "$")
-			cleanKey := strings.TrimSpace(strings.TrimPrefix(k, "$"))
-			if cleanKey == "" || (isDollar && plainKeys[cleanKey]) {
-				continue
-			}
-			val := rawVal
-			if m, ok := rawVal.(map[string]any); ok {
-				if inner, has := m["value"]; has {
-					val = inner
-				}
-			}
-			if val == nil {
-				continue
-			}
-			txt := strings.TrimSpace(toStringJS(val))
-			if txt == "" {
-				continue
-			}
-			if _, exists := flat[cleanKey]; !exists || !isDollar {
-				flat[cleanKey] = txt
-			}
-		}
-		keys := make([]string, 0, len(flat))
-		for k := range flat {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		var lines []string
-		for _, k := range keys {
-			lines = append(lines, fmt.Sprintf("- %s: %s", k, flat[k]))
-		}
-		if len(lines) > 0 {
-			if b.Len() > 0 {
-				b.WriteString("\n\n")
-			}
-			if name := strings.TrimSpace(ev.FormName); name != "" {
-				b.WriteString("Form (")
-				b.WriteString(name)
-				b.WriteString("):\n")
-			}
-			b.WriteString(strings.Join(lines, "\n"))
-		}
-	}
-	if ev.Params != nil {
-		if ctxVal, ok := ev.Params["context"]; ok && ctxVal != nil {
-			if raw, err := json.Marshal(ctxVal); err == nil {
-				ctxStr := strings.TrimSpace(string(raw))
-				if ctxStr != "" && ctxStr != `""` && ctxStr != "null" && ctxStr != "{}" && ctxStr != "[]" {
-					if b.Len() > 0 {
-						b.WriteString("\n\n")
-					}
-					b.WriteString("Context: ")
-					b.WriteString(ctxStr)
-				}
-			}
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
