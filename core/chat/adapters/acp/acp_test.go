@@ -4159,6 +4159,11 @@ func TestACPSessionLoadEmitsHistoryReplayWithoutLeakingLiveEvents(t *testing.T) 
 					"messageId":     "a-ext-1",
 					"content":       map[string]any{"type": "text", "text": "all set"},
 				})
+				notify(map[string]any{
+					"sessionUpdate": "usage_update",
+					"used":          42000,
+					"size":          200000,
+				})
 				return map[string]any{"sessionId": "gem-sess-1"}, nil
 			default:
 				return map[string]any{}, nil
@@ -4217,5 +4222,8 @@ func TestACPSessionLoadEmitsHistoryReplayWithoutLeakingLiveEvents(t *testing.T) 
 	}
 	if replayEv.ReplayMessages[3].Role != "assistant" || replayEv.ReplayMessages[3].Blocks[0].Text != "all set" {
 		t.Fatalf("unexpected assistant replay msg: %+v", replayEv.ReplayMessages[3])
+	}
+	if replayEv.Usage == nil || replayEv.Usage.TotalTokens != 42000 || replayEv.Usage.ContextWindow != 200000 {
+		t.Fatalf("expected replay Usage (42000/200000), got %+v", replayEv.Usage)
 	}
 }

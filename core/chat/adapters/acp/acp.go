@@ -509,18 +509,19 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	if isLoad {
 		if method == "session/load" {
 			s.replayMu.Lock()
-			s.replay = newACPReplayCollector()
+			s.replay = newACPReplayCollector(isACPDisjointInputAgent(s.spec.Agent))
 			s.replayMu.Unlock()
 		}
 		s.loading.Store(true)
 	}
 	callErr := s.peer.Call(ctx, method, params, &resp)
 	var replayMsgs []adapters.HistoryReplayMessage
+	var replayUsage *adapters.TokenUsage
 	if isLoad {
 		s.loading.Store(false)
 		s.replayMu.Lock()
 		if s.replay != nil {
-			replayMsgs = s.replay.finish()
+			replayMsgs, replayUsage = s.replay.finish()
 			s.replay = nil
 		}
 		s.replayMu.Unlock()
@@ -585,11 +586,15 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 			return resolveAntigravityTranscriptPath(s.cfg, s.SessionID())
 		})
 	}
-	if len(replayMsgs) > 0 && !s.toolFree {
+	if (len(replayMsgs) > 0 || replayUsage != nil) && !s.toolFree {
+		if replayUsage != nil {
+			replayUsage = s.enrichACPUsage(replayUsage)
+		}
 		s.emit(adapters.SessionEvent{
 			Kind:           adapters.EventHistoryReplay,
 			SessionID:      s.SessionID(),
 			ReplayMessages: replayMsgs,
+			Usage:          replayUsage,
 		})
 	}
 

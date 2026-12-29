@@ -49,6 +49,7 @@ type externalTranscriptSyncState struct {
 	lastTurnBoundary  []byte
 	hasLastTurnStart  bool
 	hasPendingTool    bool
+	countedUsageIDs   map[string]struct{}
 	lastCheckedAt     time.Time
 }
 
@@ -74,6 +75,7 @@ type dbTranscriptAnchor struct {
 	lastContentIsExternal  bool
 	lastExternalRecordID   string
 	existingExtItems       map[string]existingExtItemInfo
+	existingExtRecordIDs   map[string]struct{}
 }
 
 type existingExtItemInfo struct {
@@ -416,17 +418,43 @@ func (s *Service) syncExternalTranscript(
 		changed = append(changed, cand)
 	}
 
+	countedIDs := make(map[string]struct{}, len(prevCopy.countedUsageIDs)+len(anchor.existingExtRecordIDs))
+	for id := range prevCopy.countedUsageIDs {
+		countedIDs[id] = struct{}{}
+	}
+	for id := range anchor.existingExtRecordIDs {
+		countedIDs[id] = struct{}{}
+	}
+
+	usageJSON, usageMerged, newUsageIDs := s.buildExternalContextUsageJSON(
+		ctx, sess, state.ContextUsageJSON, toBuild, countedIDs, len(changed) > 0 || anchor.lastContentIsExternal,
+	)
+
 	finalJournalSeq := state.LastSequence
 	var wires []chatjournal.WireItem
+	persistedUsage := ""
 	if len(changed) > 0 {
 		persisted, newSeq, builtWires := s.commitExternalItems(
-			ctx, sid, state.Epoch, provSID, startClearGen, changed,
+			ctx, sid, state.Epoch, provSID, startClearGen, changed, usageJSON,
 		)
 		if !persisted {
 			return 0, nil
 		}
 		finalJournalSeq = newSeq
 		wires = builtWires
+		persistedUsage = usageJSON
+	} else if usageJSON != "" {
+		if s.commitExternalUsageOnly(ctx, sid, state.Epoch, provSID, startClearGen, usageJSON) {
+			persistedUsage = usageJSON
+		}
+	}
+	if persistedUsage != "" {
+		for _, id := range newUsageIDs {
+			countedIDs[id] = struct{}{}
+		}
+		if usageMerged != nil {
+			s.syncIdleLiveEntryUsage(sid, *usageMerged, persistedUsage)
+		}
 	}
 
 	nextState := &externalTranscriptSyncState{
@@ -439,6 +467,7 @@ func (s *Service) syncExternalTranscript(
 		fileVersion:       &curVer,
 		lastJournalSeq:    finalJournalSeq,
 		hasPendingTool:    pendingTools > 0,
+		countedUsageIDs:   countedIDs,
 		lastCheckedAt:     time.Now().UTC(),
 	}
 	if useBaselineOnly {
@@ -465,8 +494,15 @@ func (s *Service) syncExternalTranscript(
 	s.extSyncStates[sid] = nextState
 	s.extSyncMu.Unlock()
 
-	if emitWire && len(wires) > 0 && !s.isSessionClosed(sid) && s.sessionClearGen(sid) == startClearGen {
-		s.emitWireBatchAtClearGen(sid, state.Epoch, startClearGen, wires, false)
+	if emitWire && (len(wires) > 0 || persistedUsage != "") &&
+		!s.isSessionClosed(sid) && s.sessionClearGen(sid) == startClearGen {
+		s.emitWireEventAtClearGen(sid, startClearGen, chatjournal.WireEvent{
+			Type:             chatjournal.WireEventBatch,
+			Epoch:            state.Epoch,
+			Items:            wires,
+			TurnRunning:      false,
+			ContextUsageJSON: persistedUsage,
+		})
 	}
 	return len(wires), nil
 }
@@ -946,7 +982,8 @@ func (s *Service) loadDBTranscriptAnchorExcluding(
 	excludeItemID string,
 ) (dbTranscriptAnchor, error) {
 	anchor := dbTranscriptAnchor{
-		existingExtItems: make(map[string]existingExtItemInfo),
+		existingExtItems:     make(map[string]existingExtItemInfo),
+		existingExtRecordIDs: make(map[string]struct{}),
 	}
 	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT item_id, kind, role, lifecycle_state, payload_json, LENGTH(output_blob), created_at
@@ -975,6 +1012,9 @@ func (s *Service) loadDBTranscriptAnchorExcluding(
 				payloadJSON: payloadJSON,
 				lifecycle:   lifecycle,
 				blobLen:     int(blobLen.Int64),
+			}
+			if recID := extractExternalRecordID(payloadJSON); recID != "" {
+				anchor.existingExtRecordIDs[recID] = struct{}{}
 			}
 		}
 		if kind == string(chatjournal.ItemKindTurn) ||
@@ -1674,6 +1714,7 @@ func (s *Service) commitExternalItems(
 	sessionID, epoch, providerSessionID string,
 	expectedClearGen uint64,
 	built []externalBuiltItem,
+	usageJSON string,
 ) (bool, int64, []chatjournal.WireItem) {
 	if len(built) == 0 || ctx.Err() != nil {
 		return false, 0, nil
@@ -1708,12 +1749,279 @@ func (s *Service) commitExternalItems(
 	if err := s.journal.UpsertItems(ctx, items); err != nil {
 		return false, 0, nil
 	}
+	nowRaw := chatjournal.FormatTime(time.Now().UTC())
+	if strings.TrimSpace(usageJSON) != "" {
+		_, _ = s.db.ExecContext(
+			ctx,
+			`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
+			 WHERE session_id = ? AND epoch = ?`,
+			usageJSON, nowRaw, sessionID, epoch,
+		)
+	}
 	_, _ = s.db.ExecContext(
 		ctx,
 		`UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND closed_at IS NULL`,
-		chatjournal.FormatTime(time.Now().UTC()), sessionID,
+		nowRaw, sessionID,
 	)
 	return true, nextSeq, wires
+}
+
+func (s *Service) commitExternalUsageOnly(
+	ctx context.Context,
+	sessionID, epoch, providerSessionID string,
+	expectedClearGen uint64,
+	usageJSON string,
+) bool {
+	if strings.TrimSpace(usageJSON) == "" || ctx.Err() != nil {
+		return false
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) ||
+		s.isTurnRunning(sessionID) || s.hasActiveDispatch(sessionID) ||
+		s.sessionClearGen(sessionID) != expectedClearGen {
+		return false
+	}
+	sess, state, err := s.journal.GetSessionAndState(ctx, sessionID)
+	if err != nil || isSessionRecordClosed(sess) ||
+		state.Epoch != epoch ||
+		strings.TrimSpace(sess.ProviderSessionID) != providerSessionID ||
+		strings.TrimSpace(state.ActiveTurnItemID) != "" {
+		return false
+	}
+	if strings.TrimSpace(state.ContextUsageJSON) == strings.TrimSpace(usageJSON) {
+		return false
+	}
+	_, err = s.db.ExecContext(
+		ctx,
+		`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
+		 WHERE session_id = ? AND epoch = ?`,
+		usageJSON, chatjournal.FormatTime(time.Now().UTC()), sessionID, epoch,
+	)
+	return err == nil
+}
+
+func (s *Service) buildExternalContextUsageJSON(
+	ctx context.Context,
+	sess chatjournal.Session,
+	prevRaw string,
+	toBuild []externalDecodedMsg,
+	countedIDs map[string]struct{},
+	allowUpdate bool,
+) (string, *adapters.TokenUsage, []string) {
+	if !allowUpdate || len(toBuild) == 0 {
+		return "", nil, nil
+	}
+	var (
+		hasAny                                   bool
+		lastIn, lastCR, lastCW, lastOut, lastTot int64
+		deltaIn, deltaCR, deltaCW, deltaOut      int64
+		lastModel                                string
+		newUsageIDs                              []string
+	)
+	seenInBatch := make(map[string]struct{})
+	for i, dm := range toBuild {
+		if m := strings.TrimSpace(dm.msg.Model); m != "" {
+			lastModel = m
+		}
+		u := dm.msg.Usage
+		if u == nil {
+			continue
+		}
+		normIn, normOut, normTot := adapters.NormalizeUsageCounts(
+			u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, 0, 0, true,
+		)
+		if normTot <= 0 && normIn <= 0 && normOut <= 0 && u.CacheReadInputTokens <= 0 && u.CacheCreationInputTokens <= 0 {
+			continue
+		}
+		hasAny = true
+		lastIn = normIn
+		lastCR = max(u.CacheReadInputTokens, 0)
+		lastCW = max(u.CacheCreationInputTokens, 0)
+		lastOut = normOut
+		lastTot = normTot
+
+		recID := strings.TrimSpace(dm.msg.ID)
+		if recID == "" {
+			recID = fmt.Sprintf("idx:%d", i)
+		}
+		if _, already := countedIDs[recID]; !already {
+			if _, dup := seenInBatch[recID]; !dup {
+				seenInBatch[recID] = struct{}{}
+				newUsageIDs = append(newUsageIDs, recID)
+				deltaIn += normIn
+				deltaCR += max(u.CacheReadInputTokens, 0)
+				deltaCW += max(u.CacheCreationInputTokens, 0)
+				deltaOut += normOut
+			}
+		}
+	}
+	if !hasAny {
+		return "", nil, nil
+	}
+
+	var prev adapters.TokenUsage
+	hasPrev := false
+	if clean := strings.TrimSpace(prevRaw); clean != "" {
+		if json.Unmarshal([]byte(clean), &prev) == nil {
+			hasPrev = true
+		}
+	}
+	merged := prev
+	merged.InputTokens = lastIn
+	merged.CacheReadTokens = lastCR
+	merged.CacheWriteTokens = lastCW
+	merged.OutputTokens = lastOut
+	merged.TotalTokens = lastTot
+	merged.ContextReset = false
+	merged.ResetContext = false
+	merged.UsageKey = ""
+
+	if merged.ContextWindow <= 0 {
+		model := lastModel
+		if model == "" {
+			model = s.loadSessionOptions(ctx, sess.ID).Model
+		}
+		if cached, ok := s.lookupCachedModel(ctx, sess, model); ok && cached.ContextWindow > 0 {
+			merged.ContextWindow = adapters.EffectiveProviderContextWindow(sess.ProviderKind, int64(cached.ContextWindow))
+		}
+	} else {
+		merged.ContextWindow = adapters.EffectiveProviderContextWindow(sess.ProviderKind, merged.ContextWindow)
+	}
+
+	if merged.InstructionsTokens > 0 {
+		merged.ConversationTokens = max(merged.TotalTokens-merged.InstructionsTokens, 0)
+	} else {
+		merged.ConversationTokens = merged.TotalTokens
+	}
+
+	baseIn := prev.SessionInputTokens
+	if baseIn <= 0 {
+		baseIn = prev.InputTokens
+	}
+	baseCR := prev.SessionCacheReadTokens
+	if baseCR <= 0 {
+		baseCR = prev.CacheReadTokens
+	}
+	baseCW := prev.SessionCacheWriteTokens
+	if baseCW <= 0 {
+		baseCW = prev.CacheWriteTokens
+	}
+	baseOut := prev.SessionOutputTokens
+	if baseOut <= 0 {
+		baseOut = prev.OutputTokens
+	}
+	if len(newUsageIDs) > 0 || !hasPrev {
+		merged.SessionInputTokens = max(baseIn, 0) + deltaIn
+		merged.SessionCacheReadTokens = max(baseCR, 0) + deltaCR
+		merged.SessionCacheWriteTokens = max(baseCW, 0) + deltaCW
+		merged.SessionOutputTokens = max(baseOut, 0) + deltaOut
+	}
+	if denom := lastIn + lastCR + lastCW; denom > 0 {
+		merged.CacheHitPct = float64(lastCR) * 100.0 / float64(denom)
+		merged.HasCacheHitPct = true
+	}
+
+	if hasPrev && !usageCountersChanged(prev, merged) {
+		return "", nil, newUsageIDs
+	}
+	raw, err := json.Marshal(&merged)
+	if err != nil {
+		return "", nil, nil
+	}
+	return string(raw), &merged, newUsageIDs
+}
+
+func (s *Service) mergeReplayUsageJSON(
+	ctx context.Context,
+	sess chatjournal.Session,
+	prevRaw string,
+	replayUsage *adapters.TokenUsage,
+) (string, *adapters.TokenUsage) {
+	if replayUsage == nil {
+		return "", nil
+	}
+	var prev adapters.TokenUsage
+	hasPrev := false
+	if clean := strings.TrimSpace(prevRaw); clean != "" {
+		if json.Unmarshal([]byte(clean), &prev) == nil {
+			hasPrev = true
+		}
+	}
+	merged := prev
+	if replayUsage.TotalTokens > 0 {
+		merged.TotalTokens = replayUsage.TotalTokens
+	}
+	if replayUsage.InputTokens > 0 {
+		merged.InputTokens = replayUsage.InputTokens
+	}
+	if replayUsage.OutputTokens > 0 {
+		merged.OutputTokens = replayUsage.OutputTokens
+	}
+	if replayUsage.CacheReadTokens > 0 {
+		merged.CacheReadTokens = replayUsage.CacheReadTokens
+	}
+	if replayUsage.CacheWriteTokens > 0 {
+		merged.CacheWriteTokens = replayUsage.CacheWriteTokens
+	}
+	if replayUsage.ContextWindow > 0 {
+		merged.ContextWindow = adapters.EffectiveProviderContextWindow(sess.ProviderKind, replayUsage.ContextWindow)
+	} else if merged.ContextWindow <= 0 {
+		model := s.loadSessionOptions(ctx, sess.ID).Model
+		if cached, ok := s.lookupCachedModel(ctx, sess, model); ok && cached.ContextWindow > 0 {
+			merged.ContextWindow = adapters.EffectiveProviderContextWindow(sess.ProviderKind, int64(cached.ContextWindow))
+		}
+	}
+	if replayUsage.InstructionsTokens > 0 {
+		merged.InstructionsTokens = replayUsage.InstructionsTokens
+	}
+	if merged.InstructionsTokens > 0 && merged.TotalTokens > 0 {
+		merged.ConversationTokens = max(merged.TotalTokens-merged.InstructionsTokens, 0)
+	} else if replayUsage.ConversationTokens > 0 {
+		merged.ConversationTokens = replayUsage.ConversationTokens
+	} else if merged.TotalTokens > 0 {
+		merged.ConversationTokens = merged.TotalTokens
+	}
+	if denom := merged.InputTokens + merged.CacheReadTokens + merged.CacheWriteTokens; denom > 0 {
+		merged.CacheHitPct = float64(merged.CacheReadTokens) * 100.0 / float64(denom)
+		merged.HasCacheHitPct = true
+	}
+	merged.ContextReset = false
+	merged.ResetContext = false
+	merged.UsageKey = ""
+	if hasPrev && !usageCountersChanged(prev, merged) {
+		return "", nil
+	}
+	raw, err := json.Marshal(&merged)
+	if err != nil {
+		return "", nil
+	}
+	return string(raw), &merged
+}
+
+func (s *Service) syncIdleLiveEntryUsage(sessionID string, merged adapters.TokenUsage, usageJSON string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || usageJSON == "" {
+		return
+	}
+	s.liveMu.Lock()
+	if entry := s.liveSessions[sessionID]; entry != nil {
+		entry.lastUsageJSON = usageJSON
+		entry.lastPersistedUsage = merged
+		entry.lastPersistedUsageJSON = usageJSON
+		entry.lastPersistedUsageAt = time.Now()
+		if merged.TotalTokens > 0 {
+			entry.lastTotalTokens = merged.TotalTokens
+		}
+		if merged.ContextWindow > 0 {
+			entry.contextWindow = merged.ContextWindow
+		}
+		if merged.InstructionsTokens > 0 {
+			entry.instructionsTokens = merged.InstructionsTokens
+		}
+		entry.usageSeeded = false
+		entry.usageLedger = sessionUsageLedger{}
+	}
+	s.liveMu.Unlock()
 }
 
 func externalItemID(prefix, providerSessionID, recordID string, subIdx int) string {
@@ -1804,9 +2112,10 @@ func (s *Service) applyLiveHistoryReplay(
 	ctx context.Context,
 	sessionID, fallbackEpoch, providerSessionID, beforeItemID string,
 	replayMsgs []adapters.HistoryReplayMessage,
+	replayUsage *adapters.TokenUsage,
 ) int {
 	sid := strings.TrimSpace(sessionID)
-	if s == nil || sid == "" || len(replayMsgs) == 0 || s.journal == nil || s.db == nil {
+	if s == nil || sid == "" || (len(replayMsgs) == 0 && replayUsage == nil) || s.journal == nil || s.db == nil {
 		return 0
 	}
 	if ctx == nil {
@@ -1840,47 +2149,59 @@ func (s *Service) applyLiveHistoryReplay(
 	}
 	startClearGen := s.sessionClearGen(sid)
 
-	decoded := decodedFromHistoryReplay(replayMsgs)
-	if len(decoded) == 0 {
-		return 0
-	}
-	anchor, err := s.loadDBTranscriptAnchorExcluding(ctx, sid, epoch, state.ContextBoundary, beforeItemID)
-	if err != nil {
-		return 0
-	}
-	startIdx := alignExternalTranscriptStart(anchor, decoded, state.ContextBoundary)
-	if startIdx < 0 || startIdx >= len(decoded) {
-		return 0
-	}
-	candidates, _ := buildExternalJournalItems(sid, epoch, provSID, decoded[startIdx:])
+	usageJSON, usageMerged := s.mergeReplayUsageJSON(ctx, sess, state.ContextUsageJSON, replayUsage)
+
 	var changed []externalBuiltItem
-	for _, cand := range candidates {
-		if prevInfo, exists := anchor.existingExtItems[cand.item.ItemID]; exists {
-			if prevInfo.payloadJSON == cand.item.PayloadJSON &&
-				prevInfo.lifecycle == cand.item.LifecycleState &&
-				prevInfo.blobLen == len(cand.item.OutputBlob) {
-				continue
+	decoded := decodedFromHistoryReplay(replayMsgs)
+	if len(decoded) > 0 {
+		anchor, aerr := s.loadDBTranscriptAnchorExcluding(ctx, sid, epoch, state.ContextBoundary, beforeItemID)
+		if aerr == nil {
+			startIdx := alignExternalTranscriptStart(anchor, decoded, state.ContextBoundary)
+			if startIdx >= 0 && startIdx < len(decoded) {
+				candidates, _ := buildExternalJournalItems(sid, epoch, provSID, decoded[startIdx:])
+				for _, cand := range candidates {
+					if prevInfo, exists := anchor.existingExtItems[cand.item.ItemID]; exists {
+						if prevInfo.payloadJSON == cand.item.PayloadJSON &&
+							prevInfo.lifecycle == cand.item.LifecycleState &&
+							prevInfo.blobLen == len(cand.item.OutputBlob) {
+							continue
+						}
+					}
+					changed = append(changed, cand)
+				}
 			}
 		}
-		changed = append(changed, cand)
 	}
-	if len(changed) == 0 {
+	if len(changed) == 0 && usageJSON == "" {
 		return 0
 	}
 
-	ok, removedIDs, wires := s.commitExternalReplayItems(
-		ctx, sid, epoch, startClearGen, strings.TrimSpace(beforeItemID), changed,
+	var (
+		ok         bool
+		removedIDs []string
+		wires      []chatjournal.WireItem
 	)
-	if !ok || len(wires) == 0 {
+	if len(changed) > 0 {
+		ok, removedIDs, wires = s.commitExternalReplayItems(
+			ctx, sid, epoch, startClearGen, strings.TrimSpace(beforeItemID), changed, usageJSON,
+		)
+	} else if usageJSON != "" {
+		ok = s.commitExternalReplayUsageOnly(ctx, sid, epoch, startClearGen, usageJSON)
+	}
+	if !ok {
 		return 0
 	}
-	if !s.isSessionClosed(sid) && s.sessionClearGen(sid) == startClearGen {
+	if usageJSON != "" && usageMerged != nil {
+		s.syncIdleLiveEntryUsage(sid, *usageMerged, usageJSON)
+	}
+	if !s.isSessionClosed(sid) && s.sessionClearGen(sid) == startClearGen && (len(wires) > 0 || usageJSON != "") {
 		s.emitWireEventAtClearGen(sid, startClearGen, chatjournal.WireEvent{
-			Type:           chatjournal.WireEventBatch,
-			Epoch:          epoch,
-			RemovedItemIDs: removedIDs,
-			Items:          wires,
-			TurnRunning:    s.isTurnRunning(sid),
+			Type:             chatjournal.WireEventBatch,
+			Epoch:            epoch,
+			RemovedItemIDs:   removedIDs,
+			Items:            wires,
+			TurnRunning:      s.isTurnRunning(sid),
+			ContextUsageJSON: usageJSON,
 		})
 	}
 	return len(changed)
@@ -1991,6 +2312,7 @@ func (s *Service) commitExternalReplayItems(
 	expectedClearGen uint64,
 	beforeItemID string,
 	built []externalBuiltItem,
+	usageJSON string,
 ) (bool, []string, []chatjournal.WireItem) {
 	if len(built) == 0 || ctx.Err() != nil {
 		return false, nil, nil
@@ -2108,13 +2430,24 @@ func (s *Service) commitExternalReplayItems(
 			return false, nil, nil
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE chat_state
-		SET last_sequence = MAX(last_sequence, ?), last_activity_at = ?
-		WHERE session_id = ? AND epoch = ?`,
-		finalMaxSeq, nowRaw, sessionID, epoch,
-	); err != nil {
-		return false, nil, nil
+	if strings.TrimSpace(usageJSON) != "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state
+			SET last_sequence = MAX(last_sequence, ?), context_usage_json = ?, last_activity_at = ?
+			WHERE session_id = ? AND epoch = ?`,
+			finalMaxSeq, usageJSON, nowRaw, sessionID, epoch,
+		); err != nil {
+			return false, nil, nil
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE chat_state
+			SET last_sequence = MAX(last_sequence, ?), last_activity_at = ?
+			WHERE session_id = ? AND epoch = ?`,
+			finalMaxSeq, nowRaw, sessionID, epoch,
+		); err != nil {
+			return false, nil, nil
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND closed_at IS NULL`,
@@ -2129,4 +2462,34 @@ func (s *Service) commitExternalReplayItems(
 		wires = append(wires, *shiftedWire)
 	}
 	return true, removedIDs, wires
+}
+
+func (s *Service) commitExternalReplayUsageOnly(
+	ctx context.Context,
+	sessionID, epoch string,
+	expectedClearGen uint64,
+	usageJSON string,
+) bool {
+	if strings.TrimSpace(usageJSON) == "" || ctx.Err() != nil {
+		return false
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != expectedClearGen {
+		return false
+	}
+	sess, state, err := s.journal.GetSessionAndState(ctx, sessionID)
+	if err != nil || isSessionRecordClosed(sess) || state.Epoch != epoch {
+		return false
+	}
+	if strings.TrimSpace(state.ContextUsageJSON) == strings.TrimSpace(usageJSON) {
+		return false
+	}
+	_, err = s.db.ExecContext(
+		ctx,
+		`UPDATE chat_state SET context_usage_json = ?, last_activity_at = ?
+		 WHERE session_id = ? AND epoch = ?`,
+		usageJSON, chatjournal.FormatTime(time.Now().UTC()), sessionID, epoch,
+	)
+	return err == nil
 }

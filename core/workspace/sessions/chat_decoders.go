@@ -1254,7 +1254,30 @@ func DecodeClaudeLine(line, fallbackID string) *ChatMessage {
 	out := meta.msg(claudeResolvedRole(roleStr, blocks, msg["content"]), blocks...)
 	out.ParentID = parentID
 	out.Model = trimStr(msg["model"])
+	if roleStr == "assistant" {
+		out.Usage = claudeTokenUsage(msg["usage"])
+	}
 	return out
+}
+
+func claudeTokenUsage(raw any) *ChatTokenUsage {
+	m := asMap(raw)
+	if m == nil {
+		return nil
+	}
+	inTok := nonNegInt64(m["input_tokens"])
+	cacheCreate := nonNegInt64(m["cache_creation_input_tokens"])
+	cacheRead := nonNegInt64(m["cache_read_input_tokens"])
+	outTok := nonNegInt64(m["output_tokens"])
+	if inTok <= 0 && cacheCreate <= 0 && cacheRead <= 0 && outTok <= 0 {
+		return nil
+	}
+	return &ChatTokenUsage{
+		InputTokens:              inTok,
+		CacheCreationInputTokens: cacheCreate,
+		CacheReadInputTokens:     cacheRead,
+		OutputTokens:             outTok,
+	}
 }
 
 func DecodeCopilotLine(line, fallbackID string) *ChatMessage {

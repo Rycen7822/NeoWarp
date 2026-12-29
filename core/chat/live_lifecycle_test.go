@@ -6440,8 +6440,137 @@ func TestACPHistoryReplayShiftsPendingUserAndDeduplicates(t *testing.T) {
 		{ID: "r-a1", Role: "assistant", Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "initial neowarp reply"}}},
 		{ID: "r-u2", Role: "user", Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "external cli prompt"}}},
 		{ID: "r-a2", Role: "assistant", Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "external cli reply"}}},
-	})
+	}, nil)
 	if added != 0 {
 		t.Fatalf("repeat replay added %d items, want 0", added)
+	}
+}
+
+func TestExternalTranscriptUpdatesContextUsageOnGetSessionAndLivePoll(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	trPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	provSID := "conv-ext-usage-1"
+
+	writeLines := func(lines []string) {
+		t.Helper()
+		if err := os.WriteFile(trPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatalf("write transcript: %v", err)
+		}
+	}
+	baseLines := []string{
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T23:30:00Z","content":"<USER_REQUEST>turn 1</USER_REQUEST>"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T23:30:02Z","content":"reply 1",` +
+			`"input_tokens":1000,"cache_read_tokens":50000,"output_tokens":500}`,
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T23:31:00Z","content":"<USER_REQUEST>external turn 2</USER_REQUEST>"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T23:31:05Z","content":"external reply 2",` +
+			`"input_tokens":4000,"cache_read_tokens":120000,"output_tokens":1000}`,
+	}
+	writeLines(baseLines)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                       db,
+		AttachmentsDir:           filepath.Join(t.TempDir(), "att"),
+		ExternalSyncPollInterval: 25 * time.Millisecond,
+		ResolveExternalTranscript: func(_ context.Context, sess chatjournal.Session) (string, error) {
+			if sess.ProviderSessionID == provSID {
+				return trPath, nil
+			}
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	snap, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:                "s-ext-usage",
+		WorkspaceDir:      t.TempDir(),
+		ProviderKind:      "antigravity",
+		ProviderSessionID: provSID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := svc.journal.UpsertItems(ctx, []chatjournal.Item{
+		{
+			SessionID: "s-ext-usage", Epoch: snap.State.Epoch, ItemID: "u-1", Ordinal: 1, Sequence: 1,
+			TurnItemID: "t-1", Kind: chatjournal.ItemKindMessage, Role: "user",
+			LifecycleState: "completed", PayloadJSON: `{"text":"turn 1"}`,
+		},
+		{
+			SessionID: "s-ext-usage", Epoch: snap.State.Epoch, ItemID: "a-1", Ordinal: 2, Sequence: 2,
+			TurnItemID: "t-1", Kind: chatjournal.ItemKindMessage, Role: "assistant",
+			LifecycleState: "completed", PayloadJSON: `{"text":"reply 1"}`,
+		},
+	}); err != nil {
+		t.Fatalf("seed UpsertItems: %v", err)
+	}
+	prevUsage := `{"input_tokens":1000,"cache_read_tokens":50000,"output_tokens":500,"total_tokens":51500,` +
+		`"context_window":512000,"instructions_tokens":20000,"conversation_tokens":31500,` +
+		`"session_input_tokens":10000,"session_cache_read_tokens":500000,"session_output_tokens":5000}`
+	if _, err := db.ExecContext(
+		ctx, `UPDATE chat_state SET context_usage_json = ? WHERE session_id = ?`, prevUsage, "s-ext-usage",
+	); err != nil {
+		t.Fatalf("seed context_usage_json: %v", err)
+	}
+
+	gotSnap, err := svc.GetSession(ctx, "s-ext-usage")
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if gotSnap.ContextUsage == nil {
+		t.Fatal("expected updated ContextUsage on GetSession")
+	}
+	u := gotSnap.ContextUsage
+	if u.TotalTokens != 125000 || u.ContextWindow != 512000 || u.InstructionsTokens != 20000 || u.ConversationTokens != 105000 {
+		t.Fatalf("unexpected context popover breakdown: %+v", u)
+	}
+	if u.SessionInputTokens != 14000 || u.SessionCacheReadTokens != 620000 || u.SessionOutputTokens != 6000 {
+		t.Fatalf("unexpected cumulative session totals: %+v", u)
+	}
+	if !u.HasCacheHitPct || u.CacheHitPct < 96.0 || u.CacheHitPct > 97.0 {
+		t.Fatalf("unexpected cache hit pct: %+v", u)
+	}
+
+	gotSnap2, err := svc.GetSession(ctx, "s-ext-usage")
+	if err != nil {
+		t.Fatalf("GetSession 2: %v", err)
+	}
+	if gotSnap2.ContextUsage.SessionInputTokens != 14000 || gotSnap2.ContextUsage.SessionOutputTokens != 6000 {
+		t.Fatalf("repeat GetSession double-counted session totals: %+v", gotSnap2.ContextUsage)
+	}
+
+	wireCh := make(chan chatjournal.WireEvent, 16)
+	unsub, _ := svc.SubscribeWireWithSnapshot("s-ext-usage", "sub-usage", func(ev chatjournal.WireEvent) {
+		wireCh <- ev
+	})
+	defer unsub()
+
+	nextLines := append(slices.Clone(baseLines),
+		`{"step_index":5,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",`+
+			`"created_at":"2026-12-29T23:32:00Z","content":"<USER_REQUEST>external turn 3</USER_REQUEST>"}`,
+		`{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",`+
+			`"created_at":"2026-12-29T23:32:04Z","content":"external reply 3",`+
+			`"input_tokens":2000,"cache_read_tokens":180000,"output_tokens":800}`,
+	)
+	writeLines(nextLines)
+
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-wireCh:
+			if strings.Contains(ev.ContextUsageJSON, `"total_tokens":182800`) &&
+				strings.Contains(ev.ContextUsageJSON, `"session_output_tokens":6800`) {
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for live WireEvent with updated ContextUsageJSON")
+		}
 	}
 }

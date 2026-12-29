@@ -15,22 +15,35 @@ const (
 )
 
 type acpReplayCollector struct {
-	messages   []adapters.HistoryReplayMessage
-	toolByID   map[string]int
-	openKind   string
-	openMsgID  string
-	totalBytes int
-	seq        int
+	messages      []adapters.HistoryReplayMessage
+	toolByID      map[string]int
+	openKind      string
+	openMsgID     string
+	totalBytes    int
+	seq           int
+	disjointInput bool
+	lastUsage     *adapters.TokenUsage
 }
 
-func newACPReplayCollector() *acpReplayCollector {
+func newACPReplayCollector(disjointInput bool) *acpReplayCollector {
 	return &acpReplayCollector{
-		toolByID: make(map[string]int),
+		toolByID:      make(map[string]int),
+		disjointInput: disjointInput,
 	}
 }
 
 func (c *acpReplayCollector) observe(u acpUpdatePayload) {
-	if c == nil || c.totalBytes >= maxACPReplayBytes || len(c.messages) >= maxACPReplayMessages {
+	if c == nil {
+		return
+	}
+	if u.SessionUpdate == "usage_update" {
+		if usage := buildUsageFromACP(u, c.disjointInput); usage != nil {
+			cp := *usage
+			c.lastUsage = &cp
+		}
+		return
+	}
+	if c.totalBytes >= maxACPReplayBytes || len(c.messages) >= maxACPReplayMessages {
 		return
 	}
 	parsed := parseACPContent(u.Content)
@@ -186,9 +199,17 @@ func (c *acpReplayCollector) observeTool(u acpUpdatePayload, parsed acpParsedCon
 	})
 }
 
-func (c *acpReplayCollector) finish() []adapters.HistoryReplayMessage {
-	if c == nil || len(c.messages) == 0 {
-		return nil
+func (c *acpReplayCollector) finish() ([]adapters.HistoryReplayMessage, *adapters.TokenUsage) {
+	if c == nil {
+		return nil, nil
+	}
+	var usage *adapters.TokenUsage
+	if c.lastUsage != nil {
+		cp := *c.lastUsage
+		usage = &cp
+	}
+	if len(c.messages) == 0 {
+		return nil, usage
 	}
 	out := make([]adapters.HistoryReplayMessage, 0, len(c.messages))
 	for _, m := range c.messages {
@@ -201,7 +222,7 @@ func (c *acpReplayCollector) finish() []adapters.HistoryReplayMessage {
 		}
 		out = append(out, m)
 	}
-	return out
+	return out, usage
 }
 
 func extractACPReplayRawOutput(raw json.RawMessage) string {

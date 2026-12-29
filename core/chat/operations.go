@@ -395,6 +395,11 @@ type ItemOutputResult struct {
 }
 
 func (s *Service) GetSession(ctx context.Context, sessionID string) (SessionSnapshot, error) {
+	if strings.TrimSpace(sessionID) != "" && !s.isTurnRunning(sessionID) && !s.hasActiveDispatch(sessionID) {
+		syncCtx, syncCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		_, _ = s.syncExternalTranscript(syncCtx, sessionID, false, false)
+		syncCancel()
+	}
 	return s.loadSessionSnapshot(ctx, sessionID)
 }
 
