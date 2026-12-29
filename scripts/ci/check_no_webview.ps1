@@ -5,8 +5,8 @@ contains zero WebView2 imports, strings, loaded modules, or child processes.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
-    [string]$BinaryPath,
+    [Parameter(Position = 0)]
+    [string]$BinaryPath = '',
 
     [int]$ProcessId = 0,
 
@@ -15,6 +15,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($BinaryPath)) {
+    throw 'Missing required -BinaryPath. Usage: .\scripts\ci\check_no_webview.ps1 -BinaryPath <exe>'
+}
 
 $forbiddenBinaryPatterns = @(
     'WebView2Loader',

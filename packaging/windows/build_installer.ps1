@@ -15,8 +15,7 @@ param(
     [ValidateSet('x64', 'arm64')]
     [string]$Arch = 'x64',
 
-    [Parameter(Mandatory = $true)]
-    [string]$OutputDir,
+    [string]$OutputDir = '',
 
     [string]$StageDir = '',
 
@@ -39,6 +38,14 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    throw (
+        'Missing required -OutputDir. Example: ' +
+        '.\packaging\windows\build_installer.ps1 -Version <ver> -OutputDir .work\build-out ' +
+        '[-StageDir .work\build-stage -PortableDir D:\app\neowarp -HotStage -SkipCompile]'
+    )
+}
 
 $ps51UtilityModule = 'C:\Windows\System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psm1'
 if ($PSVersionTable.PSVersion.Major -le 5 -and (Test-Path -LiteralPath $ps51UtilityModule -PathType Leaf)) {
