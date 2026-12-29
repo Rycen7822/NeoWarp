@@ -1261,3 +1261,192 @@ func TestBotOrchestrationControlExecuteLookups(t *testing.T) {
 		}
 	}
 }
+
+func TestControlExecuteHandoffGuardAndCLIDrainRetry(t *testing.T) {
+	d := &Daemon{
+		handoffSessions: map[string]struct{}{"s-draining": {}},
+	}
+	d.handoffDraining.Store(true)
+
+	rel, err := d.beginHandoffControlOp(controlspec.Operation{Name: "chat.send", Group: "chat"}, map[string]any{
+		"target_session_id": "s-draining",
+	})
+	if err != nil {
+		t.Fatalf("chat.send to draining session should be allowed, got %v", err)
+	}
+	rel()
+
+	if _, err := d.beginHandoffControlOp(controlspec.Operation{Name: "chat.send", Group: "chat"}, map[string]any{
+		"target_session_id": "s-other",
+	}); !isCLIDrainingRPCError(err) {
+		t.Fatalf("chat.send to non-handoff session must return CodePluginDraining, got %v", err)
+	}
+	if _, err := d.beginHandoffControlOp(controlspec.Operation{Name: "chat.read", Group: "chat"}, nil); !isCLIDrainingRPCError(err) {
+		t.Fatalf("chat.read during handoff must return CodePluginDraining, got %v", err)
+	}
+	if _, err := d.beginHandoffControlOp(
+		controlspec.Operation{Name: "bot.orchestration.send", Group: "bot.orchestration"}, nil,
+	); !isCLIDrainingRPCError(err) {
+		t.Fatalf("bot.orchestration.send during handoff must return CodePluginDraining, got %v", err)
+	}
+	relAppr, err := d.beginHandoffControlOp(controlspec.Operation{Name: "approval.list", Group: "approval"}, nil)
+	if err != nil {
+		t.Fatalf("approval.list during handoff should remain allowed, got %v", err)
+	}
+	relAppr()
+
+	ep, err := ipc.NamedEndpoint(t.TempDir(), "cli-handoff-retry")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	target := cliTargetConfig{}
+	if ep.Kind == ipc.TransportNamedPipe {
+		target.Pipe = ep.Address
+	} else {
+		target.Socket = ep.Address
+	}
+
+	ln1, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen 1: %v", err)
+	}
+	srv1 := ipc.NewServer(ipc.ServerConfig{})
+	srv1.Register(rpcv1.MethodHello, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"apiVersion": "1"}, nil
+	})
+	var srv1Done atomic.Bool
+	srv1.Register(rpcv1.MethodControlExecute, func(_ context.Context, _ json.RawMessage) (any, error) {
+		if srv1Done.CompareAndSwap(false, true) {
+			go func() {
+				time.Sleep(15 * time.Millisecond)
+				_ = ln1.Close()
+			}()
+		}
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	})
+	srv1Ctx, srv1Cancel := context.WithCancel(context.Background())
+	defer srv1Cancel()
+	srv1Exited := make(chan struct{})
+	go func() {
+		defer close(srv1Exited)
+		_ = srv1.Serve(srv1Ctx, ln1)
+	}()
+
+	srv2Ready := make(chan struct{})
+	srv2Ctx, srv2Cancel := context.WithCancel(context.Background())
+	defer srv2Cancel()
+	var ln2 ipc.Listener
+	go func() {
+		<-srv1Exited
+		var lerr error
+		for range 40 {
+			ln2, lerr = ipc.Listen(ep)
+			if lerr == nil {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if lerr != nil {
+			return
+		}
+		srv2 := ipc.NewServer(ipc.ServerConfig{})
+		srv2.Register(rpcv1.MethodHello, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"apiVersion": "1"}, nil
+		})
+		srv2.Register(rpcv1.MethodControlExecute, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"delivered": "srv2"}, nil
+		})
+		srv2.Register(rpcv1.MethodBotOrchCheck, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"messages": []any{"reply-from-srv2"}}, nil
+		})
+		close(srv2Ready)
+		_ = srv2.Serve(srv2Ctx, ln2)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	rawRes, err := callControlPlaneWithHandoffRetry(ctx, target, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "chat.send",
+		Arguments: map[string]any{"target_session_id": "s-1", "message": "hello across handoff"},
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("callControlPlaneWithHandoffRetry(chat.send): %v", err)
+	}
+	if !strings.Contains(string(rawRes), `"delivered":"srv2"`) {
+		t.Fatalf("unexpected retry result: %s", string(rawRes))
+	}
+	<-srv2Ready
+	if ln2 != nil {
+		_ = ln2.Close()
+	}
+
+	lnDrop, err := ipc.Listen(ep)
+	if err != nil {
+		for range 30 {
+			time.Sleep(25 * time.Millisecond)
+			lnDrop, err = ipc.Listen(ep)
+			if err == nil {
+				break
+			}
+		}
+		if err != nil {
+			t.Fatalf("Listen drop: %v", err)
+		}
+	}
+	dropSrv := ipc.NewServer(ipc.ServerConfig{})
+	dropSrv.Register(rpcv1.MethodHello, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"apiVersion": "1"}, nil
+	})
+	dropCtx, dropCancel := context.WithCancel(context.Background())
+	defer dropCancel()
+	dropSrv.Register(rpcv1.MethodBotOrchCheck, func(hctx context.Context, _ json.RawMessage) (any, error) {
+		dropCancel()
+		_ = lnDrop.Close()
+		<-hctx.Done()
+		return nil, hctx.Err()
+	})
+	dropExited := make(chan struct{})
+	go func() {
+		defer close(dropExited)
+		_ = dropSrv.Serve(dropCtx, lnDrop)
+	}()
+
+	recCtx, recCancel := context.WithCancel(context.Background())
+	defer recCancel()
+	var lnRec ipc.Listener
+	go func() {
+		<-dropExited
+		var lerr error
+		for range 40 {
+			lnRec, lerr = ipc.Listen(ep)
+			if lerr == nil {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if lerr != nil {
+			return
+		}
+		recSrv := ipc.NewServer(ipc.ServerConfig{})
+		recSrv.Register(rpcv1.MethodHello, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"apiVersion": "1"}, nil
+		})
+		recSrv.Register(rpcv1.MethodBotOrchCheck, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"messages": []any{"resumed-feedback"}}, nil
+		})
+		_ = recSrv.Serve(recCtx, lnRec)
+	}()
+
+	waitRes, err := callControlPlaneWithHandoffRetry(ctx, target, rpcv1.MethodBotOrchCheck, map[string]any{
+		"run_id": "r1", "mailbox_handle": "lead", "wait": true, "timeout_ms": int64(5000),
+	}, io.Discard)
+	if err != nil {
+		t.Fatalf("callControlPlaneWithHandoffRetry(wait): %v", err)
+	}
+	if !strings.Contains(string(waitRes), `"resumed-feedback"`) {
+		t.Fatalf("unexpected wait retry result: %s", string(waitRes))
+	}
+	if lnRec != nil {
+		_ = lnRec.Close()
+	}
+}

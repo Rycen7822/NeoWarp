@@ -827,8 +827,9 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		if req.TargetSupportsApproval != nil {
 			targetSupportsApproval = *req.TargetSupportsApproval
 		}
+		foreignOwned := s.isOwnedByAnotherLiveProcess(ctx, sess.ID)
 		forceQueue := req.ForceQueue ||
-			(mode != delivery.ModeSteer && (s.isTurnRunning(sess.ID) || s.hasActiveDispatch(sess.ID)))
+			(mode != delivery.ModeSteer && (s.isTurnRunning(sess.ID) || s.hasActiveDispatch(sess.ID) || foreignOwned))
 		res, err := s.delivery.AdmitSend(ctx, delivery.SendRequest{
 			SessionID:              sess.ID,
 			Epoch:                  state.Epoch,
@@ -958,6 +959,12 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 	}
 	if dispatch != nil {
 		s.startLiveDispatch(*dispatch)
+	} else if out.Admission.Outcome == delivery.AdmissionQueued && s.liveAdaptersEnabled() &&
+		!s.isTurnRunning(out.SessionID) && !s.hasActiveDispatch(out.SessionID) {
+		if st, serr := s.journal.GetState(ctx, out.SessionID); serr == nil &&
+			(strings.TrimSpace(st.ActiveTurnItemID) != "" || s.isOwnedByAnotherLiveProcess(ctx, out.SessionID)) {
+			s.ensureForeignQueueWatcher(out.SessionID, out.Epoch)
+		}
 	}
 	return out, nil
 }
@@ -1917,6 +1924,120 @@ func (s *Service) RecoverOnRestart(ctx context.Context) error {
 
 func (s *Service) tryDrainNextQueued(ctx context.Context, sessionID, explicitEpoch string) {
 	s.tryDrainNextQueuedWithUnregister(ctx, sessionID, explicitEpoch, 0)
+}
+
+const (
+	foreignQueuePollInterval = 120 * time.Millisecond
+	foreignQueueMaxWatchTime = 10 * time.Minute
+)
+
+func (s *Service) ensureForeignQueueWatcher(sessionID, explicitEpoch string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" || !s.liveAdaptersEnabled() || s.liveCtx == nil {
+		return
+	}
+	s.liveMu.Lock()
+	if s.liveCtx.Err() != nil || s.isSessionClosedLocked(sid) {
+		s.liveMu.Unlock()
+		return
+	}
+	if _, exists := s.foreignQueueWatchers[sid]; exists {
+		s.liveMu.Unlock()
+		return
+	}
+	s.foreignQueueWatchers[sid] = struct{}{}
+	s.liveWG.Add(1)
+	s.liveMu.Unlock()
+
+	go func() {
+		defer s.liveWG.Done()
+		defer func() {
+			s.liveMu.Lock()
+			delete(s.foreignQueueWatchers, sid)
+			s.liveMu.Unlock()
+		}()
+
+		ticker := time.NewTicker(foreignQueuePollInterval)
+		defer ticker.Stop()
+		deadline := time.NewTimer(foreignQueueMaxWatchTime)
+		defer deadline.Stop()
+
+		for {
+			select {
+			case <-s.liveCtx.Done():
+				return
+			case <-deadline.C:
+				return
+			case <-ticker.C:
+				if s.stepForeignQueueWatcher(sid, explicitEpoch) {
+					return
+				}
+			}
+		}
+	}()
+}
+
+func (s *Service) stepForeignQueueWatcher(sid, explicitEpoch string) bool {
+	if s.isSessionClosed(sid) || (s.opts.AllowQueueAutoDrain != nil && !s.opts.AllowQueueAutoDrain()) {
+		return true
+	}
+	if s.isTurnRunning(sid) || s.hasActiveDispatch(sid) {
+		return true
+	}
+	checkCtx, cancel := context.WithTimeout(s.liveCtx, 2*time.Second)
+	defer cancel()
+
+	state, err := s.journal.GetState(checkCtx, sid)
+	if err != nil {
+		return true
+	}
+	epoch := strings.TrimSpace(state.Epoch)
+	if epoch == "" {
+		epoch = strings.TrimSpace(explicitEpoch)
+	}
+	cards, err := s.delivery.ListQueueCards(checkCtx, sid, epoch)
+	if err != nil {
+		return true
+	}
+	hasWaiting := false
+	for _, c := range cards {
+		if c.State == "waiting" {
+			hasWaiting = true
+			break
+		}
+	}
+	if !hasWaiting {
+		return true
+	}
+	if s.isOwnedByAnotherLiveProcess(checkCtx, sid) {
+		return false
+	}
+	if strings.TrimSpace(state.ActiveTurnItemID) != "" {
+		if s.leases == nil {
+			return false
+		}
+		obs, oerr := s.leases.Observe(checkCtx, sid)
+		if oerr != nil || obs.OwnerPID <= 0 || obs.OwnerPID == s.effectiveOwnerPID() || s.isProcessAlive(obs.OwnerPID) {
+			return false
+		}
+		now := time.Now().UTC()
+		_, _ = s.db.ExecContext(checkCtx, `
+			UPDATE chat_sessions
+			SET claim_status = 'idle', owner_pid = 0, owner_started_at = 0,
+			    lease_expires_at = '', updated_at = ?
+			WHERE id = ? AND runtime_fence = ? AND claim_status != 'closed'`,
+			chatjournal.FormatTime(now), sid, obs.RuntimeFence,
+		)
+		evidence := &delivery.DeathEvidence{
+			Kind:          delivery.DeathExitObserved,
+			OwnerFence:    obs.RuntimeFence,
+			HasOwnerFence: true,
+			ObservedAt:    now,
+		}
+		_, _ = s.delivery.RecoverOnRestart(checkCtx, sid, epoch, obs.RuntimeFence, evidence, nil)
+	}
+	s.tryDrainNextQueued(s.liveCtx, sid, epoch)
+	return true
 }
 
 func (s *Service) tryDrainNextQueuedWithUnregister(

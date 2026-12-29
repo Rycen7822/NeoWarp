@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"runtime"
@@ -113,19 +116,8 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	client, spawned, err := dialOrSpawnControlPlane(ctx, target, stderr)
+	result, err := callControlPlaneWithHandoffRetry(ctx, target, method, params, stderr)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "neowarpd connect failed: %v\n", err)
-		return 1
-	}
-	defer func() { _ = client.Close() }()
-
-	if spawned && callNeedsDesktopBridge(method, params) {
-		waitForDesktopAttachment(ctx, client, 3*time.Second)
-	}
-
-	var result json.RawMessage
-	if err := client.Call(ctx, method, params, &result); err != nil {
 		_, _ = fmt.Fprintf(stderr, "neowarpd %s failed: %v\n", method, err)
 		return 1
 	}
@@ -140,6 +132,248 @@ func runControlPlaneCLI(args []string, stdout, stderr io.Writer) int {
 	}
 	_, _ = fmt.Fprintln(stdout, "{}")
 	return 0
+}
+
+const cliHandoffRetryWindow = 8 * time.Second
+
+func callControlPlaneWithHandoffRetry(
+	ctx context.Context,
+	target cliTargetConfig,
+	method string,
+	params any,
+	stderr io.Writer,
+) (json.RawMessage, error) {
+	startedAt := time.Now()
+	prepared := prepareCLIIdempotentParams(method, params)
+	origWaitMS := extractCLIWaitTimeoutMS(method, prepared)
+
+	var retryWindowStart time.Time
+	inHandoffRecovery := false
+	backoff := 50 * time.Millisecond
+
+	for {
+		client, spawned, dialErr := dialOrSpawnControlPlane(ctx, target, stderr)
+		if dialErr != nil {
+			if !inHandoffRecovery || ctx.Err() != nil ||
+				errors.Is(dialErr, context.Canceled) || errors.Is(dialErr, context.DeadlineExceeded) {
+				return nil, dialErr
+			}
+			if strings.Contains(dialErr.Error(), controlspec.PluginDisabledNotice) {
+				return nil, dialErr
+			}
+			if time.Since(retryWindowStart) >= cliHandoffRetryWindow {
+				return nil, dialErr
+			}
+			if !sleepCLIContext(ctx, backoff) {
+				return nil, ctx.Err()
+			}
+			backoff = min(backoff*2, 300*time.Millisecond)
+			continue
+		}
+
+		if spawned && callNeedsDesktopBridge(method, prepared) {
+			waitForDesktopAttachment(ctx, client, 3*time.Second)
+		}
+
+		attemptParams := adjustCLIWaitTimeout(method, prepared, origWaitMS, startedAt)
+		var result json.RawMessage
+		callErr := client.Call(ctx, method, attemptParams, &result)
+		_ = client.Close()
+		if callErr == nil {
+			return result, nil
+		}
+		if ctx.Err() != nil {
+			return nil, callErr
+		}
+		draining := isCLIDrainingRPCError(callErr)
+		disconnected := !draining && isCLITransientDisconnectError(callErr)
+		if !draining && !(disconnected && isCLISafeRetryOnDisconnect(method, prepared)) {
+			return nil, callErr
+		}
+		if !inHandoffRecovery {
+			inHandoffRecovery = true
+			retryWindowStart = time.Now()
+		}
+		if time.Since(retryWindowStart) >= cliHandoffRetryWindow {
+			return nil, callErr
+		}
+		if !sleepCLIContext(ctx, backoff) {
+			return nil, ctx.Err()
+		}
+		backoff = min(backoff*2, 300*time.Millisecond)
+	}
+}
+
+func sleepCLIContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func newCLIAutoMutationID() string {
+	var raw [12]byte
+	_, _ = rand.Read(raw[:])
+	return "cli-auto-" + hex.EncodeToString(raw[:])
+}
+
+func prepareCLIIdempotentParams(method string, params any) any {
+	switch method {
+	case rpcv1.MethodBotOrchRunCreate,
+		rpcv1.MethodBotOrchWorkerStart,
+		rpcv1.MethodBotOrchSend,
+		rpcv1.MethodBotOrchReply,
+		rpcv1.MethodBotOrchGateCreate,
+		rpcv1.MethodBotOrchGateResolve,
+		rpcv1.MethodBotOrchApprove,
+		rpcv1.MethodBotOrchDeny:
+		if m, ok := params.(map[string]any); ok {
+			if strings.TrimSpace(firstArgString(m, "request_id")) == "" {
+				cp := maps.Clone(m)
+				cp["request_id"] = newCLIAutoMutationID()
+				return cp
+			}
+		}
+	case rpcv1.MethodControlExecute:
+		if p, ok := params.(controlExecuteParams); ok {
+			if strings.HasPrefix(p.Operation, "bot.orchestration.") && !isCLIReadOrWaitControlOp(p.Operation) &&
+				strings.TrimSpace(p.ClientMutationID) == "" {
+				mutID := newCLIAutoMutationID()
+				p.ClientMutationID = mutID
+				p.Arguments = maps.Clone(p.Arguments)
+				if p.Arguments == nil {
+					p.Arguments = map[string]any{}
+				}
+				if strings.TrimSpace(firstArgString(p.Arguments, "client_mutation_id")) == "" {
+					p.Arguments["client_mutation_id"] = mutID
+				}
+				return p
+			}
+		}
+	}
+	return params
+}
+
+func extractCLIWaitTimeoutMS(method string, params any) int64 {
+	if method == rpcv1.MethodBotOrchCheck {
+		if m, ok := params.(map[string]any); ok {
+			if wait, _ := m["wait"].(bool); wait {
+				switch v := m["timeout_ms"].(type) {
+				case int64:
+					return v
+				case int:
+					return int64(v)
+				case float64:
+					return int64(v)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func adjustCLIWaitTimeout(method string, params any, origWaitMS int64, startedAt time.Time) any {
+	if method != rpcv1.MethodBotOrchCheck || origWaitMS <= 0 {
+		return params
+	}
+	m, ok := params.(map[string]any)
+	if !ok {
+		return params
+	}
+	rem := origWaitMS - time.Since(startedAt).Milliseconds()
+	if rem < 1000 {
+		rem = 1000
+	}
+	cp := maps.Clone(m)
+	cp["timeout_ms"] = rem
+	return cp
+}
+
+func isCLIDrainingRPCError(err error) bool {
+	var rpcErr *rpcv1.Error
+	if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodePluginDraining {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "daemon is draining")
+}
+
+func isCLITransientDisconnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ipc.ErrClientClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	for _, tok := range []string{
+		"broken pipe",
+		"pipe has been ended",
+		"pipe is being closed",
+		"connection reset",
+		"eof",
+		"client closed",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCLIReadOrWaitControlOp(opName string) bool {
+	switch opName {
+	case "chat.list", "chat.read", "approval.list", "daemon.status",
+		"skills.list", "agent.context",
+		"bot.orchestration.run_status", "bot.orchestration.inbox", "bot.orchestration.check",
+		"bot.orchestration.worker_show", "bot.orchestration.worker_read", "bot.orchestration.worker_list",
+		"bot.orchestration.gate_list",
+		"canvas.list", "canvas.get", "board.list", "board.get", "warehouse.list", "warehouse.get":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCLISafeRetryOnDisconnect(method string, params any) bool {
+	switch method {
+	case rpcv1.MethodDaemonStatus,
+		rpcv1.MethodControlCatalog,
+		rpcv1.MethodBotOrchCheck,
+		rpcv1.MethodBotOrchInbox,
+		rpcv1.MethodBotOrchWorkerShow,
+		rpcv1.MethodBotOrchWorkerRead,
+		rpcv1.MethodBotOrchWorkerList,
+		rpcv1.MethodBotOrchGateList,
+		methodBotUIPromptList:
+		return true
+	case rpcv1.MethodBotOrchRunCreate,
+		rpcv1.MethodBotOrchWorkerStart,
+		rpcv1.MethodBotOrchSend,
+		rpcv1.MethodBotOrchReply,
+		rpcv1.MethodBotOrchGateCreate,
+		rpcv1.MethodBotOrchGateResolve,
+		rpcv1.MethodBotOrchApprove,
+		rpcv1.MethodBotOrchDeny:
+		if m, ok := params.(map[string]any); ok {
+			return strings.TrimSpace(firstArgString(m, "request_id")) != ""
+		}
+		return false
+	case rpcv1.MethodControlExecute:
+		p, ok := params.(controlExecuteParams)
+		if !ok {
+			return false
+		}
+		if isCLIReadOrWaitControlOp(p.Operation) {
+			return true
+		}
+		return strings.HasPrefix(p.Operation, "bot.orchestration.") && strings.TrimSpace(p.ClientMutationID) != ""
+	default:
+		return false
+	}
 }
 
 func extractGlobalTargetFlags(args []string) (cliTargetConfig, []string, error) {

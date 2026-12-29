@@ -5510,3 +5510,132 @@ func TestBidirectionalSessionTitleSyncAndUserProtection(t *testing.T) {
 		t.Fatalf("offline pi jsonl missing session_info: %s", string(piRaw))
 	}
 }
+
+func TestCrossDaemonSendQueuesWhileForeignOwnerActiveThenAutoDrainsOnRelease(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+
+	const pid1 = 42001
+	const pid2 = 42002
+	isAlive := func(pid int) bool { return pid == pid1 || pid == pid2 }
+
+	var allowDrain atomic.Bool
+	allowDrain.Store(true)
+
+	turn1Started := make(chan struct{}, 1)
+	var onEventMu sync.Mutex
+	var emitFn func(adapters.SessionEvent)
+	var v1SendCount atomic.Int32
+
+	svc1, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att1"),
+		EnableLiveAdapters: true,
+		OwnerPID:           pid1,
+		IsProcessAlive:     isAlive,
+		AllowQueueAutoDrain: func() bool {
+			return allowDrain.Load()
+		},
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, _ adapters.PromptRequest) error {
+					v1SendCount.Add(1)
+					onEventMu.Lock()
+					emitFn = cfg.OnEvent
+					onEventMu.Unlock()
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-xd-1"})
+					select {
+					case turn1Started <- struct{}{}:
+					default:
+					}
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService svc1: %v", err)
+	}
+	t.Cleanup(svc1.Close)
+
+	if _, err := svc1.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-xdaemon",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc1.Send(ctx, SendRequest{
+		SessionID: "s-xdaemon",
+		MessageID: "m-xd-1",
+		Text:      "turn 1 on old daemon",
+	}); err != nil {
+		t.Fatalf("Send turn1: %v", err)
+	}
+	select {
+	case <-turn1Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn1 start on svc1")
+	}
+
+	v2Delivered := make(chan string, 1)
+	var v2SendCount atomic.Int32
+	svc2, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att2"),
+		EnableLiveAdapters: true,
+		OwnerPID:           pid2,
+		IsProcessAlive:     isAlive,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return &lifecycleScriptAdapter{
+				sendFn: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+					v2SendCount.Add(1)
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "turn-xd-2"})
+					cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-xd-2"})
+					select {
+					case v2Delivered <- req.Text:
+					default:
+					}
+					return nil
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService svc2: %v", err)
+	}
+	t.Cleanup(svc2.Close)
+
+	res2, err := svc2.Send(ctx, SendRequest{
+		SessionID: "s-xdaemon",
+		MessageID: "m-xd-2",
+		Text:      "bot followup during handoff",
+	})
+	if err != nil {
+		t.Fatalf("svc2.Send during foreign turn: %v", err)
+	}
+	if res2.Admission.Outcome != delivery.AdmissionQueued {
+		t.Fatalf("expected AdmissionQueued while svc1 owns session, got %+v", res2.Admission)
+	}
+	if v2SendCount.Load() != 0 {
+		t.Fatalf("svc2 dispatched immediately while svc1 still owns session")
+	}
+
+	allowDrain.Store(false)
+	onEventMu.Lock()
+	emit := emitFn
+	onEventMu.Unlock()
+	emit(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "turn-xd-1"})
+
+	select {
+	case gotText := <-v2Delivered:
+		if gotText != "bot followup during handoff" {
+			t.Fatalf("svc2 delivered text = %q, want bot followup during handoff", gotText)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatalf("timed out waiting for svc2 foreign queue watcher to drain queued message")
+	}
+	if v1SendCount.Load() != 1 || v2SendCount.Load() != 1 {
+		t.Fatalf("send counts = (v1=%d, v2=%d), want (1, 1)", v1SendCount.Load(), v2SendCount.Load())
+	}
+}

@@ -91,35 +91,36 @@ type Service struct {
 	prompts     *PromptRegistry
 	leases      *handoff.LeaseStore
 
-	ownerPID            int
-	ownerStartedAt      int64
-	ownerFences         map[string]int64
-	streamMu            sync.Mutex
-	streams             map[string]*sessionStream
-	liveMu              sync.Mutex
-	liveOpenLocks       map[string]*sync.Mutex
-	liveSessions        map[string]*liveSessionEntry
-	liveTurns           map[string]*liveTurnState
-	liveSessionLife     map[string]liveSessionLife
-	dispatchGen         map[string]uint64
-	clearGen            map[string]uint64
-	activeDispatches    map[string]map[uint64]uint64
-	nextDispatchID      atomic.Uint64
-	sessionPlans        map[string][]adapters.PlanStep
-	sessionCommands     map[string][]adapters.SlashCommand
-	closedSessions      map[string]struct{}
-	turn1Ineligible     map[string]bool
-	cmdCacheMu          sync.Mutex
-	cmdCache            map[string]*cmdCacheEntry
-	cmdInFlight         map[string]*cmdInFlightCall
-	cmdSchemaReady      bool
-	optSchemaMu         sync.Mutex
-	optSchemaReady      bool
-	liveCtx             context.Context
-	liveCancel          context.CancelFunc
-	liveWG              sync.WaitGroup
-	sendMu              sync.Mutex
-	detachingForHotSwap atomic.Bool
+	ownerPID             int
+	ownerStartedAt       int64
+	ownerFences          map[string]int64
+	streamMu             sync.Mutex
+	streams              map[string]*sessionStream
+	liveMu               sync.Mutex
+	liveOpenLocks        map[string]*sync.Mutex
+	liveSessions         map[string]*liveSessionEntry
+	liveTurns            map[string]*liveTurnState
+	liveSessionLife      map[string]liveSessionLife
+	dispatchGen          map[string]uint64
+	clearGen             map[string]uint64
+	activeDispatches     map[string]map[uint64]uint64
+	nextDispatchID       atomic.Uint64
+	sessionPlans         map[string][]adapters.PlanStep
+	sessionCommands      map[string][]adapters.SlashCommand
+	closedSessions       map[string]struct{}
+	turn1Ineligible      map[string]bool
+	foreignQueueWatchers map[string]struct{}
+	cmdCacheMu           sync.Mutex
+	cmdCache             map[string]*cmdCacheEntry
+	cmdInFlight          map[string]*cmdInFlightCall
+	cmdSchemaReady       bool
+	optSchemaMu          sync.Mutex
+	optSchemaReady       bool
+	liveCtx              context.Context
+	liveCancel           context.CancelFunc
+	liveWG               sync.WaitGroup
+	sendMu               sync.Mutex
+	detachingForHotSwap  atomic.Bool
 }
 
 // NewService constructs a chat Service over opts.DB and launches an initial
@@ -172,36 +173,37 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 	liveCtx, liveCancel := context.WithCancel(context.Background())
 	svc := &Service{
-		opts:             opts,
-		db:               opts.DB,
-		readerDB:         readerDB,
-		journal:          js,
-		delivery:         dm,
-		catalog:          cat,
-		checkpoints:      cpSvc,
-		rewinder:         rw,
-		attachments:      attStore,
-		prompts:          NewPromptRegistry(opts.DB),
-		leases:           leaseStore,
-		ownerPID:         ownerPID,
-		ownerStartedAt:   time.Now().UTC().UnixNano(),
-		ownerFences:      make(map[string]int64),
-		streams:          make(map[string]*sessionStream),
-		liveOpenLocks:    make(map[string]*sync.Mutex),
-		liveSessions:     make(map[string]*liveSessionEntry),
-		liveTurns:        make(map[string]*liveTurnState),
-		liveSessionLife:  make(map[string]liveSessionLife),
-		dispatchGen:      make(map[string]uint64),
-		clearGen:         make(map[string]uint64),
-		activeDispatches: make(map[string]map[uint64]uint64),
-		sessionPlans:     make(map[string][]adapters.PlanStep),
-		sessionCommands:  make(map[string][]adapters.SlashCommand),
-		closedSessions:   make(map[string]struct{}),
-		turn1Ineligible:  make(map[string]bool),
-		cmdCache:         make(map[string]*cmdCacheEntry),
-		cmdInFlight:      make(map[string]*cmdInFlightCall),
-		liveCtx:          liveCtx,
-		liveCancel:       liveCancel,
+		opts:                 opts,
+		db:                   opts.DB,
+		readerDB:             readerDB,
+		journal:              js,
+		delivery:             dm,
+		catalog:              cat,
+		checkpoints:          cpSvc,
+		rewinder:             rw,
+		attachments:          attStore,
+		prompts:              NewPromptRegistry(opts.DB),
+		leases:               leaseStore,
+		ownerPID:             ownerPID,
+		ownerStartedAt:       time.Now().UTC().UnixNano(),
+		ownerFences:          make(map[string]int64),
+		streams:              make(map[string]*sessionStream),
+		liveOpenLocks:        make(map[string]*sync.Mutex),
+		liveSessions:         make(map[string]*liveSessionEntry),
+		liveTurns:            make(map[string]*liveTurnState),
+		liveSessionLife:      make(map[string]liveSessionLife),
+		dispatchGen:          make(map[string]uint64),
+		clearGen:             make(map[string]uint64),
+		activeDispatches:     make(map[string]map[uint64]uint64),
+		sessionPlans:         make(map[string][]adapters.PlanStep),
+		sessionCommands:      make(map[string][]adapters.SlashCommand),
+		closedSessions:       make(map[string]struct{}),
+		turn1Ineligible:      make(map[string]bool),
+		foreignQueueWatchers: make(map[string]struct{}),
+		cmdCache:             make(map[string]*cmdCacheEntry),
+		cmdInFlight:          make(map[string]*cmdInFlightCall),
+		liveCtx:              liveCtx,
+		liveCancel:           liveCancel,
 	}
 	js.SetBeforeUpsertHook(svc.FlushStream)
 	recCtx, recCancel := context.WithTimeout(svc.liveCtx, 5*time.Second)

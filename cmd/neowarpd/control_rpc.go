@@ -505,7 +505,33 @@ func (d *Daemon) handleControlExecute(ctx context.Context, raw json.RawMessage) 
 	if proxied {
 		ctx = withControlProxyContext(ctx, params.ProxiedBy, params.ForwardDepth+1)
 	}
+	releaseHandoff, herr := d.beginHandoffControlOp(op, args)
+	if herr != nil {
+		return nil, herr
+	}
+	defer releaseHandoff()
 	return d.executeWithReceipt(ctx, caller, op, args, approvalID)
+}
+
+func (d *Daemon) beginHandoffControlOp(op controlspec.Operation, args map[string]any) (func(), error) {
+	if d == nil {
+		return func() {}, nil
+	}
+	if op.Name == "chat.send" {
+		return d.beginHandoffSessionOp(firstArgString(args, "target_session_id", "session_id"))
+	}
+	if d.draining.Load() {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	if !d.handoffDraining.Load() {
+		return func() {}, nil
+	}
+	switch op.Group {
+	case "approval", "daemon", "discovery", "skills":
+		return func() {}, nil
+	default:
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
 }
 
 func (d *Daemon) verifyBotCaller(ctx context.Context, botID, sessID string) bool {
@@ -981,7 +1007,9 @@ func (d *Daemon) dispatchChatOp(ctx context.Context, caller mcpserver.CallerIden
 		}
 	case "chat.send":
 		out, cerr = svc.Send(ctx, chat.SendRequest{
-			SessionID: firstArgString(args, "target_session_id", "session_id"), Text: firstArgString(args, "message", "text"),
+			SessionID: firstArgString(args, "target_session_id", "session_id"),
+			MessageID: firstArgString(args, "message_id"),
+			Text:      firstArgString(args, "message", "text"),
 		})
 	case "chat.read":
 		out, cerr = svc.HistoryPage(ctx, chat.HistoryPageRequest{SessionID: firstArgString(args, "session_id"), Limit: argInt(args, "limit")})
