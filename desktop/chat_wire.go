@@ -2615,7 +2615,7 @@ type preparedWireEvent struct {
 	tools              map[int]preparedToolItem
 }
 
-const wireEventSessionTitle journal.WireEventType = "session_title"
+const wireEventSessionTitle = journal.WireEventSessionTitle
 
 type wireSessionTitlePayload struct {
 	SessionID string `json:"session_id,omitempty"`
@@ -2697,6 +2697,11 @@ func parseRawChatEventSessionTitle(rawEvent json.RawMessage) (string, string, bo
 func parseWireEventSessionTitle(ev journal.WireEvent) (string, string, bool) {
 	if ev.Type != wireEventSessionTitle {
 		return "", "", false
+	}
+	if raw := strings.TrimSpace(ev.PayloadJSON); raw != "" {
+		if title, src, ok := parseWireSessionTitleJSON([]byte(raw)); ok {
+			return title, src, true
+		}
 	}
 	if raw := strings.TrimSpace(ev.NoticeText); raw != "" {
 		if title, src, ok := parseWireSessionTitleJSON([]byte(raw)); ok {

@@ -159,6 +159,7 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "approval"}, nil)
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "feed"}, nil)
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil)
+		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "chat"}, nil)
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": ChannelEventTopic}, nil)
 		b.mu.Lock()
 		stillActive := b.client == client && !b.closed
@@ -196,6 +197,7 @@ func (b *DesktopBridge) registerDrainingClient(ctx context.Context, client *ipc.
 	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "approval"}, nil)
 	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "feed"}, nil)
 	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil)
+	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "chat"}, nil)
 	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": ChannelEventTopic}, nil)
 }
 
