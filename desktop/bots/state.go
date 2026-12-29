@@ -959,6 +959,7 @@ type wizardDraftState struct {
 
 type State struct {
 	Bots               *ui.Signal[[]BotSummary]
+	BotsLoading        *ui.Signal[bool]
 	SelectedBotID      *ui.Signal[string]
 	CollapsedBots      *ui.Set[string]
 	NeedsYou           *ui.Signal[[]NeedRow]
@@ -1132,6 +1133,7 @@ func (s *State) ResetWizardDraft() {
 func NewState() *State {
 	return &State{
 		Bots:               ui.NewSignalFunc[[]BotSummary](nil, nil),
+		BotsLoading:        ui.NewSignal(false),
 		SelectedBotID:      ui.NewSignal(""),
 		CollapsedBots:      ui.NewSet[string](),
 		NeedsYou:           ui.NewSignalFunc[[]NeedRow](nil, nil),

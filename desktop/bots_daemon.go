@@ -1455,9 +1455,18 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 
 	selectedBotID := ""
 	hasImportPlan := false
+	needLoading := false
 	if mod := a.sh.wb.ade.BotsModule(); mod != nil && mod.State != nil {
 		selectedBotID = mod.State.SelectedBotID.Peek()
 		hasImportPlan = mod.State.ImportPlan.Peek() != nil
+		needLoading = mod.State.BotsLoading != nil && len(mod.State.Bots.Peek()) == 0
+	}
+	if needLoading {
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			if mod.State.BotsLoading != nil && len(mod.State.Bots.Peek()) == 0 {
+				mod.State.BotsLoading.Set(true)
+			}
+		})
 	}
 
 	go func() {
@@ -1469,6 +1478,11 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 				a.hydrated = true
 			}
 			a.mu.Unlock()
+			a.postBotsUI(nil, func(mod *botsui.Module) {
+				if mod.State.BotsLoading != nil {
+					mod.State.BotsLoading.Set(false)
+				}
+			})
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -1481,6 +1495,14 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 			return
 		}
 		ok = true
+		a.postBotsUI(nil, func(mod *botsui.Module) {
+			mod.State.Bots.Set(summaries)
+			if mod.State.BotsLoading != nil {
+				mod.State.BotsLoading.Set(false)
+			}
+			a.sh.syncBotChatHomeSummaries()
+			a.sh.bumpBots()
+		})
 		mod := a.sh.wb.ade.BotsModule()
 		a.hydrateImportPlan(ctx, client, mod, hasImportPlan)
 		if len(summaries) > 0 {
@@ -1488,13 +1510,20 @@ func (a *shellDaemonBotActions) maybeHydrateFromDisk() {
 			if targetID == "" {
 				targetID = summaries[0].ID
 			}
-			a.refreshBotsAndDetails(ctx, client, targetID)
-			return
+			details := a.fetchBotDetails(ctx, client, targetID)
+			a.postBotsUI(nil, func(mod *botsui.Module) {
+				if details.hasRec && (mod.State.SelectedBotID.Peek() == "" || mod.State.SelectedBotID.Peek() == details.rec.ID) {
+					if mod.State.SelectedBotID.Peek() == "" {
+						mod.State.SelectedBotID.Set(details.rec.ID)
+					}
+					a.applyBotDetailsLocked(mod, details)
+				} else {
+					mod.State.SettingsLoading.Set(false)
+				}
+				a.sh.syncBotChatHomeSummaries()
+				a.sh.bumpBots()
+			})
 		}
-		a.postBotsUI(nil, func(mod *botsui.Module) {
-			mod.State.Bots.Set(summaries)
-			a.sh.bumpBots()
-		})
 	}()
 }
 

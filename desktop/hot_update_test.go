@@ -26,6 +26,7 @@ import (
 	wsgit "github.com/Rycen7822/NeoWarp/core/workspace/git"
 	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	"github.com/Rycen7822/NeoWarp/desktop/boards"
+	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
@@ -2954,5 +2955,70 @@ func TestDesktopShellStartupIdleAndReclamationOptimizations(t *testing.T) {
 	hc.mu.Unlock()
 	if hashedOnVersionDiff {
 		t.Fatal("CheckNow must not hash running exe when current.json version differs from activeVersion")
+	}
+}
+
+func TestHotSwapManifestPreservesBotsListAndCollapsedState(t *testing.T) {
+	sh1, err := NewShell(ShellConfig{
+		AppVersion: "1.0.0",
+		DataDir:    t.TempDir(),
+		Settings:   &config.Settings{BotsEnabled: true},
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh1: %v", err)
+	}
+	t.Cleanup(func() { _ = sh1.Close() })
+
+	mod1 := sh1.ensureBotsModule()
+	if mod1 == nil {
+		t.Fatal("expected sh1 bots module")
+	}
+	mod1.State.Bots.Set([]botsui.BotSummary{
+		{
+			ID: "bot-exp", Slug: "bot", Name: "Exp Monitor", Agent: "agy",
+			Chats: []botsui.BotChatNode{
+				{ID: "default", Title: "Main chat", IsDefault: true},
+				{ID: "ch-feishu", Title: "Channel feishu"},
+			},
+		},
+		{ID: "bot-test", Slug: "test", Name: "Test Bot", Agent: "agy", Paused: true},
+	})
+	mod1.State.SelectedBotID.Set("bot-exp")
+	mod1.State.CollapsedBots.Set("bot-test", true)
+
+	raw, err := json.Marshal(sh1.captureHotSwapManifest())
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	var m HotSwapManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		AppVersion: "1.1.0",
+		DataDir:    t.TempDir(),
+		Settings:   &config.Settings{BotsEnabled: true},
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh2: %v", err)
+	}
+	t.Cleanup(func() { _ = sh2.Close() })
+
+	sh2.applyHotSwapManifest(context.Background(), m)
+
+	mod2 := sh2.wb.ade.BotsModule()
+	if mod2 == nil {
+		t.Fatal("expected sh2 bots module restored synchronously")
+	}
+	got := mod2.State.Bots.Peek()
+	if len(got) != 2 || got[0].ID != "bot-exp" || len(got[0].Chats) != 2 || got[1].ID != "bot-test" {
+		t.Fatalf("restored Bots = %+v, want 2 bots with chats", got)
+	}
+	if mod2.State.SelectedBotID.Peek() != "bot-exp" {
+		t.Fatalf("SelectedBotID = %q, want bot-exp", mod2.State.SelectedBotID.Peek())
+	}
+	if !mod2.State.CollapsedBots.Has("bot-test") || mod2.State.CollapsedBots.Has("bot-exp") {
+		t.Fatal("CollapsedBots state not preserved across hot-swap")
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/livestream"
 	"github.com/Rycen7822/NeoWarp/desktop/boards"
+	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -217,6 +218,8 @@ type HotSwapManifest struct {
 	BotsCollapsed    bool                  `json:"bots_collapsed,omitempty"`
 	BotsSplitPercent float32               `json:"bots_split_percent,omitempty"`
 	SelectedBotID    string                `json:"selected_bot_id,omitempty"`
+	Bots             []botsui.BotSummary   `json:"bots,omitempty"`
+	CollapsedBots    []string              `json:"collapsed_bots,omitempty"`
 	RightOpen        bool                  `json:"right_open,omitempty"`
 	RightWidth       float32               `json:"right_width,omitempty"`
 	RightExpanded    bool                  `json:"right_expanded,omitempty"`
@@ -2381,8 +2384,23 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 		}
 		if sh.wb.ade != nil {
 			m.DrainingDaemons = sh.wb.ade.ExportDrainingDaemons()
-			if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil && mod.State.SelectedBotID != nil {
-				m.SelectedBotID = mod.State.SelectedBotID.Peek()
+			if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil {
+				if mod.State.SelectedBotID != nil {
+					m.SelectedBotID = mod.State.SelectedBotID.Peek()
+				}
+				if mod.State.Bots != nil {
+					botsSnap := slices.Clone(mod.State.Bots.Peek())
+					if len(botsSnap) > 0 {
+						m.Bots = botsSnap
+						if mod.State.CollapsedBots != nil {
+							for _, b := range botsSnap {
+								if mod.State.CollapsedBots.Has(b.ID) {
+									m.CollapsedBots = append(m.CollapsedBots, b.ID)
+								}
+							}
+						}
+					}
+				}
 			}
 			if sh.wb.ade.declHost != nil && sh.wb.ade.declHost.Active() {
 				env := sh.wb.ade.declHost.Controller().Envelope()
@@ -2742,9 +2760,24 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 				sh.wb.filesModel.Select(m.Files.SelectedPath)
 			}
 		}
-		if m.SelectedBotID != "" && sh.BotsEnabled() {
-			if mod := sh.ensureBotsModule(); mod != nil && mod.State != nil && mod.State.SelectedBotID != nil {
-				mod.State.SelectedBotID.Set(m.SelectedBotID)
+		if (len(m.Bots) > 0 || m.SelectedBotID != "" || len(m.CollapsedBots) > 0) && sh.BotsEnabled() {
+			if mod := sh.ensureBotsModule(); mod != nil && mod.State != nil {
+				if len(m.Bots) > 0 && mod.State.Bots != nil {
+					mod.State.Bots.Set(slices.Clone(m.Bots))
+					if mod.State.BotsLoading != nil {
+						mod.State.BotsLoading.Set(false)
+					}
+				}
+				if len(m.CollapsedBots) > 0 && mod.State.CollapsedBots != nil {
+					for _, id := range m.CollapsedBots {
+						mod.State.CollapsedBots.Set(id, true)
+					}
+				}
+				if m.SelectedBotID != "" && mod.State.SelectedBotID != nil {
+					mod.State.SelectedBotID.Set(m.SelectedBotID)
+				}
+				sh.syncBotChatHomeSummaries()
+				sh.bumpBots()
 			}
 		}
 	}

@@ -136,7 +136,11 @@ func SidebarView(props SidebarProps) ui.Element {
 				botSurfaceActive = props.ActiveSurface()
 			}
 			if len(botsList) == 0 {
-				ui.Text(t.T(i18n.KeyBotsNoBotsYet)).Style(
+				emptyText := t.T(i18n.KeyBotsNoBotsYet)
+				if mod.State.BotsLoading != nil && mod.State.BotsLoading.Get() {
+					emptyText = t.T(i18n.KeyCommonLoading)
+				}
+				ui.Text(emptyText).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.TextSub)),
