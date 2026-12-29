@@ -1117,7 +1117,7 @@ func (a *shellDaemonBotActions) RequestBotModelsWithProbe(req botsui.BotModelsRe
 		mod.State.ModelsNotice.Set("")
 	})
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		client, err := a.sh.wb.ade.EnsureDaemonRunning(ctx, nil)
 		if err != nil {

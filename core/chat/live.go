@@ -1646,6 +1646,10 @@ func (s *Service) handleLiveAdapterEvent(
 	}
 	switch ev.Kind {
 	case adapters.EventTurnStarted:
+		if strings.TrimSpace(ev.ProducerAgentID) != "" {
+			s.handleLiveSubagentStatus(ctx, sessionID, turn, ev, "running", "running")
+			return
+		}
 		s.handleLiveTurnStarted(ctx, sessionID, turn, ev.TurnID)
 
 	case adapters.EventTextDelta:
@@ -1731,10 +1735,6 @@ func (s *Service) handleLiveSubagentCompleted(
 	turn *liveTurnState,
 	ev adapters.SessionEvent,
 ) {
-	prodID := strings.TrimSpace(ev.ProducerAgentID)
-	if prodID == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
-		return
-	}
 	reason := strings.ToLower(strings.TrimSpace(ev.StopReason))
 	subStatus := "done"
 	lifecycle := "completed"
@@ -1746,10 +1746,35 @@ func (s *Service) handleLiveSubagentCompleted(
 		subStatus = "stopped"
 		lifecycle = "cancelled"
 	}
-	payloadRaw, _ := json.Marshal(map[string]any{
+	s.handleLiveSubagentStatus(ctx, sessionID, turn, ev, subStatus, lifecycle)
+}
+
+func (s *Service) handleLiveSubagentStatus(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	ev adapters.SessionEvent,
+	subStatus string,
+	lifecycle string,
+) {
+	prodID := strings.TrimSpace(ev.ProducerAgentID)
+	if prodID == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	payload := map[string]any{
 		"subagent_status": subStatus,
-		"stop_reason":     reason,
-	})
+	}
+	if reason := strings.TrimSpace(ev.StopReason); reason != "" {
+		payload["stop_reason"] = strings.ToLower(reason)
+	}
+	if aliasID := strings.TrimSpace(ev.ItemID); aliasID != "" && aliasID != prodID {
+		payload["alias_id"] = aliasID
+	}
+	if name := strings.TrimSpace(ev.Detail); name != "" {
+		payload["name"] = name
+	}
+	payloadRaw, _ := json.Marshal(payload)
+	payloadJSON := string(payloadRaw)
 	turn.mu.Lock()
 	epoch := turn.epoch
 	running := turn.active && !turn.finished
@@ -1759,18 +1784,32 @@ func (s *Service) handleLiveSubagentCompleted(
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
+	itemID := "sub-status:" + prodID
+	if !s.persistItem(ctx, persistItemReq{
+		sessionID: sessionID, epoch: epoch, itemID: itemID, turnID: tid,
+		kind: chatjournal.ItemKindStatus, role: "system",
+		producerAgentID: prodID, producerParentRef: strings.TrimSpace(ev.ProducerParentRef),
+		lifecycle: lifecycle, payloadJSON: payloadJSON,
+		checkClearGen: true, expectedClearGen: turnClearGen,
+	}) {
+		return
+	}
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+		return
+	}
 	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
 		Type:        chatjournal.WireEventBatch,
 		Epoch:       epoch,
 		TurnRunning: running,
 		Items: []chatjournal.WireItem{{
-			ItemID:          "sub-status:" + prodID,
-			TurnItemID:      tid,
-			Kind:            chatjournal.ItemKindStatus,
-			Role:            "system",
-			ProducerAgentID: prodID,
-			LifecycleState:  lifecycle,
-			PayloadJSON:     string(payloadRaw),
+			ItemID:            itemID,
+			TurnItemID:        tid,
+			Kind:              chatjournal.ItemKindStatus,
+			Role:              "system",
+			ProducerAgentID:   prodID,
+			ProducerParentRef: strings.TrimSpace(ev.ProducerParentRef),
+			LifecycleState:    lifecycle,
+			PayloadJSON:       payloadJSON,
 		}},
 	})
 }

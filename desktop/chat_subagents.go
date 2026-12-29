@@ -546,6 +546,9 @@ func ensureSubagentWorker(
 		Status:     "running",
 		Transcript: newSubagentTranscriptState(sess, workerID, displayName),
 	}
+	if entry.Transcript != nil {
+		entry.Transcript.Busy.Set(true)
+	}
 	workers = append(workers, entry)
 	return len(workers) - 1, workers
 }
@@ -612,6 +615,7 @@ func syncSubagentFromInvocationWithDock(
 	}
 	tr := w.Transcript
 	if tr != nil {
+		tr.Busy.Set(w.Status == "running")
 		if inv.prompt != "" {
 			promptID := "sub-prompt-" + w.ID
 			if tr.Row(promptID) == nil {
@@ -665,22 +669,41 @@ func applySubagentWireItemWithDock(
 	if prodID == "" {
 		return
 	}
-	prevCount := len(sess.Workers.Peek())
-	idx, workers := ensureSubagentWorker(sess, prodID, "", "", strings.TrimSpace(it.ProducerParentRef))
-	isNew := len(workers) > prevCount
-	w := &workers[idx]
-	tr := w.Transcript
-
 	if it.Kind == journal.ItemKindStatus {
-		if subStatus := parseSubagentStatusPayload(it.PayloadJSON, it.LifecycleState); subStatus != "" {
-			w.Status = subStatus
-			if subStatus != "running" {
-				settleChatSessionStreamingRows(tr, subStatus == "stopped")
+		subStatus, aliasID, statusName := parseSubagentStatusMeta(it.PayloadJSON, it.LifecycleState)
+		if subStatus != "" || aliasID != "" {
+			prevCount := len(sess.Workers.Peek())
+			idx, workers := ensureSubagentWorker(sess, prodID, aliasID, statusName, strings.TrimSpace(it.ProducerParentRef))
+			isNew := len(workers) > prevCount
+			w := &workers[idx]
+			if subStatus != "" {
+				w.Status = subStatus
+			}
+			if w.Transcript != nil {
+				w.Transcript.Busy.Set(w.Status == "running")
+				if w.Status != "running" {
+					settleChatSessionStreamingRows(w.Transcript, w.Status == "stopped")
+				}
+			}
+			if fromHistory {
+				if dockDismissed {
+					w.DockDismissed = true
+				} else if isNew {
+					w.DockDismissed = false
+				}
+			} else if isNew || w.Status == "running" || w.NeedsAttention {
+				w.DockDismissed = false
 			}
 			sess.Workers.Set(workers)
 			return
 		}
 	}
+
+	prevCount := len(sess.Workers.Peek())
+	idx, workers := ensureSubagentWorker(sess, prodID, "", "", strings.TrimSpace(it.ProducerParentRef))
+	isNew := len(workers) > prevCount
+	w := &workers[idx]
+	tr := w.Transcript
 
 	stripped := it
 	stripped.ProducerAgentID = ""
@@ -699,13 +722,16 @@ func applySubagentWireItemWithDock(
 				}
 			}
 		}
-	} else if it.Kind == journal.ItemKindMessage && it.Role == "assistant" {
+	} else if it.Kind == journal.ItemKindMessage && (it.Role == "assistant" || it.Role == "reasoning") {
 		if txt := firstLineTruncated(it.Text, 96); txt != "" {
 			w.Summary = txt
 		}
 		if it.LifecycleState == "running" {
 			w.Status = "running"
 		}
+	}
+	if tr != nil {
+		tr.Busy.Set(w.Status == "running")
 	}
 	if fromHistory {
 		if dockDismissed {
@@ -752,6 +778,10 @@ func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow)
 							updatedWorkers = slices.Clone(workers)
 						}
 						updatedWorkers[wi].Status = "stopped"
+						if tr := updatedWorkers[wi].Transcript; tr != nil {
+							tr.Busy.Set(false)
+							settleChatSessionStreamingRows(tr, true)
+						}
 					}
 				}
 			}
@@ -772,6 +802,10 @@ func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow)
 							updatedWorkers = slices.Clone(workers)
 						}
 						updatedWorkers[wi].Status = "stopped"
+						if tr := updatedWorkers[wi].Transcript; tr != nil {
+							tr.Busy.Set(false)
+							settleChatSessionStreamingRows(tr, true)
+						}
 					}
 					if strings.EqualFold(tok, w.ID) && w.Name != "" && !strings.EqualFold(w.Name, w.ID) &&
 						!strings.EqualFold(w.Name, "subagent") {
@@ -843,19 +877,23 @@ func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHisto
 	}
 }
 
-func parseSubagentStatusPayload(payloadJSON, lifecycle string) string {
+func parseSubagentStatusMeta(payloadJSON, lifecycle string) (status, aliasID, name string) {
 	if raw := strings.TrimSpace(payloadJSON); raw != "" {
 		var p struct {
 			SubagentStatus string `json:"subagent_status"`
 			Status         string `json:"status"`
+			AliasID        string `json:"alias_id"`
+			Name           string `json:"name"`
 		}
 		if json.Unmarshal([]byte(raw), &p) == nil {
+			aliasID = strings.TrimSpace(p.AliasID)
+			name = strings.TrimSpace(p.Name)
 			if st := normalizeWorkerStatusToken(firstNonEmptyString(p.SubagentStatus, p.Status)); st != "" {
-				return st
+				return st, aliasID, name
 			}
 		}
 	}
-	return normalizeWorkerStatusToken(lifecycle)
+	return normalizeWorkerStatusToken(lifecycle), aliasID, name
 }
 
 func reconcileSubagentLifecycleRow(sess *chatui.SessionState, row *chatui.MessageRow) {
@@ -875,8 +913,11 @@ func reconcileSubagentLifecycleRow(sess *chatui.SessionState, row *chatui.Messag
 			updated = slices.Clone(workers)
 		}
 		updated[wi].Status = status
-		if status != "running" && updated[wi].Transcript != nil {
-			settleChatSessionStreamingRows(updated[wi].Transcript, status == "stopped")
+		if updated[wi].Transcript != nil {
+			updated[wi].Transcript.Busy.Set(status == "running")
+			if status != "running" {
+				settleChatSessionStreamingRows(updated[wi].Transcript, status == "stopped")
+			}
 		}
 	}
 

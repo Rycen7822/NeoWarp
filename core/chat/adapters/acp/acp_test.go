@@ -3951,3 +3951,156 @@ func TestACPSubagentTailerUsesConversationIDAndEmitsCompletion(t *testing.T) {
 	}
 	t.Fatalf("timed out waiting for subagent transcript text and completion; got %d events", len(events))
 }
+
+func TestAntigravityWSLProbeLockIsolationTimeoutAndStderr(t *testing.T) {
+	if gotHost, gotWSL := antigravityHomeLockKey("", ""), antigravityHomeLockKey("Ubuntu-24.04-F", ""); gotHost == gotWSL {
+		t.Fatalf("WSL probe must not share host home lock: host=%q wsl=%q", gotHost, gotWSL)
+	}
+	if got := firstMeaningfulCLIErrorLine("Fetching available models...\nError: token expired\n"); got != "Error: token expired" {
+		t.Fatalf("firstMeaningfulCLIErrorLine = %q, want Error: token expired", got)
+	}
+
+	dir := t.TempDir()
+	var slowCmd string
+	if runtime.GOOS == "windows" {
+		slowCmd = filepath.Join(dir, "fake-agy-slow.cmd")
+		script := "@echo off\r\nping -n 6 127.0.0.1 >nul\r\n"
+		if err := os.WriteFile(slowCmd, []byte(script), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		slowCmd = filepath.Join(dir, "fake-agy-slow.sh")
+		script := "#!/bin/sh\nsleep 5\n"
+		if err := os.WriteFile(slowCmd, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	_, err := (&Adapter{Agent: "antigravity", Command: slowCmd}).ProbeModels(ctx, catalog.Scope{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed-out agy ProbeModels must return DeadlineExceeded, got %v", err)
+	}
+}
+
+func TestACPSubagentParentTranscriptDiscoveryToolsAndSystemMessageCompletion(t *testing.T) {
+	dir := t.TempDir()
+	parentLog := filepath.Join(dir, "parent-transcript.jsonl")
+	childLog := filepath.Join(dir, "child-transcript.jsonl")
+	if err := os.WriteFile(parentLog, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile parent: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	tailer := newACPSubagentTailer("", func() string { return "parent-conv-9" }, func(ev adapters.SessionEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	defer tailer.stopAll()
+	tailer.configureParentTranscript(func() string { return parentLog })
+
+	rawIn := json.RawMessage(`{"Role":"Backend Auditor","Prompt":"Check subagent pipeline"}`)
+	tailer.observeToolWithInput("call-empty-out-1", "invoke_subagent", rawIn, nil)
+
+	childURI := "file:///" + filepath.ToSlash(childLog)
+	receiptPayload, _ := json.Marshal(map[string]any{
+		"conversationId": "sub-conv-99",
+		"logAbsoluteUri": childURI,
+	})
+	receiptJSON, _ := json.Marshal("Created the following subagent:\n" + string(receiptPayload))
+	parentLines := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[` +
+			`{"name":"invoke_subagent","args":{"Role":"\"Backend Auditor\"","Prompt":"\"Check subagent pipeline\""}}]}`,
+		`{"step_index":2,"type":"GENERIC","status":"DONE","content":` + string(receiptJSON) + `}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(parentLog, []byte(parentLines), 0o600); err != nil {
+		t.Fatalf("WriteFile parent launch: %v", err)
+	}
+
+	childLines := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"Inspecting pipe",` +
+			`"tool_calls":[{"name":"read_file","args":{"Path":"\"auth/token.go\""}}]}`,
+		`{"step_index":2,"type":"GENERIC","status":"DONE","content":"Created At: 2026-12-30\nCompleted At: 2026-12-30\npackage auth"}`,
+	}, "\n") + "\n"
+	time.Sleep(80 * time.Millisecond)
+	if err := os.WriteFile(childLog, []byte(childLines), 0o600); err != nil {
+		t.Fatalf("WriteFile child: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		var sawStart, sawThink, sawToolStart, sawToolEnd bool
+		for _, ev := range events {
+			if ev.ProducerAgentID != "sub-conv-99" {
+				continue
+			}
+			switch ev.Kind {
+			case adapters.EventTurnStarted:
+				if ev.ItemID == "call-empty-out-1" {
+					sawStart = true
+				}
+			case adapters.EventThinkingDelta:
+				if strings.Contains(ev.Delta, "Inspecting pipe") {
+					sawThink = true
+				}
+			case adapters.EventToolStart:
+				if ev.ToolName == "read_file" && ev.FilePath == "auth/token.go" {
+					sawToolStart = true
+				}
+			case adapters.EventToolEnd:
+				if ev.ToolName == "read_file" && strings.Contains(string(ev.RawOutput), "package auth") {
+					sawToolEnd = true
+				}
+			}
+		}
+		mu.Unlock()
+		if sawStart && sawThink && sawToolStart && sawToolEnd {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	sysMsg := `{"step_index":3,"type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE> sender=sub-conv-99 finished"}` + "\n"
+	f, err := os.OpenFile(parentLog, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("OpenFile parent append: %v", err)
+	}
+	if _, err := f.WriteString(sysMsg); err != nil {
+		_ = f.Close()
+		t.Fatalf("WriteString sysMsg: %v", err)
+	}
+	_ = f.Close()
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		var sawStart, sawToolStart, sawToolEnd, sawDone bool
+		for _, ev := range events {
+			if ev.ProducerAgentID != "sub-conv-99" {
+				continue
+			}
+			switch ev.Kind {
+			case adapters.EventTurnStarted:
+				sawStart = sawStart || ev.ItemID == "call-empty-out-1"
+			case adapters.EventToolStart:
+				sawToolStart = sawToolStart || ev.ToolName == "read_file"
+			case adapters.EventToolEnd:
+				sawToolEnd = sawToolEnd || ev.ToolName == "read_file"
+			case adapters.EventTurnCompleted:
+				sawDone = sawDone || ev.StopReason == "done"
+			}
+		}
+		mu.Unlock()
+		if sawStart && sawToolStart && sawToolEnd && sawDone {
+			return
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("missing expected parent/child subagent lifecycle events; got %+v", events)
+}

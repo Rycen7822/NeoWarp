@@ -6670,6 +6670,105 @@ func TestAsyncSubagentLaunchStaysRunningUntilCompletedAndCoexistsWithSwarmTab(t 
 	assertReactiveClean(t, tt)
 }
 
+func TestSubagentAliasStatusMergesEmptyACPInvokeAndUpdatesBusy(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dir := t.TempDir()
+	st := config.DefaultSettings()
+	st.Locale = "en"
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		Settings:    &st,
+		TerminalDir: dir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer sh.Close()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+	sess.AgentID.Set("agy")
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: true,
+		Items: []journal.WireItem{
+			{
+				ItemID:         "call-acp-empty",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				ToolName:       "invoke_subagent",
+				RawInput:       json.RawMessage(`{"Role":"Transcript Watcher","Prompt":"Audit logs"}`),
+			},
+			{
+				ItemID:          "sub-status:sub-conv-acp",
+				Kind:            journal.ItemKindStatus,
+				Role:            "system",
+				TurnItemID:      "turn-1",
+				ProducerAgentID: "sub-conv-acp",
+				LifecycleState:  "running",
+				PayloadJSON:     `{"subagent_status":"running","alias_id":"call-acp-empty","name":"Transcript Watcher"}`,
+			},
+			{
+				ItemID:          "sub-tool-acp-1",
+				Kind:            journal.ItemKindToolCall,
+				Role:            "tool",
+				TurnItemID:      "turn-1",
+				ProducerAgentID: "sub-conv-acp",
+				LifecycleState:  "running",
+				ToolName:        "read_file",
+				FilePath:        "core/chat/live.go",
+			},
+		},
+	})
+	tt.Frame()
+
+	workers := sess.Workers.Peek()
+	if len(workers) != 1 || workers[0].ID != "sub-conv-acp" || workers[0].Status != "running" {
+		t.Fatalf("expected alias merge into single running sub-conv-acp worker, got %+v", workers)
+	}
+	if workers[0].Transcript == nil || !workers[0].Transcript.Busy.Peek() {
+		t.Fatalf("expected merged subagent transcript Busy=true")
+	}
+	if workers[0].Transcript.Row("sub-tool-acp-1") == nil {
+		t.Fatalf("expected live tool call routed into merged subagent transcript")
+	}
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: false,
+		Items: []journal.WireItem{
+			{
+				ItemID:          "sub-status:sub-conv-acp",
+				Kind:            journal.ItemKindStatus,
+				Role:            "system",
+				TurnItemID:      "turn-1",
+				ProducerAgentID: "sub-conv-acp",
+				LifecycleState:  "completed",
+				PayloadJSON:     `{"subagent_status":"done"}`,
+			},
+		},
+	})
+	tt.Frame()
+
+	workers = sess.Workers.Peek()
+	if len(workers) != 1 || workers[0].Status != "done" {
+		t.Fatalf("expected subagent status done after completion status, got %+v", workers)
+	}
+	if workers[0].Transcript.Busy.Peek() {
+		t.Fatalf("expected subagent transcript Busy=false after completion")
+	}
+	assertReactiveClean(t, tt)
+}
+
 func TestRightSidebarAdaptive70PercentExpandAndSplit(t *testing.T) {
 	loadGhosttyForTest(t)
 

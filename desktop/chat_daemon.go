@@ -2469,7 +2469,7 @@ func (sh *Shell) fetchChatModelsAsyncWithOptions(
 	})
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		var client *ipc.Client

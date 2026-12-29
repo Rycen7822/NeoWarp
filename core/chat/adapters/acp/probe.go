@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -115,7 +116,7 @@ func (a *Adapter) ProbeModels(ctx context.Context, scope catalog.Scope) (catalog
 	if spec.Agent == "antigravity" {
 		var out catalog.ProbeResult
 		var perr error
-		_ = WithAntigravityHomeLock(scope.AccountKey, func() error {
+		_ = WithAntigravityHomeLock(antigravityHomeLockKey(scope.WSLDistro, scope.AccountKey), func() error {
 			out, perr = runSessionProbe()
 			return nil
 		})
@@ -373,28 +374,62 @@ func isAntigravityModelsSubcommandUnsupported(output string) bool {
 	return false
 }
 
-func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Scope) (catalog.ProbeResult, error) {
-	runCtx := ctx
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		timeout := 10 * time.Second
-		if spec.Agent == "antigravity" {
-			if agyTimeout := AntigravityProbeTimeout(runtime.GOOS); agyTimeout > timeout {
-				timeout = agyTimeout
-			}
-		}
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
+func antigravityHomeLockKey(wslDistro, accountKey string) string {
+	distro := strings.TrimSpace(wslDistro)
+	acct := strings.TrimSpace(accountKey)
+	if distro == "" {
+		return acct
 	}
+	if acct == "" {
+		return "wsl:" + distro
+	}
+	return "wsl:" + distro + ":" + acct
+}
+
+func firstMeaningfulCLIErrorLine(combined string) string {
+	for _, rawLine := range strings.Split(strings.ReplaceAll(combined, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(reANSIEscape.ReplaceAllString(rawLine, ""))
+		if line == "" {
+			continue
+		}
+		if strings.EqualFold(line, "Fetching available models...") {
+			continue
+		}
+		if len(line) > 200 {
+			line = line[:200] + "..."
+		}
+		return line
+	}
+	return ""
+}
+
+func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Scope) (catalog.ProbeResult, error) {
+	wslDistro := strings.TrimSpace(scope.WSLDistro)
 	envOverlay, envToDelete := BuildLaunchEnv(spec, adapters.SessionConfig{
+		WSLDistro:   wslDistro,
 		AccountHome: strings.TrimSpace(scope.AccountKey),
 	})
 	runCmd := func() (catalog.ProbeResult, error) {
+		runCtx := ctx
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			timeout := 10 * time.Second
+			if spec.Agent == "antigravity" {
+				if agyTimeout := AntigravityProbeTimeout(runtime.GOOS); agyTimeout > timeout {
+					timeout = agyTimeout
+				}
+				if wslDistro != "" && timeout < 25*time.Second {
+					timeout = 25 * time.Second
+				}
+			}
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
 		var stdout, stderr bytes.Buffer
 		jp, err := procspawn.Start(runCtx, procspawn.LaunchSpec{
 			Program:     spec.Command,
 			Args:        spec.ModelListingArgs,
-			WSLDistro:   strings.TrimSpace(scope.WSLDistro),
+			WSLDistro:   wslDistro,
 			EnvOverlay:  envOverlay,
 			EnvToDelete: envToDelete,
 			Stdout:      &stdout,
@@ -411,6 +446,9 @@ func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Sc
 		_ = jp.Close()
 		combined := stdout.String() + "\n" + stderr.String()
 		if waitErr != nil {
+			if ctxErr := runCtx.Err(); ctxErr != nil {
+				return catalog.ProbeResult{}, ctxErr
+			}
 			if spec.Agent == "antigravity" {
 				if isAntigravityCLIAuthError(combined) {
 					return catalog.ProbeResult{UnavailableReason: "signedOut"}, catalog.ErrProbeUnavailable
@@ -418,6 +456,9 @@ func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Sc
 				if isAntigravityModelsSubcommandUnsupported(combined) {
 					return catalog.ProbeResult{}, antigravityModelsSubcommandUnsupportedError{err: waitErr}
 				}
+			}
+			if detail := firstMeaningfulCLIErrorLine(combined); detail != "" {
+				return catalog.ProbeResult{}, fmt.Errorf("%w: %s", waitErr, detail)
 			}
 			return catalog.ProbeResult{}, waitErr
 		}
@@ -430,7 +471,7 @@ func probeModelsByCommand(ctx context.Context, spec LaunchSpec, scope catalog.Sc
 	if spec.Agent == "antigravity" {
 		var out catalog.ProbeResult
 		var rerr error
-		_ = WithAntigravityHomeLock(scope.AccountKey, func() error {
+		_ = WithAntigravityHomeLock(antigravityHomeLockKey(wslDistro, scope.AccountKey), func() error {
 			out, rerr = runCmd()
 			return nil
 		})

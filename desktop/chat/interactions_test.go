@@ -6765,3 +6765,80 @@ func TestChatAltCommaPeriodStepsReasoningEffort(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestSubagentNewestFirstOrderingAndLiveStepSummaryPopoverAndCards(t *testing.T) {
+	tk := testChatTokens()
+	sub1 := NewSessionState("sub-1", "Older Worker")
+	sub2 := NewSessionState("sub-2", "Newer Worker")
+	sub2.AppendRow(NewMessageRow("u1", "t0", RoleUser, "Initial long prompt text", false))
+
+	workers := []WorkerEntry{
+		{ID: "w-old", Name: "Older Worker", Status: "done", Summary: "Finished old task", Transcript: sub1},
+		{ID: "w-new", Name: "Newer Worker", Status: "running", Summary: "Initial long prompt text", Transcript: sub2},
+	}
+
+	tree := buildWorkerTreeRows(workers)
+	if len(tree) != 2 || tree[0].entry.ID != "w-new" || tree[1].entry.ID != "w-old" {
+		t.Fatalf("buildWorkerTreeRows must order newest first, got %+v", tree)
+	}
+	grouped := orderWorkersGrouped([]WorkerEntry{
+		{ID: "r1", Name: "First Running", Status: "running"},
+		{ID: "r2", Name: "Second Running", Status: "running"},
+	})
+	if len(grouped) != 2 || grouped[0].ID != "r2" || grouped[1].ID != "r1" {
+		t.Fatalf("orderWorkersGrouped must order newest first within running group, got %+v", grouped)
+	}
+
+	if got := deriveWorkerStepSummary(tk, workers[1]); got == "" || got == "Running" {
+		t.Fatalf("running worker step summary should show active working label, got %q", got)
+	}
+	if got := deriveWorkerCardSubtitle(tk, workers[1]); got == "Initial long prompt text" {
+		t.Fatalf("running worker card subtitle should show live working step, not raw initial prompt: %q", got)
+	}
+
+	toolRow := NewMessageRow("tc-1", "t1", RoleTool, "", false)
+	toolRow.SetTools([]ToolBlock{{
+		ID:     "tc-1",
+		Name:   "read_file",
+		Path:   "auth/token.go",
+		Status: ToolStatusRunning,
+	}})
+	sub2.AppendRow(toolRow)
+
+	state := NewSessionState("s-sub-live-ui", "Parent")
+	state.Workers.Set(workers)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: tk, State: state})
+	}, 900, 560)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Worker dock roster"); err != nil {
+		t.Fatalf("click Worker dock roster: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("token.go") {
+		t.Fatalf("expected dock popover to display live tool step target token.go, texts=%v", tt.Texts())
+	}
+	if tt.HasText("Running") {
+		t.Fatalf("dock popover should replace generic Running text with live step summary, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+
+	ttPanel := ui.NewTester(func() {
+		RenderSubagentPanel(SubagentPanelProps{Tokens: tk, State: state})
+	}, 420, 420)
+	defer ttPanel.Close()
+	ttPanel.Frame()
+
+	newRect, okNew := ttPanel.Find("Inspect subagent Newer Worker")
+	oldRect, okOld := ttPanel.Find("Inspect subagent Older Worker")
+	if !okNew || !okOld || newRect.Y >= oldRect.Y {
+		t.Fatalf("expected Newer Worker card above Older Worker card: new=%+v(%v) old=%+v(%v)", newRect, okNew, oldRect, okOld)
+	}
+	if !ttPanel.HasText("token.go") {
+		t.Fatalf("expected sidebar card subtitle to show live tool step token.go, texts=%v", ttPanel.Texts())
+	}
+	assertReactiveClean(t, ttPanel)
+}

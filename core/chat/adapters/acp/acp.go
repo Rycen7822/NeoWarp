@@ -558,11 +558,19 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	if s.effort == "" && thoughtCfg.DefaultEffort != "" {
 		s.effort = thoughtCfg.DefaultEffort
 	}
+	var subTail *acpSubagentTailer
 	if s.spec.Agent == "antigravity" && !s.toolFree && s.sessionID != "" {
 		s.agyUsage = newAgyTranscriptUsageTracker(s.cfg, s.sessionID)
+		subTail = s.subTail
 	}
 	agyTracker := s.agyUsage
 	s.mu.Unlock()
+
+	if subTail != nil {
+		subTail.configureParentTranscript(func() string {
+			return resolveAntigravityTranscriptPath(s.cfg, s.SessionID())
+		})
+	}
 
 	var seededInstr int64
 	if isLoad && agyTracker != nil {
@@ -2004,7 +2012,7 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 		})
 	}
 	if s.subTail != nil {
-		s.subTail.observeTool(u.ToolCallID, toolName, rawOut)
+		s.subTail.observeToolWithInput(u.ToolCallID, toolName, rawIn, rawOut)
 	}
 	if terminal {
 		s.observeCompletedToolForAgyAutoCompact(u.ToolCallID, max(len(rawOut), len(contentText), len(diffPatch)))

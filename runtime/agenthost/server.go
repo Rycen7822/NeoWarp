@@ -786,9 +786,13 @@ func (s *Server) onAdapterEvent(hs *hostedSession, ev adapters.SessionEvent) {
 	}
 	switch ev.Kind {
 	case adapters.EventTurnStarted:
-		hs.turnActive = true
+		if strings.TrimSpace(ev.ProducerAgentID) == "" {
+			hs.turnActive = true
+		}
 	case adapters.EventTurnCompleted:
-		hs.turnActive = false
+		if strings.TrimSpace(ev.ProducerAgentID) == "" {
+			hs.turnActive = false
+		}
 	case adapters.EventCompactionStart:
 		hs.compacting = true
 	case adapters.EventCompaction:

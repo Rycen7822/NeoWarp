@@ -81,7 +81,8 @@ func orderWorkersGrouped(workers []WorkerEntry) []WorkerEntry {
 	needs := make([]WorkerEntry, 0, len(workers))
 	running := make([]WorkerEntry, 0, len(workers))
 	rest := make([]WorkerEntry, 0, len(workers))
-	for _, w := range workers {
+	for i := len(workers) - 1; i >= 0; i-- {
+		w := workers[i]
 		if isWorkerNeedsAttention(w) {
 			needs = append(needs, w)
 		} else if w.Status == "running" {
@@ -109,7 +110,8 @@ func buildWorkerTreeRows(workers []WorkerEntry) []workerTreeRow {
 		byID[w.ID] = w
 	}
 	var roots []WorkerEntry
-	for _, w := range workers {
+	for i := len(workers) - 1; i >= 0; i-- {
+		w := workers[i]
 		if w.ParentID != "" && w.ParentID != w.ID {
 			if _, ok := byID[w.ParentID]; ok {
 				children[w.ParentID] = append(children[w.ParentID], w)
@@ -134,12 +136,133 @@ func buildWorkerTreeRows(workers []WorkerEntry) []workerTreeRow {
 		}
 	}
 	walk(roots, 0)
-	for _, w := range workers {
+	for i := len(workers) - 1; i >= 0; i-- {
+		w := workers[i]
 		if !visited[w.ID] {
 			out = append(out, workerTreeRow{entry: w, depth: 0})
 		}
 	}
 	return out
+}
+
+func renderWorkerStatusGlyph(ct chatTokens, w WorkerEntry) {
+	if isWorkerNeedsAttention(w) {
+		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.WarnIcon), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.AlertTriangle, 12)
+		})
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(w.Status)) {
+	case "running", "working", "active":
+		renderActivitySpinner(13, ct.MutedInk, ct.HairlineSubtle)
+	case "done", "completed":
+		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.SuccessInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Check, 12)
+		})
+	case "failed", "error":
+		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.ErrorInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Close, 12)
+		})
+	case "interrupted", "stopped":
+		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
+			icons.Render(icons.Stop, 11)
+		})
+	default:
+		renderStatusDot(6, ct.MutedInk)
+	}
+}
+
+func formatWorkerToolStep(t kit.Tokens, tb ToolBlock) string {
+	if isReasoningBlock(tb) {
+		return t.T(i18n.KeyChatThinking) + "\u2026"
+	}
+	status := tb.Status
+	if tr := parseThenRunBlock(tb); tr.active && tr.command != "" {
+		if tr.status == "running" {
+			return strings.TrimSpace(t.T(i18n.KeyChatVerbRunning)+" "+tr.command) + "\u2026"
+		}
+		return strings.TrimSpace(t.T(i18n.KeyChatVerbRan) + " " + tr.command)
+	}
+	verb := ToolVerb(tb.Name, status)
+	dispVerb := localizedToolVerb(t, tb.Name, status)
+	target, useFileLink := formatToolTarget(verb, dispVerb, tb)
+	target = displayToolStepTarget(tb, target, useFileLink)
+	suffix := ""
+	if status == ToolStatusRunning {
+		suffix = "\u2026"
+	}
+	if target != "" {
+		return strings.TrimSpace(dispVerb+" "+target) + suffix
+	}
+	return dispVerb + suffix
+}
+
+func deriveWorkerStepSummary(t kit.Tokens, w WorkerEntry) string {
+	if isWorkerNeedsAttention(w) {
+		return t.T(i18n.KeyCommonNeedsYou)
+	}
+	if strings.ToLower(strings.TrimSpace(w.Status)) != "running" {
+		return workerStatusLabel(t, w)
+	}
+	if w.Transcript != nil {
+		rows := w.Transcript.Rows.Get()
+		for i := len(rows) - 1; i >= 0; i-- {
+			r := rows[i]
+			if r == nil || r.Role == RoleUser {
+				continue
+			}
+			tools := r.Tools.Get()
+			for j := len(tools) - 1; j >= 0; j-- {
+				tb := tools[j]
+				if tb.Status == ToolStatusRunning || tb.ActiveThinking {
+					return formatWorkerToolStep(t, tb)
+				}
+			}
+			if r.Role == RoleReasoning && r.Streaming.Get() {
+				return t.T(i18n.KeyChatThinking) + "\u2026"
+			}
+			if len(tools) > 0 {
+				return formatWorkerToolStep(t, tools[len(tools)-1])
+			}
+			if r.Role == RoleReasoning {
+				return t.T(i18n.KeyChatThinking) + "\u2026"
+			}
+			if r.Role == RoleAssistant && strings.TrimSpace(r.Text.Get()) != "" {
+				return t.T(i18n.KeyChatWorking)
+			}
+		}
+	}
+	return t.T(i18n.KeyChatWorking)
+}
+
+func deriveWorkerCardSubtitle(t kit.Tokens, w WorkerEntry) string {
+	if strings.ToLower(strings.TrimSpace(w.Status)) == "running" && !isWorkerNeedsAttention(w) {
+		return deriveWorkerStepSummary(t, w)
+	}
+	if w.Transcript != nil {
+		rows := w.Transcript.Rows.Get()
+		for i := len(rows) - 1; i >= 0; i-- {
+			r := rows[i]
+			if r == nil || r.Role == RoleUser {
+				continue
+			}
+			tools := r.Tools.Get()
+			if len(tools) > 0 {
+				return formatWorkerToolStep(t, tools[len(tools)-1])
+			}
+			if r.Role == RoleAssistant {
+				if txt := strings.TrimSpace(r.Text.Get()); txt != "" {
+					if idx := strings.IndexAny(txt, "\r\n"); idx >= 0 {
+						txt = strings.TrimSpace(txt[:idx])
+					}
+					if txt != "" {
+						return txt
+					}
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(w.Summary)
 }
 
 func formatCompactTokens(n int) string {
@@ -247,15 +370,15 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 					}
 				}
 				pillLabel := t.Plural(len(workers), i18n.KeyChatWorkerCountSingular, i18n.KeyChatWorkerCountPlural)
-				dotColor := ct.SuccessInk
 				if needsYou > 0 {
 					pillLabel = t.Tf(i18n.KeyChatDNeedsYouDActive, needsYou, len(workers))
-					dotColor = ct.WarnIcon
+					renderWorkerStatusGlyph(ct, WorkerEntry{NeedsAttention: true})
 				} else if running > 0 {
 					pillLabel = t.Tf(i18n.KeyCommonDRunning, running)
-					dotColor = ct.LinkInk
+					renderActivitySpinner(12, ct.MutedInk, ct.HairlineSubtle)
+				} else {
+					renderWorkerStatusGlyph(ct, WorkerEntry{Status: "done"})
 				}
-				renderStatusDot(8, dotColor)
 				ui.Text(pillLabel).Style(
 					ct.tabularSansStyle(ct.CaptionSize, s.Medium),
 					s.TextColor(ct.StrongInk),
@@ -388,28 +511,28 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 							ui.Dynamic(func() {
 								w := workerMemo.Get()
 								ct := resolveChatTokens(t, state.FontScale.Get())
-								renderStatusDot(8, workerStatusColor(ct, w))
+								renderWorkerStatusGlyph(ct, w)
 								ui.Text(w.Name).Style(
 									ct.sansStyle(ct.UISize, s.Medium),
 									s.TextColor(ct.StrongInk),
-									s.NoWrap(true),
+									s.SingleLine(true),
+									s.Grow(1),
+									s.MinWidth(0),
 								)
-								if sum := strings.TrimSpace(w.Summary); sum != "" {
-									ui.Text(sum).Style(
-										ct.sansStyle(ct.CaptionSize, s.Regular),
-										s.TextColor(ct.MutedInk),
-										s.SingleLine(true),
-										s.Grow(1),
-										s.MinWidth(0),
-									)
-								} else {
-									ui.Spacer()
+								stepText := deriveWorkerStepSummary(t, w)
+								isRunning := strings.ToLower(strings.TrimSpace(w.Status)) == "running" && !isWorkerNeedsAttention(w)
+								stepColor := workerStatusColor(ct, w)
+								if isRunning {
+									stepColor = ct.MutedInk
 								}
-								ui.Text(workerStatusLabel(t, w)).Style(
+								stepEl := ui.Text(stepText).Style(
 									ct.sansStyle(ct.CaptionSize, s.Regular),
-									s.TextColor(workerStatusColor(ct, w)),
-									s.NoWrap(true),
+									s.TextColor(stepColor),
+									s.SingleLine(true),
+									s.MaxWidth(210),
+									s.NoShrink(true),
 								)
+								applyStaticTextShimmer(stepEl, isRunning, ct)
 							})
 						})
 						ui.Show(stoppableMemo, func() {
@@ -445,7 +568,8 @@ func sameWorkerRowDisplay(a, b WorkerEntry) bool {
 		a.Name == b.Name &&
 		a.Status == b.Status &&
 		a.Summary == b.Summary &&
-		a.NeedsAttention == b.NeedsAttention
+		a.NeedsAttention == b.NeedsAttention &&
+		a.Transcript == b.Transcript
 }
 
 type subagentMountKey struct {
@@ -1294,8 +1418,9 @@ func renderSubagentPanelList(
 						ui.Dynamic(func() {
 							w := rowMemo.Get().entry
 							rct := resolveChatTokens(t, state.FontScale.Get())
+							isRunning := strings.ToLower(strings.TrimSpace(w.Status)) == "running" && !isWorkerNeedsAttention(w)
 							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-								renderStatusDot(8, workerStatusColor(rct, w))
+								renderWorkerStatusGlyph(rct, w)
 								ui.Text(w.Name).Style(
 									rct.sansStyle(rct.UISize, s.Medium),
 									s.TextColor(rct.StrongInk),
@@ -1303,18 +1428,24 @@ func renderSubagentPanelList(
 									s.MinWidth(0),
 									s.SingleLine(true),
 								)
-								ui.Text(workerStatusLabel(t, w)).Style(
+								statusColor := workerStatusColor(rct, w)
+								if isRunning {
+									statusColor = rct.MutedInk
+								}
+								statusEl := ui.Text(workerStatusLabel(t, w)).Style(
 									rct.sansStyle(rct.CaptionSize, s.Regular),
-									s.TextColor(workerStatusColor(rct, w)),
+									s.TextColor(statusColor),
 									s.NoWrap(true),
 								)
+								applyStaticTextShimmer(statusEl, isRunning, rct)
 							})
-							if sum := strings.TrimSpace(w.Summary); sum != "" {
-								ui.Text(sum).Style(
+							if sub := deriveWorkerCardSubtitle(t, w); sub != "" {
+								subEl := ui.Text(sub).Style(
 									rct.sansStyle(rct.CaptionSize, s.Regular),
 									s.TextColor(rct.MutedInk),
 									s.SingleLine(true),
 								)
+								applyStaticTextShimmer(subEl, isRunning, rct)
 							}
 						})
 					})
@@ -1370,7 +1501,7 @@ func renderSubagentPanelDetail(
 						cur = initWorker
 					}
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						renderStatusDot(8, workerStatusColor(ct, cur))
+						renderWorkerStatusGlyph(ct, cur)
 						ui.Text(cur.Name).Style(
 							ct.sansStyle(ct.UISize, s.Semibold),
 							s.TextColor(ct.StrongInk),
