@@ -209,6 +209,12 @@ func OperationsForPreset(preset Preset) []Operation {
 	return out
 }
 
+// IsBotCollabOp reports whether opName is the unified Bot cross-session
+// collaboration operation.
+func IsBotCollabOp(opName string) bool {
+	return strings.TrimSpace(opName) == "bot.collab"
+}
+
 // VerifyParity validates catalog uniqueness, schema integrity, 1:1 CLI<->MCP
 // parity for non-CLIOnly entries, S3 browser exclusion, and D5 role isolation.
 func VerifyParity() error {
@@ -286,7 +292,9 @@ func verifyCatalog(ops []Operation) error {
 			if !op.AllowsPreset(restricted) {
 				continue
 			}
-			if strings.HasPrefix(op.Name, "view.") || strings.HasPrefix(op.Name, "bot.orchestration.") {
+			if strings.HasPrefix(op.Name, "view.") ||
+				strings.HasPrefix(op.Name, "bot.orchestration.") ||
+				op.Group == "bot" {
 				return fmt.Errorf("controlspec: preset %q must not expose %q", restricted, op.Name)
 			}
 		}
@@ -348,6 +356,9 @@ func validateOperationPresets(op Operation) error {
 			if p != PresetBot && p != PresetOrchestrator {
 				return fmt.Errorf("controlspec: %q must only allow bot/orchestrator, got %q", op.Name, p)
 			}
+		}
+		if op.Group == "bot" && !p.IsBotOrPlugin() {
+			return fmt.Errorf("controlspec: %q must only allow bot/orchestrator/plugin, got %q", op.Name, p)
 		}
 	}
 	return nil

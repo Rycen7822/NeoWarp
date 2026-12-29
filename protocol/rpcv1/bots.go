@@ -22,6 +22,11 @@ type BotRecord struct {
 	TemplateID           string            `json:"template_id,omitempty"`
 	NeedsYouCount        int               `json:"needs_you_count,omitempty"`
 	RunningCount         int               `json:"running_count,omitempty"`
+	LastActivityAt       string            `json:"last_activity_at,omitempty"`
+	IdleSeconds          *int64            `json:"idle_seconds,omitempty"`
+	LastActivityAgo      string            `json:"last_activity_ago,omitempty"`
+	DefaultSessionID     string            `json:"default_session_id,omitempty"`
+	ActiveSessionCount   int               `json:"active_session_count,omitempty"`
 }
 
 type BotItem struct {
@@ -139,14 +144,19 @@ type BotDeleteParams struct {
 }
 
 type BotSessionRecord struct {
-	BotID          string `json:"bot_id"`
-	ChatID         string `json:"chat_id"`
-	SessionID      string `json:"session_id"`
-	Title          string `json:"title"`
-	IsHome         bool   `json:"is_home,omitempty"`
-	Kind           string `json:"kind"`
-	LastActivityAt string `json:"last_activity_at,omitempty"`
-	CreatedAt      string `json:"created_at,omitempty"`
+	BotID            string `json:"bot_id"`
+	ChatID           string `json:"chat_id"`
+	SessionID        string `json:"session_id"`
+	Title            string `json:"title"`
+	IsHome           bool   `json:"is_home,omitempty"`
+	Kind             string `json:"kind"`
+	LastActivityAt   string `json:"last_activity_at,omitempty"`
+	CreatedAt        string `json:"created_at,omitempty"`
+	IsRunning        bool   `json:"is_running,omitempty"`
+	ActiveTurnItemID string `json:"active_turn_item_id,omitempty"`
+	QueuedCount      int    `json:"queued_count,omitempty"`
+	IdleSeconds      *int64 `json:"idle_seconds,omitempty"`
+	LastActivityAgo  string `json:"last_activity_ago,omitempty"`
 }
 
 type BotSessionCreateParams struct {

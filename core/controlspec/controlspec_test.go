@@ -22,6 +22,7 @@ func TestVerifyParityAndCatalogCoverage(t *testing.T) {
 		"ui.toast", "ui.status.set", "ui.progress.set",
 		"workspace.list", "workspace.create", "workspace.remove",
 		"chat.list", "chat.send", "chat.read",
+		"bot.collab",
 		"approval.list", "approval.resolve",
 		"view.open", "view.patch", "view.close", "view.snapshot",
 		"warehouse.list", "warehouse.get", "warehouse.save", "warehouse.delete",
@@ -74,6 +75,47 @@ func TestVerifyParityAndCatalogCoverage(t *testing.T) {
 	if !ok || fresh.CLIPath[0] != "terminal" || fresh.InputSchema["type"] != "object" {
 		t.Fatalf("Catalog() did not return deep copy")
 	}
+
+	if !IsBotCollabOp("bot.collab") || IsBotCollabOp("chat.send") || IsBotCollabOp("terminal.list") {
+		t.Fatalf("IsBotCollabOp contract mismatch")
+	}
+
+	collab, ok := LookupByName("bot.collab")
+	if !ok || collab.Group != "bot" || collab.MCPName != "neowarp_bot_collab" ||
+		collab.Risk != RiskL1 || collab.RequiresConfirm || collab.ReadOnly || collab.CrossProjectGuard {
+		t.Fatalf("bot.collab contract mismatch: %+v", collab)
+	}
+	collabReqs, _ := collab.InputSchema["required"].([]string)
+	if len(collabReqs) != 1 || collabReqs[0] != "action" {
+		t.Fatalf("bot.collab required = %v, want [action]", collabReqs)
+	}
+	collabProps, _ := collab.InputSchema["properties"].(map[string]any)
+	if len(collabProps) != 2 {
+		t.Fatalf("bot.collab must stay thin with 2 properties (action, params), got %d", len(collabProps))
+	}
+	actionProp, _ := collabProps["action"].(map[string]any)
+	actionEnum, _ := actionProp["enum"].([]string)
+	wantActions := []string{"bots", "bot_sessions", "sessions", "read", "item_output", "send"}
+	if len(actionEnum) != len(wantActions) {
+		t.Fatalf("bot.collab action enum = %v, want %v", actionEnum, wantActions)
+	}
+	for i, w := range wantActions {
+		if actionEnum[i] != w {
+			t.Fatalf("bot.collab action enum[%d] = %q, want %q", i, actionEnum[i], w)
+		}
+	}
+	if _, ok := collabProps["params"].(map[string]any); !ok {
+		t.Fatalf("bot.collab missing params object property")
+	}
+
+	chatSend, ok := LookupByName("chat.send")
+	if !ok {
+		t.Fatalf("missing chat.send")
+	}
+	sendReqs, _ := chatSend.InputSchema["required"].([]string)
+	if len(sendReqs) != 2 || sendReqs[0] != "target_session_id" || sendReqs[1] != "message" {
+		t.Fatalf("chat.send required = %v, want [target_session_id message]", sendReqs)
+	}
 }
 
 func TestD5AndRolePresetIsolation(t *testing.T) {
@@ -85,7 +127,7 @@ func TestD5AndRolePresetIsolation(t *testing.T) {
 				strings.HasPrefix(op.Name, "board.") {
 				t.Fatalf("D5 violation: preset %q exposes %q", restricted, op.Name)
 			}
-			if strings.HasPrefix(op.Name, "bot.orchestration.") {
+			if strings.HasPrefix(op.Name, "bot.orchestration.") || op.Group == "bot" {
 				t.Fatalf("isolation violation: preset %q exposes %q", restricted, op.Name)
 			}
 		}
@@ -119,7 +161,10 @@ func TestD5AndRolePresetIsolation(t *testing.T) {
 			t.Fatalf("orchestrator preset must not expose %q", forbidden)
 		}
 	}
-	for _, required := range []string{"bot.orchestration.run_create", "bot.orchestration.send", "bot.orchestration.inbox"} {
+	for _, required := range []string{
+		"bot.collab",
+		"bot.orchestration.run_create", "bot.orchestration.send", "bot.orchestration.inbox",
+	} {
 		if !orchSet[required] {
 			t.Fatalf("orchestrator preset missing %q", required)
 		}
@@ -246,14 +291,22 @@ func TestRenderAgentContextAndSkillGuideCapabilityGating(t *testing.T) {
 	if !strings.Contains(guideOn, "neowarp_terminal_list") || !strings.Contains(guideOn, "WSL2 Bridge") {
 		t.Fatalf("expected enabled terminal and WSL sections in guide:\n%s", guideOn)
 	}
-	if strings.Contains(guideOn, "neowarp_view_open") || strings.Contains(guideOn, "browser.") {
-		t.Fatalf("chat-agent guide leaked view.* or browser.*:\n%s", guideOn)
+	if strings.Contains(guideOn, "neowarp_view_open") ||
+		strings.Contains(guideOn, "browser.") ||
+		strings.Contains(guideOn, "Cross-session Bot collaboration") {
+		t.Fatalf("chat-agent guide leaked restricted ops or bot collaboration:\n%s", guideOn)
 	}
 	if _, err := RenderSkillGuide("views", onChatCaps); !errors.Is(err, ErrUnknownSkillTopic) {
 		t.Fatalf("chat-agent must not access views guide, got %v", err)
 	}
 
 	botCaps := Capabilities{Preset: PresetBot, BotsEnabled: true, DesktopAttached: true}
+	botMainGuide, err := RenderSkillGuide(DefaultSkillTopic, botCaps)
+	if err != nil || !strings.Contains(botMainGuide, "Cross-session Bot collaboration") ||
+		!strings.Contains(botMainGuide, "neowarp_bot_collab") ||
+		!strings.Contains(botMainGuide, "bot-collaboration") {
+		t.Fatalf("bot main guide missing cross-session collaboration docs: err=%v\n%s", err, botMainGuide)
+	}
 	viewsGuide, err := RenderSkillGuide("views", botCaps)
 	if err != nil || !strings.Contains(viewsGuide, "neowarp_view_open") {
 		t.Fatalf("bot should access views guide: err=%v", err)

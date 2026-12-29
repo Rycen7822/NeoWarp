@@ -743,7 +743,7 @@ func buildControlPlaneCall(
 	}
 	switch domainCmd {
 	case "bot":
-		if args[0] == "orchestration" {
+		if args[0] == "orchestration" || args[0] == "collab" {
 			return buildControlSpecCall(append([]string{"bot"}, args...), target, stderr)
 		}
 		return buildBotCall(args[0], args[1:], target, stderr)
@@ -956,6 +956,31 @@ func buildBotCall(sub string, args []string, target *cliTargetConfig, stderr io.
 			return "", nil, errors.New("missing bot item subcommand")
 		}
 		return buildBotItemCall(args[0], args[1:], target, stderr)
+	case "session":
+		if len(args) == 0 || args[0] != "list" {
+			return "", nil, errors.New("usage: neowarpd bot session list [--bot <id>] [--running-only] [--updated-within-seconds <n>]")
+		}
+		var botID string
+		var runningOnly bool
+		var updatedWithin int64
+		if _, err := parseSubFlags("bot session list", args[1:], target, stderr, func(fs *flag.FlagSet) {
+			fs.StringVar(&botID, "bot", "", "bot id or slug")
+			fs.BoolVar(&runningOnly, "running-only", false, "only running sessions")
+			fs.Int64Var(&updatedWithin, "updated-within-seconds", 0, "only sessions active within N seconds")
+		}); err != nil {
+			return "", nil, err
+		}
+		payload := map[string]any{}
+		if strings.TrimSpace(botID) != "" {
+			payload["bot_id"] = strings.TrimSpace(botID)
+		}
+		if runningOnly {
+			payload["running_only"] = true
+		}
+		if updatedWithin > 0 {
+			payload["updated_within_seconds"] = updatedWithin
+		}
+		return rpcv1.MethodBotSessionList, payload, nil
 	default:
 		return "", nil, fmt.Errorf("unknown bot subcommand %q", sub)
 	}

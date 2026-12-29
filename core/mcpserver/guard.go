@@ -62,29 +62,42 @@ func ValidateDispatchScope(caller CallerIdentity, op controlspec.Operation, args
 	if isMessagingOp(op.Name) {
 		callerSession := strings.TrimSpace(caller.SessionID)
 		callerWorker := strings.TrimSpace(caller.WorkerID)
+		targetMaps := []map[string]any{args}
 		targetKeys := []string{"target_session_id", "session_id"}
+		checkSelf := true
+		if controlspec.IsBotCollabOp(op.Name) {
+			if !strings.EqualFold(firstStringArg(args, "action"), "send") {
+				checkSelf = false
+			} else if nested, ok := args["params"].(map[string]any); ok {
+				targetMaps = []map[string]any{nested, args}
+			}
+		}
 		if op.Name == "bot.orchestration.send" {
 			targetKeys = append(targetKeys, "worker_id", "to_handle")
 		}
-		for _, k := range targetKeys {
-			target := firstStringArg(args, k)
-			if target == "" {
-				continue
-			}
-			if callerSession != "" && target == callerSession {
-				return &GuardError{
-					Cause:     ErrRecursiveSelfPrompt,
-					ErrorCode: "recursive_self_prompt_denied",
-					Operation: op.Name,
-					Message:   fmt.Sprintf("cannot send %s to caller's own session %q", op.Name, callerSession),
-				}
-			}
-			if op.Name == "bot.orchestration.send" && callerWorker != "" && target == callerWorker {
-				return &GuardError{
-					Cause:     ErrRecursiveSelfPrompt,
-					ErrorCode: "recursive_self_prompt_denied",
-					Operation: op.Name,
-					Message:   fmt.Sprintf("cannot send %s to caller's own worker %q", op.Name, callerWorker),
+		if checkSelf {
+			for _, m := range targetMaps {
+				for _, k := range targetKeys {
+					target := firstStringArg(m, k)
+					if target == "" {
+						continue
+					}
+					if callerSession != "" && target == callerSession {
+						return &GuardError{
+							Cause:     ErrRecursiveSelfPrompt,
+							ErrorCode: "recursive_self_prompt_denied",
+							Operation: op.Name,
+							Message:   fmt.Sprintf("cannot send %s to caller's own session %q", op.Name, callerSession),
+						}
+					}
+					if op.Name == "bot.orchestration.send" && callerWorker != "" && target == callerWorker {
+						return &GuardError{
+							Cause:     ErrRecursiveSelfPrompt,
+							ErrorCode: "recursive_self_prompt_denied",
+							Operation: op.Name,
+							Message:   fmt.Sprintf("cannot send %s to caller's own worker %q", op.Name, callerWorker),
+						}
+					}
 				}
 			}
 		}
@@ -127,7 +140,7 @@ func ValidateDispatchScope(caller CallerIdentity, op controlspec.Operation, args
 }
 
 func isMessagingOp(opName string) bool {
-	return opName == "chat.send" || opName == "bot.orchestration.send"
+	return opName == "chat.send" || opName == "bot.orchestration.send" || controlspec.IsBotCollabOp(opName)
 }
 
 func firstStringArg(args map[string]any, keys ...string) string {

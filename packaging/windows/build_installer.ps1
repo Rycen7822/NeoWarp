@@ -355,30 +355,43 @@ foreach ($bf in $bootstrapFiles) {
 }
 
 $builtinSkillsSrcDir = Join-Path $repoRoot 'core\bots\home\skills'
-$openUISkillSrc = Join-Path $builtinSkillsSrcDir 'declarative-generative-ui'
-if (-not (Test-Path -LiteralPath (Join-Path $openUISkillSrc 'SKILL.md') -PathType Leaf)) {
-    throw "Missing built-in system skill at $openUISkillSrc"
-}
-$skillSrcPrefix = $builtinSkillsSrcDir.TrimEnd('\') + '\'
-$skillFiles = Get-ChildItem -LiteralPath $openUISkillSrc -Recurse -File | Sort-Object {
-    $_.FullName.Substring($skillSrcPrefix.Length).Replace('\', '/')
+$skillDirs = @(Get-ChildItem -LiteralPath $builtinSkillsSrcDir -Directory | Where-Object {
+    -not $_.Name.StartsWith('.') -and (Test-Path -LiteralPath (Join-Path $_.FullName 'SKILL.md') -PathType Leaf)
+})
+[string[]]$skillNames = @($skillDirs | ForEach-Object { $_.Name })
+[System.Array]::Sort($skillNames, [System.StringComparer]::Ordinal)
+foreach ($reqSkill in @('bot-collaboration', 'declarative-generative-ui')) {
+    if ($skillNames -notcontains $reqSkill) {
+        throw "Missing required built-in system skill '$reqSkill' in $builtinSkillsSrcDir"
+    }
 }
 $sha256 = [System.Security.Cryptography.SHA256]::Create()
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $nulByte = [byte[]]@(0)
+$stagedSkillFileCount = 0
 try {
-    foreach ($sf in $skillFiles) {
-        $rel = $sf.FullName.Substring($skillSrcPrefix.Length).Replace('\', '/')
-        $dst = Join-Path $systemSkillsOutDir ($rel.Replace('/', '\'))
-        New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
-        $normBody = ([System.IO.File]::ReadAllText($sf.FullName) -replace "`r`n", "`n")
-        [System.IO.File]::WriteAllText($dst, $normBody, $utf8NoBom)
-        $relBytes = $utf8NoBom.GetBytes($rel)
-        $bodyBytes = $utf8NoBom.GetBytes($normBody)
-        [void]$sha256.TransformBlock($relBytes, 0, $relBytes.Length, $relBytes, 0)
-        [void]$sha256.TransformBlock($nulByte, 0, 1, $nulByte, 0)
-        [void]$sha256.TransformBlock($bodyBytes, 0, $bodyBytes.Length, $bodyBytes, 0)
-        [void]$sha256.TransformBlock($nulByte, 0, 1, $nulByte, 0)
+    foreach ($skillName in $skillNames) {
+        $skillRoot = Join-Path $builtinSkillsSrcDir $skillName
+        $skillRootPrefix = $skillRoot.TrimEnd('\') + '\'
+        [string[]]$relInSkillList = @(Get-ChildItem -LiteralPath $skillRoot -Recurse -File | ForEach-Object {
+            $_.FullName.Substring($skillRootPrefix.Length).Replace('\', '/')
+        })
+        [System.Array]::Sort($relInSkillList, [System.StringComparer]::Ordinal)
+        foreach ($relInSkill in $relInSkillList) {
+            $srcPath = Join-Path $skillRoot ($relInSkill.Replace('/', '\'))
+            $rel = "$skillName/$relInSkill"
+            $dst = Join-Path $systemSkillsOutDir ($rel.Replace('/', '\'))
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+            $normBody = ([System.IO.File]::ReadAllText($srcPath) -replace "`r`n", "`n")
+            [System.IO.File]::WriteAllText($dst, $normBody, $utf8NoBom)
+            $relBytes = $utf8NoBom.GetBytes($rel)
+            $bodyBytes = $utf8NoBom.GetBytes($normBody)
+            [void]$sha256.TransformBlock($relBytes, 0, $relBytes.Length, $relBytes, 0)
+            [void]$sha256.TransformBlock($nulByte, 0, 1, $nulByte, 0)
+            [void]$sha256.TransformBlock($bodyBytes, 0, $bodyBytes.Length, $bodyBytes, 0)
+            [void]$sha256.TransformBlock($nulByte, 0, 1, $nulByte, 0)
+            $stagedSkillFileCount++
+        }
     }
     [void]$sha256.TransformFinalBlock([byte[]]@(), 0, 0)
     $sysSkillsMarker = ([System.BitConverter]::ToString($sha256.Hash) -replace '-', '').ToLowerInvariant()
@@ -386,7 +399,7 @@ try {
     $sha256.Dispose()
 }
 Write-Utf8NoBomLF -FilePath (Join-Path $systemSkillsOutDir '.neowarp-system-skills.marker') -Text ($sysSkillsMarker + "`n")
-Write-Host ("Staged built-in system skills: declarative-generative-ui (files={0}, marker={1})" -f @($skillFiles).Count, $sysSkillsMarker)
+Write-Host ("Staged built-in system skills: {0} (files={1}, marker={2})" -f ($skillNames -join ', '), $stagedSkillFileCount, $sysSkillsMarker)
 
 $licenseMap = @(
     @{ Src = (Join-Path $repoRoot 'LICENSE-AGPL'); Dst = (Join-Path $verDir 'LICENSE-AGPL') },

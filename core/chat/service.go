@@ -241,6 +241,19 @@ func (s *Service) Delivery() *delivery.Manager {
 	return s.delivery
 }
 
+// IsSessionLiveRunning reports whether sessionID currently has an active turn
+// or in-flight dispatch in this Service instance.
+func (s *Service) IsSessionLiveRunning(sessionID string) bool {
+	if s == nil {
+		return false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return false
+	}
+	return s.isTurnRunning(sid) || s.hasActiveDispatch(sid)
+}
+
 func (s *Service) readDB() *sql.DB {
 	if s == nil {
 		return nil

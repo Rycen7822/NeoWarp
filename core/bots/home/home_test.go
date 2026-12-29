@@ -131,7 +131,14 @@ func TestPreambleOrderFenceCodexEscapeAndAntigravityRule(t *testing.T) {
 		t.Fatalf("expected 200-line cap and Codex $ escape in preamble")
 	}
 	toolsSection := pCodex[idxTools:idxSoul]
+	if strings.Contains(toolsSection, "bot chats") {
+		t.Fatalf("preamble Tools section still contains broken 'bot chats':\n%s", toolsSection)
+	}
 	for _, want := range []string{
+		"neowarp_bot_collab",
+		"bot-collaboration",
+		"neowarpd file open",
+		"neowarpd file diff",
 		"neowarpd warehouse list",
 		"neowarpd warehouse get <id>",
 		"neowarpd warehouse save",
@@ -147,6 +154,10 @@ func TestPreambleOrderFenceCodexEscapeAndAntigravityRule(t *testing.T) {
 		if !strings.Contains(toolsSection, want) {
 			t.Fatalf("preamble Tools section missing %q", want)
 		}
+	}
+	rulesSection := pCodex[idxRules:]
+	if !strings.Contains(rulesSection, "[NeoWarp message from ...]") || !strings.Contains(rulesSection, QuietMarker) {
+		t.Fatalf("preamble Rules section missing cross-bot quiet rule:\n%s", rulesSection)
 	}
 
 	pAgy := BuildPreamble(PreambleInput{Name: "Helper", Agent: "antigravity", BotCLI: "neowarpd"})
@@ -923,18 +934,38 @@ func TestOpenUIGuideConciseReferenceHandbookAndWriteHome(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(markerRaw)) != SystemSkillsFingerprint() {
 		t.Fatalf("expected valid %s marker, got (%q, %v)", SystemSkillsMarkerFile, string(markerRaw), err)
 	}
+	collabFiles := BotCollabSkillFiles()
+	if body := collabFiles["SKILL.md"]; !strings.Contains(body, "name: bot-collaboration") ||
+		!strings.Contains(body, "neowarp_bot_collab") ||
+		!strings.Contains(body, "before_sequence") ||
+		!strings.Contains(body, "item_output") ||
+		!strings.Contains(body, "NO_REPLY") {
+		t.Fatalf("BotCollabSkillFiles() SKILL.md missing expected collaboration docs: %q", body)
+	}
+	collabPath := filepath.Join(folder, "skills", SystemSkillsDirName, BotCollabSkillName, "SKILL.md")
+	if raw, rerr := os.ReadFile(collabPath); rerr != nil || string(raw) != collabFiles["SKILL.md"] {
+		t.Fatalf("expected managed system skill %s created by WriteHome: err=%v", BotCollabSkillName, rerr)
+	}
+
 	ownFolders, err := BotOwnSkillFolders(folder)
 	if err != nil || len(ownFolders) != 0 {
 		t.Fatalf("BotOwnSkillFolders must isolate .system skills from user own skills: got (%v, %v)", ownFolders, err)
 	}
 	sysFolders, err := SystemSkillFolders(folder)
-	if err != nil || len(sysFolders) != 1 || filepath.Base(sysFolders[0]) != OpenUISkillName {
-		t.Fatalf("SystemSkillFolders = (%v, %v), want [%s]", sysFolders, err, OpenUISkillName)
+	if err != nil || len(sysFolders) != 2 ||
+		filepath.Base(sysFolders[0]) != BotCollabSkillName ||
+		filepath.Base(sysFolders[1]) != OpenUISkillName {
+		t.Fatalf("SystemSkillFolders = (%v, %v), want [%s %s]", sysFolders, err, BotCollabSkillName, OpenUISkillName)
 	}
 
 	syncRes, err := SyncOwnSkills(folder, SkillSyncOptions{Agent: "antigravity", Platform: "windows"})
-	if err != nil || len(syncRes.CopiedSkills) != 1 || syncRes.CopiedSkills[0] != OpenUISkillName {
-		t.Fatalf("SyncOwnSkills must expose system skill to .agents/skills: (%+v, %v)", syncRes, err)
+	if err != nil || len(syncRes.CopiedSkills) != 2 ||
+		syncRes.CopiedSkills[0] != BotCollabSkillName ||
+		syncRes.CopiedSkills[1] != OpenUISkillName {
+		t.Fatalf("SyncOwnSkills must expose built-in system skills to .agents/skills: (%+v, %v)", syncRes, err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, ".agents", "skills", BotCollabSkillName, "SKILL.md")); err != nil {
+		t.Fatalf("expected synced %s/SKILL.md under .agents/skills: %v", BotCollabSkillName, err)
 	}
 	if _, err := os.Stat(filepath.Join(folder, ".agents", "skills", OpenUISkillName, "references", "charts.md")); err != nil {
 		t.Fatalf("expected synced references/charts.md under .agents/skills: %v", err)

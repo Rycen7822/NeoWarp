@@ -520,6 +520,18 @@ func (d *Daemon) beginHandoffControlOp(op controlspec.Operation, args map[string
 	if op.Name == "chat.send" {
 		return d.beginHandoffSessionOp(firstArgString(args, "target_session_id", "session_id"))
 	}
+	if op.Name == "bot.collab" && strings.EqualFold(firstArgString(args, "action"), "send") {
+		params, _ := args["params"].(map[string]any)
+		targetSessID := firstArgString(params, "target_session_id", "session_id")
+		if targetSessID == "" {
+			if targetBot := firstArgString(params, "target_bot_id"); targetBot != "" {
+				targetSessID = d.resolveTargetBotSessionIDForHandoff(
+					context.Background(), targetBot, firstArgString(params, "target_chat_id"),
+				)
+			}
+		}
+		return d.beginHandoffSessionOp(targetSessID)
+	}
 	if d.draining.Load() {
 		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
 	}
@@ -710,6 +722,11 @@ func (d *Daemon) dispatchControlOpWithApproval(
 		return d.dispatchChatOp(ctx, caller, op, args)
 	case "approval":
 		return d.dispatchApprovalOp(ctx, op, args)
+	case "bot":
+		if op.Name == "bot.collab" {
+			return d.handleBotCollab(ctx, caller, args)
+		}
+		return nil, invalidParamsErr(fmt.Errorf("unsupported bot op %q", op.Name))
 	case "bot.orchestration":
 		return d.dispatchBotOrchOp(ctx, caller, op, args)
 	case "warehouse", "canvas", "board":

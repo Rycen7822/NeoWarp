@@ -20,6 +20,11 @@ var (
 		PresetBot,
 		PresetPlugin,
 	}
+	botCollabPresets = []Preset{
+		PresetBot,
+		PresetOrchestrator,
+		PresetPlugin,
+	}
 	orchestrationPresets = []Preset{
 		PresetBot,
 		PresetOrchestrator,
@@ -420,6 +425,23 @@ func buildCatalog() []Operation {
 			Idempotent:        true,
 			Presets:           allPresets,
 			CrossProjectGuard: true,
+		},
+		{
+			Name:    "bot.collab",
+			Group:   "bot",
+			CLIPath: []string{"bot", "collab"},
+			MCPName: "neowarp_bot_collab",
+			Summary: "Cross-session Bot collaboration gateway (load the bot-collaboration skill for action params).",
+			InputSchema: objSchema(map[string]any{
+				"action": enumProp(
+					"Collaboration action to execute.",
+					[]string{"bots", "bot_sessions", "sessions", "read", "item_output", "send"},
+				),
+				"params": objProp("Optional action-specific parameters (see bot-collaboration skill)."),
+			}, []string{"action"}),
+			Risk:              RiskL1,
+			Presets:           botCollabPresets,
+			CrossProjectGuard: false,
 		},
 		{
 			Name:    "approval.list",

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
@@ -139,7 +140,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.registerActiveBotNewWork(rpcv1.MethodBotDelete, d.handleBotDelete)
 	d.server.Register(rpcv1.MethodBotEnvDiscover, d.handleBotEnvDiscover)
 	d.registerActiveBotNewWork(rpcv1.MethodBotSessionCreate, d.handleBotSessionCreate)
-	d.server.Register(rpcv1.MethodBotSessionList, rpcOptWrapHandler(withBots, "sessions", (*botsservice.Service).ListSessions))
+	d.server.Register(rpcv1.MethodBotSessionList, d.handleBotSessionList)
 	d.registerActiveBotNewWork(rpcv1.MethodBotSessionRename, rpcHandler(withBots, (*botsservice.Service).RenameSession))
 	d.registerActiveBotNewWork(rpcv1.MethodBotSessionDelete, d.handleBotSessionDelete)
 	d.server.Register(rpcv1.MethodBotRuntimeSuspend, d.handleBotRuntimeSuspend)
@@ -372,65 +373,34 @@ func (d *Daemon) handleBotList(ctx context.Context, _ json.RawMessage) (any, err
 		if err != nil {
 			return nil, err
 		}
-		needsByBot, runningByBot := d.botLiveBadgeCounts(ctx)
+		now := time.Now().UTC()
+		stats := d.collectBotActivityStats(ctx)
 		records := make([]rpcv1.BotRecord, 0, len(list))
 		for _, b := range list {
-			records = append(records, botRecordFromBot(svc, b, needsByBot[b.ID], runningByBot[b.ID]))
+			rec := botRecordFromBot(svc, b, 0, 0)
+			applyBotActivityStats(&rec, b, stats, now)
+			records = append(records, rec)
 		}
 		return map[string]any{"bots": records, "suspended": d.botsSuspended.Load()}, nil
 	})
 }
 
-func (d *Daemon) botLiveBadgeCounts(ctx context.Context) (map[string]int, map[string]int) {
-	needs := make(map[string]int)
-	running := make(map[string]int)
-	if pol := d.policyEngine(); pol != nil {
-		for _, appr := range pol.PendingApprovals() {
-			if appr.BotID != "" {
-				needs[appr.BotID]++
-			}
-		}
+func (d *Daemon) handleBotSessionList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params struct {
+		BotID                string `json:"bot_id,omitempty"`
+		RunningOnly          bool   `json:"running_only,omitempty"`
+		UpdatedWithinSeconds int64  `json:"updated_within_seconds,omitempty"`
 	}
-	db, err := d.readOnlyDB(ctx)
-	if err != nil || db == nil {
-		return needs, running
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
 	}
-	if rows, err := db.QueryContext(ctx, `SELECT bot_id, COUNT(*) FROM bot_items WHERE status = 'needs-you' GROUP BY bot_id`); err == nil {
-		for rows.Next() {
-			var id string
-			var cnt int
-			if rows.Scan(&id, &cnt) == nil {
-				needs[id] += cnt
-			}
-		}
-		_ = rows.Close()
+	sessions, err := d.listEnrichedBotSessions(
+		ctx, time.Now().UTC(), params.BotID, params.RunningOnly, params.UpdatedWithinSeconds, false,
+	)
+	if err != nil {
+		return nil, err
 	}
-	if rows, err := db.QueryContext(ctx, `SELECT bot_id, COUNT(*) FROM bot_skill_proposals WHERE status = 'pending' GROUP BY bot_id`); err == nil {
-		for rows.Next() {
-			var id string
-			var cnt int
-			if rows.Scan(&id, &cnt) == nil {
-				needs[id] += cnt
-			}
-		}
-		_ = rows.Close()
-	}
-	if rows, err := db.QueryContext(ctx, `
-		SELECT bs.bot_id, COUNT(*)
-		FROM bot_sessions bs
-		JOIN chat_state st ON st.session_id = bs.chat_session_id
-		WHERE st.active_turn_item_id <> ''
-		GROUP BY bs.bot_id`); err == nil {
-		for rows.Next() {
-			var id string
-			var cnt int
-			if rows.Scan(&id, &cnt) == nil {
-				running[id] += cnt
-			}
-		}
-		_ = rows.Close()
-	}
-	return needs, running
+	return map[string]any{"sessions": sessions}, nil
 }
 
 func (d *Daemon) runBotBackgroundTurn(ctx context.Context, req botsservice.BotTurnRequest) (botsservice.BotTurnResult, error) {

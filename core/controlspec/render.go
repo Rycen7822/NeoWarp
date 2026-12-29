@@ -165,6 +165,10 @@ func renderMainGuide(preset Preset, caps Capabilities, controlEnabled bool) stri
 	b.WriteString("## Guardrails\n\n")
 	b.WriteString("- Background-first: file previews, diffs, tabs, and splits run without stealing focus unless `--focus` is confirmed.\n")
 	b.WriteString("- Project scope isolation: operations target your bound project/workspace; cross-project targets require explicit approval.\n")
+	if preset == PresetBot || preset == PresetOrchestrator {
+		b.WriteString("- Cross-session Bot collaboration: use `neowarp_bot_collab` (`bot.collab`) " +
+			"and load the `bot-collaboration` system skill for actions and safety rules.\n")
+	}
 	b.WriteString("- Anti-recursion: sending messages to your own session is forbidden.\n")
 	b.WriteString("- Idempotency: pass `client_mutation_id` on mutating calls so retries safely replay receipts.\n")
 	if !caps.DesktopAttached {

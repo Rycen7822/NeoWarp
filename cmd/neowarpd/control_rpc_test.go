@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,11 +15,14 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
+	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -1448,5 +1452,579 @@ func TestControlExecuteHandoffGuardAndCLIDrainRetry(t *testing.T) {
 	}
 	if lnRec != nil {
 		_ = lnRec.Close()
+	}
+}
+
+func TestBotCollabDiscoveryTrajectoryMessagingAndGuardrails(t *testing.T) {
+	ctx, d := newWiringTestDaemon(t)
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	if _, err := bothome.InstallSystemSkills(d.cfg.DataDir); err != nil {
+		t.Fatalf("InstallSystemSkills: %v", err)
+	}
+	skillDirs, _ := resolveBotSkillDirs(d.cfg.DataDir, "", "", false)
+	foundCollabSkill := false
+	for _, dir := range skillDirs {
+		if filepath.Base(dir) == bothome.BotCollabSkillName {
+			foundCollabSkill = true
+			break
+		}
+	}
+	if !foundCollabSkill {
+		t.Fatalf("expected %q in resolveBotSkillDirs, got %v", bothome.BotCollabSkillName, skillDirs)
+	}
+
+	var botA, botB rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "alpha", "name": "Alpha Bot", "agent": "codex",
+	}, &botA); err != nil {
+		t.Fatalf("bot.create(alpha): %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "beta", "name": "Beta Bot", "agent": "codex",
+	}, &botB); err != nil {
+		t.Fatalf("bot.create(beta): %v", err)
+	}
+
+	var alphaHome rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: botA.ID, ChatID: "default", WorkspaceDir: botA.Folder, IsHome: true,
+	}, &alphaHome); err != nil {
+		t.Fatalf("bot.session.create(alpha default): %v", err)
+	}
+
+	tmpRoot := t.TempDir()
+	t.Setenv("GIT_CEILING_DIRECTORIES", tmpRoot)
+	repoDir := filepath.Join(tmpRoot, "CollabRepo")
+	initDaemonGitFixture(t, repoDir)
+	var added rpcv1.ProjectAddResult
+	if err := cli.Call(ctx, rpcv1.MethodProjectAdd, rpcv1.ProjectAddParams{Mode: "existing", Path: repoDir}, &added); err != nil {
+		t.Fatalf("project.add: %v", err)
+	}
+	projSessID := "sess-proj-collab-1"
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":            projSessID,
+		"workspace_id":  added.MainWorkspace.ID,
+		"workspace_dir": added.MainWorkspace.Path,
+		"provider_kind": "codex",
+		"title":         "Backend Refactor",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create(proj): %v", err)
+	}
+
+	oldTS := chatjournal.FormatTime(time.Now().UTC().Add(-2 * time.Hour))
+	if _, err := d.currentLazyDB().ExecContext(
+		ctx, `UPDATE chat_state SET last_activity_at = ? WHERE session_id = ?`, oldTS, alphaHome.SessionID,
+	); err != nil {
+		t.Fatalf("backdate alpha chat_state: %v", err)
+	}
+	if _, err := d.currentLazyDB().ExecContext(
+		ctx, `UPDATE chat_state SET active_turn_item_id = 'turn-live-1' WHERE session_id = ?`, projSessID,
+	); err != nil {
+		t.Fatalf("mark project session running: %v", err)
+	}
+
+	var rpcBotList rpcv1.BotListResult
+	if err := cli.Call(ctx, rpcv1.MethodBotList, nil, &rpcBotList); err != nil {
+		t.Fatalf("bot.list: %v", err)
+	}
+	if len(rpcBotList.Bots) != 2 {
+		t.Fatalf("bot.list count = %d, want 2", len(rpcBotList.Bots))
+	}
+	for _, b := range rpcBotList.Bots {
+		if b.DefaultSessionID == "" || b.LastActivityAt == "" || b.IdleSeconds == nil || b.LastActivityAgo == "" {
+			t.Fatalf("bot.list missing enriched activity fields: %+v", b)
+		}
+	}
+
+	var botsRes struct {
+		ServerNow string              `json:"server_now"`
+		Suspended bool                `json:"suspended"`
+		Total     int                 `json:"total"`
+		Bots      []botCollabBotEntry `json:"bots"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "bots",
+			"params": map[string]any{"include_sessions": true},
+		},
+	}, &botsRes); err != nil {
+		t.Fatalf("bot.collab(bots): %v", err)
+	}
+	if botsRes.ServerNow == "" || botsRes.Total != 2 || len(botsRes.Bots) != 2 {
+		t.Fatalf("unexpected bot.collab(bots): %+v", botsRes)
+	}
+	for _, b := range botsRes.Bots {
+		if len(b.Sessions) == 0 {
+			t.Fatalf("expected sessions attached for bot %s when include_sessions=true", b.Slug)
+		}
+	}
+
+	var botSessRes struct {
+		ServerNow string                   `json:"server_now"`
+		Total     int                      `json:"total"`
+		Sessions  []rpcv1.BotSessionRecord `json:"sessions"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "bot_sessions",
+			"params": map[string]any{"bot_id": "ALPHA"},
+		},
+	}, &botSessRes); err != nil {
+		t.Fatalf("bot.collab(bot_sessions): %v", err)
+	}
+	if botSessRes.Total != 1 || botSessRes.Sessions[0].SessionID != alphaHome.SessionID ||
+		botSessRes.Sessions[0].IdleSeconds == nil || *botSessRes.Sessions[0].IdleSeconds < 7000 {
+		t.Fatalf("unexpected bot_sessions result: %+v", botSessRes)
+	}
+
+	var sessRes struct {
+		ServerNow string                   `json:"server_now"`
+		Total     int                      `json:"total"`
+		Sessions  []enrichedSessionSummary `json:"sessions"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{"action": "sessions"},
+	}, &sessRes); err != nil {
+		t.Fatalf("bot.collab(sessions): %v", err)
+	}
+	if sessRes.ServerNow == "" || len(sessRes.Sessions) < 2 {
+		t.Fatalf("unexpected bot.collab(sessions): %+v", sessRes)
+	}
+	if sessRes.Sessions[0].ID != projSessID || !sessRes.Sessions[0].IsRunning ||
+		sessRes.Sessions[0].SessionKind != "project" || sessRes.Sessions[0].ProjectName != added.Project.DisplayName {
+		t.Fatalf("expected running project session sorted first with project metadata, got %+v", sessRes.Sessions[0])
+	}
+	foundSelf := false
+	for _, s := range sessRes.Sessions {
+		if s.ID == alphaHome.SessionID {
+			foundSelf = true
+			if !s.IsSelf || s.SessionKind != "bot" || s.BotSlug != "alpha" || !s.IsHome {
+				t.Fatalf("unexpected self bot session entry: %+v", s)
+			}
+		}
+	}
+	if !foundSelf {
+		t.Fatalf("caller session %s missing from sessions list", alphaHome.SessionID)
+	}
+
+	var projOnlyRes struct {
+		Sessions []enrichedSessionSummary `json:"sessions"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "sessions",
+			"params": map[string]any{"kind": "project", "running_only": true, "project_id": added.Project.ID},
+		},
+	}, &projOnlyRes); err != nil {
+		t.Fatalf("bot.collab(sessions filtered): %v", err)
+	}
+	if len(projOnlyRes.Sessions) != 1 || projOnlyRes.Sessions[0].ID != projSessID {
+		t.Fatalf("unexpected filtered sessions: %+v", projOnlyRes.Sessions)
+	}
+
+	db := d.currentLazyDB()
+	nowTS := chatjournal.FormatTime(time.Now().UTC())
+	bigOutput := strings.Repeat("日志输出-0123456789-", 400)
+	compressedBlob := chatjournal.CompressOutputBlob(bigOutput)
+	longMsg := strings.Repeat("中文摘要ABC", 300)
+	itemsToInsert := []struct {
+		id, kind, role, payload string
+		seq                     int64
+		blob                    []byte
+	}{
+		{"it-1", "message", "user", `{"text":"first user prompt"}`, 1, nil},
+		{
+			"it-2", "tool-call", "tool",
+			`{"tool_name":"shell","command":"go test ./...","status":"completed","output":"short preview","output_truncated":true}`,
+			2, compressedBlob,
+		},
+		{"it-3", "diff", "assistant", `{"file_path":"main.go","added":5,"removed":2,"diff_patch":"+line1\n-line2"}`, 3, nil},
+		{"it-4", "message", "assistant", fmt.Sprintf(`{"text":%q}`, longMsg), 4, nil},
+	}
+	for _, it := range itemsToInsert {
+		if _, err := db.ExecContext(ctx, `
+			INSERT INTO chat_items (
+				session_id, epoch, item_id, ordinal, revision, sequence, kind, role,
+				lifecycle_state, payload_json, output_blob, created_at, updated_at
+			) VALUES (?, 'epoch-1', ?, ?, 1, ?, ?, ?, 'completed', ?, ?, ?, ?)`,
+			projSessID, it.id, it.seq, it.seq, it.kind, it.role, it.payload, it.blob, nowTS, nowTS,
+		); err != nil {
+			t.Fatalf("insert chat_item %s: %v", it.id, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET last_sequence = 4 WHERE session_id = ?`, projSessID); err != nil {
+		t.Fatalf("update last_sequence: %v", err)
+	}
+
+	var page1 struct {
+		ServerNow          string                  `json:"server_now"`
+		View               string                  `json:"view"`
+		Session            *enrichedSessionSummary `json:"session"`
+		NextBeforeSequence int64                   `json:"next_before_sequence"`
+		HasMoreBefore      bool                    `json:"has_more_before"`
+		Items              []collabTrajectoryItem  `json:"items"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "read",
+			"params": map[string]any{"session_id": projSessID, "limit": 2, "max_item_chars": 50},
+		},
+	}, &page1); err != nil {
+		t.Fatalf("bot.collab(read page1): %v", err)
+	}
+	if page1.View != "trajectory" || page1.Session == nil || page1.Session.ID != projSessID ||
+		!page1.HasMoreBefore || page1.NextBeforeSequence != 3 || len(page1.Items) != 2 {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+	lastItem := page1.Items[1]
+	if !lastItem.Truncated || lastItem.TotalChars != utf8.RuneCountInString(longMsg) || !utf8.ValidString(lastItem.Text) ||
+		utf8.RuneCountInString(lastItem.Text) != 50 {
+		t.Fatalf("expected UTF-8 safe rune truncation on it-4, got %+v", lastItem)
+	}
+
+	var page2 struct {
+		HasMoreBefore bool                   `json:"has_more_before"`
+		Items         []collabTrajectoryItem `json:"items"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "read",
+			"params": map[string]any{"session_id": projSessID, "before_sequence": page1.NextBeforeSequence, "limit": 10},
+		},
+	}, &page2); err != nil {
+		t.Fatalf("bot.collab(read page2): %v", err)
+	}
+	if page2.HasMoreBefore || len(page2.Items) != 2 || page2.Items[1].ItemID != "it-2" ||
+		!page2.Items[1].HasOutputBlob || page2.Items[1].ToolName != "shell" {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+
+	var diffOnly struct {
+		Items []collabTrajectoryItem `json:"items"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "read",
+			"params": map[string]any{"session_id": projSessID, "kinds": "diff"},
+		},
+	}, &diffOnly); err != nil {
+		t.Fatalf("bot.collab(read kinds=diff): %v", err)
+	}
+	if len(diffOnly.Items) != 1 || diffOnly.Items[0].ItemID != "it-3" || diffOnly.Items[0].FilePath != "main.go" {
+		t.Fatalf("unexpected kinds=diff items: %+v", diffOnly.Items)
+	}
+
+	var itemOut struct {
+		Found      bool   `json:"found"`
+		Output     string `json:"output"`
+		Truncated  bool   `json:"truncated"`
+		TotalBytes int    `json:"total_bytes"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "item_output",
+			"params": map[string]any{"session_id": projSessID, "item_id": "it-2", "max_bytes": 64},
+		},
+	}, &itemOut); err != nil {
+		t.Fatalf("bot.collab(item_output): %v", err)
+	}
+	if !itemOut.Found || !itemOut.Truncated || itemOut.TotalBytes != len(bigOutput) ||
+		!utf8.ValidString(itemOut.Output) || len(itemOut.Output) > 64 {
+		t.Fatalf("unexpected item_output: %+v", itemOut)
+	}
+
+	var sendToBeta map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "send",
+			"params": map[string]any{"target_bot_id": "BETA", "message": "please review PR 42"},
+		},
+	}, &sendToBeta); err != nil {
+		t.Fatalf("bot.collab(send -> BETA): %v", err)
+	}
+	betaSessID := firstArgString(sendToBeta, "target_session_id")
+	if betaSessID != formatBotSessionIDForControl(botB.ID, "default") || argInt(sendToBeta, "hop") != 1 {
+		t.Fatalf("unexpected sendToBeta result: %+v", sendToBeta)
+	}
+
+	var betaHistory struct {
+		Items []collabTrajectoryItem `json:"items"`
+	}
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "read",
+			"params": map[string]any{"session_id": betaSessID, "view": "messages"},
+		},
+	}, &betaHistory); err != nil {
+		t.Fatalf("read beta history: %v", err)
+	}
+	if len(betaHistory.Items) != 1 ||
+		!strings.Contains(betaHistory.Items[0].Text, `[NeoWarp message from Bot "Alpha Bot"`) ||
+		!strings.Contains(betaHistory.Items[0].Text, "hop=1)]") ||
+		betaHistory.Items[0].Sender["reply_to_session_id"] != alphaHome.SessionID {
+		t.Fatalf("expected attributed message in beta session, got %+v", betaHistory.Items)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE chat_state SET active_turn_item_id = '' WHERE session_id = ?`, projSessID); err != nil {
+		t.Fatalf("clear active turn: %v", err)
+	}
+	var sendToProj map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "send",
+			"params": map[string]any{"target_session_id": projSessID, "message": "status check"},
+		},
+	}, &sendToProj); err != nil {
+		t.Fatalf("bot.collab(send -> project session): %v", err)
+	}
+	if firstArgString(sendToProj, "target_session_id") != projSessID || sendToProj["status"] == "confirmation_required" {
+		t.Fatalf("expected direct send to project session without confirmation card, got %+v", sendToProj)
+	}
+
+	err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "send",
+			"params": map[string]any{"target_session_id": alphaHome.SessionID, "message": "self"},
+		},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "send",
+			"params": map[string]any{"target_bot_id": "alpha", "message": "self via slug"},
+		},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	paused := true
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{BotID: botB.ID, Paused: &paused}, nil); err != nil {
+		t.Fatalf("bot.update(pause beta): %v", err)
+	}
+	for _, args := range []map[string]any{
+		{"action": "send", "params": map[string]any{"target_bot_id": botB.ID, "message": "wake?"}},
+		{"action": "send", "params": map[string]any{"target_session_id": betaSessID, "message": "wake by sid?"}},
+	} {
+		err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "bot.collab",
+			Preset:    string(controlspec.PresetBot),
+			BotID:     botA.ID,
+			SessionID: alphaHome.SessionID,
+			Arguments: args,
+		}, nil)
+		assertRPCErrorCode(t, err, rpcv1.CodeOperationConflict)
+	}
+	unpaused := false
+	if err := cli.Call(ctx, rpcv1.MethodBotUpdate, rpcv1.BotUpdateParams{BotID: botB.ID, Paused: &unpaused}, nil); err != nil {
+		t.Fatalf("bot.update(unpause beta): %v", err)
+	}
+
+	relaySteps := []struct {
+		fromBot, fromSess, toSess string
+		wantHop                   int
+	}{
+		{botB.ID, betaSessID, alphaHome.SessionID, 2},
+		{botA.ID, alphaHome.SessionID, betaSessID, 3},
+		{botB.ID, betaSessID, alphaHome.SessionID, 4},
+	}
+	for _, step := range relaySteps {
+		var stepRes map[string]any
+		if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "bot.collab",
+			Preset:    string(controlspec.PresetBot),
+			BotID:     step.fromBot,
+			SessionID: step.fromSess,
+			Arguments: map[string]any{
+				"action": "send",
+				"params": map[string]any{"target_session_id": step.toSess, "message": "ping"},
+			},
+		}, &stepRes); err != nil {
+			t.Fatalf("relay hop %d failed: %v", step.wantHop, err)
+		}
+		if argInt(stepRes, "hop") != step.wantHop {
+			t.Fatalf("relay hop = %d, want %d", argInt(stepRes, "hop"), step.wantHop)
+		}
+	}
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botA.ID,
+		SessionID: alphaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "send",
+			"params": map[string]any{"target_session_id": betaSessID, "message": "hop 5 should break"},
+		},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeResourceExhausted)
+
+	var botC rpcv1.BotRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotCreate, map[string]any{
+		"slug": "gamma", "name": "Gamma Bot", "agent": "codex",
+	}, &botC); err != nil {
+		t.Fatalf("bot.create(gamma): %v", err)
+	}
+	var gammaHome rpcv1.BotSessionRecord
+	if err := cli.Call(ctx, rpcv1.MethodBotSessionCreate, rpcv1.BotSessionCreateParams{
+		BotID: botC.ID, ChatID: "default", WorkspaceDir: botC.Folder, IsHome: true,
+	}, &gammaHome); err != nil {
+		t.Fatalf("bot.session.create(gamma): %v", err)
+	}
+	for i := 0; i < maxBotRelayPairMessages; i++ {
+		if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+			Operation: "bot.collab",
+			Preset:    string(controlspec.PresetBot),
+			BotID:     botC.ID,
+			SessionID: gammaHome.SessionID,
+			Arguments: map[string]any{
+				"action": "send",
+				"params": map[string]any{"target_session_id": projSessID, "message": fmt.Sprintf("burst-%d", i)},
+			},
+		}, nil); err != nil {
+			t.Fatalf("burst send %d failed: %v", i, err)
+		}
+	}
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetBot),
+		BotID:     botC.ID,
+		SessionID: gammaHome.SessionID,
+		Arguments: map[string]any{
+			"action": "send",
+			"params": map[string]any{"target_session_id": projSessID, "message": "burst-overflow"},
+		},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeResourceExhausted)
+
+	if err := cli.Call(ctx, rpcv1.MethodDaemonSelfControlSet, map[string]any{"plugin_enabled": true}, nil); err != nil {
+		t.Fatalf("enable self-control: %v", err)
+	}
+	err = cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "bot.collab",
+		Preset:    string(controlspec.PresetChatAgent),
+		SessionID: projSessID,
+		Arguments: map[string]any{"action": "sessions"},
+	}, nil)
+	assertRPCErrorCode(t, err, rpcv1.CodeCapabilityDenied)
+
+	var nonBotCard map[string]any
+	if err := cli.Call(ctx, rpcv1.MethodControlExecute, controlExecuteParams{
+		Operation: "chat.send",
+		Preset:    string(controlspec.PresetChatAgent),
+		SessionID: projSessID,
+		ProjectID: added.Project.ID,
+		Arguments: map[string]any{"target_session_id": betaSessID, "message": "needs confirm"},
+	}, &nonBotCard); err != nil || nonBotCard["status"] != "confirmation_required" {
+		t.Fatalf("non-Bot chat.send must still require confirmation, got res=%+v err=%v", nonBotCard, err)
+	}
+
+	d.handoffSessions = map[string]struct{}{betaSessID: {}}
+	d.handoffDraining.Store(true)
+	rel, herr := d.beginHandoffControlOp(controlspec.Operation{Name: "bot.collab", Group: "bot"}, map[string]any{
+		"action": "send",
+		"params": map[string]any{"target_bot_id": "BETA", "message": "during drain"},
+	})
+	if herr != nil {
+		t.Fatalf("bot.collab send to draining target_bot_id should be allowed: %v", herr)
+	}
+	rel()
+	if _, herr := d.beginHandoffControlOp(controlspec.Operation{Name: "bot.collab", Group: "bot"}, map[string]any{
+		"action": "send",
+		"params": map[string]any{"target_bot_id": "alpha", "message": "non-draining"},
+	}); !isCLIDrainingRPCError(herr) {
+		t.Fatalf("bot.collab send to non-draining bot must return draining error, got %v", herr)
+	}
+	if _, herr := d.beginHandoffControlOp(controlspec.Operation{Name: "bot.collab", Group: "bot"}, map[string]any{
+		"action": "sessions",
+	}); !isCLIDrainingRPCError(herr) {
+		t.Fatalf("bot.collab sessions during drain must return draining error, got %v", herr)
+	}
+	d.handoffDraining.Store(false)
+
+	target := cliTargetConfig{JSON: true}
+	sessMethod, sessPayload, err := buildControlPlaneCall(
+		"bot",
+		[]string{"session", "list", "--bot", "alpha", "--running-only", "--updated-within-seconds", "120"},
+		&target,
+		io.Discard,
+	)
+	if err != nil || sessMethod != rpcv1.MethodBotSessionList {
+		t.Fatalf("buildControlPlaneCall(bot session list) = (%q, %v)", sessMethod, err)
+	}
+	sessMap := sessPayload.(map[string]any)
+	if sessMap["bot_id"] != "alpha" || sessMap["running_only"] != true || sessMap["updated_within_seconds"] != int64(120) {
+		t.Fatalf("unexpected bot session list payload: %+v", sessMap)
+	}
+
+	t.Setenv("NEOWARP_BOT_ID", botA.ID)
+	t.Setenv("NEOWARP_SESSION_ID", alphaHome.SessionID)
+	collabMethod, collabParams, err := buildControlPlaneCall(
+		"bot",
+		[]string{"collab", "--action", "send", "--params", `{"target_bot_id":"beta","message":"hi"}`},
+		&target,
+		io.Discard,
+	)
+	if err != nil || collabMethod != rpcv1.MethodControlExecute {
+		t.Fatalf("buildControlPlaneCall(bot collab) = (%q, %v)", collabMethod, err)
+	}
+	cp := collabParams.(controlExecuteParams)
+	if cp.Operation != "bot.collab" || cp.Preset != string(controlspec.PresetBot) || cp.Arguments["action"] != "send" {
+		t.Fatalf("unexpected bot collab controlExecuteParams: %+v", cp)
+	}
+	cpParams, _ := cp.Arguments["params"].(map[string]any)
+	if cpParams["target_bot_id"] != "beta" || cpParams["message"] != "hi" {
+		t.Fatalf("unexpected bot collab params: %+v", cp.Arguments)
 	}
 }

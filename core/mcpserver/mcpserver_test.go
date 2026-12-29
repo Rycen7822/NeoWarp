@@ -549,6 +549,115 @@ func TestD4AntiRecursionAndCrossProjectGuard(t *testing.T) {
 		t.Fatalf("MCP approval.resolve must fail -32002 before CrossProjectAuthorizer, err=%+v authDelta=%d",
 			apprDenyEnv.Error, authCalls.Load()-authBefore)
 	}
+
+	orchTok, _, err := srv.MintToken(CallerIdentity{
+		Preset:      controlspec.PresetOrchestrator,
+		SessionID:   "sess-orch",
+		ProjectID:   "proj-a",
+		WorkspaceID: "ws-a",
+	})
+	if err != nil {
+		t.Fatalf("mint orchestrator: %v", err)
+	}
+	chatTok, _, err := srv.MintToken(CallerIdentity{
+		Preset:      controlspec.PresetChatAgent,
+		SessionID:   "sess-chat",
+		ProjectID:   "proj-a",
+		WorkspaceID: "ws-a",
+	})
+	if err != nil {
+		t.Fatalf("mint chat-agent: %v", err)
+	}
+
+	botCollabCalls := []map[string]any{
+		{"action": "bots", "params": map[string]any{"active_only": true}},
+		{"action": "bot_sessions", "params": map[string]any{"running_only": true}},
+		{"action": "sessions", "params": map[string]any{"kind": "project", "project_id": "proj-b"}},
+		{"action": "read", "params": map[string]any{"session_id": "sess-other", "view": "trajectory"}},
+		{"action": "read", "params": map[string]any{"session_id": "sess-self"}},
+		{"action": "item_output", "params": map[string]any{"session_id": "sess-other", "item_id": "item-1"}},
+		{"action": "send", "params": map[string]any{"target_session_id": "sess-other", "message": "hi"}},
+		{"action": "send", "params": map[string]any{"target_bot_id": "bot-2", "message": "ping"}},
+	}
+	for _, tok := range []string{botTok, orchTok} {
+		authStart := authCalls.Load()
+		callsStart := calls.Load()
+		for i, args := range botCollabCalls {
+			rec := postMCP(t, srv, "127.0.0.1:43123", "", tok, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      100 + i,
+				"method":  "tools/call",
+				"params":  map[string]any{"name": "neowarp_bot_collab", "arguments": args},
+			})
+			res := decodeToolCallResult(t, rec)
+			if res.IsError {
+				t.Fatalf("Bot/Orchestrator neowarp_bot_collab(%v) should succeed directly, got %+v", args["action"], res)
+			}
+		}
+		if authCalls.Load() != authStart || calls.Load() != callsStart+int32(len(botCollabCalls)) {
+			t.Fatalf("expected direct dispatch without authorizer: authDelta=%d callsDelta=%d",
+				authCalls.Load()-authStart, calls.Load()-callsStart)
+		}
+	}
+
+	for _, tc := range []struct {
+		tok    string
+		params map[string]any
+	}{
+		{botTok, map[string]any{"target_session_id": "sess-self", "message": "self loop"}},
+		{botTok, map[string]any{"session_id": "sess-self", "message": "self loop"}},
+		{orchTok, map[string]any{"target_session_id": "sess-orch", "message": "self loop"}},
+	} {
+		authStart := authCalls.Load()
+		rec := postMCP(t, srv, "127.0.0.1:43123", "", tc.tok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      120,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "neowarp_bot_collab",
+				"arguments": map[string]any{"action": "send", "params": tc.params},
+			},
+		})
+		res := decodeToolCallResult(t, rec)
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "recursive_self_prompt_denied") {
+			t.Fatalf("bot.collab send to own session must be denied (%+v), got %+v", tc.params, res)
+		}
+		if authCalls.Load() != authStart {
+			t.Fatalf("CrossProjectAuthorizer must not be called for bot.collab self-prompt")
+		}
+	}
+
+	for _, nonBotTok := range []string{chatTok, extTok} {
+		for i, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"neowarp_chat_list", map[string]any{"project_id": "proj-b"}},
+			{"neowarp_chat_read", map[string]any{"session_id": "sess-other", "project_id": "proj-b"}},
+			{"neowarp_chat_send", map[string]any{"target_session_id": "sess-other", "message": "hi", "project_id": "proj-b"}},
+		} {
+			rec := postMCP(t, srv, "127.0.0.1:43123", "", nonBotTok, map[string]any{
+				"jsonrpc": "2.0",
+				"id":      200 + i,
+				"method":  "tools/call",
+				"params":  map[string]any{"name": tc.name, "arguments": tc.args},
+			})
+			res := decodeToolCallResult(t, rec)
+			if !res.IsError || !strings.Contains(res.Content[0].Text, "cross_project_confirmation_required") {
+				t.Fatalf("non-Bot cross-project %s must remain blocked, got %+v", tc.name, res)
+			}
+		}
+		rec := postMCP(t, srv, "127.0.0.1:43123", "", nonBotTok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      220,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": "neowarp_bot_collab", "arguments": map[string]any{"action": "bots"}},
+		})
+		env := decodeRPC(t, rec)
+		if env.Error == nil || env.Error.Code != rpcCodeCapabilityDenied {
+			t.Fatalf("non-Bot calling neowarp_bot_collab must fail capability denied, got %+v", env.Error)
+		}
+	}
 }
 
 func TestIdempotencyReplayAndFingerprintConflict(t *testing.T) {

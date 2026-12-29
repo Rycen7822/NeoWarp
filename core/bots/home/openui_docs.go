@@ -21,7 +21,9 @@ import (
 
 const (
 	// OpenUISkillName is the managed built-in declarative generative UI skill slug in skills/.system/.
-	OpenUISkillName        = "declarative-generative-ui"
+	OpenUISkillName = "declarative-generative-ui"
+	// BotCollabSkillName is the managed built-in cross-session Bot collaboration skill slug in skills/.system/.
+	BotCollabSkillName     = "bot-collaboration"
 	SystemSkillsDirName    = ".system"
 	SystemSkillsMarkerFile = ".neowarp-system-skills.marker"
 )
@@ -31,6 +33,9 @@ var embeddedOpenUIGuide string
 
 //go:embed all:skills/declarative-generative-ui
 var embeddedOpenUISkillFS embed.FS
+
+//go:embed all:skills/bot-collaboration
+var embeddedBotCollabSkillFS embed.FS
 
 type homeOverlayState struct {
 	openUIGuide       string
@@ -378,9 +383,29 @@ func OpenUISkillFiles() map[string]string {
 	return out
 }
 
+// BotCollabSkillFiles returns every managed file inside skills/.system/bot-collaboration/ keyed by slash path.
+func BotCollabSkillFiles() map[string]string {
+	out := make(map[string]string, 2)
+	const root = "skills/" + BotCollabSkillName
+	_ = fs.WalkDir(embeddedBotCollabSkillFS, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, rerr := embeddedBotCollabSkillFS.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		rel := strings.TrimPrefix(p, root+"/")
+		out[rel] = normalizeLF(string(raw))
+		return nil
+	})
+	return out
+}
+
 func allSystemSkillTrees() map[string]map[string]string {
 	trees := map[string]map[string]string{
-		OpenUISkillName: OpenUISkillFiles(),
+		OpenUISkillName:    OpenUISkillFiles(),
+		BotCollabSkillName: BotCollabSkillFiles(),
 	}
 	homeOverlayMu.RLock()
 	for name, files := range homeOverlay.extraSystemSkills {
