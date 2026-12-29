@@ -395,7 +395,7 @@ func buildDeclarativeDiffState(spec viewsv1.DiffSpec, tokens kit.Tokens) *editor
 		Layout:         editor.DiffUnified,
 		Editable:       false,
 		Inline:         editor.DiffInlineWordAlt,
-		Indicators:     editor.DiffBars,
+		Indicators:     editor.DiffSolidBars,
 		FitContent:     true,
 		KeepScrollbars: false,
 	}

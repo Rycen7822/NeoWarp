@@ -272,6 +272,8 @@ const (
 	DiffClassic
 	// DiffNoIndicators marks lines by their background alone.
 	DiffNoIndicators
+	// DiffSolidBars draws a solid bar at the gutter's edge for additions and deletions.
+	DiffSolidBars
 )
 
 // DiffSide is a side of a diff: the old text or the new.

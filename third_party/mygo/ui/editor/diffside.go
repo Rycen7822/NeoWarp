@@ -66,7 +66,7 @@ func (s *diffSide) lineStyle(line int) lineLook {
 		dc := s.colors(ed)
 		if s.old {
 			st.bg, st.gutter, st.number = dc.deletedLine, dc.deletedGutter, dc.deleted
-			st.bar, st.stripes, st.sign = dc.deleted, true, "-"
+			st.bar, st.stripes, st.sign = dc.deleted, d.Indicators == DiffBars, "-"
 		} else {
 			st.bg, st.gutter, st.number = dc.addedLine, dc.addedGutter, dc.added
 			st.bar, st.sign = dc.added, "+"
@@ -83,7 +83,7 @@ func (s *diffSide) lineStyle(line int) lineLook {
 			st.bg, st.gutter = style.Color{}, style.Color{}
 		}
 		// The band between the sides marks a change; the bar would double it.
-		if d.Indicators != DiffBars || d.unaligned() {
+		if (d.Indicators != DiffBars && d.Indicators != DiffSolidBars) || d.unaligned() {
 			st.bar = style.Color{}
 		}
 	}
@@ -288,8 +288,9 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 			col := look.number
 			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, -1e9, 2e9, &nc, func(int, style.Color) style.Color { return col })
 		}
-		if d.Indicators == DiffBars {
-			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, float64(pl.y-r.Y)+top, lineLook{bar: dc.deleted, stripes: true})
+		if d.Indicators == DiffBars || d.Indicators == DiffSolidBars {
+			barLook := lineLook{bar: dc.deleted, stripes: d.Indicators == DiffBars}
+			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, float64(pl.y-r.Y)+top, barLook)
 		}
 	}
 	p.Clip(text, 0, func() {

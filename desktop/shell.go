@@ -1436,11 +1436,12 @@ func (sh *Shell) DiffState() *editor.DiffState {
 			diffNew = defaultDiffNewSample
 		}
 		sh.diffState = &editor.DiffState{
-			Old:      editor.NewBuffer(diffOld),
-			New:      editor.NewBuffer(diffNew),
-			Layout:   editor.DiffSplit,
-			Editable: false,
-			Theme:    sh.editorTheme,
+			Old:        editor.NewBuffer(diffOld),
+			New:        editor.NewBuffer(diffNew),
+			Layout:     editor.DiffSplit,
+			Editable:   false,
+			Indicators: editor.DiffSolidBars,
+			Theme:      sh.editorTheme,
 		}
 	}
 	return sh.diffState

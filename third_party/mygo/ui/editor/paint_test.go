@@ -51,3 +51,45 @@ func TestBarStripes(t *testing.T) {
 	check("scrolled", spans(37, 25.75, 19.5, 19.5), 37, 76)
 	check("scrolled more", spans(37, 25, 19.5, 19.5), 37, 76)
 }
+
+func TestDiffSolidBarsPaintsContinuousDeletionBar(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		layout DiffLayout
+	}{
+		{"unified", DiffUnified},
+		{"split", DiffSplit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &DiffState{
+				Old:             NewBuffer("a\nb\nc\nd\n"),
+				New:             NewBuffer("a\nX\nd\n"),
+				Layout:          tc.layout,
+				Indicators:      DiffSolidBars,
+				ExpandUnchanged: true,
+			}
+			tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 400)
+			tt.Frame()
+			ed := &d.eds[1]
+			if tc.layout == DiffSplit {
+				ed = &d.eds[0]
+			}
+			lh := ed.view.lineHeight
+			top := float32(ed.view.heights.geometry(1).top - ed.scrollY)
+			img := tt.Image()
+			scale := float32(img.Bounds().Dx()) / 600
+			x := int((ed.r.X + 2) * scale)
+			y0 := int((ed.r.Y + top + 1) * scale)
+			y1 := int((ed.r.Y + top + lh*2 - 1) * scale)
+			first := img.RGBAAt(x, y0)
+			if first.R <= first.G || first.R <= first.B {
+				t.Fatalf("deletion bar pixel (%d,%d) = %v, want red bar", x, y0, first)
+			}
+			for y := y0 + 1; y < y1; y++ {
+				if got := img.RGBAAt(x, y); got != first {
+					t.Fatalf("deletion bar gap at y=%d: got %v, want solid %v", y, got, first)
+				}
+			}
+		})
+	}
+}

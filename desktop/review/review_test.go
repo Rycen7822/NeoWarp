@@ -132,6 +132,9 @@ func TestDiffPaletteThemingDarkAndLight(t *testing.T) {
 	if ds == nil || ds.Theme.Added != kit.Color(darkAdd) {
 		t.Fatalf("initial DiffState theme = %+v, want dark diff badge", ds)
 	}
+	if ds.Indicators != editor.DiffSolidBars {
+		t.Fatalf("DiffState indicators = %v, want editor.DiffSolidBars", ds.Indicators)
+	}
 	st.SetTokens(lightToks)
 	if ds.Theme.Added != kit.Color(lightAdd) || ds.Theme.Deleted != kit.Color(lightDel) {
 		t.Fatalf("re-themed DiffState = (%+v, %+v), want light diff badge", ds.Theme.Added, ds.Theme.Deleted)

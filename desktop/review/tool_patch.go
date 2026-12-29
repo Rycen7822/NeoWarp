@@ -157,7 +157,7 @@ func newConfiguredDiffState(
 		Layout:         layout,
 		Editable:       false,
 		Inline:         editor.DiffInlineWordAlt,
-		Indicators:     editor.DiffBars,
+		Indicators:     editor.DiffSolidBars,
 		ContextLines:   git.DefaultContextLines,
 		Wrap:           wrap,
 		FitContent:     true,
