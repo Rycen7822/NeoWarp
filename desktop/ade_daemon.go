@@ -1624,6 +1624,10 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 				h.handleChatSessionTitleEnvelope(topic, env.Payload)
 				return
 			}
+			if env.Type == "bot.session.changed" {
+				h.handleBotSessionChangedEnvelope(env.Payload)
+				return
+			}
 			if env.Type == MethodChannelStatusEvent || (topic == ChannelEventTopic && env.Type == "") {
 				h.handleChannelStatusPayload(env.Payload)
 				return
@@ -1634,6 +1638,22 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 		}
 		h.refreshApprovalsFromDaemonAsync()
 		return
+	}
+}
+
+func (h *ADEHost) handleBotSessionChangedEnvelope(raw json.RawMessage) {
+	var ev struct {
+		BotID     string `json:"bot_id"`
+		SessionID string `json:"session_id"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &ev)
+	}
+	h.mu.Lock()
+	hook := h.onBotSessionChanged
+	h.mu.Unlock()
+	if hook != nil {
+		hook(strings.TrimSpace(ev.BotID), strings.TrimSpace(ev.SessionID))
 	}
 }
 

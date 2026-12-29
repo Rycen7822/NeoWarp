@@ -692,7 +692,7 @@ func (r *Router) handleBotCommand(
 		res, err := r.bots.EnsureBotSession(ctx, BotSessionRequest{
 			ChannelID:        channelID,
 			ExternalThreadID: params.ThreadID,
-			BotRef:           strings.TrimSpace(args[1]),
+			BotRef:           strings.TrimSpace(strings.Join(args[1:], " ")),
 			SessionMode:      mode,
 		})
 		if err != nil {
@@ -932,7 +932,11 @@ func (r *Router) forwardChat(
 		Text:             text,
 	})
 	if err != nil {
-		return channelv1.InboundMessageResult{Accepted: false, Error: err.Error()}, nil
+		return channelv1.InboundMessageResult{
+			Accepted:  false,
+			ReplyText: "Message delivery failed: " + err.Error(),
+			Error:     err.Error(),
+		}, nil
 	}
 	if strings.TrimSpace(res.ChatSessionID) != "" {
 		_ = r.upsertThreadBinding(ctx, ChatBinding{

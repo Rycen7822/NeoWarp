@@ -1336,6 +1336,7 @@ func (d *Daemon) handleBotCollabSend(
 				if cerr != nil {
 					return nil, mapBotsError(cerr)
 				}
+				d.publishBotSessionChanged(b.ID, rec.SessionID, rec.ChatID)
 				d.reopenBotSessionRuntime(rec.SessionID)
 				targetSessionID = rec.SessionID
 				createdBotSession = true

@@ -456,6 +456,10 @@ func channelThreadBotChatID(channelID, threadID string) string {
 	return "ch-" + hex.EncodeToString(sum[:6])
 }
 
+func isOpenChatSession(sess chatjournal.Session) bool {
+	return sess.ClosedAt == nil || sess.ClosedAt.IsZero()
+}
+
 func (b *daemonChannelBotBridge) EnsureBotSession(
 	ctx context.Context,
 	req channels.BotSessionRequest,
@@ -481,7 +485,7 @@ func (b *daemonChannelBotBridge) EnsureBotSession(
 			(mode == channels.BotSessionModePerThread && existing != homeSessionID)
 		if modeMatch {
 			if chatSvc, cerr := b.d.ensureChatService(ctx); cerr == nil {
-				if snap, gerr := chatSvc.GetSession(ctx, existing); gerr == nil && snap.Session.ClosedAt.IsZero() {
+				if snap, gerr := chatSvc.GetSession(ctx, existing); gerr == nil && isOpenChatSession(snap.Session) {
 					return channels.BotSessionResult{
 						BotID:       bot.ID,
 						BotSlug:     bot.Slug,
@@ -515,6 +519,7 @@ func (b *daemonChannelBotBridge) EnsureBotSession(
 	if err != nil {
 		return channels.BotSessionResult{}, err
 	}
+	b.d.publishBotSessionChanged(bot.ID, rec.SessionID, rec.ChatID)
 	return channels.BotSessionResult{
 		BotID:     bot.ID,
 		BotSlug:   bot.Slug,
@@ -566,7 +571,7 @@ func (b *daemonChannelChatBridge) SendMessage(
 	botID := strings.TrimSpace(req.BotID)
 	workspaceID := ""
 	if sessionID != "" {
-		if snap, gerr := svc.GetSession(ctx, sessionID); gerr == nil && snap.Session.ClosedAt.IsZero() {
+		if snap, gerr := svc.GetSession(ctx, sessionID); gerr == nil && isOpenChatSession(snap.Session) {
 			workspaceID = snap.Session.WorkspaceID
 		} else if botID != "" {
 			return channels.ChatForwardResult{}, fmt.Errorf("bot session %s unavailable: %w", sessionID, gerr)
@@ -612,7 +617,7 @@ func (b *daemonChannelChatBridge) SendMessage(
 	stream.Start()
 
 	if _, serr := svc.Send(ctx, sendReq); serr != nil {
-		stream.Abort(serr.Error())
+		stream.Abort("")
 		return channels.ChatForwardResult{}, serr
 	}
 	return channels.ChatForwardResult{

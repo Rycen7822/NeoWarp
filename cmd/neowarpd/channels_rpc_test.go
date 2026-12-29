@@ -13,6 +13,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/channels"
+	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -339,6 +340,40 @@ func TestChannelBotBindingAndProactiveApprovalPush(t *testing.T) {
 	})
 	if err != nil || !strings.HasPrefix(sess1.SessionID, "bot-"+botRec.ID+"-ch-") {
 		t.Fatalf("per_thread EnsureBotSession = (%+v, %v)", sess1, err)
+	}
+	sessReused, err := rt.botBridge.EnsureBotSession(ctx, channels.BotSessionRequest{
+		ChannelID:         "mockbot",
+		ExternalThreadID:  "chat-win-1",
+		BotRef:            "exp-monitor",
+		SessionMode:       channels.BotSessionModePerThread,
+		ExistingSessionID: sess1.SessionID,
+	})
+	if err != nil || sessReused.SessionID != sess1.SessionID {
+		t.Fatalf("EnsureBotSession reuse open session = (%+v, %v), want %q", sessReused, err, sess1.SessionID)
+	}
+	useRes, err := rt.router.HandleInboundMessage(ctx, "mockbot", channelv1.InboundMessageParams{
+		EventID: "ev-bind-bot-1", ThreadID: "chat-win-1", SenderID: "owner-1", Text: "/bot use Exp Monitor",
+	})
+	if err != nil || !useRes.Accepted || !strings.Contains(useRes.ReplyText, "Exp Monitor") {
+		t.Fatalf("/bot use by name = (%+v, %v)", useRes, err)
+	}
+	msgRes, err := rt.router.HandleInboundMessage(ctx, "mockbot", channelv1.InboundMessageParams{
+		EventID: "ev-msg-bot-1", ThreadID: "chat-win-1", SenderID: "owner-1", Text: "hello bound bot",
+	})
+	if err != nil || !msgRes.Accepted || msgRes.Error != "" {
+		t.Fatalf("inbound message to bound bot session = (%+v, %v)", msgRes, err)
+	}
+	bind1, err := rt.store.GetChatBinding(ctx, "mockbot", "chat-win-1")
+	if err != nil || bind1.ChatSessionID != sess1.SessionID {
+		t.Fatalf("chat-win-1 binding = (%+v, %v), want %q", bind1, err, sess1.SessionID)
+	}
+	chatSvc, err := d.ensureChatService(ctx)
+	if err != nil {
+		t.Fatalf("ensureChatService: %v", err)
+	}
+	hist, err := chatSvc.HistoryPage(ctx, chat.HistoryPageRequest{SessionID: bind1.ChatSessionID, Limit: 10})
+	if err != nil || len(hist.Items) == 0 {
+		t.Fatalf("expected persisted user message in bound bot session %s, got items=%d err=%v", bind1.ChatSessionID, len(hist.Items), err)
 	}
 	sessHome, err := rt.botBridge.EnsureBotSession(ctx, channels.BotSessionRequest{
 		ChannelID:        "mockbot",

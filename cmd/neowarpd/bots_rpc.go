@@ -491,6 +491,17 @@ func (d *Daemon) handleBotDelete(ctx context.Context, raw json.RawMessage) (any,
 	})
 }
 
+func (d *Daemon) publishBotSessionChanged(botID, sessionID, chatID string) {
+	if d == nil || d.server == nil {
+		return
+	}
+	_, _ = d.server.PublishEvent("chat", "bot.session.changed", map[string]any{
+		"bot_id":     strings.TrimSpace(botID),
+		"session_id": strings.TrimSpace(sessionID),
+		"chat_id":    strings.TrimSpace(chatID),
+	})
+}
+
 func (d *Daemon) handleBotSessionCreate(ctx context.Context, raw json.RawMessage) (any, error) {
 	params, err := decodeParams[rpcv1.BotSessionCreateParams](raw)
 	if err != nil {
@@ -502,6 +513,7 @@ func (d *Daemon) handleBotSessionCreate(ctx context.Context, raw json.RawMessage
 			return nil, err
 		}
 		d.reopenBotSessionRuntime(rec.SessionID)
+		d.publishBotSessionChanged(rec.BotID, rec.SessionID, rec.ChatID)
 		return rec, nil
 	})
 }
@@ -517,6 +529,7 @@ func (d *Daemon) handleBotSessionDelete(ctx context.Context, raw json.RawMessage
 			return nil, err
 		}
 		d.closeBotSessionRuntime(ctx, sessionID)
+		d.publishBotSessionChanged(params.BotID, sessionID, params.ChatID)
 		return map[string]any{"ok": true, "session_id": sessionID}, nil
 	})
 }

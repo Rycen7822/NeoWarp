@@ -425,9 +425,15 @@ func (p *Plugin) forwardInboundMessage(ctx context.Context, params InboundMessag
 	}
 	var res InboundMessageResult
 	if err := p.peer.Call(ctx, "inbound.message", params, &res); err != nil {
+		if ck, rpcErr := p.requireCardKit(); rpcErr == nil {
+			_, _ = ck.SendTextReply(ctx, params.ThreadID, "", params.MessageID, "NeoWarp error: "+err.Error())
+		}
 		return err
 	}
 	reply := strings.TrimSpace(res.ReplyText)
+	if reply == "" && strings.TrimSpace(res.Error) != "" {
+		reply = "Error: " + strings.TrimSpace(res.Error)
+	}
 	if reply == "" {
 		return nil
 	}

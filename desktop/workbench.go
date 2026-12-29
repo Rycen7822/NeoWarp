@@ -256,6 +256,20 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	adeHost.SetChatTitleHook(func(sessionID, title, _ string) {
 		sh.applyChatSessionTitleUI(sessionID, title)
 	})
+	adeHost.SetBotSessionChangedHook(func(_, _ string) {
+		go func() {
+			if sh.wb == nil || sh.wb.ade == nil || !sh.BotsEnabled() {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client, err := sh.wb.ade.EnsureDaemonRunning(ctx, nil)
+			if err != nil {
+				return
+			}
+			sh.refreshBotSummariesWithClient(ctx, client)
+		}()
+	})
 	adeHost.SetChatFileChangeHook(func(_ string) {
 		sh.postUI(func() {
 			sh.scheduleGitReviewRefresh(100 * time.Millisecond)
