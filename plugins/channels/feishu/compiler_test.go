@@ -504,3 +504,229 @@ func TestChannelV1WireJSONRoundTripCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalCardDefaultDenyAndChannelV1Fields(t *testing.T) {
+	wireJSON := `{
+		"approval_id": "apr_99",
+		"external_thread_id": "oc_thread_1",
+		"title": "Terminate Run",
+		"summary": "Kill training worker PID 8842",
+		"risk_level": "high",
+		"action_id": "experiment.stop",
+		"expires_at": "2026-12-30T01:00:00Z",
+		"params": {"run_id": "run_7"}
+	}`
+	var params ApprovalPromptParams
+	if err := json.Unmarshal([]byte(wireJSON), &params); err != nil {
+		t.Fatalf("unmarshal ApprovalPromptParams: %v", err)
+	}
+	if params.TargetThread() != "oc_thread_1" || params.ActionID != "experiment.stop" || params.ExpiresAt != "2026-12-30T01:00:00Z" {
+		t.Fatalf("unexpected decoded approval params: %+v", params)
+	}
+
+	cardJSON, err := CompileApprovalCard(params)
+	if err != nil {
+		t.Fatalf("CompileApprovalCard: %v", err)
+	}
+	for _, want := range []string{`"action_id":"approval.approve"`, `"action_id":"approval.deny"`, "experiment.stop", "2026-12-30T01:00:00Z", "run_7"} {
+		if !strings.Contains(cardJSON, want) {
+			t.Fatalf("approval card missing %q: %s", want, cardJSON)
+		}
+	}
+	if strings.Contains(cardJSON, "approval.reject") {
+		t.Fatalf("approval card must default reject action to approval.deny, got: %s", cardJSON)
+	}
+
+	customJSON, err := CompileApprovalCard(ApprovalPromptParams{
+		ApprovalID:      "apr_custom",
+		SurfaceID:       "surf_1",
+		Summary:         "Custom action",
+		Details:         "Extra context",
+		ApproveActionID: "custom.approve",
+		RejectActionID:  "custom.deny",
+	})
+	if err != nil {
+		t.Fatalf("CompileApprovalCard custom: %v", err)
+	}
+	for _, want := range []string{`"action_id":"custom.approve"`, `"action_id":"custom.deny"`, "Extra context", "surf_1"} {
+		if !strings.Contains(customJSON, want) {
+			t.Fatalf("custom approval card missing %q: %s", want, customJSON)
+		}
+	}
+}
+
+func TestColumnSetDepthPlusTwoAndFormSafetyNormalization(t *testing.T) {
+	simpleCard := map[string]any{
+		"body": map[string]any{
+			"elements": []map[string]any{
+				{
+					"tag": "column_set",
+					"columns": []map[string]any{
+						{
+							"tag":      "column",
+							"elements": []map[string]any{{"tag": "markdown", "content": "cell"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	if depth := MeasureMaxNestingDepth(simpleCard); depth != 3 {
+		t.Fatalf("column_set->column->markdown depth = %d, want 3", depth)
+	}
+
+	nestedColsWithForm := []map[string]any{
+		{
+			"tag": "column_set",
+			"columns": []map[string]any{
+				{
+					"tag": "column",
+					"elements": []map[string]any{
+						{
+							"tag": "column_set",
+							"columns": []map[string]any{
+								{
+									"tag": "column",
+									"elements": []map[string]any{
+										{"tag": "markdown", "content": "nested_leaf"},
+										{
+											"tag":  "form",
+											"name": "deep_form",
+											"elements": []map[string]any{
+												{"tag": "input", "name": "k"},
+												{"tag": "button", "name": "submit_btn", "form_action_type": "submit"},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	normalized, hoisted, flattened := NormalizeElements(nestedColsWithForm)
+	card := map[string]any{"body": map[string]any{"elements": normalized}}
+	if depth := MeasureMaxNestingDepth(card); depth > MaxNestingDepth {
+		t.Fatalf("normalized max depth = %d, want <= %d", depth, MaxNestingDepth)
+	}
+	if HasOrphanedFormSubmitButton(card) {
+		t.Fatalf("normalized card left orphaned form_action_type submit button: %#v", normalized)
+	}
+	if hoisted < 1 || flattened < 1 {
+		t.Fatalf("expected form hoist and column_set flatten, got hoisted=%d flattened=%d", hoisted, flattened)
+	}
+	raw, err := json.Marshal(card)
+	if err != nil {
+		t.Fatalf("marshal normalized card: %v", err)
+	}
+	text := string(raw)
+	for _, want := range []string{"nested_leaf", `"tag":"form"`, `"form_action_type":"submit"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("normalized card missing %q: %s", want, text)
+		}
+	}
+}
+
+func TestProgressZeroBoundFlexModesFormFieldsAndAlertFields(t *testing.T) {
+	snap := SurfaceSnapshot{
+		SurfaceID: "polish_test",
+		Title:     "Polish Checks",
+		Blocks: []SurfaceBlock{
+			{
+				NodeID:   "p_zero_int",
+				Kind:     "progress",
+				Progress: &ProgressBlock{Label: "Warmup", Percent: 0, Current: 0, Total: 100, Unit: "steps"},
+			},
+			{
+				NodeID:   "p_zero_omitted",
+				Kind:     "progress",
+				Progress: &ProgressBlock{Label: "Eval", Percent: 0, Total: float64(100)},
+			},
+			{
+				NodeID: "m_one",
+				Kind:   "metric_row",
+				Metrics: &MetricRowBlock{
+					Items: []MetricItem{{Label: "A", Value: "1"}},
+				},
+			},
+			{
+				NodeID: "m_three",
+				Kind:   "metric_row",
+				Metrics: &MetricRowBlock{
+					Items: []MetricItem{{Label: "A", Value: "1"}, {Label: "B", Value: "2"}, {Label: "C", Value: "3"}},
+				},
+			},
+			{
+				NodeID: "a_four",
+				Kind:   "actions",
+				Actions: &ActionsBlock{
+					Items: []ActionButton{
+						{ActionID: "a1", Label: "1"},
+						{ActionID: "a2", Label: "2"},
+						{ActionID: "a3", Label: "3"},
+						{ActionID: "a4", Label: "4"},
+					},
+				},
+			},
+			{
+				NodeID: "f_controls",
+				Kind:   "form",
+				Form: &FormBlock{
+					ActionID: "cfg.update",
+					Fields: []FormField{
+						{Name: "enabled", Label: "Enabled", Type: "toggle", DefaultValue: "true"},
+						{Name: "debug", Label: "Debug", Type: "bool", DefaultValue: true},
+						{
+							Name:         "tier",
+							Label:        "Tier",
+							Type:         "radio",
+							DefaultValue: "fast",
+							Options:      []FormOption{{Label: "Fast", Value: "fast"}, {Label: "Accurate", Value: "acc"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	compiled, err := CompileSurface(context.Background(), snap, CompileOptions{})
+	if err != nil {
+		t.Fatalf("CompileSurface polish: %v", err)
+	}
+	if strings.Contains(compiled.JSON, " / 100") && !strings.Contains(compiled.JSON, "0 / 100") {
+		t.Fatalf("zero progress rendered with empty numerator: %s", compiled.JSON)
+	}
+	for _, want := range []string{
+		"0 / 100 steps",
+		"0 / 100",
+		`"flex_mode":"none"`,
+		`"flex_mode":"trisect"`,
+		`"flex_mode":"flow"`,
+		`"tag":"checker"`,
+		`"tag":"select_static"`,
+	} {
+		if !strings.Contains(compiled.JSON, want) {
+			t.Fatalf("compiled polish card missing %q: %s", want, compiled.JSON)
+		}
+	}
+
+	alertJSON, err := CompileAlertCard(SurfaceAlertParams{
+		SurfaceID: "surf_a",
+		Severity:  "critical",
+		Title:     "OOM",
+		Message:   "CUDA out of memory",
+		Code:      "ERR_CUDA_OOM",
+		Timestamp: "2026-12-30T00:30:00Z",
+	})
+	if err != nil {
+		t.Fatalf("CompileAlertCard: %v", err)
+	}
+	for _, want := range []string{"ERR_CUDA_OOM", "2026-12-30T00:30:00Z"} {
+		if !strings.Contains(alertJSON, want) {
+			t.Fatalf("alert card missing %q: %s", want, alertJSON)
+		}
+	}
+}

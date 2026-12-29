@@ -25,12 +25,22 @@ const (
 	DefaultActionACKTimeout = 2 * time.Second
 	// FallbackActionToastText is returned immediately when host processing exceeds DefaultActionACKTimeout.
 	FallbackActionToastText = "已提交本机后台处理"
+
+	confirmCancelActionID = "__feishu.confirm_cancel"
 )
 
 var mentionPlaceholderRe = regexp.MustCompile(`@_user_\d+\s*`)
 
 // ActionForwarder forwards card action callbacks to the host and returns an optional toast receipt.
 type ActionForwarder func(ctx context.Context, params InboundActionParams) (InboundActionResult, error)
+
+// ConfirmPromptSender delivers a follow-up interactive confirmation card for 2-step high-risk actions.
+type ConfirmPromptSender func(
+	ctx context.Context,
+	params InboundActionParams,
+	res InboundActionResult,
+	card map[string]any,
+) error
 
 // MessageForwarder forwards incoming Feishu messages to the host.
 type MessageForwarder func(ctx context.Context, params InboundMessageParams) error
@@ -48,6 +58,7 @@ type WSBridgeConfig struct {
 	ActionACKTimeout time.Duration
 	OnMessage        MessageForwarder
 	OnAction         ActionForwarder
+	OnConfirm        ConfirmPromptSender
 	OnStatus         StatusReporter
 }
 
@@ -162,14 +173,17 @@ func (b *WSBridge) Stop(ctx context.Context) {
 		cancel()
 	}
 	if b.client != nil {
-		stopCtx, stopCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		baseCtx := context.Background()
+		if ctx != nil {
+			baseCtx = context.WithoutCancel(ctx)
+		}
+		stopCtx, stopCancel := context.WithTimeout(baseCtx, 1500*time.Millisecond)
 		_ = b.client.CloseAndWait(stopCtx)
 		stopCancel()
 	}
 	if done != nil {
 		select {
 		case <-done:
-		case <-ctx.Done():
 		case <-time.After(1500 * time.Millisecond):
 		}
 	}
@@ -212,7 +226,7 @@ func (b *WSBridge) HandleMessageEvent(ctx context.Context, event *larkim.P2Messa
 		return nil
 	}
 	go func() {
-		fwdCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		fwdCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = b.cfg.OnMessage(fwdCtx, params)
 	}()
@@ -225,6 +239,11 @@ func (b *WSBridge) HandleCardActionEvent(
 	event *callback.CardActionTriggerEvent,
 ) (*callback.CardActionTriggerResponse, error) {
 	params := buildInboundActionParams(event)
+	if params.ActionID == confirmCancelActionID {
+		return &callback.CardActionTriggerResponse{
+			Toast: &callback.Toast{Type: "info", Content: "Action cancelled"},
+		}, nil
+	}
 	if b.cfg.OnAction == nil {
 		return &callback.CardActionTriggerResponse{
 			Toast: &callback.Toast{Type: "info", Content: FallbackActionToastText},
@@ -243,14 +262,38 @@ func (b *WSBridge) HandleCardActionEvent(
 		ch <- outcome{res: res, err: err}
 	}()
 
+	start := time.Now()
 	timer := time.NewTimer(b.ackTimeout)
 	defer timer.Stop()
 
 	select {
 	case out := <-ch:
 		if out.err != nil {
+			errText := strings.TrimSpace(out.err.Error())
+			if errText == "" {
+				errText = FallbackActionToastText
+			}
 			return &callback.CardActionTriggerResponse{
-				Toast: &callback.Toast{Type: "warning", Content: FallbackActionToastText},
+				Toast: &callback.Toast{Type: "error", Content: errText},
+			}, nil
+		}
+		if out.res.NeedsConfirm && strings.TrimSpace(out.res.ConfirmToken) != "" {
+			return b.handleConfirmActionResponse(ctx, params, out.res, b.ackTimeout-time.Since(start)), nil
+		}
+		if !out.res.OK {
+			toastText := strings.TrimSpace(out.res.Toast)
+			if toastText == "" {
+				toastText = strings.TrimSpace(out.res.Error)
+			}
+			if toastText == "" {
+				toastText = strings.TrimSpace(out.res.Message)
+			}
+			if toastText == "" {
+				toastText = "Action failed"
+			}
+			toastType := normalizeToastTypeWithDefault(out.res.ToastType, "error")
+			return &callback.CardActionTriggerResponse{
+				Toast: &callback.Toast{Type: toastType, Content: toastText},
 			}, nil
 		}
 		toastText := strings.TrimSpace(out.res.Toast)
@@ -260,7 +303,7 @@ func (b *WSBridge) HandleCardActionEvent(
 		if toastText == "" {
 			toastText = "OK"
 		}
-		toastType := normalizeToastType(out.res.ToastType)
+		toastType := normalizeToastTypeWithDefault(out.res.ToastType, "info")
 		return &callback.CardActionTriggerResponse{
 			Toast: &callback.Toast{Type: toastType, Content: toastText},
 		}, nil
@@ -272,6 +315,65 @@ func (b *WSBridge) HandleCardActionEvent(
 		return &callback.CardActionTriggerResponse{
 			Toast: &callback.Toast{Type: "info", Content: FallbackActionToastText},
 		}, nil
+	}
+}
+
+func (b *WSBridge) handleConfirmActionResponse(
+	ctx context.Context,
+	params InboundActionParams,
+	res InboundActionResult,
+	remaining time.Duration,
+) *callback.CardActionTriggerResponse {
+	confirmCard := BuildConfirmCard(params, res)
+	toastText := strings.TrimSpace(res.Toast)
+	if toastText == "" {
+		toastText = strings.TrimSpace(res.ConfirmTitle)
+	}
+	if toastText == "" {
+		toastText = "Confirmation required"
+	}
+	toastType := normalizeToastTypeWithDefault(res.ToastType, "warning")
+
+	if b.cfg.OnConfirm != nil {
+		errCh := make(chan error, 1)
+		go func() {
+			sendCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			errCh <- b.cfg.OnConfirm(sendCtx, params, res, confirmCard)
+		}()
+		waitCap := min(remaining, 500*time.Millisecond)
+		if waitCap > 0 {
+			t := time.NewTimer(waitCap)
+			defer t.Stop()
+			select {
+			case err := <-errCh:
+				if err == nil {
+					return &callback.CardActionTriggerResponse{
+						Toast: &callback.Toast{Type: toastType, Content: toastText},
+					}
+				}
+			case <-t.C:
+				return &callback.CardActionTriggerResponse{
+					Toast: &callback.Toast{Type: toastType, Content: toastText},
+				}
+			case <-ctx.Done():
+				return &callback.CardActionTriggerResponse{
+					Toast: &callback.Toast{Type: toastType, Content: toastText},
+				}
+			}
+		} else {
+			return &callback.CardActionTriggerResponse{
+				Toast: &callback.Toast{Type: toastType, Content: toastText},
+			}
+		}
+	}
+
+	return &callback.CardActionTriggerResponse{
+		Toast: &callback.Toast{Type: toastType, Content: toastText},
+		Card: &callback.Card{
+			Type: "raw",
+			Data: confirmCard,
+		},
 	}
 }
 
@@ -317,10 +419,29 @@ func buildInboundActionParams(event *callback.CardActionTriggerEvent) InboundAct
 			if aid, ok := val["action_id"].(string); ok {
 				params.ActionID = aid
 			}
+			if len(params.FormValues) == 0 {
+				if fv, ok := val["form_values"].(map[string]any); ok && len(fv) > 0 {
+					params.FormValues = cloneAnyMap(fv)
+				}
+			}
 			if sub, ok := val["params"].(map[string]any); ok {
-				params.Params = sub
+				merged := cloneAnyMap(sub)
+				if req, ok := val["requires_confirm"].(bool); ok && req {
+					if merged == nil {
+						merged = make(map[string]any, 1)
+					}
+					merged["requires_confirm"] = true
+				}
+				params.Params = merged
 			} else {
-				params.Params = val
+				merged := make(map[string]any, len(val))
+				for k, v := range val {
+					if k == "form_values" {
+						continue
+					}
+					merged[k] = v
+				}
+				params.Params = merged
 			}
 		}
 		if params.ActionID == "" {
@@ -349,11 +470,14 @@ func extractMessageText(msgType, rawContent string) string {
 	return strings.TrimSpace(mentionPlaceholderRe.ReplaceAllString(trimmed, ""))
 }
 
-func normalizeToastType(raw string) string {
+func normalizeToastTypeWithDefault(raw, fallback string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "success", "info", "warning", "error":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
+		if fallback != "" {
+			return fallback
+		}
 		return "info"
 	}
 }

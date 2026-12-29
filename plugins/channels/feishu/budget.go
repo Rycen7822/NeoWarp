@@ -47,10 +47,21 @@ func NormalizeElements(elements []map[string]any) ([]map[string]any, int, int) {
 
 	flattened := 0
 	out := make([]map[string]any, 0, len(top))
+	var pendingForms []map[string]any
 	for _, el := range top {
-		items, fCount := flattenToMaxDepth(el, 1, MaxNestingDepth)
+		items, liftedForms, fCount := flattenToMaxDepth(el, 1, MaxNestingDepth, false)
 		flattened += fCount
 		out = append(out, items...)
+		pendingForms = append(pendingForms, liftedForms...)
+	}
+	for len(pendingForms) > 0 {
+		formEl := pendingForms[0]
+		pendingForms = pendingForms[1:]
+		hoisted++
+		items, extraForms, fCount := flattenToMaxDepth(formEl, 1, MaxNestingDepth, false)
+		flattened += fCount
+		out = append(out, items...)
+		pendingForms = append(pendingForms, extraForms...)
 	}
 	return out, hoisted, flattened
 }
@@ -98,26 +109,83 @@ func hoistForbiddenChildren(el map[string]any, insideCollapsible bool) (map[stri
 	return el, hoisted
 }
 
-func flattenToMaxDepth(el map[string]any, depth, maxDepth int) ([]map[string]any, int) {
+func flattenToMaxDepth(
+	el map[string]any,
+	depth, maxDepth int,
+	insideForm bool,
+) ([]map[string]any, []map[string]any, int) {
 	if el == nil {
-		return nil, 0
+		return nil, nil, 0
 	}
 	tag, _ := el["tag"].(string)
 	if !isContainerTag(tag) {
-		return []map[string]any{el}, 0
+		if !insideForm {
+			stripFormActionType(el)
+		}
+		return []map[string]any{el}, nil, 0
+	}
+
+	if tag == "form" {
+		if insideForm || depth >= maxDepth {
+			if depth > 1 || insideForm {
+				return nil, []map[string]any{el}, 0
+			}
+			leaves, forms := collectLeavesAndForms(el, false)
+			return leaves, forms, 1
+		}
+		flattened := 0
+		var hoistedForms []map[string]any
+		if children, ok := extractElementSlice(el["elements"]); ok {
+			next := make([]map[string]any, 0, len(children))
+			for _, child := range children {
+				sub, lf, f := flattenToMaxDepth(child, depth+1, maxDepth, true)
+				flattened += f
+				hoistedForms = append(hoistedForms, lf...)
+				next = append(next, sub...)
+			}
+			el["elements"] = next
+		}
+		return []map[string]any{el}, hoistedForms, flattened
+	}
+
+	if tag == "column_set" {
+		if depth+1 >= maxDepth {
+			leaves, forms := collectLeavesAndForms(el, insideForm)
+			return leaves, forms, 1
+		}
+		flattened := 0
+		var hoistedForms []map[string]any
+		if cols, ok := extractElementSlice(el["columns"]); ok {
+			for _, col := range cols {
+				if colChildren, ok := extractElementSlice(col["elements"]); ok {
+					next := make([]map[string]any, 0, len(colChildren))
+					for _, child := range colChildren {
+						sub, lf, f := flattenToMaxDepth(child, depth+2, maxDepth, insideForm)
+						flattened += f
+						hoistedForms = append(hoistedForms, lf...)
+						next = append(next, sub...)
+					}
+					col["elements"] = next
+				}
+			}
+			el["columns"] = cols
+		}
+		return []map[string]any{el}, hoistedForms, flattened
 	}
 
 	if depth >= maxDepth {
-		leaves := collectLeafElements(el)
-		return leaves, 1
+		leaves, forms := collectLeavesAndForms(el, insideForm)
+		return leaves, forms, 1
 	}
 
 	flattened := 0
+	var hoistedForms []map[string]any
 	if children, ok := extractElementSlice(el["elements"]); ok {
 		next := make([]map[string]any, 0, len(children))
 		for _, child := range children {
-			sub, f := flattenToMaxDepth(child, depth+1, maxDepth)
+			sub, lf, f := flattenToMaxDepth(child, depth+1, maxDepth, insideForm)
 			flattened += f
+			hoistedForms = append(hoistedForms, lf...)
 			next = append(next, sub...)
 		}
 		el["elements"] = next
@@ -127,8 +195,9 @@ func flattenToMaxDepth(el map[string]any, depth, maxDepth int) ([]map[string]any
 			if colChildren, ok := extractElementSlice(col["elements"]); ok {
 				next := make([]map[string]any, 0, len(colChildren))
 				for _, child := range colChildren {
-					sub, f := flattenToMaxDepth(child, depth+1, maxDepth)
+					sub, lf, f := flattenToMaxDepth(child, depth+2, maxDepth, insideForm)
 					flattened += f
+					hoistedForms = append(hoistedForms, lf...)
 					next = append(next, sub...)
 				}
 				col["elements"] = next
@@ -136,33 +205,56 @@ func flattenToMaxDepth(el map[string]any, depth, maxDepth int) ([]map[string]any
 		}
 		el["columns"] = cols
 	}
-	return []map[string]any{el}, flattened
+	return []map[string]any{el}, hoistedForms, flattened
 }
 
-func collectLeafElements(el map[string]any) []map[string]any {
+func collectLeavesAndForms(el map[string]any, insideForm bool) ([]map[string]any, []map[string]any) {
 	if el == nil {
-		return nil
+		return nil, nil
 	}
 	tag, _ := el["tag"].(string)
 	if !isContainerTag(tag) {
-		return []map[string]any{el}
+		if !insideForm {
+			stripFormActionType(el)
+		}
+		return []map[string]any{el}, nil
 	}
 	var out []map[string]any
+	var forms []map[string]any
 	if children, ok := extractElementSlice(el["elements"]); ok {
 		for _, child := range children {
-			out = append(out, collectLeafElements(child)...)
+			if childTag, _ := child["tag"].(string); childTag == "form" {
+				forms = append(forms, child)
+				continue
+			}
+			sub, lf := collectLeavesAndForms(child, insideForm)
+			out = append(out, sub...)
+			forms = append(forms, lf...)
 		}
 	}
 	if cols, ok := extractElementSlice(el["columns"]); ok {
 		for _, col := range cols {
 			if colChildren, ok := extractElementSlice(col["elements"]); ok {
 				for _, child := range colChildren {
-					out = append(out, collectLeafElements(child)...)
+					if childTag, _ := child["tag"].(string); childTag == "form" {
+						forms = append(forms, child)
+						continue
+					}
+					sub, lf := collectLeavesAndForms(child, insideForm)
+					out = append(out, sub...)
+					forms = append(forms, lf...)
 				}
 			}
 		}
 	}
-	return out
+	return out, forms
+}
+
+func stripFormActionType(el map[string]any) {
+	if el == nil {
+		return
+	}
+	delete(el, "form_action_type")
 }
 
 func isContainerTag(tag string) bool {
@@ -298,9 +390,13 @@ func measureElemDepth(el map[string]any, depth int) int {
 	}
 	if cols, ok := extractElementSlice(el["columns"]); ok {
 		for _, col := range cols {
+			colDepth := depth + 1
+			if colDepth > maxD {
+				maxD = colDepth
+			}
 			if colChildren, ok := extractElementSlice(col["elements"]); ok {
 				for _, child := range colChildren {
-					if d := measureElemDepth(child, depth+1); d > maxD {
+					if d := measureElemDepth(child, colDepth+1); d > maxD {
 						maxD = d
 					}
 				}
@@ -321,6 +417,49 @@ func HasTableOrFormInsideCollapsible(card map[string]any) bool {
 		return false
 	}
 	return checkForbiddenNesting(elems, false)
+}
+
+// HasOrphanedFormSubmitButton reports whether any element carries form_action_type outside a form container.
+func HasOrphanedFormSubmitButton(card map[string]any) bool {
+	body, ok := card["body"].(map[string]any)
+	if !ok {
+		return false
+	}
+	elems, ok := extractElementSlice(body["elements"])
+	if !ok {
+		return false
+	}
+	return checkOrphanedFormAction(elems, false)
+}
+
+func checkOrphanedFormAction(elems []map[string]any, insideForm bool) bool {
+	for _, el := range elems {
+		if el == nil {
+			continue
+		}
+		if !insideForm {
+			if _, has := el["form_action_type"]; has {
+				return true
+			}
+		}
+		tag, _ := el["tag"].(string)
+		nextInside := insideForm || tag == "form"
+		if children, ok := extractElementSlice(el["elements"]); ok {
+			if checkOrphanedFormAction(children, nextInside) {
+				return true
+			}
+		}
+		if cols, ok := extractElementSlice(el["columns"]); ok {
+			for _, col := range cols {
+				if colChildren, ok := extractElementSlice(col["elements"]); ok {
+					if checkOrphanedFormAction(colChildren, nextInside) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func checkForbiddenNesting(elems []map[string]any, insideCollapsible bool) bool {

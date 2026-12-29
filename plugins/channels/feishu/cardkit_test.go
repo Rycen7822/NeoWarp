@@ -75,6 +75,10 @@ func (m *mockFeishuAPI) handle(w http.ResponseWriter, r *http.Request) {
 		id := fmt.Sprintf("om_%d", m.msgCounter.Add(1))
 		_, _ = fmt.Fprintf(w, `{"code":0,"msg":"ok","data":{"message_id":"%s"}}`, id)
 
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/messages/") && strings.HasSuffix(r.URL.Path, "/reply"):
+		id := fmt.Sprintf("om_reply_%d", m.msgCounter.Add(1))
+		_, _ = fmt.Fprintf(w, `{"code":0,"msg":"ok","data":{"message_id":"%s"}}`, id)
+
 	case r.Method == http.MethodPost && r.URL.Path == "/open-apis/im/v1/images":
 		id := fmt.Sprintf("img_v3_%d", m.imgCounter.Add(1))
 		_, _ = fmt.Fprintf(w, `{"code":0,"msg":"ok","data":{"image_key":"%s"}}`, id)
@@ -645,4 +649,316 @@ func TestWirePeerEndToEndChannelV1LifecycleAndPreviewCapture(t *testing.T) {
 	if err := hostPeer.Call(ctx, "channel.shutdown", ShutdownParams{Reason: "test"}, &shutRes); err != nil || !shutRes.OK {
 		t.Fatalf("channel.shutdown failed: res=%+v err=%v", shutRes, err)
 	}
+}
+
+func TestWSBridgeErrorToastRequiresConfirmAndTwoStepConfirmFlow(t *testing.T) {
+	errBridge, err := NewWSBridge(WSBridgeConfig{
+		AppID:     "cli_ws",
+		AppSecret: "sec_ws",
+		OnAction: func(_ context.Context, params InboundActionParams) (InboundActionResult, error) {
+			if req, _ := params.Params["requires_confirm"].(bool); !req {
+				t.Errorf("requires_confirm stripped from params: %#v", params.Params)
+			}
+			if params.Params["job_id"] != "job_9" {
+				t.Errorf("expected job_id=job_9, got %#v", params.Params)
+			}
+			return InboundActionResult{OK: false, Error: "sender unauthorized"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWSBridge errBridge: %v", err)
+	}
+	origSubParams := map[string]any{"job_id": "job_9"}
+	evErr := &callback.CardActionTriggerEvent{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "ev_err_1"}},
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_u1"},
+			Context:  &callback.Context{OpenChatID: "oc_1", OpenMessageID: "om_1"},
+			Action: &callback.CallBackAction{
+				Value: map[string]any{
+					"surface_id":       "surf_1",
+					"action_id":        "custom.stop",
+					"requires_confirm": true,
+					"params":           origSubParams,
+				},
+			},
+		},
+	}
+	errResp, err := errBridge.HandleCardActionEvent(context.Background(), evErr)
+	if err != nil || errResp == nil || errResp.Toast == nil {
+		t.Fatalf("error action response invalid: resp=%+v err=%v", errResp, err)
+	}
+	if errResp.Toast.Type != "error" || errResp.Toast.Content != "sender unauthorized" {
+		t.Fatalf("expected error toast with error text, got %+v", errResp.Toast)
+	}
+	if _, mutated := origSubParams["requires_confirm"]; mutated {
+		t.Fatalf("original event params map must not be mutated")
+	}
+
+	var calls int
+	var gotFormVal string
+	twoStepBridge, err := NewWSBridge(WSBridgeConfig{
+		AppID:     "cli_ws",
+		AppSecret: "sec_ws",
+		OnAction: func(_ context.Context, params InboundActionParams) (InboundActionResult, error) {
+			calls++
+			if calls == 1 {
+				if params.Params["approval_id"] != "apr_42" {
+					t.Errorf("step 1 missing approval_id: %#v", params.Params)
+				}
+				return InboundActionResult{
+					OK:             true,
+					Toast:          "Confirmation required",
+					NeedsConfirm:   true,
+					ConfirmToken:   "cfm_tok_123",
+					ConfirmTitle:   "Confirm Approval",
+					ConfirmMessage: "Approve apr_42?",
+				}, nil
+			}
+			if params.ActionID != "approval.approve" || params.SurfaceID != "surf_apr" {
+				t.Errorf("step 2 action mismatch: %+v", params)
+			}
+			if params.Params["confirm_token"] != "cfm_tok_123" || params.Params["approval_id"] != "apr_42" {
+				t.Errorf("step 2 missing confirm_token or approval_id: %#v", params.Params)
+			}
+			if req, _ := params.Params["requires_confirm"].(bool); !req {
+				t.Errorf("step 2 lost requires_confirm: %#v", params.Params)
+			}
+			gotFormVal, _ = params.FormValues["reason"].(string)
+			return InboundActionResult{OK: true, Toast: "Approved", ToastType: "success"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWSBridge twoStepBridge: %v", err)
+	}
+
+	step1Ev := &callback.CardActionTriggerEvent{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "ev_cfm_1"}},
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_u1"},
+			Context:  &callback.Context{OpenChatID: "oc_1", OpenMessageID: "om_1"},
+			Action: &callback.CallBackAction{
+				FormValue: map[string]any{"reason": "looks safe"},
+				Value: map[string]any{
+					"surface_id":       "surf_apr",
+					"action_id":        "approval.approve",
+					"requires_confirm": true,
+					"params":           map[string]any{"approval_id": "apr_42"},
+				},
+			},
+		},
+	}
+	step1Resp, err := twoStepBridge.HandleCardActionEvent(context.Background(), step1Ev)
+	if err != nil || step1Resp == nil || step1Resp.Card == nil {
+		t.Fatalf("step 1 should return confirmation card: resp=%+v err=%v", step1Resp, err)
+	}
+	cardMap, ok := step1Resp.Card.Data.(map[string]any)
+	if !ok {
+		t.Fatalf("confirm card data type = %T, want map[string]any", step1Resp.Card.Data)
+	}
+	confirmVal := extractConfirmButtonValue(t, cardMap, "btn_confirm")
+	cancelVal := extractConfirmButtonValue(t, cardMap, "btn_cancel")
+
+	cancelResp, err := twoStepBridge.HandleCardActionEvent(context.Background(), &callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_u1"},
+			Context:  &callback.Context{OpenChatID: "oc_1", OpenMessageID: "om_2"},
+			Action:   &callback.CallBackAction{Value: cancelVal},
+		},
+	})
+	if err != nil || cancelResp == nil || cancelResp.Toast == nil || cancelResp.Toast.Content != "Action cancelled" {
+		t.Fatalf("cancel button unexpected response: %+v err=%v", cancelResp, err)
+	}
+
+	step2Ev := &callback.CardActionTriggerEvent{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "ev_cfm_2"}},
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_u1"},
+			Context:  &callback.Context{OpenChatID: "oc_1", OpenMessageID: "om_2"},
+			Action:   &callback.CallBackAction{Value: confirmVal},
+		},
+	}
+	step2Resp, err := twoStepBridge.HandleCardActionEvent(context.Background(), step2Ev)
+	if err != nil || step2Resp == nil || step2Resp.Toast == nil {
+		t.Fatalf("step 2 invalid response: resp=%+v err=%v", step2Resp, err)
+	}
+	if step2Resp.Toast.Content != "Approved" || step2Resp.Toast.Type != "success" || gotFormVal != "looks safe" {
+		t.Fatalf("step 2 mismatch: toast=%+v formReason=%q", step2Resp.Toast, gotFormVal)
+	}
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	twoStepBridge.Stop(cancelledCtx)
+}
+
+func TestInboundMessageReplyTextDeliveredToFeishu(t *testing.T) {
+	api := newMockFeishuAPI(t)
+
+	hostToPluginR, hostToPluginW := io.Pipe()
+	pluginToHostR, pluginToHostW := io.Pipe()
+
+	plugin := NewPlugin()
+	plugin.disableWS = true
+	pluginPeer := NewWirePeer(hostToPluginR, pluginToHostW, plugin.HandleRPC)
+	plugin.AttachPeer(pluginPeer)
+
+	hostPeer := NewWirePeer(pluginToHostR, hostToPluginW, func(_ context.Context, method string, raw json.RawMessage) (any, *RPCError) {
+		if method == "inbound.message" {
+			var p InboundMessageParams
+			_ = json.Unmarshal(raw, &p)
+			if p.Text == "/help" {
+				return InboundMessageResult{Accepted: true, ReplyText: "Commands:\n/help - show help"}, nil
+			}
+			return InboundMessageResult{Accepted: true}, nil
+		}
+		return nil, &RPCError{Code: -32601, Message: "unknown method"}
+	})
+
+	pluginDone := make(chan error, 1)
+	go func() { pluginDone <- pluginPeer.Run() }()
+	hostDone := make(chan error, 1)
+	go func() { hostDone <- hostPeer.Run() }()
+	t.Cleanup(func() {
+		_ = hostToPluginW.Close()
+		_ = pluginToHostW.Close()
+		<-pluginDone
+		<-hostDone
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var initRes InitializeResult
+	if err := hostPeer.Call(ctx, "channel.initialize", InitializeParams{
+		ProtocolVersion: 1,
+		Client:          "neowarp-daemon",
+		ClientVersion:   "0.2.0",
+	}, &initRes); err != nil {
+		t.Fatalf("channel.initialize: %v", err)
+	}
+
+	var cfgRes ConfigureResult
+	if err := hostPeer.Call(ctx, "channel.configure", ConfigureParams{
+		Enabled: true,
+		Settings: map[string]any{
+			"domain":   "feishu",
+			"base_url": api.server.URL,
+			"app_id":   "cli_reply_test",
+		},
+		Secrets: map[string]string{"app_secret": "sec_reply_test"},
+	}, &cfgRes); err != nil || !cfgRes.OK {
+		t.Fatalf("channel.configure: res=%+v err=%v", cfgRes, err)
+	}
+
+	if err := plugin.forwardInboundMessage(ctx, InboundMessageParams{
+		EventID:   "ev_help_1",
+		ThreadID:  "oc_chat_help",
+		MessageID: "om_user_help",
+		SenderID:  "ou_alice",
+		Text:      "/help",
+	}); err != nil {
+		t.Fatalf("forwardInboundMessage reply: %v", err)
+	}
+
+	if err := plugin.forwardInboundMessage(ctx, InboundMessageParams{
+		EventID:  "ev_help_2",
+		ThreadID: "oc_chat_help",
+		SenderID: "ou_alice",
+		Text:     "/help",
+	}); err != nil {
+		t.Fatalf("forwardInboundMessage create fallback: %v", err)
+	}
+
+	calls := api.snapshotCalls()
+	var sawReply, sawCreate bool
+	for _, c := range calls {
+		if c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages/om_user_help/reply" && strings.Contains(c.Body, "/help - show help") {
+			sawReply = true
+		}
+		if c.Method == http.MethodPost && c.Path == "/open-apis/im/v1/messages" && strings.Contains(c.Body, "/help - show help") {
+			sawCreate = true
+		}
+	}
+	if !sawReply || !sawCreate {
+		t.Fatalf("expected both reply and create text calls, got reply=%v create=%v calls=%+v", sawReply, sawCreate, calls)
+	}
+
+	cfmBridge, err := NewWSBridge(WSBridgeConfig{
+		AppID:     "cli_reply_test",
+		AppSecret: "sec_reply_test",
+		OnAction: func(_ context.Context, _ InboundActionParams) (InboundActionResult, error) {
+			return InboundActionResult{
+				OK:             true,
+				Toast:          "Confirmation required",
+				NeedsConfirm:   true,
+				ConfirmToken:   "cfm_followup_99",
+				ConfirmTitle:   "Confirm Stop",
+				ConfirmMessage: "Stop experiment now?",
+			}, nil
+		},
+		OnConfirm: plugin.sendConfirmPrompt,
+	})
+	if err != nil {
+		t.Fatalf("NewWSBridge cfmBridge: %v", err)
+	}
+	cfmResp, err := cfmBridge.HandleCardActionEvent(ctx, &callback.CardActionTriggerEvent{
+		EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: "ev_cfm_pub"}},
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_alice"},
+			Context:  &callback.Context{OpenChatID: "oc_chat_help", OpenMessageID: "om_src"},
+			Action: &callback.CallBackAction{
+				Value: map[string]any{
+					"surface_id": "surf_1",
+					"action_id":  "experiment.stop",
+					"params":     map[string]any{"run_id": "r1"},
+				},
+			},
+		},
+	})
+	if err != nil || cfmResp == nil || cfmResp.Toast == nil {
+		t.Fatalf("follow-up confirm response invalid: resp=%+v err=%v", cfmResp, err)
+	}
+	if cfmResp.Card != nil {
+		t.Fatalf("expected follow-up CardKit card instead of overwriting original surface card")
+	}
+	var sawConfirmCard bool
+	for _, c := range api.snapshotCalls() {
+		if c.Method == http.MethodPost && c.Path == "/open-apis/cardkit/v1/cards" && strings.Contains(c.Body, "cfm_followup_99") {
+			sawConfirmCard = true
+		}
+	}
+	if !sawConfirmCard {
+		t.Fatalf("expected follow-up confirmation card published via CardKit with confirm_token")
+	}
+}
+
+func extractConfirmButtonValue(t *testing.T, card map[string]any, elementID string) map[string]any {
+	t.Helper()
+	body, _ := card["body"].(map[string]any)
+	elems, _ := extractElementSlice(body["elements"])
+	for _, el := range elems {
+		cols, ok := extractElementSlice(el["columns"])
+		if !ok {
+			continue
+		}
+		for _, col := range cols {
+			colElems, _ := extractElementSlice(col["elements"])
+			for _, btn := range colElems {
+				if btn["element_id"] != elementID {
+					continue
+				}
+				behaviors, _ := extractElementSlice(btn["behaviors"])
+				if len(behaviors) == 0 {
+					t.Fatalf("button %s missing behaviors", elementID)
+				}
+				val, ok := behaviors[0]["value"].(map[string]any)
+				if !ok {
+					t.Fatalf("button %s value missing", elementID)
+				}
+				return val
+			}
+		}
+	}
+	t.Fatalf("button %s not found in confirmation card", elementID)
+	return nil
 }

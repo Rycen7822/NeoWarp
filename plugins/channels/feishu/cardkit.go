@@ -175,6 +175,78 @@ func (s *CardKitService) TestConnection(ctx context.Context) (int64, error) {
 	return latency, nil
 }
 
+// SendTextReply replies to an inbound Feishu message or sends a text message to threadID.
+func (s *CardKitService) SendTextReply(
+	ctx context.Context,
+	threadID, receiveIDType, replyToMessageID, text string,
+) (string, error) {
+	trimmedText := strings.TrimSpace(text)
+	if trimmedText == "" {
+		return "", nil
+	}
+	contentBytes, err := json.Marshal(map[string]string{"text": trimmedText})
+	if err != nil {
+		return "", err
+	}
+
+	replyID := strings.TrimSpace(replyToMessageID)
+	if replyID != "" {
+		if err := s.waitRate(ctx, ""); err != nil {
+			return "", err
+		}
+		req := larkim.NewReplyMessageReqBuilder().
+			MessageId(replyID).
+			Body(larkim.NewReplyMessageReqBodyBuilder().
+				MsgType("text").
+				Content(string(contentBytes)).
+				Uuid(newUUIDv4()).
+				Build()).
+			Build()
+		resp, err := s.client.Im.V1.Message.Reply(ctx, req)
+		if err == nil && resp != nil && resp.Success() {
+			if resp.Data != nil && resp.Data.MessageId != nil {
+				return *resp.Data.MessageId, nil
+			}
+			return "", nil
+		}
+		if strings.TrimSpace(threadID) == "" {
+			if err != nil {
+				return "", fmt.Errorf("im message reply: %w", err)
+			}
+			return "", fmt.Errorf("im message reply failed: code=%d msg=%s", resp.Code, resp.Msg)
+		}
+	}
+
+	target := strings.TrimSpace(threadID)
+	if target == "" {
+		return "", errors.New("target thread_id is required")
+	}
+	if err := s.waitRate(ctx, ""); err != nil {
+		return "", err
+	}
+	recvType := resolveReceiveIDType(target, receiveIDType)
+	msgReq := larkim.NewCreateMessageReqBuilder().
+		ReceiveIdType(recvType).
+		Body(larkim.NewCreateMessageReqBodyBuilder().
+			ReceiveId(target).
+			MsgType("text").
+			Content(string(contentBytes)).
+			Uuid(newUUIDv4()).
+			Build()).
+		Build()
+	msgResp, err := s.client.Im.V1.Message.Create(ctx, msgReq)
+	if err != nil {
+		return "", fmt.Errorf("im message create: %w", err)
+	}
+	if !msgResp.Success() {
+		return "", fmt.Errorf("im message create failed: code=%d msg=%s", msgResp.Code, msgResp.Msg)
+	}
+	if msgResp.Data != nil && msgResp.Data.MessageId != nil {
+		return *msgResp.Data.MessageId, nil
+	}
+	return "", nil
+}
+
 // PublishCard creates a CardKit v1 entity and delivers it via im/v1/messages.
 func (s *CardKitService) PublishCard(
 	ctx context.Context,

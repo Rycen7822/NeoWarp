@@ -445,7 +445,7 @@ func compileMetricRow(items []MetricItem, elemID string, idGen *elementIDAllocat
 	return map[string]any{
 		"tag":                "column_set",
 		"element_id":         elemID,
-		"flex_mode":          "bisect",
+		"flex_mode":          columnFlexMode(len(cols)),
 		"horizontal_spacing": "8px",
 		"columns":            cols,
 	}
@@ -477,12 +477,21 @@ func compileProgress(p ProgressBlock, elemID string) map[string]any {
 	var meta []string
 	curStr := formatProgressBound(p.Current)
 	totStr := formatProgressBound(p.Total)
-	if curStr != "" || totStr != "" {
+	if totStr != "" {
+		if curStr == "" {
+			curStr = "0"
+		}
 		pair := fmt.Sprintf("%s / %s", curStr, totStr)
 		if strings.TrimSpace(p.Unit) != "" {
 			pair += " " + strings.TrimSpace(p.Unit)
 		}
 		meta = append(meta, pair)
+	} else if curStr != "" {
+		val := curStr
+		if strings.TrimSpace(p.Unit) != "" {
+			val += " " + strings.TrimSpace(p.Unit)
+		}
+		meta = append(meta, val)
 	}
 	if strings.TrimSpace(p.ETA) != "" {
 		meta = append(meta, "ETA: "+strings.TrimSpace(p.ETA))
@@ -728,7 +737,7 @@ func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[s
 	}
 	defVal := field.EffectiveDefault()
 	switch strings.ToLower(field.EffectiveKind()) {
-	case "select":
+	case "select", "radio":
 		opts := make([]map[string]any, 0, len(field.Options))
 		for _, opt := range field.Options {
 			opts = append(opts, map[string]any{
@@ -767,13 +776,12 @@ func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[s
 			el["initial_date"] = fmt.Sprint(defVal)
 		}
 		return el
-	case "checkbox":
-		checked, _ := defVal.(bool)
+	case "checkbox", "toggle", "bool", "boolean":
 		return map[string]any{
 			"tag":        "checker",
 			"element_id": idGen.next("chk_" + name),
 			"name":       name,
-			"checked":    checked,
+			"checked":    parseBoolDefault(defVal),
 			"text": map[string]any{
 				"tag":     "plain_text",
 				"content": label,
@@ -856,7 +864,7 @@ func compileActions(surfaceID string, items []ActionButton, elemID string, idGen
 	return map[string]any{
 		"tag":                "column_set",
 		"element_id":         elemID,
-		"flex_mode":          "bisect",
+		"flex_mode":          columnFlexMode(len(cols)),
 		"horizontal_spacing": "8px",
 		"columns":            cols,
 	}
@@ -877,11 +885,17 @@ func CompileAlertCard(p SurfaceAlertParams) (string, error) {
 	if strings.TrimSpace(p.Message) != "" {
 		lines = append(lines, p.Message)
 	}
+	if strings.TrimSpace(p.Code) != "" {
+		lines = append(lines, fmt.Sprintf("**Code:** `%s`", strings.TrimSpace(p.Code)))
+	}
 	if strings.TrimSpace(p.Metric) != "" {
 		lines = append(lines, fmt.Sprintf("**Metric:** %s = `%s`", p.Metric, p.Value))
 	}
 	if strings.TrimSpace(p.SurfaceID) != "" {
 		lines = append(lines, fmt.Sprintf("**Surface:** `%s`", p.SurfaceID))
+	}
+	if strings.TrimSpace(p.Timestamp) != "" {
+		lines = append(lines, fmt.Sprintf("**Time:** `%s`", strings.TrimSpace(p.Timestamp)))
 	}
 	card := map[string]any{
 		"schema": "2.0",
@@ -931,22 +945,39 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 	}
 	rejectID := strings.TrimSpace(p.RejectActionID)
 	if rejectID == "" {
-		rejectID = "approval.reject"
+		rejectID = "approval.deny"
 	}
 	var md strings.Builder
 	md.WriteString(strings.TrimSpace(p.Summary))
 	if strings.TrimSpace(p.Details) != "" {
 		md.WriteString("\n\n" + strings.TrimSpace(p.Details))
 	}
+	if strings.TrimSpace(p.ActionID) != "" {
+		md.WriteString(fmt.Sprintf("\n\n**Action:** `%s`", strings.TrimSpace(p.ActionID)))
+	}
 	if strings.TrimSpace(p.RiskLevel) != "" {
 		md.WriteString(fmt.Sprintf("\n\n**Risk Level:** `%s`", strings.TrimSpace(p.RiskLevel)))
 	}
+	if strings.TrimSpace(p.ExpiresAt) != "" {
+		md.WriteString(fmt.Sprintf("\n\n**Expires:** `%s`", strings.TrimSpace(p.ExpiresAt)))
+	}
 
-	approveParams := map[string]any{"approval_id": p.ApprovalID, "decision": "approve"}
-	rejectParams := map[string]any{"approval_id": p.ApprovalID, "decision": "reject"}
-	for k, v := range p.Params {
-		approveParams[k] = v
-		rejectParams[k] = v
+	approveParams := cloneAnyMap(p.Params)
+	if approveParams == nil {
+		approveParams = make(map[string]any, 2)
+	}
+	approveParams["decision"] = "approve"
+	if strings.TrimSpace(p.ApprovalID) != "" {
+		approveParams["approval_id"] = strings.TrimSpace(p.ApprovalID)
+	}
+
+	rejectParams := cloneAnyMap(p.Params)
+	if rejectParams == nil {
+		rejectParams = make(map[string]any, 2)
+	}
+	rejectParams["decision"] = "deny"
+	if strings.TrimSpace(p.ApprovalID) != "" {
+		rejectParams["approval_id"] = strings.TrimSpace(p.ApprovalID)
 	}
 
 	idGen := newElementIDAllocator()
@@ -999,6 +1030,102 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// BuildConfirmCard builds an interactive Card JSON 2.0 prompt carrying confirm_token for 2-step confirmation.
+func BuildConfirmCard(params InboundActionParams, res InboundActionResult) map[string]any {
+	title := strings.TrimSpace(res.ConfirmTitle)
+	if title == "" {
+		title = "Confirm High-Risk Action"
+	}
+	msg := strings.TrimSpace(res.ConfirmMessage)
+	if msg == "" {
+		msg = fmt.Sprintf("Confirm executing `%s`?", params.ActionID)
+	}
+	confirmParams := cloneAnyMap(params.Params)
+	if confirmParams == nil {
+		confirmParams = make(map[string]any, 1)
+	}
+	confirmParams["confirm_token"] = strings.TrimSpace(res.ConfirmToken)
+
+	confirmVal := map[string]any{
+		"surface_id": params.SurfaceID,
+		"action_id":  params.ActionID,
+		"params":     confirmParams,
+	}
+	if len(params.FormValues) > 0 {
+		confirmVal["form_values"] = cloneAnyMap(params.FormValues)
+	}
+	cancelVal := map[string]any{
+		"surface_id": params.SurfaceID,
+		"action_id":  confirmCancelActionID,
+	}
+
+	actionRow := map[string]any{
+		"tag":                "column_set",
+		"element_id":         "confirm_actions",
+		"flex_mode":          "bisect",
+		"horizontal_spacing": "8px",
+		"columns": []map[string]any{
+			{
+				"tag":    "column",
+				"width":  "weighted",
+				"weight": 1,
+				"elements": []map[string]any{
+					{
+						"tag":        "button",
+						"element_id": "btn_confirm",
+						"type":       "danger",
+						"width":      "fill",
+						"text":       map[string]any{"tag": "plain_text", "content": "Confirm"},
+						"behaviors":  []map[string]any{{"type": "callback", "value": confirmVal}},
+					},
+				},
+			},
+			{
+				"tag":    "column",
+				"width":  "weighted",
+				"weight": 1,
+				"elements": []map[string]any{
+					{
+						"tag":        "button",
+						"element_id": "btn_cancel",
+						"type":       "default",
+						"width":      "fill",
+						"text":       map[string]any{"tag": "plain_text", "content": "Cancel"},
+						"behaviors":  []map[string]any{{"type": "callback", "value": cancelVal}},
+					},
+				},
+			},
+		},
+	}
+
+	return map[string]any{
+		"schema": "2.0",
+		"config": map[string]any{
+			"update_multi": true,
+			"width_mode":   "fill",
+		},
+		"header": map[string]any{
+			"template": "red",
+			"title": map[string]any{
+				"tag":     "plain_text",
+				"content": title,
+			},
+		},
+		"body": map[string]any{
+			"direction": "vertical",
+			"padding":   "12px 12px 12px 12px",
+			"elements": []map[string]any{
+				{
+					"tag":        "markdown",
+					"element_id": "confirm_body",
+					"content":    msg,
+				},
+				actionRow,
+			},
+		},
+	}
 }
 
 // CompileChatStreamCard builds a Card JSON 2.0 chat reply card with optional streaming_mode enabled.
@@ -1094,7 +1221,7 @@ func formatProgressBound(v any) string {
 	case string:
 		return strings.TrimSpace(x)
 	case float64:
-		if x == 0 {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
 			return ""
 		}
 		if x == math.Trunc(x) {
@@ -1102,13 +1229,54 @@ func formatProgressBound(v any) string {
 		}
 		return fmt.Sprintf("%.2f", x)
 	case int:
-		if x == 0 {
-			return ""
-		}
+		return fmt.Sprintf("%d", x)
+	case int64:
+		return fmt.Sprintf("%d", x)
+	case int32:
 		return fmt.Sprintf("%d", x)
 	default:
 		return strings.TrimSpace(fmt.Sprint(x))
 	}
+}
+
+func columnFlexMode(colCount int) string {
+	switch {
+	case colCount <= 1:
+		return "none"
+	case colCount == 2:
+		return "bisect"
+	case colCount == 3:
+		return "trisect"
+	default:
+		return "flow"
+	}
+}
+
+func parseBoolDefault(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		return s == "true" || s == "1" || s == "yes"
+	case float64:
+		return x != 0
+	case int:
+		return x != 0
+	default:
+		return false
+	}
+}
+
+func cloneAnyMap(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 type elementIDAllocator struct {

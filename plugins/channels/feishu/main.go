@@ -181,6 +181,7 @@ func (p *Plugin) handleConfigure(ctx context.Context, raw json.RawMessage) (any,
 		ProxyURL:  proxyURL,
 		OnMessage: p.forwardInboundMessage,
 		OnAction:  p.forwardInboundAction,
+		OnConfirm: p.sendConfirmPrompt,
 		OnStatus:  p.notifyStatus,
 	})
 	if err != nil {
@@ -442,16 +443,47 @@ func (p *Plugin) forwardInboundMessage(ctx context.Context, params InboundMessag
 	if p.peer == nil {
 		return nil
 	}
-	return p.peer.Call(ctx, "inbound.message", params, nil)
+	var res InboundMessageResult
+	if err := p.peer.Call(ctx, "inbound.message", params, &res); err != nil {
+		return err
+	}
+	reply := strings.TrimSpace(res.ReplyText)
+	if reply == "" {
+		return nil
+	}
+	ck, rpcErr := p.requireCardKit()
+	if rpcErr != nil {
+		return nil
+	}
+	_, err := ck.SendTextReply(ctx, params.ThreadID, "", params.MessageID, reply)
+	return err
 }
 
 func (p *Plugin) forwardInboundAction(ctx context.Context, params InboundActionParams) (InboundActionResult, error) {
 	if p.peer == nil {
-		return InboundActionResult{Toast: FallbackActionToastText, ToastType: "info"}, nil
+		return InboundActionResult{OK: true, Toast: FallbackActionToastText, ToastType: "info"}, nil
 	}
 	var res InboundActionResult
 	err := p.peer.Call(ctx, "inbound.action", params, &res)
 	return res, err
+}
+
+func (p *Plugin) sendConfirmPrompt(
+	ctx context.Context,
+	params InboundActionParams,
+	_ InboundActionResult,
+	card map[string]any,
+) error {
+	ck, rpcErr := p.requireCardKit()
+	if rpcErr != nil {
+		return fmt.Errorf("%s", rpcErr.Message)
+	}
+	cardBytes, err := marshalCardBytes(card)
+	if err != nil {
+		return err
+	}
+	_, err = ck.PublishCard(ctx, params.ThreadID, "", string(cardBytes), ExternalRef{})
+	return err
 }
 
 func (p *Plugin) notifyStatus(status, errMsg string) {
@@ -522,7 +554,9 @@ func main() {
 
 	select {
 	case <-plugin.shutdown:
-		time.Sleep(25 * time.Millisecond)
+		waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		peer.WaitRequests(waitCtx)
+		cancel()
 		peer.Close()
 	case <-sigCh:
 		plugin.stopWS(context.Background())

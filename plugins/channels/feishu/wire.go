@@ -64,6 +64,8 @@ type Limits struct {
 // InitializeParams carries the host handshake metadata.
 type InitializeParams struct {
 	ProtocolVersion int    `json:"protocol_version"`
+	Client          string `json:"client,omitempty"`
+	ClientVersion   string `json:"client_version,omitempty"`
 	HostVersion     string `json:"host_version,omitempty"`
 }
 
@@ -535,6 +537,8 @@ type SurfaceAlertParams struct {
 	Severity         string          `json:"severity,omitempty"`
 	Title            string          `json:"title"`
 	Message          string          `json:"message"`
+	Code             string          `json:"code,omitempty"`
+	Timestamp        string          `json:"timestamp,omitempty"`
 	Metric           string          `json:"metric,omitempty"`
 	Value            string          `json:"value,omitempty"`
 	ExternalRefJSON  string          `json:"external_ref_json,omitempty"`
@@ -604,6 +608,8 @@ type ApprovalPromptParams struct {
 	Title            string         `json:"title,omitempty"`
 	Summary          string         `json:"summary"`
 	RiskLevel        string         `json:"risk_level,omitempty"`
+	ActionID         string         `json:"action_id,omitempty"`
+	ExpiresAt        string         `json:"expires_at,omitempty"`
 	Details          string         `json:"details,omitempty"`
 	ApproveActionID  string         `json:"approve_action_id,omitempty"`
 	RejectActionID   string         `json:"reject_action_id,omitempty"`
@@ -636,6 +642,13 @@ type InboundMessageParams struct {
 	IsGroup   bool   `json:"is_group"`
 	Mentioned bool   `json:"mentioned"`
 	Timestamp string `json:"timestamp,omitempty"`
+}
+
+// InboundMessageResult carries the host routing decision and optional synchronous reply text.
+type InboundMessageResult struct {
+	Accepted  bool   `json:"accepted"`
+	ReplyText string `json:"reply_text,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // InboundActionParams forwards a Feishu card interaction callback to the host.
@@ -824,6 +837,23 @@ func (p *WirePeer) Close() {
 // Done is closed when Run finishes.
 func (p *WirePeer) Done() <-chan struct{} {
 	return p.done
+}
+
+// WaitRequests waits for in-flight RPC handler goroutines to flush responses or ctx to expire.
+func (p *WirePeer) WaitRequests(ctx context.Context) {
+	done := make(chan struct{})
+	go func() {
+		p.reqWG.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // Notify sends a JSON-RPC 2.0 notification to the host.
