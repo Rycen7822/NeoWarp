@@ -237,12 +237,12 @@ func (d *Daemon) selfControlStatusResponse(ctx context.Context, resetToken bool)
 func (d *Daemon) resolveExternalSelfControlInfo(
 	ctx context.Context, pluginEnabled, externalEnabled, resetToken bool,
 ) (string, string, bool) {
-	cfg := d.resolveEdgeConfig()
+	cfg := d.ensureExternalEdgeConfig(ctx)
 	if !cfg.Enabled {
 		return "", "", false
 	}
 	if cfg.HasEndpoint {
-		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		var out struct {
 			MCPURL        string `json:"mcp_url"`

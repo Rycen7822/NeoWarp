@@ -32,6 +32,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 )
 
 func attachTestIPCClient(
@@ -3623,6 +3624,123 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 			fbSpecs[0].Headers["Authorization"] == "Bearer minted-lease-edge-fallback" {
 			t.Fatalf("expected fallback to embedded BotToolRelay (%q) after edge exit, got %+v", wantRelayURL, fbSpecs)
 		}
+	})
+
+	t.Run("lazy_spawns_edge_manager_for_bot_mcp_and_preserves_edge_on_daemon_close", func(t *testing.T) {
+		dataDir := t.TempDir()
+		edgeEP, err := ipc.NamedEndpoint(dataDir, "edge-lazy-test")
+		if err != nil {
+			t.Fatalf("NamedEndpoint: %v", err)
+		}
+		edgeLn, err := ipc.Listen(edgeEP)
+		if err != nil {
+			t.Fatalf("ipc.Listen(edge): %v", err)
+		}
+		edgeCtx, edgeCancel := context.WithCancel(context.Background())
+		var configureCalls, mintCalls atomic.Int32
+		var revokePriorSeen atomic.Bool
+		edgeSrv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarp-edge"})
+		edgeSrv.Register(rpcv1.MethodEdgeMCPConfigure, func(_ context.Context, _ json.RawMessage) (any, error) {
+			configureCalls.Add(1)
+			return rpcv1.EdgeMCPConfigureResult{
+				EdgeMCPInfoResult: rpcv1.EdgeMCPInfoResult{
+					Enabled:         true,
+					ExternalEnabled: true,
+					MCPURL:          "http://127.0.0.1:19555/ade/mcp",
+					URL:             "http://127.0.0.1:19555/ade/mcp",
+					Origin:          "http://127.0.0.1:19555",
+					Port:            19555,
+				},
+				ExternalToken: "ext-edge-tok-1",
+			}, nil
+		})
+		edgeSrv.Register(rpcv1.MethodEdgeMCPMintToken, func(_ context.Context, raw json.RawMessage) (any, error) {
+			var p struct {
+				SessionID          string `json:"session_id"`
+				Preset             string `json:"preset"`
+				RevokePriorSession bool   `json:"revoke_prior_session"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			if p.RevokePriorSession {
+				revokePriorSeen.Store(true)
+			}
+			mintCalls.Add(1)
+			return map[string]any{
+				"token":   "edge-bot-tok-" + p.SessionID,
+				"mcp_url": "http://127.0.0.1:19555/ade/mcp",
+			}, nil
+		})
+		edgeDone := make(chan struct{})
+		go func() {
+			defer close(edgeDone)
+			_ = edgeSrv.Serve(edgeCtx, edgeLn)
+		}()
+		t.Cleanup(func() {
+			edgeCancel()
+			_ = edgeLn.Close()
+			<-edgeDone
+		})
+
+		var dialCalls atomic.Int32
+		edgeMgr := edge.NewManager(edge.ManagerConfig{
+			DataDir:         dataDir,
+			DefaultEndpoint: &edgeEP,
+			Dialer: func(ctx context.Context, ep ipc.Endpoint) (*edge.Client, error) {
+				dialCalls.Add(1)
+				return edge.Dial(ctx, ep)
+			},
+		})
+		t.Cleanup(edgeMgr.Close)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d, err := newDaemonWithOptions(
+			ctx,
+			Config{Stdio: true, DataDir: dataDir, IdleTimeout: 0},
+			slog.New(slog.NewTextHandler(io.Discard, nil)),
+			cancel,
+			daemonOptions{EdgeHost: edgeMgr},
+		)
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions: %v", err)
+		}
+		if dialCalls.Load() != 0 {
+			t.Fatalf("expected zero eager edge dials at daemon startup, got %d", dialCalls.Load())
+		}
+
+		specs1 := d.resolveSessionMCPServers(ctx, nil, chatjournal.Session{ID: "bot-b1-default"}, "agy")
+		if len(specs1) != 1 || specs1[0].URL != "http://127.0.0.1:19555/ade/mcp" ||
+			specs1[0].Headers["Authorization"] != "Bearer edge-bot-tok-bot-b1-default" {
+			t.Fatalf("expected lazy-started edge MCP spec for bot session, got %+v", specs1)
+		}
+		if dialCalls.Load() != 1 || configureCalls.Load() != 1 || mintCalls.Load() != 1 || !revokePriorSeen.Load() {
+			t.Fatalf("unexpected lazy edge counts: dials=%d cfg=%d mint=%d revokePrior=%v",
+				dialCalls.Load(), configureCalls.Load(), mintCalls.Load(), revokePriorSeen.Load())
+		}
+
+		specs2 := d.resolveSessionMCPServers(ctx, nil, chatjournal.Session{ID: "bot-b1-ch-2"}, "codex")
+		if len(specs2) != 1 || specs2[0].URL != "http://127.0.0.1:19555/ade/mcp" {
+			t.Fatalf("second bot session spec = %+v", specs2)
+		}
+		if dialCalls.Load() != 1 || configureCalls.Load() != 1 || mintCalls.Load() != 2 {
+			t.Fatalf("second session must reuse live edge without re-dialing: dials=%d cfg=%d mint=%d",
+				dialCalls.Load(), configureCalls.Load(), mintCalls.Load())
+		}
+		if proxied, _, verr := d.verifyControlProxyOrigin("edge", ""); verr != nil || !proxied {
+			t.Fatalf("verifyControlProxyOrigin(edge) = (%v, %v), want true/nil", proxied, verr)
+		}
+
+		extURL, extTok, ok := d.resolveExternalSelfControlInfo(ctx, true, true, false)
+		if !ok || extURL != "http://127.0.0.1:19555/ade/mcp" || extTok != "ext-edge-tok-1" {
+			t.Fatalf("resolveExternalSelfControlInfo = (%q, %q, %v)", extURL, extTok, ok)
+		}
+
+		d.Close()
+		checkCli, derr := edge.Dial(context.Background(), edgeEP)
+		if derr != nil {
+			t.Fatalf("edge server must stay alive after neowarpd Close: %v", derr)
+		}
+		_ = checkCli.Close()
 	})
 }
 

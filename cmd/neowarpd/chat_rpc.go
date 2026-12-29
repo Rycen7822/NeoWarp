@@ -813,12 +813,12 @@ func (d *Daemon) resolveExternalEdgeMCPSpec(
 	ctx context.Context,
 	identity mcpserver.CallerIdentity,
 ) (adapters.MCPServerSpec, bool) {
-	cfg := d.resolveEdgeConfig()
+	cfg := d.ensureExternalEdgeConfig(ctx)
 	if !cfg.Enabled {
 		return adapters.MCPServerSpec{}, false
 	}
 	if cfg.HasEndpoint {
-		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		var mintRes struct {
 			Token   string `json:"token"`
@@ -828,15 +828,16 @@ func (d *Daemon) resolveExternalEdgeMCPSpec(
 			Origin  string `json:"origin"`
 		}
 		err := d.callExternalIPC(cctx, cfg.Endpoint, "edge.mcp.mint_token", map[string]any{
-			"preset":       string(identity.Preset),
-			"initiator":    identity.Initiator,
-			"session_id":   identity.SessionID,
-			"bot_id":       identity.BotID,
-			"worker_id":    identity.WorkerID,
-			"project_id":   identity.ProjectID,
-			"workspace_id": identity.WorkspaceID,
-			"tab_id":       identity.TabID,
-			"pane_id":      identity.PaneID,
+			"preset":               string(identity.Preset),
+			"initiator":            identity.Initiator,
+			"session_id":           identity.SessionID,
+			"bot_id":               identity.BotID,
+			"worker_id":            identity.WorkerID,
+			"project_id":           identity.ProjectID,
+			"workspace_id":         identity.WorkspaceID,
+			"tab_id":               identity.TabID,
+			"pane_id":              identity.PaneID,
+			"revoke_prior_session": true,
 		}, &mintRes)
 		if err == nil && strings.TrimSpace(mintRes.Token) != "" {
 			rawURL := firstNonEmptyStr(mintRes.MCPURL, mintRes.URL, cfg.MCPURL)

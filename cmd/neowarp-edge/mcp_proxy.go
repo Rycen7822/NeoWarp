@@ -26,7 +26,13 @@ var proxyRetryBackoffs = []time.Duration{
 	50 * time.Millisecond,
 	100 * time.Millisecond,
 	200 * time.Millisecond,
-	400 * time.Millisecond,
+	300 * time.Millisecond,
+	500 * time.Millisecond,
+	500 * time.Millisecond,
+	750 * time.Millisecond,
+	750 * time.Millisecond,
+	1000 * time.Millisecond,
+	1000 * time.Millisecond,
 }
 
 type edgeMCPStateDoc struct {
@@ -530,16 +536,23 @@ func (s *edgeServer) handleEdgeMCPConfigure(_ context.Context, raw json.RawMessa
 	}
 
 	var extToken string
-	if params.ResetExternalToken && nextPlugin && nextExt {
-		tok, _, err := s.mcp.mcpSrv.ResetExternalTokenWithID()
-		if err != nil {
-			return nil, err
+	if nextPlugin && nextExt {
+		s.mcp.mu.RLock()
+		cachedExt := s.mcp.externalRawTok
+		s.mcp.mu.RUnlock()
+		if params.ResetExternalToken || (cachedExt == "" && s.mcp.mcpSrv.ExternalTokenID() == "") {
+			tok, _, err := s.mcp.mcpSrv.ResetExternalTokenWithID()
+			if err != nil {
+				return nil, err
+			}
+			s.mcp.mu.Lock()
+			s.mcp.externalRawTok = tok
+			s.mcp.mu.Unlock()
+			extToken = tok
+		} else {
+			extToken = cachedExt
 		}
-		s.mcp.mu.Lock()
-		s.mcp.externalRawTok = tok
-		s.mcp.mu.Unlock()
-		extToken = tok
-	} else if !nextPlugin || !nextExt {
+	} else {
 		s.mcp.mu.Lock()
 		s.mcp.externalRawTok = ""
 		s.mcp.mu.Unlock()

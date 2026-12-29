@@ -36,7 +36,13 @@ var (
 		50 * time.Millisecond,
 		100 * time.Millisecond,
 		200 * time.Millisecond,
-		400 * time.Millisecond,
+		300 * time.Millisecond,
+		500 * time.Millisecond,
+		500 * time.Millisecond,
+		750 * time.Millisecond,
+		750 * time.Millisecond,
+		1000 * time.Millisecond,
+		1000 * time.Millisecond,
 	}
 
 	reRelayRoute = regexp.MustCompile(`^/(bot-tools|mcp-servers|mcp-processes)/([A-Za-z0-9_-]{8,64})/mcp$`)

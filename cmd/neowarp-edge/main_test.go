@@ -368,6 +368,18 @@ func TestEdgeMCPProxySurvivesPrimaryDaemonRestartAndPersistsPortAndTokens(t *tes
 		t.Fatalf("incomplete edge.mcp.configure result: %+v", cfgRes)
 	}
 
+	var cachedCfgRes rpcv1.EdgeMCPConfigureResult
+	if err := cli.Call(ctx, rpcv1.MethodEdgeMCPConfigure, rpcv1.EdgeMCPConfigureParams{
+		PluginEnabled:   &enabled,
+		ExternalEnabled: &enabled,
+	}, &cachedCfgRes); err != nil {
+		t.Fatalf("edge.mcp.configure (cached): %v", err)
+	}
+	if cachedCfgRes.ExternalToken != cfgRes.ExternalToken || cachedCfgRes.Port != cfgRes.Port {
+		t.Fatalf("edge.mcp.configure without reset must return cached external token and port: got %+v want tok=%q port=%d",
+			cachedCfgRes, cfgRes.ExternalToken, cfgRes.Port)
+	}
+
 	var mintRes rpcv1.EdgeMCPMintTokenResult
 	if err := cli.Call(ctx, rpcv1.MethodEdgeMCPMintToken, rpcv1.EdgeMCPMintTokenParams{
 		Preset:    string(controlspec.PresetChatAgent),

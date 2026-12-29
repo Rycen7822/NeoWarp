@@ -46,6 +46,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/store/migrations"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
+	"github.com/Rycen7822/NeoWarp/runtime/edge"
 )
 
 const (
@@ -170,6 +171,7 @@ type daemonOptions struct {
 	EnableLiveAdapters  bool
 	AdapterFactory      func(providerKind string) (adapters.Adapter, error)
 	AgentHost           *agenthost.Manager
+	EdgeHost            *edge.Manager
 	EdgeGateway         *rpcv1.EdgeGatewayConfig
 	OnReloadConfigHooks []func(dataDir string) (string, int, error)
 }
@@ -244,6 +246,8 @@ type Daemon struct {
 	edgeOverride          *rpcv1.EdgeGatewayConfig
 	edgeClient            *ipc.Client
 	edgeClientEP          ipc.Endpoint
+	edgeMgr               *edge.Manager
+	ownsEdgeMgr           bool
 	selfEndpointAddr      string
 	agentMgr              *agenthost.Manager
 	ownsAgentMgr          bool
@@ -429,6 +433,15 @@ func newDaemonWithOptions(
 		ownsAgentMgr = true
 	}
 
+	var edgeMgr *edge.Manager
+	ownsEdgeMgr := false
+	if opts.EdgeHost != nil {
+		edgeMgr = opts.EdgeHost
+	} else if cfg.Role != RoleTools && edgeOverride == nil && opts.AdapterFactory == nil && opts.EnableLiveAdapters {
+		edgeMgr = edge.NewManager(edge.ManagerConfig{DataDir: dataDir})
+		ownsEdgeMgr = true
+	}
+
 	d := &Daemon{
 		cfg:                 cfg,
 		opts:                opts,
@@ -445,6 +458,8 @@ func newDaemonWithOptions(
 		connChatSubs:        make(map[*ipc.Conn]map[string]func()),
 		onReloadConfigHooks: slices.Clone(opts.OnReloadConfigHooks),
 		edgeOverride:        edgeOverride,
+		edgeMgr:             edgeMgr,
+		ownsEdgeMgr:         ownsEdgeMgr,
 		selfEndpointAddr:    selfAddr,
 		agentMgr:            agentMgr,
 		ownsAgentMgr:        ownsAgentMgr,
@@ -743,6 +758,9 @@ func (d *Daemon) Close() {
 	d.idleMu.Unlock()
 
 	d.closeLazyServices()
+	if d.ownsEdgeMgr && d.edgeMgr != nil {
+		d.edgeMgr.Close()
+	}
 	if d.ownsAgentMgr && d.agentMgr != nil {
 		d.agentMgr.Close()
 	}
@@ -1570,9 +1588,63 @@ func (d *Daemon) resolveEdgeConfig() resolvedEdgeConfig {
 			out.Endpoint = ep
 			out.HasEndpoint = true
 			out.Enabled = true
+		} else if d.edgeMgr != nil && d.edgeMgr.Connected() {
+			if ep, err := d.edgeMgr.DefaultEndpoint(); err == nil &&
+				strings.TrimSpace(ep.Address) != "" && !d.isSelfEndpoint(ep.Address) {
+				out.Endpoint = ep
+				out.HasEndpoint = true
+				out.Enabled = true
+			}
 		}
 	}
 	return out
+}
+
+func (d *Daemon) ensureExternalEdgeConfig(ctx context.Context) resolvedEdgeConfig {
+	cfg := d.resolveEdgeConfig()
+	if cfg.Enabled {
+		return cfg
+	}
+	d.edgeMu.Lock()
+	explicitDisabled := d.edgeOverride != nil && !d.edgeOverride.Enabled
+	d.edgeMu.Unlock()
+	if explicitDisabled || d.draining.Load() || d.edgeMgr == nil || !d.edgeMgr.Available() {
+		return cfg
+	}
+
+	parent := ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	spawnCtx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	cli, err := d.edgeMgr.EnsureConnected(spawnCtx)
+	if err != nil || cli == nil {
+		if d.logger != nil && err != nil {
+			d.logger.Warn("lazy start neowarp-edge for stable ADE MCP failed", "err", err)
+		}
+		return cfg
+	}
+	ep := cli.Endpoint()
+	if strings.TrimSpace(ep.Address) == "" || d.isSelfEndpoint(ep.Address) {
+		return cfg
+	}
+	if d.mcpSrv != nil {
+		pluginEnabled, externalEnabled := d.mcpSrv.Policy()
+		syncCtx, syncCancel := context.WithTimeout(spawnCtx, 1500*time.Millisecond)
+		_ = d.callExternalIPC(syncCtx, ep, rpcv1.MethodEdgeMCPConfigure, map[string]any{
+			"plugin_enabled":           pluginEnabled,
+			"external_clients_enabled": externalEnabled,
+			"ensure_listening":         true,
+		}, nil)
+		syncCancel()
+	}
+	return resolvedEdgeConfig{
+		Enabled:        true,
+		HasEndpoint:    true,
+		Endpoint:       ep,
+		ProxyAuthToken: strings.TrimSpace(os.Getenv("NEOWARP_EDGE_PROXY_TOKEN")),
+	}
 }
 
 func (d *Daemon) resolveToolsOrEdgeEndpoint() (ipc.Endpoint, string, bool) {
