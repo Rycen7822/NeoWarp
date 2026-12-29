@@ -1620,8 +1620,11 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 				h.handleSwarmEventPayload(env.Payload)
 				return
 			}
-			if topic == ChannelEventTopic || env.Type == MethodChannelStatusEvent {
+			if env.Type == MethodChannelStatusEvent || (topic == ChannelEventTopic && env.Type == "") {
 				h.handleChannelStatusPayload(env.Payload)
+				return
+			}
+			if topic == ChannelEventTopic {
 				return
 			}
 		}

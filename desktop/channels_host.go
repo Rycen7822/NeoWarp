@@ -381,6 +381,9 @@ func (h *ADEHost) handleChannelStatusPayload(raw json.RawMessage) {
 	if strings.TrimSpace(ev.StatusMessage) == "" && strings.TrimSpace(ev.Error) != "" {
 		ev.StatusMessage = strings.TrimSpace(ev.Error)
 	}
+	if strings.TrimSpace(ev.State) == "" && strings.TrimSpace(ev.StatusMessage) == "" {
+		return
+	}
 	h.notifyChannelStatusEvent(ev)
 }
 

@@ -2717,7 +2717,7 @@ func TestChannelHostRPCAndStatusEvent(t *testing.T) {
 	}
 	defer func() { _ = host.Close(context.Background()) }()
 
-	statusCh := make(chan ChannelStatusEvent, 1)
+	statusCh := make(chan ChannelStatusEvent, 2)
 	host.SetChannelStatusHook(func(ev ChannelStatusEvent) {
 		select {
 		case statusCh <- ev:
@@ -2777,6 +2777,10 @@ func TestChannelHostRPCAndStatusEvent(t *testing.T) {
 	if err := cli.Call(ctx, rpcv1.MethodEventSubscribe, map[string]any{"topic": ChannelEventTopic}, nil); err != nil {
 		t.Fatalf("event.subscribe channel: %v", err)
 	}
+	srv.NotifyTopic(ChannelEventTopic, "channel.action", map[string]any{
+		"channel_id": "relay-1",
+		"action_id":  "refresh",
+	})
 	srv.NotifyTopic(ChannelEventTopic, MethodChannelStatusEvent, ChannelStatusEvent{
 		ChannelID:     "relay-1",
 		State:         "error",
@@ -2790,5 +2794,10 @@ func TestChannelHostRPCAndStatusEvent(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for channel.status event")
+	}
+	select {
+	case extra := <-statusCh:
+		t.Fatalf("unexpected extra channel status event from channel.action: %+v", extra)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
