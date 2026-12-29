@@ -158,6 +158,11 @@ type fakeSettingsHost struct {
 	liveLoopbackCalls        []bool
 	hotUpdateAutoSwapToggles int
 	selfHotSwapCalls         int
+	channelRefreshCalls      int
+	channelSaveCalls         []ChannelSaveRequest
+	channelTestCalls         []ChannelTestRequest
+	channelPairingCalls      []string
+	channelCopiedTexts       []string
 }
 
 func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
@@ -322,8 +327,35 @@ func (h *fakeSettingsHost) ResetAgentSelfControlToken() {
 func (h *fakeSettingsHost) ADEDiagnostics() ADEDiagnosticsSummary {
 	return ADEDiagnosticsSummary{BasicModeClean: true}
 }
-func (h *fakeSettingsHost) DeactivateAllOptional()                      {}
-func (h *fakeSettingsHost) OpenApprovalsPane()                          {}
+func (h *fakeSettingsHost) DeactivateAllOptional() {}
+func (h *fakeSettingsHost) OpenApprovalsPane()     {}
+func (h *fakeSettingsHost) RefreshChannels() {
+	h.channelRefreshCalls++
+}
+func (h *fakeSettingsHost) SaveChannelConfig(req ChannelSaveRequest) {
+	h.channelSaveCalls = append(h.channelSaveCalls, req)
+	if h.state != nil {
+		h.state.SetChannelFeedback(req.ChannelID, h.tr.T(i18n.KeySettingsChannelsSaved), false)
+	}
+}
+func (h *fakeSettingsHost) TestChannelConnection(req ChannelTestRequest) {
+	h.channelTestCalls = append(h.channelTestCalls, req)
+	if h.state != nil {
+		h.state.SetChannelFeedback(req.ChannelID, h.tr.Tf(i18n.KeySettingsChannelsTestOk, 42), false)
+	}
+}
+func (h *fakeSettingsHost) CreateChannelPairing(channelID string) {
+	h.channelPairingCalls = append(h.channelPairingCalls, channelID)
+	if h.state != nil {
+		h.state.SetChannelPairing(channelID, ChannelPairingResult{
+			Code:      "654321",
+			ExpiresAt: "2026-12-30T01:00:00Z",
+		})
+	}
+}
+func (h *fakeSettingsHost) CopyChannelText(text string) {
+	h.channelCopiedTexts = append(h.channelCopiedTexts, text)
+}
 func (h *fakeSettingsHost) ToggleSecretRedaction()                      {}
 func (h *fakeSettingsHost) AddCustomSecretPattern(string, string) error { return nil }
 func (h *fakeSettingsHost) RemoveCustomSecretPattern(int)               {}
@@ -956,5 +988,171 @@ func TestSettingsScrolledToggleDoesNotJumpOnRebuild(t *testing.T) {
 				label, botsCx, botsCy, beforeThumb, afterThumb)
 		}
 		tt.Advance(40 * time.Millisecond)
+	}
+}
+
+func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
+	for _, loc := range []config.Locale{config.LocaleEN, config.LocaleZhCN} {
+		t.Run(string(loc), func(t *testing.T) {
+			cfg := config.DefaultSettings()
+			cfg.Locale = loc
+			km, err := config.NewKeymap(nil)
+			if err != nil {
+				t.Fatalf("NewKeymap: %v", err)
+			}
+			tr := i18n.NewTranslator(loc)
+			st := NewState(cfg)
+			st.Open.Set(true)
+			st.Active.Set(true)
+			st.Section.Set(SectionADE)
+
+			host := &fakeSettingsHost{tr: tr, st: cfg, km: km, state: st}
+			tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+			tok.Locale = loc
+
+			tt := ui.NewTester(func() {
+				Render(ViewProps{Tokens: tok, State: st, Host: host})
+			}, 1280, 2600)
+			defer tt.Close()
+			tt.Frame()
+
+			if !tt.HasText(tr.T(i18n.KeySettingsChannelsHeading)) {
+				t.Fatalf("missing channels heading %q", tr.T(i18n.KeySettingsChannelsHeading))
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsChannelsEmptyTitle)) {
+				t.Fatalf("missing channels empty state %q", tr.T(i18n.KeySettingsChannelsEmptyTitle))
+			}
+			if err := tt.Click("Refresh channel plugins"); err != nil {
+				t.Fatalf("click refresh channels: %v", err)
+			}
+			tt.Frame()
+			if host.channelRefreshCalls != 1 {
+				t.Fatalf("channelRefreshCalls = %d, want 1", host.channelRefreshCalls)
+			}
+
+			st.SyncChannels([]ChannelPluginSummary{
+				{
+					ID:          "generic-chat",
+					DisplayName: "Generic Relay",
+					Enabled:     true,
+					State:       "connected",
+					LatencyMs:   18,
+					ConfigSchema: []ChannelConfigField{
+						{Key: "region", Type: "enum", Enum: []string{"global", "cn"}, Default: "global", LabelKey: "Region"},
+						{Key: "client_id", Type: "string", Required: true, LabelKey: "Client ID"},
+						{Key: "client_secret", Type: "secret", Required: true, LabelKey: "Client Secret"},
+						{Key: "poll_sec", Type: "number", Default: 5, LabelKey: "Poll Seconds"},
+						{Key: "tls_strict", Type: "bool", Default: true, LabelKey: "Strict TLS"},
+					},
+					Settings: map[string]any{
+						"region":     "global",
+						"client_id":  "app-001",
+						"poll_sec":   10,
+						"tls_strict": true,
+					},
+					ConfiguredSecrets: []string{"client_secret"},
+					AllowedSenders:    []string{"sender-alice"},
+					ActiveWatches:     2,
+				},
+			}, true)
+			tt.Frame()
+
+			if !tt.HasText("Generic Relay") {
+				t.Fatal("expected discovered channel plugin display name")
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsChannelsSecretConfiguredBadge)) {
+				t.Fatal("expected configured secret badge")
+			}
+			if !tt.HasText("sender-alice") {
+				t.Fatal("expected allowed sender chip")
+			}
+
+			draft := st.ChannelDraft(st.Channels.Peek()[0])
+			if draft.SecretFields["client_secret"].Peek() != "" {
+				t.Fatal("configured secret input must start empty without leaking plaintext")
+			}
+
+			if err := tt.Click("Channel generic-chat region cn"); err != nil {
+				t.Fatalf("select enum option cn: %v", err)
+			}
+			if err := tt.Click("Channel generic-chat tls_strict"); err != nil {
+				t.Fatalf("toggle bool field tls_strict: %v", err)
+			}
+			draft.NewSenderInput.Set("sender-bob")
+			if err := tt.Click("Add allowed sender generic-chat"); err != nil {
+				t.Fatalf("add allowed sender: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasText("sender-bob") {
+				t.Fatal("expected newly added sender-bob chip")
+			}
+
+			if err := tt.Click("Generate pairing code generic-chat"); err != nil {
+				t.Fatalf("click generate pairing code: %v", err)
+			}
+			tt.Frame()
+			if len(host.channelPairingCalls) != 1 || host.channelPairingCalls[0] != "generic-chat" {
+				t.Fatalf("pairing calls = %v, want [generic-chat]", host.channelPairingCalls)
+			}
+			if !tt.HasText("/bind 654321") {
+				t.Fatal("expected generated /bind 654321 command in UI")
+			}
+			if err := tt.Click("Copy bind command generic-chat"); err != nil {
+				t.Fatalf("click copy bind command: %v", err)
+			}
+			tt.Frame()
+			if len(host.channelCopiedTexts) != 1 || host.channelCopiedTexts[0] != "/bind 654321" {
+				t.Fatalf("copied texts = %v, want [/bind 654321]", host.channelCopiedTexts)
+			}
+
+			if err := tt.Click("Save channel generic-chat"); err != nil {
+				t.Fatalf("click save channel: %v", err)
+			}
+			tt.Frame()
+			if len(host.channelSaveCalls) != 1 {
+				t.Fatalf("channelSaveCalls = %d, want 1", len(host.channelSaveCalls))
+			}
+			gotSave := host.channelSaveCalls[0]
+			if gotSave.ChannelID != "generic-chat" || !gotSave.Enabled {
+				t.Fatalf("unexpected save header: %+v", gotSave)
+			}
+			if gotSave.Settings["region"] != "cn" || gotSave.Settings["tls_strict"] != false {
+				t.Fatalf("unexpected save settings: %+v", gotSave.Settings)
+			}
+			if gotSave.Settings["poll_sec"] != int64(10) {
+				t.Fatalf("poll_sec = %#v, want int64(10)", gotSave.Settings["poll_sec"])
+			}
+			if len(gotSave.Secrets) != 0 {
+				t.Fatalf("blank secret input must not overwrite configured secret, got %+v", gotSave.Secrets)
+			}
+			if len(gotSave.AllowedSenders) != 2 || gotSave.AllowedSenders[1] != "sender-bob" {
+				t.Fatalf("AllowedSenders = %v, want [sender-alice sender-bob]", gotSave.AllowedSenders)
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsChannelsSaved)) {
+				t.Fatal("expected inline saved feedback")
+			}
+
+			draft.SecretFields["client_secret"].Set("new-secret-val")
+			if err := tt.Click("Test channel generic-chat"); err != nil {
+				t.Fatalf("click test channel: %v", err)
+			}
+			tt.Frame()
+			if len(host.channelTestCalls) != 1 || host.channelTestCalls[0].Secrets["client_secret"] != "new-secret-val" {
+				t.Fatalf("channelTestCalls = %+v, want secret override passed", host.channelTestCalls)
+			}
+			if !tt.HasText(tr.Tf(i18n.KeySettingsChannelsTestOk, 42)) {
+				t.Fatal("expected inline test connection success feedback")
+			}
+
+			draft.TextFields["client_id"].Set("unsaved-app-002")
+			st.UpdateChannelStatus("generic-chat", "error", "gateway timeout", 0)
+			tt.Frame()
+			if !tt.HasText("gateway timeout") {
+				t.Fatal("expected live status error message")
+			}
+			if draft.TextFields["client_id"].Peek() != "unsaved-app-002" {
+				t.Fatal("live status event must not overwrite unsaved form draft")
+			}
+		})
 	}
 }

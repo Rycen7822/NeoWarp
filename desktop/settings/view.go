@@ -2,8 +2,10 @@ package settings
 
 import (
 	"fmt"
+	"math"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -92,8 +94,9 @@ var navItems = []navEntry{
 			"chat agent queue follow up width expand height collapse tool output reasoning font scale bots daemon keep alive auto approve " +
 			"self control mcp external client token cli wsl " +
 			"live monitoring refresh polling loopback " +
+			"remote channel channels plugin pairing bind sender sync " +
 			"插件 审批 停用 对话 聊天 智能体 队列 宽度 展开 高度 折叠 思考 输出 缩放 守护进程 自控 外部 客户端 令牌 " +
-			"实时 监控 轮询 回环 降频 展板 画布",
+			"实时 监控 轮询 回环 降频 展板 画布 远程 通道 配对 白名单 同步",
 	},
 	{
 		id:       SectionPrivacy,
@@ -1869,6 +1872,636 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 			})
 		},
 	)
+
+	v.renderRemoteChannelsSection(tokens)
+}
+
+func (v viewRenderer) renderRemoteChannelsSection(tokens kit.Tokens) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+
+	renderDivider(tokens)
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(12),
+		s.Margin(20, 0, 4, 0),
+	).Children(func() {
+		ui.Text(v.T(i18n.KeySettingsChannelsHeading)).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(tokens.UIFont.Size+3),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.NoWrap(true),
+		)
+		kit.Button(kit.ButtonProps{
+			Tokens:  tokens,
+			Text:    v.T(i18n.KeySettingsChannelsRefresh),
+			Label:   "Refresh channel plugins",
+			Icon:    icons.Refresh,
+			Variant: kit.ButtonSecondary,
+			Compact: true,
+			OnClick: v.host.RefreshChannels,
+		})
+	})
+	ui.Text(v.T(i18n.KeySettingsChannelsDesc)).Style(
+		kit.ApplyUIFont(tokens.UIFont),
+		s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.Margin(0, 0, 8, 0),
+	)
+
+	renderDynamicError(tokens, v.state.ChannelsError)
+
+	ui.Dynamic(func() {
+		list := v.state.Channels.Get()
+		if len(list) == 0 {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(12, 14),
+				s.Align(s.Center),
+				s.Gap(12),
+				s.Radius(kit.RadiusMD),
+				s.Background(kit.Color(p.Surface1)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.Globe, 18)
+				})
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(v.T(i18n.KeySettingsChannelsEmptyTitle)).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.FontWeight(s.Medium),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+					ui.Text(v.T(i18n.KeySettingsChannelsEmptyDesc)).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				})
+			})
+			return
+		}
+
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			for _, ch := range list {
+				v.renderChannelPluginCard(tokens, ch)
+			}
+		})
+	})
+}
+
+func (v viewRenderer) channelStateBadge(ch ChannelPluginSummary) (text string, tone kit.BadgeTone) {
+	switch strings.ToLower(strings.TrimSpace(ch.State)) {
+	case "connected":
+		label := v.T(i18n.KeySettingsChannelsStateConnected)
+		if ch.LatencyMs > 0 {
+			label = fmt.Sprintf("%s · %dms", label, ch.LatencyMs)
+		}
+		return label, kit.BadgeSuccess
+	case "connecting":
+		return v.T(i18n.KeySettingsChannelsStateConnecting), kit.BadgeWarning
+	case "error":
+		return v.T(i18n.KeySettingsChannelsStateError), kit.BadgeError
+	default:
+		return v.T(i18n.KeySettingsChannelsStateDisconnected), kit.BadgeMuted
+	}
+}
+
+func (v viewRenderer) channelFieldLabel(f ChannelConfigField) string {
+	lk := strings.TrimSpace(f.LabelKey)
+	if lk != "" {
+		loc := i18n.LocaleEN
+		if v.tr != nil {
+			loc = v.tr.Locale()
+		}
+		if i18n.Has(loc, i18n.Key(lk)) {
+			return v.T(i18n.Key(lk))
+		}
+		return lk
+	}
+	return f.Key
+}
+
+func buildChannelRequests(ch ChannelPluginSummary, draft *ChannelCardDraft) (ChannelSaveRequest, ChannelTestRequest) {
+	settingsMap := make(map[string]any, len(ch.ConfigSchema))
+	secretsMap := make(map[string]string)
+	for _, f := range ch.ConfigSchema {
+		switch f.Type {
+		case "secret":
+			if sig := draft.SecretFields[f.Key]; sig != nil {
+				if val := strings.TrimSpace(sig.Peek()); val != "" {
+					secretsMap[f.Key] = val
+				}
+			}
+		case "bool":
+			if sig := draft.BoolFields[f.Key]; sig != nil {
+				settingsMap[f.Key] = sig.Peek()
+			}
+		case "enum":
+			if sig := draft.EnumFields[f.Key]; sig != nil {
+				settingsMap[f.Key] = strings.TrimSpace(sig.Peek())
+			}
+		case "number":
+			if sig := draft.TextFields[f.Key]; sig != nil {
+				raw := strings.TrimSpace(sig.Peek())
+				if raw != "" {
+					if fv, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+						if math.Trunc(fv) == fv {
+							settingsMap[f.Key] = int64(fv)
+						} else {
+							settingsMap[f.Key] = fv
+						}
+					}
+				}
+			}
+		default:
+			if sig := draft.TextFields[f.Key]; sig != nil {
+				settingsMap[f.Key] = strings.TrimSpace(sig.Peek())
+			}
+		}
+	}
+	senders := append([]string(nil), draft.AllowedSenders.Peek()...)
+	saveReq := ChannelSaveRequest{
+		ChannelID:      ch.ID,
+		Enabled:        draft.Enabled.Peek(),
+		Settings:       settingsMap,
+		Secrets:        secretsMap,
+		AllowedSenders: senders,
+	}
+	testReq := ChannelTestRequest{
+		ChannelID: ch.ID,
+		Settings:  settingsMap,
+		Secrets:   secretsMap,
+	}
+	return saveReq, testReq
+}
+
+func (v viewRenderer) renderChannelPluginCard(tokens kit.Tokens, ch ChannelPluginSummary) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	draft := v.state.ChannelDraft(ch)
+	title := strings.TrimSpace(ch.DisplayName)
+	if title == "" {
+		title = ch.ID
+	}
+	stateText, stateTone := v.channelStateBadge(ch)
+
+	saveNow := func() {
+		saveReq, _ := buildChannelRequests(ch, draft)
+		v.host.SaveChannelConfig(saveReq)
+	}
+	testNow := func() {
+		_, testReq := buildChannelRequests(ch, draft)
+		v.host.TestChannelConnection(testReq)
+	}
+
+	ui.Column().Role(ui.RoleRegion).Label("Channel plugin "+ch.ID).Style(
+		s.Width(s.Fill),
+		s.Padding(14, 16),
+		s.Gap(10),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(12),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(title).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(tokens.UIFont.Size+1),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.NoWrap(true),
+				)
+				if title != ch.ID {
+					kit.Badge(kit.BadgeProps{
+						Tokens: tokens,
+						Text:   ch.ID,
+						Tone:   kit.BadgeMuted,
+					})
+				}
+				kit.Badge(kit.BadgeProps{
+					Tokens: tokens,
+					Text:   stateText,
+					Tone:   stateTone,
+					Label:  "Channel status " + ch.ID,
+				})
+				if ch.ActiveWatches > 0 {
+					kit.Badge(kit.BadgeProps{
+						Tokens:  tokens,
+						Text:    v.Tf(i18n.KeySettingsChannelsActiveWatches, ch.ActiveWatches),
+						Tone:    kit.BadgeAccent,
+						Tabular: true,
+					})
+				}
+			})
+
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+				ui.Text(v.T(i18n.KeySettingsChannelsEnable)).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.NoWrap(true),
+				)
+				ui.Dynamic(func() {
+					on := draft.Enabled.Get()
+					renderToggle(tokens, "Enable channel "+ch.ID, on, func() {
+						draft.Enabled.Set(!draft.Enabled.Peek())
+					})
+				})
+			})
+		})
+
+		if msg := strings.TrimSpace(ch.StatusMessage); msg != "" {
+			if strings.EqualFold(ch.State, "error") {
+				renderErrorTextOn(tokens, msg, p.Surface1)
+			} else {
+				ui.Text(msg).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			}
+		}
+
+		for _, field := range ch.ConfigSchema {
+			v.renderChannelSchemaField(tokens, ch, draft, field, saveNow)
+		}
+
+		v.renderChannelAllowedSenders(tokens, ch, draft)
+		v.renderChannelPairingSection(tokens, ch, draft)
+
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Padding(6, 0, 0, 0),
+			s.BorderWidth(sep, 0, 0, 0),
+			s.BorderColor(kit.Color(p.Outline).Alpha(0.6)),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Wrap(true),
+		).Children(func() {
+			ui.Dynamic(func() {
+				busy := draft.Busy.Get()
+				kit.Button(kit.ButtonProps{
+					Tokens:   tokens,
+					Text:     v.T(i18n.KeySettingsChannelsSave),
+					Label:    "Save channel " + ch.ID,
+					Icon:     icons.Check,
+					Variant:  kit.ButtonPrimary,
+					Compact:  true,
+					Disabled: busy,
+					OnClick:  saveNow,
+				})
+				kit.Button(kit.ButtonProps{
+					Tokens:   tokens,
+					Text:     v.T(i18n.KeySettingsChannelsTest),
+					Label:    "Test channel " + ch.ID,
+					Icon:     icons.Zap,
+					Variant:  kit.ButtonSecondary,
+					Compact:  true,
+					Disabled: busy,
+					OnClick:  testNow,
+				})
+			})
+			ui.Dynamic(func() {
+				fb := draft.Feedback.Get()
+				if strings.TrimSpace(fb.Message) == "" {
+					return
+				}
+				if fb.IsError {
+					renderErrorTextOn(tokens, fb.Message, p.Surface1)
+					return
+				}
+				kit.Badge(kit.BadgeProps{
+					Tokens: tokens,
+					Text:   fb.Message,
+					Tone:   kit.BadgeSuccess,
+					RenderIcon: func() {
+						icons.Render(icons.Check, kit.IconSizeMicro)
+					},
+				})
+			})
+		})
+	})
+}
+
+func (v viewRenderer) renderChannelSchemaField(
+	tokens kit.Tokens,
+	ch ChannelPluginSummary,
+	draft *ChannelCardDraft,
+	field ChannelConfigField,
+	onSubmit func(),
+) {
+	p := tokens.Palette
+	label := v.channelFieldLabel(field)
+	a11y := "Channel " + ch.ID + " " + field.Key
+	isConfiguredSecret := field.Type == "secret" && slices.Contains(ch.ConfiguredSecrets, field.Key)
+
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(4, 0),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(16),
+	).Children(func() {
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+			ui.Text(label).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.FontWeight(s.Medium),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			if field.Required {
+				ui.Text("*").Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.TextColor(kit.Color(p.StatusError)),
+					s.NoWrap(true),
+				)
+			}
+			if isConfiguredSecret {
+				kit.Badge(kit.BadgeProps{
+					Tokens: tokens,
+					Text:   v.T(i18n.KeySettingsChannelsSecretConfiguredBadge),
+					Tone:   kit.BadgeSuccess,
+					Label:  "Configured secret " + ch.ID + " " + field.Key,
+				})
+			}
+		})
+
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+			switch field.Type {
+			case "secret":
+				sig := draft.SecretFields[field.Key]
+				placeholder := v.T(i18n.KeySettingsChannelsSecretPlaceholder)
+				if isConfiguredSecret {
+					placeholder = v.T(i18n.KeySettingsChannelsSecretConfigured)
+				}
+				renderPasswordInput(tokens, sig, placeholder, a11y, 260, onSubmit)
+			case "bool":
+				sig := draft.BoolFields[field.Key]
+				ui.Dynamic(func() {
+					on := sig.Get()
+					renderToggle(tokens, a11y, on, func() {
+						sig.Set(!sig.Peek())
+					})
+				})
+			case "enum":
+				sig := draft.EnumFields[field.Key]
+				if len(field.Enum) <= 3 && len(field.Enum) > 0 {
+					ui.Dynamic(func() {
+						cur := sig.Get()
+						opts := make([]kit.SegmentedOption, len(field.Enum))
+						for i, ev := range field.Enum {
+							opts[i] = kit.SegmentedOption{
+								ID:    ev,
+								Label: ev,
+								A11y:  a11y + " " + ev,
+							}
+						}
+						kit.SegmentedControl(kit.SegmentedProps{
+							Tokens:   tokens,
+							Label:    a11y,
+							Selected: cur,
+							Compact:  true,
+							Options:  opts,
+							OnSelect: func(id string) { sig.Set(id) },
+						})
+					})
+				} else {
+					opts := make([]selectOption, len(field.Enum))
+					for i, ev := range field.Enum {
+						opts[i] = selectOption{value: ev, label: ev}
+					}
+					ui.Dynamic(func() {
+						cur := sig.Get()
+						renderSelect(tokens, a11y, 260, cur, opts, func(val string) {
+							sig.Set(val)
+						})
+					})
+				}
+			default:
+				sig := draft.TextFields[field.Key]
+				ph := formatChannelFieldString(field.Default)
+				renderTextInput(tokens, sig, ph, a11y, 260, onSubmit)
+			}
+		})
+	})
+}
+
+func (v viewRenderer) renderChannelAllowedSenders(
+	tokens kit.Tokens,
+	ch ChannelPluginSummary,
+	draft *ChannelCardDraft,
+) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+
+	addSender := func() {
+		raw := strings.TrimSpace(draft.NewSenderInput.Peek())
+		if raw == "" {
+			return
+		}
+		cur := draft.AllowedSenders.Peek()
+		if !slices.Contains(cur, raw) {
+			next := append(append([]string(nil), cur...), raw)
+			draft.AllowedSenders.Set(next)
+		}
+		draft.NewSenderInput.Set("")
+	}
+
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(8, 0, 2, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+		s.Gap(6),
+	).Children(func() {
+		ui.Text(v.T(i18n.KeySettingsChannelsAllowedSenders)).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
+		ui.Text(v.T(i18n.KeySettingsChannelsAllowedSendersDesc)).Style(
+			kit.ApplyUIFont(tokens.UIFont),
+			s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+		ui.Dynamic(func() {
+			senders := draft.AllowedSenders.Get()
+			if len(senders) == 0 {
+				ui.Text(v.T(i18n.KeySettingsChannelsAllowedSendersEmpty)).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
+					s.TextColor(kit.Color(p.TextHint)),
+				)
+				return
+			}
+			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+				for _, senderID := range senders {
+					sid := senderID
+					ui.Row().Style(
+						s.Align(s.Center),
+						s.Gap(4),
+						s.Padding(3, 6, 3, 8),
+						s.Radius(kit.RadiusSM),
+						s.Background(kit.Color(p.Surface2)),
+						s.BorderWidth(sep),
+						s.BorderColor(kit.Color(p.Outline)),
+					).Children(func() {
+						ui.Text(sid).Style(
+							kit.MonoMicroAttrs(tokens, sid),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.NoWrap(true),
+						)
+						kit.IconButton(kit.IconButtonProps{
+							Tokens:   tokens,
+							Label:    "Remove sender " + sid,
+							Tooltip:  v.T(i18n.KeySettingsChannelsRemoveSender),
+							Size:     kit.IconButtonCompact,
+							Icon:     icons.Close,
+							IconSize: 12,
+							OnClick: func() {
+								cur := draft.AllowedSenders.Peek()
+								next := make([]string, 0, len(cur))
+								for _, item := range cur {
+									if item != sid {
+										next = append(next, item)
+									}
+								}
+								draft.AllowedSenders.Set(next)
+							},
+						})
+					})
+				}
+			})
+		})
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+			renderTextInput(
+				tokens,
+				draft.NewSenderInput,
+				v.T(i18n.KeySettingsChannelsAddSenderPlaceholder),
+				"Allowed sender input "+ch.ID,
+				220,
+				addSender,
+			)
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    v.T(i18n.KeySettingsChannelsAddSender),
+				Label:   "Add allowed sender " + ch.ID,
+				Icon:    icons.Plus,
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: addSender,
+			})
+		})
+	})
+}
+
+func (v viewRenderer) renderChannelPairingSection(
+	tokens kit.Tokens,
+	ch ChannelPluginSummary,
+	draft *ChannelCardDraft,
+) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(8, 0, 2, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+		s.Gap(6),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			ui.Text(v.T(i18n.KeySettingsChannelsPairingHeading)).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			kit.Button(kit.ButtonProps{
+				Tokens:  tokens,
+				Text:    v.T(i18n.KeySettingsChannelsGeneratePairing),
+				Label:   "Generate pairing code " + ch.ID,
+				Icon:    icons.ShieldCheck,
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: func() {
+					v.host.CreateChannelPairing(ch.ID)
+				},
+			})
+		})
+		ui.Dynamic(func() {
+			pair := draft.Pairing.Get()
+			code := strings.TrimSpace(pair.Code)
+			if code == "" {
+				return
+			}
+			bindCmd := "/bind " + code
+			hint := v.Tf(i18n.KeySettingsChannelsPairingHintNoExp, code)
+			if exp := strings.TrimSpace(pair.ExpiresAt); exp != "" {
+				hint = v.Tf(i18n.KeySettingsChannelsPairingHint, code, exp)
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 10),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(10),
+				s.Wrap(true),
+				s.Radius(kit.RadiusSM),
+				s.Background(kit.Color(p.Surface2)),
+				s.BorderWidth(sep),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+					ui.Text(bindCmd).Style(
+						kit.MonoMicroAttrs(tokens, bindCmd),
+						s.FontSize(tokens.UIFont.Size+1),
+						s.FontWeight(s.Semibold),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+					ui.Text(hint).Style(
+						kit.ApplyUIFont(tokens.UIFont),
+						s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				})
+				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+					kit.Button(kit.ButtonProps{
+						Tokens:  tokens,
+						Text:    v.T(i18n.KeySettingsChannelsCopyBind),
+						Label:   "Copy bind command " + ch.ID,
+						Icon:    icons.Copy,
+						Variant: kit.ButtonSecondary,
+						Compact: true,
+						OnClick: func() {
+							v.host.CopyChannelText(bindCmd)
+							draft.PairingCopied.Set(true)
+						},
+					})
+					if draft.PairingCopied.Get() {
+						kit.Badge(kit.BadgeProps{
+							Tokens: tokens,
+							Text:   v.T(i18n.KeySettingsChannelsCopied),
+							Tone:   kit.BadgeSuccess,
+						})
+					}
+				})
+			})
+		})
+	})
 }
 
 func (v viewRenderer) renderLiveMonitoringSettings(tokens kit.Tokens, st config.Settings) {

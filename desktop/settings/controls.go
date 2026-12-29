@@ -328,3 +328,43 @@ func renderCheckbox(tokens kit.Tokens, label string, checked bool, onClick func(
 		)
 	})
 }
+
+func renderPasswordInput(
+	tokens kit.Tokens,
+	sig *ui.Signal[string],
+	placeholder, label string,
+	width float32,
+	onSubmit func(),
+) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	bg := kit.Color(p.Raw.Background)
+	if p.Raw.IsLight {
+		bg = kit.ElevatedSurface(p)
+	}
+	attrs := []s.Attr{
+		s.Width(width),
+		s.Height(controlHeight),
+		s.Padding(0, 10),
+		s.Radius(kit.RadiusMD),
+		kit.ApplyUIFont(tokens.UIFont),
+		s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+		s.Background(bg),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Focused(s.BorderColor(kit.AccentFill(p))),
+		s.TextColor(kit.Color(p.TextMain)),
+	}
+	in := ui.TextInput(sig).Password(true)
+	in.Placeholder(placeholder).Label(label).Style(attrs...)
+	in.FocusRing(false)
+	if onSubmit != nil {
+		in.OnTextKey(func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEnter {
+				onSubmit()
+				return true
+			}
+			return false
+		})
+	}
+}

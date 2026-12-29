@@ -1604,6 +1604,10 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 		h.handleSwarmEventPayload(params)
 		return
 	}
+	if method == MethodChannelStatusEvent {
+		h.handleChannelStatusPayload(params)
+		return
+	}
 	if method == rpcv1.MethodEventNotify {
 		var env ipc.EventEnvelope
 		if json.Unmarshal(params, &env) == nil {
@@ -1614,6 +1618,10 @@ func (h *ADEHost) handleDaemonNotification(method string, params json.RawMessage
 			}
 			if topic == "swarm" || env.Type == rpcv1.MethodChatSwarmEvent {
 				h.handleSwarmEventPayload(env.Payload)
+				return
+			}
+			if topic == ChannelEventTopic || env.Type == MethodChannelStatusEvent {
+				h.handleChannelStatusPayload(env.Payload)
 				return
 			}
 		}

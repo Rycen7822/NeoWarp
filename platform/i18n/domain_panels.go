@@ -188,47 +188,56 @@ const (
 	KeyToolbeltClean                 Key = "toolbelt.clean"
 	KeyToolbeltDetached              Key = "toolbelt.detached"
 
-	KeyDeclarativePreview           Key = "declarative.preview"
-	KeyDeclarativeSource            Key = "declarative.source"
-	KeyDeclarativeZoomLightbox      Key = "declarative.zoom_lightbox"
-	KeyDeclarativeCopySource        Key = "declarative.copy_source"
-	KeyDeclarativeSvgTitle          Key = "declarative.svg_title"
-	KeyDeclarativeSvgStreaming      Key = "declarative.svg_streaming"
-	KeyDeclarativeSvgParseError     Key = "declarative.svg_parse_error"
-	KeyDeclarativeSvgUnsupported    Key = "declarative.svg_unsupported"
-	KeyDeclarativeDirectionTB       Key = "declarative.direction_tb"
-	KeyDeclarativeDirectionLR       Key = "declarative.direction_lr"
-	KeyDeclarativeDiagramNodesEdges Key = "declarative.diagram_nodes_edges"
-	KeyDeclarativeToggleSeries      Key = "declarative.toggle_series"
-	KeyBotsHomeWidgetsTitle         Key = "bots.home_widgets_title"
-	KeyBotsHomeWidgetEmpty          Key = "bots.home_widget_empty"
-	KeyBoardTitle                   Key = "board.title"
-	KeyBoardToggle                  Key = "board.toggle"
-	KeyBoardEmptyTitle              Key = "board.empty_title"
-	KeyBoardEmptyDesc               Key = "board.empty_desc"
-	KeyBoardEditInCanvas            Key = "board.edit_in_canvas"
-	KeyBoardUnpin                   Key = "board.unpin"
-	KeyBoardBackToGallery           Key = "board.back_to_gallery"
-	KeyBoardInteractiveView         Key = "board.interactive_view"
-	KeyBoardFeedRunning             Key = "board.feed_running"
-	KeyBoardFeedIdle                Key = "board.feed_idle"
-	KeyBoardFeedWSLStopped          Key = "board.feed_wsl_stopped"
-	KeyBoardFeedError               Key = "board.feed_error"
-	KeyBoardFeedStart               Key = "board.feed_start"
-	KeyBoardFeedStop                Key = "board.feed_stop"
-	KeyWarehouseTitle               Key = "warehouse.title"
-	KeyWarehouseSearch              Key = "warehouse.search"
-	KeyWarehouseOpenCanvas          Key = "warehouse.open_canvas"
-	KeyWarehousePinBoard            Key = "warehouse.pin_board"
-	KeyWarehouseSaveTitle           Key = "warehouse.save_title"
-	KeyWarehouseFieldID             Key = "warehouse.field_id"
-	KeyWarehouseFieldName           Key = "warehouse.field_name"
-	KeyWarehouseFieldDesc           Key = "warehouse.field_desc"
-	KeyWarehouseFieldTags           Key = "warehouse.field_tags"
-	KeyWarehouseBuiltin             Key = "warehouse.builtin"
-	KeyWarehouseCustom              Key = "warehouse.custom"
-	KeyWarehouseDelete              Key = "warehouse.delete"
-	KeyWarehouseEmpty               Key = "warehouse.empty"
+	KeyDeclarativePreview               Key = "declarative.preview"
+	KeyDeclarativeSource                Key = "declarative.source"
+	KeyDeclarativeZoomLightbox          Key = "declarative.zoom_lightbox"
+	KeyDeclarativeCopySource            Key = "declarative.copy_source"
+	KeyDeclarativeSvgTitle              Key = "declarative.svg_title"
+	KeyDeclarativeSvgStreaming          Key = "declarative.svg_streaming"
+	KeyDeclarativeSvgParseError         Key = "declarative.svg_parse_error"
+	KeyDeclarativeSvgUnsupported        Key = "declarative.svg_unsupported"
+	KeyDeclarativeDirectionTB           Key = "declarative.direction_tb"
+	KeyDeclarativeDirectionLR           Key = "declarative.direction_lr"
+	KeyDeclarativeDiagramNodesEdges     Key = "declarative.diagram_nodes_edges"
+	KeyDeclarativeToggleSeries          Key = "declarative.toggle_series"
+	KeyBotsHomeWidgetsTitle             Key = "bots.home_widgets_title"
+	KeyBotsHomeWidgetEmpty              Key = "bots.home_widget_empty"
+	KeyBoardTitle                       Key = "board.title"
+	KeyBoardToggle                      Key = "board.toggle"
+	KeyBoardEmptyTitle                  Key = "board.empty_title"
+	KeyBoardEmptyDesc                   Key = "board.empty_desc"
+	KeyBoardEditInCanvas                Key = "board.edit_in_canvas"
+	KeyBoardUnpin                       Key = "board.unpin"
+	KeyBoardBackToGallery               Key = "board.back_to_gallery"
+	KeyBoardInteractiveView             Key = "board.interactive_view"
+	KeyBoardFeedRunning                 Key = "board.feed_running"
+	KeyBoardFeedIdle                    Key = "board.feed_idle"
+	KeyBoardFeedWSLStopped              Key = "board.feed_wsl_stopped"
+	KeyBoardFeedError                   Key = "board.feed_error"
+	KeyBoardFeedStart                   Key = "board.feed_start"
+	KeyBoardFeedStop                    Key = "board.feed_stop"
+	KeyBoardRemoteSync                  Key = "board.remote_sync"
+	KeyBoardRemoteSyncStop              Key = "board.remote_sync_stop"
+	KeyBoardRemoteSynced                Key = "board.remote_synced"
+	KeyBoardRemoteSyncDialogTitle       Key = "board.remote_sync_dialog_title"
+	KeyBoardRemoteSyncChannel           Key = "board.remote_sync_channel"
+	KeyBoardRemoteSyncThread            Key = "board.remote_sync_thread"
+	KeyBoardRemoteSyncThreadPlaceholder Key = "board.remote_sync_thread_placeholder"
+	KeyBoardRemoteSyncStart             Key = "board.remote_sync_start"
+	KeyBoardRemoteSyncActiveList        Key = "board.remote_sync_active_list"
+	KeyWarehouseTitle                   Key = "warehouse.title"
+	KeyWarehouseSearch                  Key = "warehouse.search"
+	KeyWarehouseOpenCanvas              Key = "warehouse.open_canvas"
+	KeyWarehousePinBoard                Key = "warehouse.pin_board"
+	KeyWarehouseSaveTitle               Key = "warehouse.save_title"
+	KeyWarehouseFieldID                 Key = "warehouse.field_id"
+	KeyWarehouseFieldName               Key = "warehouse.field_name"
+	KeyWarehouseFieldDesc               Key = "warehouse.field_desc"
+	KeyWarehouseFieldTags               Key = "warehouse.field_tags"
+	KeyWarehouseBuiltin                 Key = "warehouse.builtin"
+	KeyWarehouseCustom                  Key = "warehouse.custom"
+	KeyWarehouseDelete                  Key = "warehouse.delete"
+	KeyWarehouseEmpty                   Key = "warehouse.empty"
 )
 
 func init() {
@@ -481,28 +490,40 @@ func init() {
 			en: "Pin a live Canvas or pick a Warehouse template to monitor across all tabs.",
 			zh: "将画布固定到这里，或从仓库创建模板，跨标签页长期实时查看。",
 		},
-		KeyBoardEditInCanvas:    {en: "Edit in Canvas", zh: "在画布中编辑"},
-		KeyBoardUnpin:           {en: "Unpin", zh: "取消固定"},
-		KeyBoardBackToGallery:   {en: "Back to gallery", zh: "返回展板"},
-		KeyBoardInteractiveView: {en: "Interactive view", zh: "交互式视图"},
-		KeyBoardFeedRunning:     {en: "Running", zh: "运行中"},
-		KeyBoardFeedIdle:        {en: "Idle", zh: "已休眠"},
-		KeyBoardFeedWSLStopped:  {en: "WSL stopped", zh: "WSL 未启动"},
-		KeyBoardFeedError:       {en: "Error", zh: "异常"},
-		KeyBoardFeedStart:       {en: "Start feed", zh: "启动数据源"},
-		KeyBoardFeedStop:        {en: "Stop feed", zh: "停止数据源"},
-		KeyWarehouseTitle:       {en: "Warehouse", zh: "模板仓库"},
-		KeyWarehouseSearch:      {en: "Search templates...", zh: "搜索模板..."},
-		KeyWarehouseOpenCanvas:  {en: "Open in Canvas", zh: "打开到画布"},
-		KeyWarehousePinBoard:    {en: "Pin to Board", zh: "固定到展板"},
-		KeyWarehouseSaveTitle:   {en: "Save to Warehouse", zh: "保存到模板仓库"},
-		KeyWarehouseFieldID:     {en: "Template ID", zh: "模板 ID"},
-		KeyWarehouseFieldName:   {en: "Name", zh: "名称"},
-		KeyWarehouseFieldDesc:   {en: "Description", zh: "简短描述"},
-		KeyWarehouseFieldTags:   {en: "Tags (comma-separated)", zh: "标签（逗号分隔）"},
-		KeyWarehouseBuiltin:     {en: "Built-in", zh: "内置"},
-		KeyWarehouseCustom:      {en: "Custom", zh: "自定义"},
-		KeyWarehouseDelete:      {en: "Delete", zh: "删除"},
-		KeyWarehouseEmpty:       {en: "No matching templates", zh: "未找到匹配模板"},
+		KeyBoardEditInCanvas:          {en: "Edit in Canvas", zh: "在画布中编辑"},
+		KeyBoardUnpin:                 {en: "Unpin", zh: "取消固定"},
+		KeyBoardBackToGallery:         {en: "Back to gallery", zh: "返回展板"},
+		KeyBoardInteractiveView:       {en: "Interactive view", zh: "交互式视图"},
+		KeyBoardFeedRunning:           {en: "Running", zh: "运行中"},
+		KeyBoardFeedIdle:              {en: "Idle", zh: "已休眠"},
+		KeyBoardFeedWSLStopped:        {en: "WSL stopped", zh: "WSL 未启动"},
+		KeyBoardFeedError:             {en: "Error", zh: "异常"},
+		KeyBoardFeedStart:             {en: "Start feed", zh: "启动数据源"},
+		KeyBoardFeedStop:              {en: "Stop feed", zh: "停止数据源"},
+		KeyBoardRemoteSync:            {en: "Sync to Remote Channel", zh: "同步到远程通道"},
+		KeyBoardRemoteSyncStop:        {en: "Stop Remote Sync", zh: "停止远程同步"},
+		KeyBoardRemoteSynced:          {en: "Synced", zh: "已同步"},
+		KeyBoardRemoteSyncDialogTitle: {en: "Sync Board to Remote Channel", zh: "将展板同步到远程通道"},
+		KeyBoardRemoteSyncChannel:     {en: "Channel", zh: "远程通道"},
+		KeyBoardRemoteSyncThread:      {en: "Target thread ID", zh: "目标会话 ID"},
+		KeyBoardRemoteSyncThreadPlaceholder: {
+			en: "Leave blank for default bound thread, or enter thread ID",
+			zh: "留空使用默认绑定会话，或输入目标会话 ID",
+		},
+		KeyBoardRemoteSyncStart:      {en: "Start sync", zh: "开始同步"},
+		KeyBoardRemoteSyncActiveList: {en: "Active remote syncs", zh: "当前远程同步"},
+		KeyWarehouseTitle:            {en: "Warehouse", zh: "模板仓库"},
+		KeyWarehouseSearch:           {en: "Search templates...", zh: "搜索模板..."},
+		KeyWarehouseOpenCanvas:       {en: "Open in Canvas", zh: "打开到画布"},
+		KeyWarehousePinBoard:         {en: "Pin to Board", zh: "固定到展板"},
+		KeyWarehouseSaveTitle:        {en: "Save to Warehouse", zh: "保存到模板仓库"},
+		KeyWarehouseFieldID:          {en: "Template ID", zh: "模板 ID"},
+		KeyWarehouseFieldName:        {en: "Name", zh: "名称"},
+		KeyWarehouseFieldDesc:        {en: "Description", zh: "简短描述"},
+		KeyWarehouseFieldTags:        {en: "Tags (comma-separated)", zh: "标签（逗号分隔）"},
+		KeyWarehouseBuiltin:          {en: "Built-in", zh: "内置"},
+		KeyWarehouseCustom:           {en: "Custom", zh: "自定义"},
+		KeyWarehouseDelete:           {en: "Delete", zh: "删除"},
+		KeyWarehouseEmpty:            {en: "No matching templates", zh: "未找到匹配模板"},
 	})
 }

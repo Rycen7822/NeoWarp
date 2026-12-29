@@ -200,6 +200,10 @@ type Shell struct {
 	rightBoardExpandPrompt   *ui.Signal[bool]
 	boardDockState           *boards.DockState
 	boardsSig                *ui.Signal[[]bothome.BoardRecord]
+	remoteChannelsSig        *ui.Signal[[]boards.RemoteChannelOption]
+	boardRemoteWatchesSig    *ui.Signal[[]boards.RemoteWatchInfo]
+	channelsSeq              atomic.Uint64
+	boardWatchesSeq          atomic.Uint64
 	swarmMu                  sync.Mutex
 	swarmStates              map[string]*swarmui.PanelState
 	swarmWatched             map[string]bool
@@ -466,6 +470,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		rightBoardExpandPrompt:   ui.NewSignal(false),
 		boardDockState:           boards.NewDockState(),
 		boardsSig:                ui.NewSignalFunc[[]bothome.BoardRecord](nil, nil),
+		remoteChannelsSig:        ui.NewSignalFunc[[]boards.RemoteChannelOption](nil, nil),
+		boardRemoteWatchesSig:    ui.NewSignalFunc[[]boards.RemoteWatchInfo](nil, nil),
 		swarmHintRev:             ui.NewSignal[uint64](0),
 		incomingSwap:             cfg.incomingSwap,
 		feedStatesSig:            ui.NewSignalFunc[map[string]string](nil, nil),

@@ -46,6 +46,7 @@ func (sh *Shell) OpenSettings() {
 	sh.settingsState.Active.Set(true)
 	sh.newMenuOpen.Set(false)
 	sh.syncActiveContextFromCurrentTab(false)
+	sh.refreshChannelsPassiveAsync()
 	sh.bumpTabs()
 }
 
@@ -1048,6 +1049,28 @@ func (h shellSettingsHost) ADEDiagnostics() settingsui.ADEDiagnosticsSummary {
 func (h shellSettingsHost) DeactivateAllOptional() {
 	_ = h.Shell.DeactivateAllOptional(context.Background())
 	h.bumpChrome()
+}
+
+func (h shellSettingsHost) RefreshChannels() {
+	h.refreshChannelsAsync(true, false)
+}
+
+func (h shellSettingsHost) SaveChannelConfig(req settingsui.ChannelSaveRequest) {
+	h.saveChannelConfigAsync(req)
+}
+
+func (h shellSettingsHost) TestChannelConnection(req settingsui.ChannelTestRequest) {
+	h.testChannelConnectionAsync(req)
+}
+
+func (h shellSettingsHost) CreateChannelPairing(channelID string) {
+	h.createChannelPairingAsync(channelID)
+}
+
+func (h shellSettingsHost) CopyChannelText(text string) {
+	if strings.TrimSpace(text) != "" {
+		h.copyToClipboard(text)
+	}
 }
 
 func (h shellSettingsHost) ToggleSecretRedaction() {

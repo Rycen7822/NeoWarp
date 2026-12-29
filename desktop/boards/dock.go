@@ -46,6 +46,24 @@ func ClampBoardDockWidth(w float32) float32 {
 	return w
 }
 
+// RemoteChannelOption represents an enabled remote channel plugin available for board sync.
+type RemoteChannelOption struct {
+	ID             string
+	DisplayName    string
+	State          string
+	HasBoundThread bool
+}
+
+// RemoteWatchInfo describes an active remote channel watch bound to a board.
+type RemoteWatchInfo struct {
+	WatchID          string
+	ChannelID        string
+	SourceID         string
+	ExternalThreadID string
+	RefreshSec       int
+	Paused           bool
+}
+
 // BoardDockProps configures the global collapsible right-sidebar Board dock and warehouse modals.
 type BoardDockProps struct {
 	Tokens               kit.Tokens
@@ -55,6 +73,8 @@ type BoardDockProps struct {
 	Boards               *ui.Signal[[]bothome.BoardRecord]
 	FeedStates           *ui.Signal[map[string]string]
 	Warehouse            *ui.Signal[[]bothome.WarehouseSummary]
+	RemoteChannels       *ui.Signal[[]RemoteChannelOption]
+	RemoteWatches        *ui.Signal[[]RemoteWatchInfo]
 	ToolHandler          openui.ToolHandlerCtx
 	LivePolicy           ui.Reader[openui.LivePolicy]
 	WindowPaused         ui.Reader[bool]
@@ -67,6 +87,8 @@ type BoardDockProps struct {
 	OnUnpin              func(boardID string)
 	OnBoardAction        func(board bothome.BoardRecord, ev openui.ActionEvent)
 	OnBoardEdit          func(boardID, fieldKey string, value any, expectedRev int64)
+	OnRemoteSyncStart    func(board bothome.BoardRecord, channelID, externalThreadID string)
+	OnRemoteSyncStop     func(board bothome.BoardRecord, watchID, channelID string)
 	OnOpenWarehouse      func(templateID string, pinDirectly bool)
 	OnSaveWarehouse      func(id, name, desc string, tags []string, openuiSource string)
 	OnDeleteWarehouse    func(templateID string)
@@ -86,13 +108,18 @@ type boardBodyKey struct {
 }
 
 type boardCardView struct {
-	missing     bool
-	id          string
-	title       string
-	subtitle    string
-	feedSummary string
-	hasFeeds    bool
-	feedState   string
+	missing            bool
+	id                 string
+	title              string
+	subtitle           string
+	feedSummary        string
+	hasFeeds           bool
+	feedState          string
+	hasRemoteChannels  bool
+	remoteWatchCount   int
+	remoteSingleWatch  RemoteWatchInfo
+	remoteSingleTarget RemoteChannelOption
+	remoteChannelCount int
 }
 
 // DockSnapshot captures JSON-serializable Board dock UI and OpenUI runtime state.
@@ -659,6 +686,8 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 	pickerOpenSig := ui.NewSignal(false)
 	saveOpenSig := ui.NewSignal(false)
 	saveDraftSig := ui.NewSignalFunc(SaveWarehouseDraft{}, nil)
+	remoteSyncOpenSig := ui.NewSignal(false)
+	remoteSyncBoardSig := ui.NewSignal("")
 
 	ui.Effect(func() {
 		boards := boardsSig.Get()
@@ -721,6 +750,10 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 		})
 		saveOpenSig.Set(true)
 	}
+	openRemoteSyncDialog := func(boardID string) {
+		remoteSyncBoardSig.Set(strings.TrimSpace(boardID))
+		remoteSyncOpenSig.Set(true)
+	}
 	closeDock := func() {
 		if props.OnClose != nil {
 			props.OnClose()
@@ -742,7 +775,7 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 				ui.For(detailIDs, func(id string) string { return id }, func(boardID string) {
 					renderBoardDetailView(
 						t, sep, embedded, props, dockState, openSig, boardsSig,
-						boardID, openSaveDialog, closeDock,
+						boardID, openSaveDialog, openRemoteSyncDialog, closeDock,
 					)
 				})
 			}, func() {
@@ -771,7 +804,7 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 						).Children(func() {
 							ui.For(galleryIDs, func(id string) string { return id }, func(boardID string) {
 								renderBoardGalleryCard(
-									t, sep, props, dockState, boardsSig, boardID, openSaveDialog,
+									t, sep, props, dockState, boardsSig, boardID, openSaveDialog, openRemoteSyncDialog,
 								)
 							})
 						})
@@ -884,6 +917,8 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 			Draft:    saveDraftSig,
 			OnSubmit: props.OnSaveWarehouse,
 		})
+
+		renderBoardRemoteSyncDialog(t, sep, remoteSyncOpenSig, remoteSyncBoardSig, boardsSig, props)
 	})
 
 	return host
@@ -1062,15 +1097,45 @@ func lookupBoardRecord(list []bothome.BoardRecord, boardID string) (bothome.Boar
 	return bothome.BoardRecord{}, false
 }
 
-func boardCardViewFor(t kit.Tokens, rec bothome.BoardRecord, stateMap map[string]string) boardCardView {
-	return boardCardView{
-		id:          rec.ID,
-		title:       boardDisplayTitle(t, rec),
-		subtitle:    strings.TrimSpace(rec.Subtitle),
-		feedSummary: boardFeedSummaryText(rec.Feeds),
-		hasFeeds:    len(rec.Feeds) > 0,
-		feedState:   aggregateBoardFeedState(rec.Feeds, stateMap),
+func boardRemoteWatchesFor(watches []RemoteWatchInfo, boardID string) []RemoteWatchInfo {
+	if len(watches) == 0 || strings.TrimSpace(boardID) == "" {
+		return nil
 	}
+	var out []RemoteWatchInfo
+	for _, w := range watches {
+		if w.SourceID == boardID {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func boardCardViewFor(
+	t kit.Tokens,
+	rec bothome.BoardRecord,
+	stateMap map[string]string,
+	channels []RemoteChannelOption,
+	watches []RemoteWatchInfo,
+) boardCardView {
+	bw := boardRemoteWatchesFor(watches, rec.ID)
+	cv := boardCardView{
+		id:                 rec.ID,
+		title:              boardDisplayTitle(t, rec),
+		subtitle:           strings.TrimSpace(rec.Subtitle),
+		feedSummary:        boardFeedSummaryText(rec.Feeds),
+		hasFeeds:           len(rec.Feeds) > 0,
+		feedState:          aggregateBoardFeedState(rec.Feeds, stateMap),
+		hasRemoteChannels:  len(channels) > 0,
+		remoteWatchCount:   len(bw),
+		remoteChannelCount: len(channels),
+	}
+	if len(bw) == 1 {
+		cv.remoteSingleWatch = bw[0]
+	}
+	if len(channels) == 1 {
+		cv.remoteSingleTarget = channels[0]
+	}
+	return cv
 }
 
 func boardFeedSummaryText(specs []bothome.FeedSpec) string {
@@ -1095,6 +1160,7 @@ func renderBoardGalleryCard(
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
 	boardID string,
 	onSave func(bothome.BoardRecord),
+	onOpenRemoteSync func(boardID string),
 ) {
 	p := t.Palette
 	cardMemo := ui.NewMemo(func() boardCardView {
@@ -1106,7 +1172,15 @@ func renderBoardGalleryCard(
 		if props.FeedStates != nil {
 			stateMap = props.FeedStates.Get()
 		}
-		return boardCardViewFor(t, rec, stateMap)
+		var channels []RemoteChannelOption
+		if props.RemoteChannels != nil {
+			channels = props.RemoteChannels.Get()
+		}
+		var watches []RemoteWatchInfo
+		if props.RemoteWatches != nil {
+			watches = props.RemoteWatches.Get()
+		}
+		return boardCardViewFor(t, rec, stateMap, channels, watches)
 	})
 
 	ui.Column().Role(ui.RoleListItem).Label("Board card "+boardID).Style(
@@ -1150,6 +1224,9 @@ func renderBoardGalleryCard(
 						s.SingleLine(true),
 						s.Ellipsis("\u2026"),
 					)
+					if cv.remoteWatchCount > 0 {
+						renderBoardRemoteSyncedBadge(t)
+					}
 					if cv.hasFeeds {
 						renderBoardFeedStatusPill(t, cv.feedState)
 					}
@@ -1192,6 +1269,7 @@ func renderBoardGalleryCard(
 					)
 				}
 				ui.Spacer()
+				renderBoardRemoteSyncButton(t, props, boardsSig, cv, onOpenRemoteSync)
 				renderBoardActionButtons(t, props, boardsSig, boardID, onSave)
 			})
 		})
@@ -1260,6 +1338,7 @@ func renderBoardDetailView(
 	boardsSig *ui.Signal[[]bothome.BoardRecord],
 	boardID string,
 	onSave func(bothome.BoardRecord),
+	onOpenRemoteSync func(boardID string),
 	onClose func(),
 ) {
 	p := t.Palette
@@ -1272,7 +1351,15 @@ func renderBoardDetailView(
 		if props.FeedStates != nil {
 			stateMap = props.FeedStates.Get()
 		}
-		return boardCardViewFor(t, rec, stateMap)
+		var channels []RemoteChannelOption
+		if props.RemoteChannels != nil {
+			channels = props.RemoteChannels.Get()
+		}
+		var watches []RemoteWatchInfo
+		if props.RemoteWatches != nil {
+			watches = props.RemoteWatches.Get()
+		}
+		return boardCardViewFor(t, rec, stateMap, channels, watches)
 	})
 
 	bodyKeyMemo := ui.NewMemo(func() boardBodyKey {
@@ -1416,6 +1503,9 @@ func renderBoardDetailView(
 				})
 
 				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+					if hv.remoteWatchCount > 0 {
+						renderBoardRemoteSyncedBadge(t)
+					}
 					if hv.hasFeeds {
 						renderBoardFeedControls(t, hv.feedState, func(start bool) {
 							if props.OnFeedToggle != nil {
@@ -1425,6 +1515,7 @@ func renderBoardDetailView(
 							}
 						})
 					}
+					renderBoardRemoteSyncButton(t, props, boardsSig, hv, onOpenRemoteSync)
 					renderBoardActionButtons(t, props, boardsSig, boardID, onSave)
 					ui.Box().Style(
 						s.Width(sep),
@@ -1811,5 +1902,244 @@ func renderBoardFeedControls(t kit.Tokens, state string, onToggle func(start boo
 				onToggle(!isRunning)
 			}
 		},
+	})
+}
+
+func renderBoardRemoteSyncedBadge(t kit.Tokens) {
+	kit.Badge(kit.BadgeProps{
+		Tokens: t,
+		Text:   t.T(i18n.KeyBoardRemoteSynced),
+		Tone:   kit.BadgeSuccess,
+		Label:  t.T(i18n.KeyBoardRemoteSynced),
+		RenderIcon: func() {
+			icons.Render(icons.Globe, 11)
+		},
+	})
+}
+
+func renderBoardRemoteSyncButton(
+	t kit.Tokens,
+	props BoardDockProps,
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	cv boardCardView,
+	onOpenDialog func(boardID string),
+) {
+	if !cv.hasRemoteChannels && cv.remoteWatchCount == 0 {
+		return
+	}
+	quickStop := cv.remoteWatchCount == 1 && cv.remoteChannelCount <= 1
+	label := t.T(i18n.KeyBoardRemoteSync)
+	if quickStop {
+		label = t.T(i18n.KeyBoardRemoteSyncStop)
+	}
+	kit.IconButton(kit.IconButtonProps{
+		Tokens:   t,
+		Label:    label,
+		Tooltip:  label,
+		Size:     kit.IconButtonCompact,
+		Icon:     icons.Globe,
+		IconSize: 13,
+		Active:   cv.remoteWatchCount > 0,
+		OnClick: func() {
+			rec, ok := lookupBoardRecord(boardsSig.Peek(), cv.id)
+			if !ok {
+				return
+			}
+			if quickStop {
+				if props.OnRemoteSyncStop != nil {
+					props.OnRemoteSyncStop(rec, cv.remoteSingleWatch.WatchID, cv.remoteSingleWatch.ChannelID)
+				}
+				return
+			}
+			if cv.remoteWatchCount == 0 && cv.remoteChannelCount == 1 && cv.remoteSingleTarget.HasBoundThread {
+				if props.OnRemoteSyncStart != nil {
+					props.OnRemoteSyncStart(rec, cv.remoteSingleTarget.ID, "")
+				}
+				return
+			}
+			if onOpenDialog != nil {
+				onOpenDialog(cv.id)
+			}
+		},
+	})
+}
+
+func renderBoardRemoteSyncDialog(
+	t kit.Tokens,
+	sep float32,
+	openSig *ui.Signal[bool],
+	boardIDSig *ui.Signal[string],
+	boardsSig *ui.Signal[[]bothome.BoardRecord],
+	props BoardDockProps,
+) {
+	if openSig == nil {
+		return
+	}
+	p := t.Palette
+	closeModal := func() {
+		openSig.Set(false)
+	}
+
+	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
+		kit.StyleDialog(t, backdrop, panel, t.T(i18n.KeyBoardRemoteSyncDialogTitle), 480)
+		backdrop.Style(s.ZIndex(64))
+
+		initialChannel := ""
+		if props.RemoteChannels != nil {
+			if chs := props.RemoteChannels.Peek(); len(chs) > 0 {
+				initialChannel = chs[0].ID
+			}
+		}
+		selectedChannelSig := ui.NewSignal(initialChannel)
+		threadIDSig := ui.NewSignal("")
+
+		kit.DialogHeader(t, icons.Globe, t.T(i18n.KeyBoardRemoteSyncDialogTitle), t.T(i18n.KeyCommonClose), closeModal)
+
+		ui.Dynamic(func() {
+			bid := strings.TrimSpace(boardIDSig.Get())
+			rec, ok := lookupBoardRecord(boardsSig.Get(), bid)
+			if !ok {
+				return
+			}
+			var channels []RemoteChannelOption
+			if props.RemoteChannels != nil {
+				channels = props.RemoteChannels.Get()
+			}
+			var watches []RemoteWatchInfo
+			if props.RemoteWatches != nil {
+				watches = boardRemoteWatchesFor(props.RemoteWatches.Get(), bid)
+			}
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				if len(watches) > 0 {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						kit.MicroLabel(t, t.T(i18n.KeyBoardRemoteSyncActiveList))
+						for _, w := range watches {
+							watch := w
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(6, 10),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(8),
+								s.Radius(kit.RadiusSM),
+								s.Background(kit.Color(p.Surface1)),
+								s.BorderWidth(sep),
+								s.BorderColor(kit.Color(p.Outline)),
+							).Children(func() {
+								label := watch.ChannelID
+								if watch.ExternalThreadID != "" {
+									label = label + " · " + watch.ExternalThreadID
+								}
+								ui.Text(label).Style(
+									kit.MonoMicroAttrs(t, label),
+									s.TextColor(kit.Color(p.TextMain)),
+									s.Grow(1),
+									s.MinWidth(0),
+									s.SingleLine(true),
+									s.Ellipsis("\u2026"),
+								)
+								kit.Button(kit.ButtonProps{
+									Tokens:  t,
+									Text:    t.T(i18n.KeyBoardRemoteSyncStop),
+									Label:   "Stop watch " + watch.WatchID,
+									Variant: kit.ButtonDanger,
+									Compact: true,
+									OnClick: func() {
+										if props.OnRemoteSyncStop != nil {
+											props.OnRemoteSyncStop(rec, watch.WatchID, watch.ChannelID)
+										}
+										closeModal()
+									},
+								})
+							})
+						}
+					})
+				}
+
+				if len(channels) > 0 {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						kit.MicroLabel(t, t.T(i18n.KeyBoardRemoteSyncChannel))
+						opts := make([]kit.SegmentedOption, len(channels))
+						for i, ch := range channels {
+							name := strings.TrimSpace(ch.DisplayName)
+							if name == "" {
+								name = ch.ID
+							}
+							opts[i] = kit.SegmentedOption{
+								ID:    ch.ID,
+								Label: name,
+								A11y:  "Select remote channel " + ch.ID,
+							}
+						}
+						ui.Dynamic(func() {
+							sel := strings.TrimSpace(selectedChannelSig.Get())
+							if sel == "" && len(channels) > 0 {
+								sel = channels[0].ID
+							}
+							kit.SegmentedControl(kit.SegmentedProps{
+								Tokens:   t,
+								Label:    t.T(i18n.KeyBoardRemoteSyncChannel),
+								Selected: sel,
+								Compact:  true,
+								Options:  opts,
+								OnSelect: func(id string) { selectedChannelSig.Set(id) },
+							})
+						})
+					})
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+						kit.MicroLabel(t, t.T(i18n.KeyBoardRemoteSyncThread))
+						inputBg := kit.Color(p.Raw.Background)
+						if p.Raw.IsLight {
+							inputBg = kit.ElevatedSurface(p)
+						}
+						in := ui.TextInput(threadIDSig).Placeholder(t.T(i18n.KeyBoardRemoteSyncThreadPlaceholder))
+						in.Label(t.T(i18n.KeyBoardRemoteSyncThread)).FocusRing(false).Style(
+							s.Width(s.Fill),
+							s.Height(kit.ControlHeight),
+							s.Padding(0, 10),
+							s.Radius(kit.RadiusMD),
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.Background(inputBg),
+							s.BorderWidth(sep),
+							s.BorderColor(kit.Color(p.Outline)),
+							s.Focused(s.BorderColor(kit.AccentFill(p))),
+							s.TextColor(kit.Color(p.TextMain)),
+						)
+					})
+				}
+			})
+
+			kit.DialogFooter(t, nil, func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyCommonCancel),
+					Label:   t.T(i18n.KeyCommonCancel),
+					Variant: kit.ButtonGhost,
+					OnClick: closeModal,
+				})
+				if len(channels) > 0 {
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyBoardRemoteSyncStart),
+						Label:   t.T(i18n.KeyBoardRemoteSyncStart),
+						Icon:    icons.Globe,
+						Variant: kit.ButtonPrimary,
+						OnClick: func() {
+							cid := strings.TrimSpace(selectedChannelSig.Peek())
+							if cid == "" && len(channels) > 0 {
+								cid = channels[0].ID
+							}
+							if cid != "" && props.OnRemoteSyncStart != nil {
+								props.OnRemoteSyncStart(rec, cid, strings.TrimSpace(threadIDSig.Peek()))
+							}
+							closeModal()
+						},
+					})
+				}
+			})
+		})
 	})
 }

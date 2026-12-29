@@ -277,6 +277,44 @@ const (
 	KeySettingsBotsLiveAutoPauseDesc          Key = "settings.bots.live_auto_pause_desc"
 	KeySettingsBotsLiveLoopbackHTTP           Key = "settings.bots.live_loopback_http"
 	KeySettingsBotsLiveLoopbackHTTPDesc       Key = "settings.bots.live_loopback_http_desc"
+	KeySettingsChannelsHeading                Key = "settings.channels.heading"
+	KeySettingsChannelsDesc                   Key = "settings.channels.desc"
+	KeySettingsChannelsEmptyTitle             Key = "settings.channels.empty_title"
+	KeySettingsChannelsEmptyDesc              Key = "settings.channels.empty_desc"
+	KeySettingsChannelsRefresh                Key = "settings.channels.refresh"
+	KeySettingsChannelsEnable                 Key = "settings.channels.enable"
+	KeySettingsChannelsSave                   Key = "settings.channels.save"
+	KeySettingsChannelsTest                   Key = "settings.channels.test"
+	KeySettingsChannelsTesting                Key = "settings.channels.testing"
+	KeySettingsChannelsSaving                 Key = "settings.channels.saving"
+	KeySettingsChannelsSaved                  Key = "settings.channels.saved"
+	KeySettingsChannelsTestOk                 Key = "settings.channels.test_ok"
+	KeySettingsChannelsTestOkSimple           Key = "settings.channels.test_ok_simple"
+	KeySettingsChannelsTestFailed             Key = "settings.channels.test_failed"
+	KeySettingsChannelsSaveFailed             Key = "settings.channels.save_failed"
+	KeySettingsChannelsStateConnected         Key = "settings.channels.state_connected"
+	KeySettingsChannelsStateConnecting        Key = "settings.channels.state_connecting"
+	KeySettingsChannelsStateDisconnected      Key = "settings.channels.state_disconnected"
+	KeySettingsChannelsStateError             Key = "settings.channels.state_error"
+	KeySettingsChannelsSecretConfigured       Key = "settings.channels.secret_configured"
+	KeySettingsChannelsSecretConfiguredBadge  Key = "settings.channels.secret_configured_badge"
+	KeySettingsChannelsSecretPlaceholder      Key = "settings.channels.secret_placeholder"
+	KeySettingsChannelsAllowedSenders         Key = "settings.channels.allowed_senders"
+	KeySettingsChannelsAllowedSendersDesc     Key = "settings.channels.allowed_senders_desc"
+	KeySettingsChannelsAllowedSendersEmpty    Key = "settings.channels.allowed_senders_empty"
+	KeySettingsChannelsAddSenderPlaceholder   Key = "settings.channels.add_sender_placeholder"
+	KeySettingsChannelsAddSender              Key = "settings.channels.add_sender"
+	KeySettingsChannelsRemoveSender           Key = "settings.channels.remove_sender"
+	KeySettingsChannelsPairingHeading         Key = "settings.channels.pairing_heading"
+	KeySettingsChannelsGeneratePairing        Key = "settings.channels.generate_pairing"
+	KeySettingsChannelsPairingHint            Key = "settings.channels.pairing_hint"
+	KeySettingsChannelsPairingHintNoExp       Key = "settings.channels.pairing_hint_no_exp"
+	KeySettingsChannelsPairingFailed          Key = "settings.channels.pairing_failed"
+	KeySettingsChannelsCopyBind               Key = "settings.channels.copy_bind"
+	KeySettingsChannelsCopied                 Key = "settings.channels.copied"
+	KeySettingsChannelsActiveWatches          Key = "settings.channels.active_watches"
+	KeySettingsChannelsDaemonOffline          Key = "settings.channels.daemon_offline"
+	KeySettingsChannelsRequired               Key = "settings.channels.required"
 )
 
 func init() {
@@ -661,5 +699,79 @@ func init() {
 			en: "Permit read-only http.get_local queries to 127.0.0.1 / ::1 / localhost endpoints.",
 			zh: "允许只读探测本机 127.0.0.1 / ::1 / localhost 的 JSON 或 /metrics 接口。",
 		},
+		KeySettingsChannelsHeading: {en: "Remote Channel Plugins", zh: "远程通道插件"},
+		KeySettingsChannelsDesc: {
+			en: "Connect out-of-process channel plugins to sync live boards and interact remotely.",
+			zh: "连接进程外远程通道插件，将实时展板与交互能力同步至外部通道。",
+		},
+		KeySettingsChannelsEmptyTitle: {en: "No channel plugins discovered", zh: "未发现远程通道插件"},
+		KeySettingsChannelsEmptyDesc: {
+			en: "Place plugin manifests under <dataDir>/plugins/channels.d/*.json and click refresh.",
+			zh: "请将插件清单放入 <dataDir>/plugins/channels.d/*.json 目录后点击刷新。",
+		},
+		KeySettingsChannelsRefresh:      {en: "Refresh plugins", zh: "刷新插件"},
+		KeySettingsChannelsEnable:       {en: "Enable channel", zh: "启用通道"},
+		KeySettingsChannelsSave:         {en: "Save", zh: "保存"},
+		KeySettingsChannelsTest:         {en: "Test connection", zh: "测试连接"},
+		KeySettingsChannelsTesting:      {en: "Testing...", zh: "测试中..."},
+		KeySettingsChannelsSaving:       {en: "Saving...", zh: "保存中..."},
+		KeySettingsChannelsSaved:        {en: "Configuration saved", zh: "配置已保存"},
+		KeySettingsChannelsTestOk:       {en: "Connected (%d ms)", zh: "连接成功（%d ms）"},
+		KeySettingsChannelsTestOkSimple: {en: "Connection verified", zh: "连接验证成功"},
+		KeySettingsChannelsTestFailed:   {en: "Connection test failed: %s", zh: "连接测试失败：%s"},
+		KeySettingsChannelsSaveFailed:   {en: "Failed to save: %s", zh: "保存失败：%s"},
+		KeySettingsChannelsStateConnected: {
+			en: "Connected",
+			zh: "已连接",
+		},
+		KeySettingsChannelsStateConnecting: {
+			en: "Connecting",
+			zh: "连接中",
+		},
+		KeySettingsChannelsStateDisconnected: {
+			en: "Disconnected",
+			zh: "未连接",
+		},
+		KeySettingsChannelsStateError: {
+			en: "Error",
+			zh: "异常",
+		},
+		KeySettingsChannelsSecretConfigured: {
+			en: "Configured (leave blank to keep)",
+			zh: "已配置（留空保持不变）",
+		},
+		KeySettingsChannelsSecretConfiguredBadge: {en: "Configured", zh: "已配置"},
+		KeySettingsChannelsSecretPlaceholder:     {en: "Enter secret value", zh: "输入密钥内容"},
+		KeySettingsChannelsAllowedSenders:        {en: "Allowed senders", zh: "白名单发送者"},
+		KeySettingsChannelsAllowedSendersDesc: {
+			en: "Only paired or whitelisted sender IDs can interact with this host.",
+			zh: "仅已配对或白名单中的发送者 ID 可与本机交互。",
+		},
+		KeySettingsChannelsAllowedSendersEmpty: {
+			en: "No allowed senders yet. Generate a pairing code to bind.",
+			zh: "暂无白名单发送者，请生成配对码进行绑定。",
+		},
+		KeySettingsChannelsAddSenderPlaceholder: {en: "Sender ID", zh: "发送者 ID"},
+		KeySettingsChannelsAddSender:            {en: "Add", zh: "添加"},
+		KeySettingsChannelsRemoveSender:         {en: "Remove sender", zh: "移除发送者"},
+		KeySettingsChannelsPairingHeading:       {en: "Pairing", zh: "配对绑定"},
+		KeySettingsChannelsGeneratePairing:      {en: "Generate pairing code", zh: "生成配对码"},
+		KeySettingsChannelsPairingHint: {
+			en: "Send /bind %s in your remote channel before %s",
+			zh: "请在远程通道中发送 /bind %s（有效期至 %s）",
+		},
+		KeySettingsChannelsPairingHintNoExp: {
+			en: "Send /bind %s in your remote channel to authorize your account.",
+			zh: "请在远程通道中发送 /bind %s 以授权您的账号。",
+		},
+		KeySettingsChannelsPairingFailed: {en: "Failed to generate pairing code: %s", zh: "生成配对码失败：%s"},
+		KeySettingsChannelsCopyBind:      {en: "Copy /bind", zh: "复制 /bind"},
+		KeySettingsChannelsCopied:        {en: "Copied", zh: "已复制"},
+		KeySettingsChannelsActiveWatches: {en: "%d active sync(s)", zh: "%d 个活跃同步"},
+		KeySettingsChannelsDaemonOffline: {
+			en: "Connect to background daemon to load or manage channel plugins.",
+			zh: "连接后台守护进程后即可加载与管理远程通道插件。",
+		},
+		KeySettingsChannelsRequired: {en: "Required", zh: "必填"},
 	})
 }

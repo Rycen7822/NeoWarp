@@ -262,6 +262,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	})
 	adeHost.SetFeedEventHook(sh.updateFeedState)
 	adeHost.SetSwarmEventHook(sh.handleSwarmEvent)
+	adeHost.SetChannelStatusHook(sh.handleChannelStatusEvent)
 	adeHost.SetDaemonReconnectHook(sh.handleDaemonReconnect)
 	adeHost.SetDaemonHelloHook(func(version, binaryHash string) {
 		if sh.hotUpdate != nil {
@@ -2332,16 +2333,18 @@ func (sh *Shell) rightPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName s
 
 func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 	boards.RenderBoardPanel(boards.BoardDockProps{
-		Tokens:       tokens,
-		State:        sh.boardDockState,
-		Open:         sh.rightBoardOpen,
-		Boards:       sh.boardsSig,
-		FeedStates:   sh.feedStatesSig,
-		Warehouse:    sh.warehouseSig,
-		ToolHandler:  sh.openUIToolHandler(),
-		LivePolicy:   sh.liveUIPolicySignal(),
-		WindowPaused: sh.isWindowPaused(),
-		PostUI:       sh.postUI,
+		Tokens:         tokens,
+		State:          sh.boardDockState,
+		Open:           sh.rightBoardOpen,
+		Boards:         sh.boardsSig,
+		FeedStates:     sh.feedStatesSig,
+		Warehouse:      sh.warehouseSig,
+		RemoteChannels: sh.remoteChannelsSig,
+		RemoteWatches:  sh.boardRemoteWatchesSig,
+		ToolHandler:    sh.openUIToolHandler(),
+		LivePolicy:     sh.liveUIPolicySignal(),
+		WindowPaused:   sh.isWindowPaused(),
+		PostUI:         sh.postUI,
 		OnBoardVisibleChange: func(board bothome.BoardRecord, visible bool) {
 			sh.syncBoardFeedLeasesAsync(board, visible)
 		},
@@ -2359,6 +2362,12 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 		},
 		OnBoardEdit: func(boardID, fieldKey string, value any, expectedRev int64) {
 			sh.editBoardStateAsync(boardID, fieldKey, value, expectedRev)
+		},
+		OnRemoteSyncStart: func(board bothome.BoardRecord, channelID, externalThreadID string) {
+			sh.startBoardRemoteSyncAsync(board, channelID, externalThreadID)
+		},
+		OnRemoteSyncStop: func(board bothome.BoardRecord, watchID, channelID string) {
+			sh.stopBoardRemoteSyncAsync(board, watchID, channelID)
 		},
 		OnOpenWarehouse: func(templateID string, pinDirectly bool) {
 			sh.openWarehouseTemplate(templateID, "", "", pinDirectly)

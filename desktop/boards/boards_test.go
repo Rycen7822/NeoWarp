@@ -19,6 +19,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -1091,6 +1092,103 @@ func TestBoardDockReleasesIdleRuntimesOnCloseAndRebuildsWithState(t *testing.T) 
 	tt.Frame()
 	if !tt.HasText("Mode:errors") {
 		t.Fatalf("reopening board dock did not rebuild runtime with preserved state, texts=%v", tt.Texts())
+	}
+	assertBoardsReactiveClean(t, tt)
+}
+
+func TestBoardRemoteSyncControlsAndPicker(t *testing.T) {
+	toks := testBoardTokens(config.LocaleEN)
+	openSig := ui.NewSignal(true)
+	boardsSig := ui.NewSignalFunc([]bothome.BoardRecord{
+		{
+			ID:           "b-sync",
+			Title:        "Training Run",
+			Revision:     1,
+			OpenUISource: `root = Stack([Text("Loss 0.12")])`,
+		},
+	}, nil)
+	channelsSig := ui.NewSignalFunc[[]RemoteChannelOption](nil, nil)
+	watchesSig := ui.NewSignalFunc[[]RemoteWatchInfo](nil, nil)
+
+	var started []struct{ boardID, channelID, threadID string }
+	var stopped []struct{ boardID, watchID, channelID string }
+
+	ds := NewDockState()
+	tt := ui.NewTester(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			RenderBoardDock(BoardDockProps{
+				Tokens:         toks,
+				State:          ds,
+				Open:           openSig,
+				Boards:         boardsSig,
+				RemoteChannels: channelsSig,
+				RemoteWatches:  watchesSig,
+				OnRemoteSyncStart: func(board bothome.BoardRecord, channelID, threadID string) {
+					started = append(started, struct{ boardID, channelID, threadID string }{board.ID, channelID, threadID})
+				},
+				OnRemoteSyncStop: func(board bothome.BoardRecord, watchID, channelID string) {
+					stopped = append(stopped, struct{ boardID, watchID, channelID string }{board.ID, watchID, channelID})
+				},
+			})
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, ok := tt.Find(toks.T(i18n.KeyBoardRemoteSync)); ok {
+		t.Fatal("remote sync button must be hidden when no channel plugins are enabled")
+	}
+
+	channelsSig.Set([]RemoteChannelOption{
+		{ID: "relay-a", DisplayName: "Relay A", State: "connected", HasBoundThread: true},
+	})
+	tt.Frame()
+	if err := tt.Click(toks.T(i18n.KeyBoardRemoteSync)); err != nil {
+		t.Fatalf("click quick remote sync start: %v", err)
+	}
+	tt.Frame()
+	if len(started) != 1 || started[0].boardID != "b-sync" || started[0].channelID != "relay-a" {
+		t.Fatalf("started = %+v, want quick start for b-sync/relay-a", started)
+	}
+
+	watchesSig.Set([]RemoteWatchInfo{
+		{WatchID: "w-1", ChannelID: "relay-a", SourceID: "b-sync", ExternalThreadID: "th-1"},
+	})
+	tt.Frame()
+	if !tt.HasText(toks.T(i18n.KeyBoardRemoteSynced)) {
+		t.Fatal("expected Synced badge when board has active remote watch")
+	}
+	if err := tt.Click(toks.T(i18n.KeyBoardRemoteSyncStop)); err != nil {
+		t.Fatalf("click quick remote sync stop: %v", err)
+	}
+	tt.Frame()
+	if len(stopped) != 1 || stopped[0].watchID != "w-1" || stopped[0].channelID != "relay-a" {
+		t.Fatalf("stopped = %+v, want quick stop for w-1/relay-a", stopped)
+	}
+
+	watchesSig.Set(nil)
+	channelsSig.Set([]RemoteChannelOption{
+		{ID: "relay-a", DisplayName: "Relay A", State: "connected", HasBoundThread: true},
+		{ID: "relay-b", DisplayName: "Relay B", State: "connected", HasBoundThread: true},
+	})
+	tt.Frame()
+	if err := tt.Click(toks.T(i18n.KeyBoardRemoteSync)); err != nil {
+		t.Fatalf("open remote sync picker: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(toks.T(i18n.KeyBoardRemoteSyncDialogTitle)) {
+		t.Fatal("expected remote sync picker dialog when multiple channels are enabled")
+	}
+	if err := tt.Click("Select remote channel relay-b"); err != nil {
+		t.Fatalf("select relay-b in picker: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click(toks.T(i18n.KeyBoardRemoteSyncStart)); err != nil {
+		t.Fatalf("submit remote sync picker: %v", err)
+	}
+	tt.Frame()
+	if len(started) != 2 || started[1].channelID != "relay-b" {
+		t.Fatalf("started = %+v, want relay-b from picker", started)
 	}
 	assertBoardsReactiveClean(t, tt)
 }

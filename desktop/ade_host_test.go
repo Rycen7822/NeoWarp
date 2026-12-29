@@ -2612,3 +2612,183 @@ func TestPaneSwarmWSLWorkerGuardAndDiscoveryCancelOnClose(t *testing.T) {
 		t.Fatal("ensurePaneSwarmDiscoveryAsync/attach leaked watcher entry for closed pane")
 	}
 }
+
+func TestChannelHostRPCAndStatusEvent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarpd-channel-test"})
+	defer srv.CloseConnections()
+
+	var gotConfigure ChannelConfigureParams
+	var gotTest ChannelTestParams
+	var gotWatchStart ChannelWatchStartParams
+	var gotWatchStop ChannelWatchStopParams
+
+	srv.Register(MethodChannelList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return ChannelListResult{
+			Channels: []ChannelSummary{
+				{
+					ID:          "relay-1",
+					DisplayName: "Relay One",
+					Enabled:     true,
+					State:       "connected",
+					LatencyMs:   15,
+					ConfigSchema: []ChannelConfigField{
+						{Key: "endpoint", Type: "string", Required: true, LabelKey: "Endpoint"},
+						{Key: "token", Type: "secret", Required: true, LabelKey: "Token"},
+					},
+					Settings:          map[string]any{"endpoint": "https://relay.example"},
+					ConfiguredSecrets: []string{"token"},
+					AllowedSenders:    []string{"user-1"},
+					ActiveWatches:     1,
+				},
+			},
+		}, nil
+	})
+	srv.Register(MethodChannelConfigure, func(_ context.Context, raw json.RawMessage) (any, error) {
+		if err := json.Unmarshal(raw, &gotConfigure); err != nil {
+			return nil, err
+		}
+		return ChannelConfigureResult{OK: true, State: "connected", Message: "saved"}, nil
+	})
+	srv.Register(MethodChannelTest, func(_ context.Context, raw json.RawMessage) (any, error) {
+		if err := json.Unmarshal(raw, &gotTest); err != nil {
+			return nil, err
+		}
+		return ChannelTestResult{OK: true, LatencyMs: 21, Message: "ok"}, nil
+	})
+	srv.Register(MethodChannelPairingCreate, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p ChannelPairingCreateParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return ChannelPairingCreateResult{Code: "123456", ExpiresAt: "2026-12-30T02:00:00Z"}, nil
+	})
+	srv.Register(MethodChannelWatchStart, func(_ context.Context, raw json.RawMessage) (any, error) {
+		if err := json.Unmarshal(raw, &gotWatchStart); err != nil {
+			return nil, err
+		}
+		return ChannelWatchStartResult{WatchID: "watch-1", ExternalThreadID: "th-9", Active: true}, nil
+	})
+	srv.Register(MethodChannelWatchStop, func(_ context.Context, raw json.RawMessage) (any, error) {
+		if err := json.Unmarshal(raw, &gotWatchStop); err != nil {
+			return nil, err
+		}
+		return ChannelWatchStopResult{OK: true, Stopped: 1}, nil
+	})
+	srv.Register(MethodChannelWatchList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return ChannelWatchListResult{
+			Watches: []ChannelWatchSummary{
+				{
+					WatchID:          "watch-1",
+					ChannelID:        "relay-1",
+					SourceKind:       "board",
+					SourceID:         "board-1",
+					ExternalThreadID: "th-9",
+					RefreshSec:       5,
+				},
+			},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(callCtx context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Topic string `json:"topic"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if p.Topic != "" {
+			_ = srv.SubscribeConn(callCtx, p.Topic)
+		}
+		return map[string]any{"ok": true}, nil
+	})
+
+	host, err := NewADEHost(ADEHostConfig{
+		DataDir: t.TempDir(),
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			go func() {
+				_ = srv.ServeConn(ctx, sSide)
+			}()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = host.Close(context.Background()) }()
+
+	statusCh := make(chan ChannelStatusEvent, 1)
+	host.SetChannelStatusHook(func(ev ChannelStatusEvent) {
+		select {
+		case statusCh <- ev:
+		default:
+		}
+	})
+
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-channel-rpc-test`}
+	cli, err := host.ConnectDaemon(ctx, &ep)
+	if err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	channels, err := host.ListChannels(ctx, false)
+	if err != nil || len(channels) != 1 || channels[0].ID != "relay-1" {
+		t.Fatalf("ListChannels = (%+v, %v)", channels, err)
+	}
+	cfgRes, err := host.ConfigureChannel(ctx, ChannelConfigureParams{
+		ChannelID:      "relay-1",
+		Enabled:        true,
+		Settings:       map[string]any{"endpoint": "https://relay.example"},
+		Secrets:        map[string]string{"token": "sec-1"},
+		AllowedSenders: []string{"user-1"},
+	})
+	if err != nil || !cfgRes.OK || gotConfigure.Secrets["token"] != "sec-1" {
+		t.Fatalf("ConfigureChannel = (%+v, %v), params=%+v", cfgRes, err, gotConfigure)
+	}
+	testRes, err := host.TestChannel(ctx, ChannelTestParams{
+		ChannelID: "relay-1",
+		Settings:  map[string]any{"endpoint": "https://relay.example"},
+	})
+	if err != nil || !testRes.OK || testRes.LatencyMs != 21 || gotTest.ChannelID != "relay-1" {
+		t.Fatalf("TestChannel = (%+v, %v)", testRes, err)
+	}
+	pairRes, err := host.CreateChannelPairing(ctx, "relay-1")
+	if err != nil || pairRes.Code != "123456" {
+		t.Fatalf("CreateChannelPairing = (%+v, %v)", pairRes, err)
+	}
+	startRes, err := host.StartChannelWatch(ctx, ChannelWatchStartParams{
+		ChannelID:        "relay-1",
+		SourceKind:       "board",
+		SourceID:         "board-1",
+		ExternalThreadID: "th-9",
+	})
+	if err != nil || !startRes.Active || startRes.WatchID != "watch-1" || gotWatchStart.SourceID != "board-1" {
+		t.Fatalf("StartChannelWatch = (%+v, %v)", startRes, err)
+	}
+	watches, err := host.ListChannelWatches(ctx, ChannelWatchListParams{SourceKind: "board"}, false)
+	if err != nil || len(watches) != 1 || watches[0].WatchID != "watch-1" {
+		t.Fatalf("ListChannelWatches = (%+v, %v)", watches, err)
+	}
+	stopRes, err := host.StopChannelWatch(ctx, ChannelWatchStopParams{WatchID: "watch-1", ChannelID: "relay-1"})
+	if err != nil || !stopRes.OK || stopRes.Stopped != 1 || gotWatchStop.WatchID != "watch-1" {
+		t.Fatalf("StopChannelWatch = (%+v, %v)", stopRes, err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodEventSubscribe, map[string]any{"topic": ChannelEventTopic}, nil); err != nil {
+		t.Fatalf("event.subscribe channel: %v", err)
+	}
+	srv.NotifyTopic(ChannelEventTopic, MethodChannelStatusEvent, ChannelStatusEvent{
+		ChannelID:     "relay-1",
+		State:         "error",
+		StatusMessage: "auth expired",
+		LatencyMs:     0,
+	})
+	select {
+	case ev := <-statusCh:
+		if ev.ChannelID != "relay-1" || ev.State != "error" || ev.StatusMessage != "auth expired" {
+			t.Fatalf("unexpected channel status event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for channel.status event")
+	}
+}

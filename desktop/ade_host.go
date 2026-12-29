@@ -166,6 +166,7 @@ type ADEHost struct {
 	onDrainingAttach      func(context.Context, *ipc.Client)
 	onFeedEvent           func(feedID, state string)
 	onSwarmEvent          func(sessionID string, snap swarmcore.Snapshot)
+	onChannelStatus       func(ev ChannelStatusEvent)
 	onDaemonRequest       func(ctx context.Context, method string, params json.RawMessage) (any, error)
 	origDaemonRequest     func(ctx context.Context, method string, params json.RawMessage) (any, error)
 	reconnectMu           sync.Mutex
@@ -611,6 +612,13 @@ func (h *ADEHost) SetSwarmEventHook(fn func(sessionID string, snap swarmcore.Sna
 	h.mu.Unlock()
 }
 
+// SetChannelStatusHook registers a callback invoked for incoming daemon channel status events.
+func (h *ADEHost) SetChannelStatusHook(fn func(ev ChannelStatusEvent)) {
+	h.mu.Lock()
+	h.onChannelStatus = fn
+	h.mu.Unlock()
+}
+
 func (h *ADEHost) notifyDaemonReconnected(client *ipc.Client) {
 	if client == nil {
 		return
@@ -653,6 +661,18 @@ func (h *ADEHost) notifySwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 	h.mu.Unlock()
 	if fn != nil {
 		fn(sessionID, snap)
+	}
+}
+
+func (h *ADEHost) notifyChannelStatusEvent(ev ChannelStatusEvent) {
+	if strings.TrimSpace(ev.ChannelID) == "" {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onChannelStatus
+	h.mu.Unlock()
+	if fn != nil {
+		fn(ev)
 	}
 }
 
