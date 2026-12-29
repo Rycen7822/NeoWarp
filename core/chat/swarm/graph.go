@@ -301,6 +301,9 @@ func BuildMentionsGraph(snap Snapshot, opts GraphOptions) MentionsGraph {
 
 	visible := make(map[string]Member, len(snap.Members))
 	for _, m := range snap.Members {
+		if m.Internal && m.LastPostSeq == 0 {
+			continue
+		}
 		if opts.HideInactive && m.Group == GroupRetired {
 			continue
 		}

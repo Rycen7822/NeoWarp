@@ -50,6 +50,7 @@ type Member struct {
 	ConversationID  string      `json:"conversation_id,omitempty"`
 	Role            string      `json:"role,omitempty"`
 	Group           MemberGroup `json:"group"`
+	Internal        bool        `json:"internal,omitempty"`
 	Phase           string      `json:"phase,omitempty"`
 	WakeMode        string      `json:"wake_mode,omitempty"`
 	Killed          bool        `json:"killed,omitempty"`

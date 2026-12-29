@@ -78,6 +78,9 @@ func renderRunningCard(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, ac
 	p := t.Palette
 	var running []swarmcore.Member
 	for _, m := range snap.Members {
+		if m.Internal {
+			continue
+		}
 		if m.Group == swarmcore.GroupActive || (m.Group == swarmcore.GroupStandingBy && m.InReview) {
 			running = append(running, m)
 		}
@@ -538,7 +541,7 @@ func renderTeamSection(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, ac
 
 		shown := 0
 		for _, m := range snap.Members {
-			if m.Group == swarmcore.GroupCoordinator || m.Group == swarmcore.GroupRetired {
+			if m.Group == swarmcore.GroupCoordinator || m.Group == swarmcore.GroupRetired || m.Internal {
 				continue
 			}
 			member := m

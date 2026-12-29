@@ -125,7 +125,7 @@ func renderAllTeamAvatarBox(t kit.Tokens, members []swarmcore.Member, size float
 	names := make([]string, 0, 4)
 	groups := make([]swarmcore.MemberGroup, 0, 4)
 	for _, m := range members {
-		if m.Group == swarmcore.GroupCoordinator {
+		if m.Group == swarmcore.GroupCoordinator || m.Internal {
 			continue
 		}
 		names = append(names, m.Name)

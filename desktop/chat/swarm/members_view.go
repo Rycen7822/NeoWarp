@@ -43,6 +43,9 @@ func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 				var active, standing, retired []swarmcore.Member
 				for i := range snap.Members {
 					m := snap.Members[i]
+					if m.Internal && q == "" {
+						continue
+					}
 					if q != "" &&
 						!strings.Contains(strings.ToLower(m.Name), q) &&
 						!strings.Contains(strings.ToLower(m.TaskTitle), q) &&

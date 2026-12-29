@@ -251,7 +251,7 @@ func computeSwarmFingerprint(swarmDir, appDataRoot string, members []Member) str
 		appendFileStatFP(&b, filepath.Join(swarmDir, name))
 	}
 	for _, m := range members {
-		if m.Group != GroupActive || m.ConversationID == "" {
+		if m.Internal || m.Group != GroupActive || m.ConversationID == "" {
 			continue
 		}
 		if p, ok := resolveWorkerTranscriptFile(appDataRoot, m.ConversationID); ok {

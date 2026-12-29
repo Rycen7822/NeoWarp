@@ -685,3 +685,88 @@ func TestReadWorkerTranscriptPrefixCheckpointAndRewriteInvalidation(t *testing.T
 		t.Fatalf("rewrite must invalidate prefix checkpoint, got %+v", p3)
 	}
 }
+
+func TestParseSessionExcludesBuiltInStallMonitorFromTasksAndStatus(t *testing.T) {
+	root := t.TempDir()
+	sid := "sess-stall-monitor"
+	swarmDir := filepath.Join(root, "brain", sid, ".system_generated", "swarm")
+	if err := os.MkdirAll(swarmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(swarmDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("swarm.json", `{"version":1,"swarm_id":"sw-mon","created_at":"2026-12-30T00:00:00Z"}`)
+	writeFile("members.json", `{
+		"title": "Monitor Filtering",
+		"members": {
+			"coordinator": {"conversation_id":"c0","role":"coordinator","phase":"RUNNING","wake_mode":"working","killed":false},
+			"builder": {"conversation_id":"c1","role":"worker","phase":"KILLED","wake_mode":"mentions","killed":true},
+			"monitor": {"conversation_id":"c2","role":"worker","phase":"RUNNING","wake_mode":"anything","killed":false}
+		}
+	}`)
+	writeFile("plan.json", `{
+		"goal": {"title": "Ship feature", "line": "Complete build."},
+		"tasks": {"builder": "Build feature"},
+		"threads": [{"id":"t1","title":"Build","tasks":["builder"]}]
+	}`)
+	writeFile("board.jsonl", strings.Join([]string{
+		`{"seq":1,"agent":"coordinator","kind":"brief","text":"@builder Build feature","time":"2026-12-30T00:00:01Z"}`,
+		`{"seq":2,"agent":"coordinator","kind":"brief",` +
+			`"text":"@monitor You are this swarm's stall monitor. Load the swarm_monitor skill.","time":"2026-12-30T00:00:02Z"}`,
+		`{"seq":3,"agent":"builder","text":"@coordinator [done] Built","time":"2026-12-30T00:01:00Z"}`,
+	}, "\n")+"\n")
+
+	snap, err := ReadSnapshot(root, sid, 1)
+	if err != nil {
+		t.Fatalf("ReadSnapshot: %v", err)
+	}
+	if snap.Status != StatusDone {
+		t.Fatalf("Status = %q, want %q", snap.Status, StatusDone)
+	}
+	if snap.TasksDone != 1 || snap.TasksTotal != 1 || snap.OpenThreads != 0 {
+		t.Fatalf("tasks = %d/%d open=%d, want 1/1 open=0", snap.TasksDone, snap.TasksTotal, snap.OpenThreads)
+	}
+	if snap.ActiveCount != 0 || snap.StandingByCount != 0 || snap.RetiredCount != 1 {
+		t.Fatalf("counts = active:%d standing:%d retired:%d, want 0/0/1",
+			snap.ActiveCount, snap.StandingByCount, snap.RetiredCount)
+	}
+	for _, th := range snap.Threads {
+		if th.ID == "active-work" {
+			t.Fatalf("unexpected Active Work thread from built-in monitor: %+v", th)
+		}
+	}
+	var sawInternal bool
+	for _, m := range snap.Members {
+		if m.Name == "monitor" && m.Internal {
+			sawInternal = true
+		}
+	}
+	if !sawInternal {
+		t.Fatalf("expected monitor member flagged Internal=true: %+v", snap.Members)
+	}
+	mg := BuildMentionsGraph(snap, GraphOptions{})
+	for _, n := range mg.Nodes {
+		if n.Name == "monitor" {
+			t.Fatalf("silent internal monitor should be omitted from mentions graph: %+v", mg.Nodes)
+		}
+	}
+
+	writeFile("plan.json", `{
+		"goal": {"title": "Monitor feature", "line": "Custom worker named monitor."},
+		"tasks": {"builder": "Build feature", "monitor": "Implement metrics monitor"},
+		"threads": [{"id":"t1","title":"Build","tasks":["builder","monitor"]}]
+	}`)
+	plannedSnap, err := ReadSnapshot(root, sid, 2)
+	if err != nil {
+		t.Fatalf("ReadSnapshot(planned): %v", err)
+	}
+	if plannedSnap.TasksTotal != 2 || plannedSnap.Status != StatusIdle {
+		t.Fatalf("explicitly planned monitor worker must not be treated as internal: tasks=%d/%d status=%q",
+			plannedSnap.TasksDone, plannedSnap.TasksTotal, plannedSnap.Status)
+	}
+}

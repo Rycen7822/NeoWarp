@@ -583,9 +583,12 @@ func ReadSnapshot(appDataRoot, providerSessionID string, rev uint64) (Snapshot, 
 		}
 	}
 
-	members := buildMembers(membersFile.Members, planFile.Tasks, briefByMember, lastPostByMember, subMeta, root)
+	members := buildMembers(membersFile.Members, planFile, briefByMember, lastPostByMember, subMeta, root)
 	snap.Members = members
 	for _, m := range members {
+		if m.Internal {
+			continue
+		}
 		switch m.Group {
 		case GroupActive:
 			snap.ActiveCount++
@@ -622,7 +625,7 @@ func ReadSnapshot(appDataRoot, providerSessionID string, rev uint64) (Snapshot, 
 
 func buildMembers(
 	raw map[string]diskMemberRecord,
-	planTasks map[string]string,
+	plan diskPlanFile,
 	briefByMember map[string]string,
 	lastPostByMember map[string]Post,
 	subMeta map[string]diskSubagentMeta,
@@ -631,6 +634,7 @@ func buildMembers(
 	out := make([]Member, 0, len(raw))
 	for name, rec := range raw {
 		group := classifyMemberGroup(name, rec)
+		internal := isInternalSwarmMonitor(name, briefByMember[name], plan)
 		model := firstNonEmpty(rec.AppliedModel, rec.Model, rec.DesiredModel)
 		wsMode := strings.TrimSpace(rec.WorkspaceMode)
 		wsPath := ""
@@ -641,21 +645,22 @@ func buildMembers(
 				wsPath = shortenWorkspaceURI(sm.WorkspaceUris[0])
 			}
 		}
-		taskTitle := strings.TrimSpace(planTasks[name])
+		taskTitle := strings.TrimSpace(plan.Tasks[name])
 		if taskTitle == "" {
 			taskTitle = briefByMember[name]
 		}
 		lp := lastPostByMember[name]
 		curAction := ""
-		if group == GroupActive && rec.ConversationID != "" {
+		if !internal && group == GroupActive && rec.ConversationID != "" {
 			curAction = ReadWorkerLatestActivity(appDataRoot, rec.ConversationID)
 		}
-		inReview := detectMemberInReview(group, lp)
+		inReview := !internal && detectMemberInReview(group, lp)
 		out = append(out, Member{
 			Name:            name,
 			ConversationID:  rec.ConversationID,
 			Role:            rec.Role,
 			Group:           group,
+			Internal:        internal,
 			Phase:           rec.Phase,
 			WakeMode:        rec.WakeMode,
 			Killed:          rec.Killed,
@@ -683,6 +688,24 @@ func buildMembers(
 		return out[i].Name < out[j].Name
 	})
 	return out
+}
+
+func isInternalSwarmMonitor(name, brief string, plan diskPlanFile) bool {
+	if strings.TrimSpace(plan.Tasks[name]) != "" {
+		return false
+	}
+	for _, th := range plan.Threads {
+		for _, taskMember := range th.Tasks {
+			if taskMember == name {
+				return false
+			}
+		}
+	}
+	lowBrief := strings.ToLower(strings.TrimSpace(brief))
+	if strings.Contains(lowBrief, "swarm_monitor") || strings.Contains(lowBrief, "stall monitor") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(name), "monitor") && lowBrief == ""
 }
 
 func classifyMemberGroup(name string, rec diskMemberRecord) MemberGroup {
@@ -752,7 +775,7 @@ func buildThreads(members []Member, plan diskPlanFile, hasPlan bool) ([]Thread, 
 	var workers []Member
 	for _, m := range members {
 		byName[m.Name] = m
-		if m.Group != GroupCoordinator {
+		if m.Group != GroupCoordinator && !m.Internal {
 			workers = append(workers, m)
 		}
 	}
@@ -768,7 +791,7 @@ func buildThreads(members []Member, plan diskPlanFile, hasPlan bool) ([]Thread, 
 			}
 			for _, mName := range pt.Tasks {
 				m, ok := byName[mName]
-				if !ok || m.Group == GroupCoordinator {
+				if !ok || m.Group == GroupCoordinator || m.Internal {
 					continue
 				}
 				assigned[mName] = true

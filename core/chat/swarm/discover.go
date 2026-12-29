@@ -196,6 +196,9 @@ func swarmHasLiveWorker(swarmDir string) bool {
 		return false
 	}
 	for name, rec := range mf.Members {
+		if strings.EqualFold(strings.TrimSpace(name), "monitor") {
+			continue
+		}
 		if classifyMemberGroup(name, rec) == GroupActive {
 			return true
 		}
