@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -212,6 +214,152 @@ type SecretPattern struct {
 	Pattern string `json:"pattern"`
 }
 
+// ChannelConfig stores non-secret per-channel settings and sender allowlists.
+type ChannelConfig struct {
+	Enabled        bool           `json:"enabled,omitempty"`
+	Settings       map[string]any `json:"settings,omitempty"`
+	AllowedSenders []string       `json:"allowed_senders,omitempty"`
+}
+
+// Clone returns a deep defensive copy of c.
+func (c ChannelConfig) Clone() ChannelConfig {
+	return ChannelConfig{
+		Enabled:        c.Enabled,
+		Settings:       cloneAnyMap(c.Settings),
+		AllowedSenders: slices.Clone(c.AllowedSenders),
+	}
+}
+
+// Normalized returns a defensive copy with trimmed, deduplicated sender IDs and clean keys.
+func (c ChannelConfig) Normalized() ChannelConfig {
+	out := ChannelConfig{
+		Enabled: c.Enabled,
+	}
+	if len(c.Settings) > 0 {
+		cleaned := make(map[string]any, len(c.Settings))
+		for k, v := range c.Settings {
+			tk := strings.TrimSpace(k)
+			if tk == "" {
+				continue
+			}
+			cleaned[tk] = cloneAnyValue(v)
+		}
+		if len(cleaned) > 0 {
+			out.Settings = cleaned
+		}
+	}
+	if len(c.AllowedSenders) > 0 {
+		seen := make(map[string]struct{}, len(c.AllowedSenders))
+		senders := make([]string, 0, len(c.AllowedSenders))
+		for _, raw := range c.AllowedSenders {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			senders = append(senders, id)
+		}
+		if len(senders) > 0 {
+			out.AllowedSenders = senders
+		}
+	}
+	return out
+}
+
+// Equal reports whether c and other have equivalent normalized values.
+func (c ChannelConfig) Equal(other ChannelConfig) bool {
+	nc := c.Normalized()
+	no := other.Normalized()
+	if nc.Enabled != no.Enabled {
+		return false
+	}
+	if !slices.Equal(nc.AllowedSenders, no.AllowedSenders) {
+		return false
+	}
+	return reflect.DeepEqual(nc.Settings, no.Settings)
+}
+
+// CloneChannels returns a deep defensive copy of src.
+func CloneChannels(src map[string]ChannelConfig) map[string]ChannelConfig {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]ChannelConfig, len(src))
+	for k, v := range src {
+		out[k] = v.Clone()
+	}
+	return out
+}
+
+// NormalizeChannels canonicalizes channel IDs and normalizes each ChannelConfig entry.
+func NormalizeChannels(src map[string]ChannelConfig) map[string]ChannelConfig {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]ChannelConfig, len(src))
+	for k, v := range src {
+		id := strings.ToLower(strings.TrimSpace(k))
+		if id == "" {
+			continue
+		}
+		out[id] = v.Normalized()
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ChannelsEqual reports whether a and b have equivalent normalized channel configurations.
+func ChannelsEqual(a, b map[string]ChannelConfig) bool {
+	na := NormalizeChannels(a)
+	nb := NormalizeChannels(b)
+	if len(na) != len(nb) {
+		return false
+	}
+	for k, va := range na {
+		vb, ok := nb[k]
+		if !ok || !va.Equal(vb) {
+			return false
+		}
+	}
+	return true
+}
+
+func cloneAnyMap(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneAnyValue(v)
+	}
+	return out
+}
+
+func cloneAnyValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(val)
+	case []any:
+		if len(val) == 0 {
+			return nil
+		}
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = cloneAnyValue(item)
+		}
+		return out
+	case []string:
+		return slices.Clone(val)
+	default:
+		return v
+	}
+}
+
 var ErrUnsupportedSchemaVersion = errors.New("config: unsupported settings schema version")
 
 type Locale string
@@ -268,81 +416,82 @@ type WindowLayout struct {
 
 // Settings is the root versioned local JSON config document; UIFont and TerminalFont are strictly independent.
 type Settings struct {
-	SchemaVersion                   int               `json:"schema_version"`
-	Locale                          Locale            `json:"locale"`
-	Theme                           ThemeRef          `json:"theme"`
-	LightTheme                      ThemeRef          `json:"light_theme,omitempty"`
-	DarkTheme                       ThemeRef          `json:"dark_theme,omitempty"`
-	UIFont                          FontSpec          `json:"ui_font"`
-	TerminalFont                    FontSpec          `json:"terminal_font"`
-	InputMode                       InputMode         `json:"input_mode,omitempty"`
-	InputPosition                   InputPosition     `json:"input_position,omitempty"`
-	SyncThemeWithOS                 bool              `json:"sync_theme_with_os,omitempty"`
-	ConfirmBeforeClosing            bool              `json:"confirm_before_closing,omitempty"`
-	OpenWindowsAtCustomSize         bool              `json:"open_windows_at_custom_size,omitempty"`
-	CustomWindowCols                int               `json:"custom_window_cols,omitempty"`
-	CustomWindowRows                int               `json:"custom_window_rows,omitempty"`
-	ShellIntegration                *bool             `json:"shell_integration,omitempty"`
-	WindowOpacity                   int               `json:"window_opacity,omitempty"`
-	UIZoom                          int               `json:"ui_zoom,omitempty"`
-	MotionMode                      MotionMode        `json:"motion_mode,omitempty"`
-	DimInactivePanes                *bool             `json:"dim_inactive_panes,omitempty"`
-	FocusFollowsMouse               bool              `json:"focus_follows_mouse,omitempty"`
-	MinimumContrast                 float32           `json:"minimum_contrast,omitempty"`
-	TerminalFontLigatures           *bool             `json:"terminal_font_ligatures,omitempty"`
-	CursorType                      CursorStyle       `json:"cursor_type,omitempty"`
-	CursorBlink                     *bool             `json:"cursor_blink,omitempty"`
-	ShowTabIndicators               *bool             `json:"show_tab_indicators,omitempty"`
-	TabClosePosition                TabClosePosition  `json:"tab_close_position,omitempty"`
-	NewTabPlacement                 NewTabPlacement   `json:"new_tab_placement,omitempty"`
-	TerminalPadding                 *int              `json:"terminal_padding,omitempty"`
-	OpenFilesExternally             bool              `json:"open_files_externally,omitempty"`
-	EditorLineNumbers               EditorLineNumbers `json:"editor_line_numbers,omitempty"`
-	PreviewWordWrap                 bool              `json:"preview_word_wrap,omitempty"`
-	ReviewWordWrap                  bool              `json:"review_word_wrap,omitempty"`
-	ReviewDiffLayout                DiffLayout        `json:"review_diff_layout,omitempty"`
-	AutoCollapseDiffLines           *int              `json:"auto_collapse_diff_lines,omitempty"`
-	RestoreSessionOnStartup         *bool             `json:"restore_session_on_startup,omitempty"`
-	ScrollMultiplier                float32           `json:"scroll_multiplier,omitempty"`
-	ScrollbackMiB                   int               `json:"scrollback_mib,omitempty"`
-	StartupShell                    string            `json:"startup_shell,omitempty"`
-	CustomShellPath                 string            `json:"custom_shell_path,omitempty"`
-	WorkingDirMode                  WorkingDirMode    `json:"working_dir_mode,omitempty"`
-	CustomWorkingDir                string            `json:"custom_working_dir,omitempty"`
-	UndoCloseEnabled                *bool             `json:"undo_close_enabled,omitempty"`
-	UndoCloseMax                    int               `json:"undo_close_max,omitempty"`
-	OptionAsAlt                     bool              `json:"option_as_alt,omitempty"`
-	MiddleClickPaste                *bool             `json:"middle_click_paste,omitempty"`
-	RightClickAction                RightClickAction  `json:"right_click_action,omitempty"`
-	CopyOnSelect                    *bool             `json:"copy_on_select,omitempty"`
-	ClipboardPolicy                 ClipboardPolicy   `json:"clipboard_policy,omitempty"`
-	ShowExitMessage                 bool              `json:"show_exit_message,omitempty"`
-	GraphicsBackend                 GraphicsBackend   `json:"graphics_backend,omitempty"`
-	PreferLowPowerGPU               *bool             `json:"prefer_low_power_gpu,omitempty"`
-	HotUpdateAutoSwap               bool              `json:"hot_update_auto_swap,omitempty"`
-	SecretRedactionEnabled          *bool             `json:"secret_redaction_enabled,omitempty"`
-	CustomSecretPatterns            []SecretPattern   `json:"custom_secret_patterns,omitempty"`
-	ChatDefaultAgent                string            `json:"chat_default_agent,omitempty"`
-	ChatQueueFollowUps              *bool             `json:"chat_queue_follow_ups,omitempty"`
-	ChatContentWidth                string            `json:"chat_content_width,omitempty"`
-	ChatExpandHeight                string            `json:"chat_expand_height,omitempty"`
-	ChatStepsExpandHeight           string            `json:"chat_steps_expand_height,omitempty"`
-	ChatThinkingExpandHeight        string            `json:"chat_thinking_expand_height,omitempty"`
-	ChatToolOutputExpandHeight      string            `json:"chat_tool_output_expand_height,omitempty"`
-	ChatInlineDiffExpandHeight      string            `json:"chat_inline_diff_expand_height,omitempty"`
-	ChatFontScale                   int               `json:"chat_font_scale,omitempty"`
-	BotsEnabled                     bool              `json:"bots_enabled,omitempty"`
-	BotsKeepDaemonAlive             bool              `json:"bots_keep_daemon_alive,omitempty"`
-	BotsAutoApproveUIActions        bool              `json:"bots_auto_approve_ui_actions,omitempty"`
-	LiveUIMinRefreshSec             int               `json:"live_ui_min_refresh_sec,omitempty"`
-	LiveUIMaxPoints                 int               `json:"live_ui_max_points,omitempty"`
-	LiveUIIdleSlowdownSec           *int              `json:"live_ui_idle_slowdown_sec,omitempty"`
-	LiveUIAutoPauseInactive         *bool             `json:"live_ui_auto_pause_inactive,omitempty"`
-	LiveUILoopbackHTTPEnabled       *bool             `json:"live_ui_loopback_http_enabled,omitempty"`
-	AgentSelfControlPluginEnabled   bool              `json:"agent_self_control_plugin_enabled,omitempty"`
-	AgentSelfControlExternalClients bool              `json:"agent_self_control_external_clients,omitempty"`
-	Keybindings                     []Keybinding      `json:"keybindings,omitempty"`
-	Layout                          WindowLayout      `json:"layout"`
+	SchemaVersion                   int                      `json:"schema_version"`
+	Locale                          Locale                   `json:"locale"`
+	Theme                           ThemeRef                 `json:"theme"`
+	LightTheme                      ThemeRef                 `json:"light_theme,omitempty"`
+	DarkTheme                       ThemeRef                 `json:"dark_theme,omitempty"`
+	UIFont                          FontSpec                 `json:"ui_font"`
+	TerminalFont                    FontSpec                 `json:"terminal_font"`
+	InputMode                       InputMode                `json:"input_mode,omitempty"`
+	InputPosition                   InputPosition            `json:"input_position,omitempty"`
+	SyncThemeWithOS                 bool                     `json:"sync_theme_with_os,omitempty"`
+	ConfirmBeforeClosing            bool                     `json:"confirm_before_closing,omitempty"`
+	OpenWindowsAtCustomSize         bool                     `json:"open_windows_at_custom_size,omitempty"`
+	CustomWindowCols                int                      `json:"custom_window_cols,omitempty"`
+	CustomWindowRows                int                      `json:"custom_window_rows,omitempty"`
+	ShellIntegration                *bool                    `json:"shell_integration,omitempty"`
+	WindowOpacity                   int                      `json:"window_opacity,omitempty"`
+	UIZoom                          int                      `json:"ui_zoom,omitempty"`
+	MotionMode                      MotionMode               `json:"motion_mode,omitempty"`
+	DimInactivePanes                *bool                    `json:"dim_inactive_panes,omitempty"`
+	FocusFollowsMouse               bool                     `json:"focus_follows_mouse,omitempty"`
+	MinimumContrast                 float32                  `json:"minimum_contrast,omitempty"`
+	TerminalFontLigatures           *bool                    `json:"terminal_font_ligatures,omitempty"`
+	CursorType                      CursorStyle              `json:"cursor_type,omitempty"`
+	CursorBlink                     *bool                    `json:"cursor_blink,omitempty"`
+	ShowTabIndicators               *bool                    `json:"show_tab_indicators,omitempty"`
+	TabClosePosition                TabClosePosition         `json:"tab_close_position,omitempty"`
+	NewTabPlacement                 NewTabPlacement          `json:"new_tab_placement,omitempty"`
+	TerminalPadding                 *int                     `json:"terminal_padding,omitempty"`
+	OpenFilesExternally             bool                     `json:"open_files_externally,omitempty"`
+	EditorLineNumbers               EditorLineNumbers        `json:"editor_line_numbers,omitempty"`
+	PreviewWordWrap                 bool                     `json:"preview_word_wrap,omitempty"`
+	ReviewWordWrap                  bool                     `json:"review_word_wrap,omitempty"`
+	ReviewDiffLayout                DiffLayout               `json:"review_diff_layout,omitempty"`
+	AutoCollapseDiffLines           *int                     `json:"auto_collapse_diff_lines,omitempty"`
+	RestoreSessionOnStartup         *bool                    `json:"restore_session_on_startup,omitempty"`
+	ScrollMultiplier                float32                  `json:"scroll_multiplier,omitempty"`
+	ScrollbackMiB                   int                      `json:"scrollback_mib,omitempty"`
+	StartupShell                    string                   `json:"startup_shell,omitempty"`
+	CustomShellPath                 string                   `json:"custom_shell_path,omitempty"`
+	WorkingDirMode                  WorkingDirMode           `json:"working_dir_mode,omitempty"`
+	CustomWorkingDir                string                   `json:"custom_working_dir,omitempty"`
+	UndoCloseEnabled                *bool                    `json:"undo_close_enabled,omitempty"`
+	UndoCloseMax                    int                      `json:"undo_close_max,omitempty"`
+	OptionAsAlt                     bool                     `json:"option_as_alt,omitempty"`
+	MiddleClickPaste                *bool                    `json:"middle_click_paste,omitempty"`
+	RightClickAction                RightClickAction         `json:"right_click_action,omitempty"`
+	CopyOnSelect                    *bool                    `json:"copy_on_select,omitempty"`
+	ClipboardPolicy                 ClipboardPolicy          `json:"clipboard_policy,omitempty"`
+	ShowExitMessage                 bool                     `json:"show_exit_message,omitempty"`
+	GraphicsBackend                 GraphicsBackend          `json:"graphics_backend,omitempty"`
+	PreferLowPowerGPU               *bool                    `json:"prefer_low_power_gpu,omitempty"`
+	HotUpdateAutoSwap               bool                     `json:"hot_update_auto_swap,omitempty"`
+	SecretRedactionEnabled          *bool                    `json:"secret_redaction_enabled,omitempty"`
+	CustomSecretPatterns            []SecretPattern          `json:"custom_secret_patterns,omitempty"`
+	ChatDefaultAgent                string                   `json:"chat_default_agent,omitempty"`
+	ChatQueueFollowUps              *bool                    `json:"chat_queue_follow_ups,omitempty"`
+	ChatContentWidth                string                   `json:"chat_content_width,omitempty"`
+	ChatExpandHeight                string                   `json:"chat_expand_height,omitempty"`
+	ChatStepsExpandHeight           string                   `json:"chat_steps_expand_height,omitempty"`
+	ChatThinkingExpandHeight        string                   `json:"chat_thinking_expand_height,omitempty"`
+	ChatToolOutputExpandHeight      string                   `json:"chat_tool_output_expand_height,omitempty"`
+	ChatInlineDiffExpandHeight      string                   `json:"chat_inline_diff_expand_height,omitempty"`
+	ChatFontScale                   int                      `json:"chat_font_scale,omitempty"`
+	BotsEnabled                     bool                     `json:"bots_enabled,omitempty"`
+	BotsKeepDaemonAlive             bool                     `json:"bots_keep_daemon_alive,omitempty"`
+	BotsAutoApproveUIActions        bool                     `json:"bots_auto_approve_ui_actions,omitempty"`
+	LiveUIMinRefreshSec             int                      `json:"live_ui_min_refresh_sec,omitempty"`
+	LiveUIMaxPoints                 int                      `json:"live_ui_max_points,omitempty"`
+	LiveUIIdleSlowdownSec           *int                     `json:"live_ui_idle_slowdown_sec,omitempty"`
+	LiveUIAutoPauseInactive         *bool                    `json:"live_ui_auto_pause_inactive,omitempty"`
+	LiveUILoopbackHTTPEnabled       *bool                    `json:"live_ui_loopback_http_enabled,omitempty"`
+	AgentSelfControlPluginEnabled   bool                     `json:"agent_self_control_plugin_enabled,omitempty"`
+	AgentSelfControlExternalClients bool                     `json:"agent_self_control_external_clients,omitempty"`
+	Channels                        map[string]ChannelConfig `json:"channels,omitempty"`
+	Keybindings                     []Keybinding             `json:"keybindings,omitempty"`
+	Layout                          WindowLayout             `json:"layout"`
 }
 
 func boolOrDefault(v *bool, def bool) bool {
@@ -677,6 +826,69 @@ func (s Settings) EffectiveLiveUIAutoPauseInactive() bool {
 
 func (s Settings) EffectiveLiveUILoopbackHTTPEnabled() bool {
 	return boolOrDefault(s.LiveUILoopbackHTTPEnabled, true)
+}
+
+// ChannelConfig returns a defensive copy of the configured channel entry by ID.
+func (s Settings) ChannelConfig(channelID string) (ChannelConfig, bool) {
+	if len(s.Channels) == 0 {
+		return ChannelConfig{}, false
+	}
+	id := strings.ToLower(strings.TrimSpace(channelID))
+	if id == "" {
+		return ChannelConfig{}, false
+	}
+	if cfg, ok := s.Channels[id]; ok {
+		return cfg.Clone(), true
+	}
+	for k, cfg := range s.Channels {
+		if strings.ToLower(strings.TrimSpace(k)) == id {
+			return cfg.Clone(), true
+		}
+	}
+	return ChannelConfig{}, false
+}
+
+// Clone returns a defensive copy of s with slices, maps, and pointer fields detached.
+func (s Settings) Clone() Settings {
+	cp := s
+	cp.ShellIntegration = cloneBoolPtr(s.ShellIntegration)
+	cp.DimInactivePanes = cloneBoolPtr(s.DimInactivePanes)
+	cp.TerminalFontLigatures = cloneBoolPtr(s.TerminalFontLigatures)
+	cp.CursorBlink = cloneBoolPtr(s.CursorBlink)
+	cp.ShowTabIndicators = cloneBoolPtr(s.ShowTabIndicators)
+	cp.TerminalPadding = cloneIntPtr(s.TerminalPadding)
+	cp.AutoCollapseDiffLines = cloneIntPtr(s.AutoCollapseDiffLines)
+	cp.RestoreSessionOnStartup = cloneBoolPtr(s.RestoreSessionOnStartup)
+	cp.UndoCloseEnabled = cloneBoolPtr(s.UndoCloseEnabled)
+	cp.MiddleClickPaste = cloneBoolPtr(s.MiddleClickPaste)
+	cp.CopyOnSelect = cloneBoolPtr(s.CopyOnSelect)
+	cp.PreferLowPowerGPU = cloneBoolPtr(s.PreferLowPowerGPU)
+	cp.SecretRedactionEnabled = cloneBoolPtr(s.SecretRedactionEnabled)
+	cp.ChatQueueFollowUps = cloneBoolPtr(s.ChatQueueFollowUps)
+	cp.LiveUIIdleSlowdownSec = cloneIntPtr(s.LiveUIIdleSlowdownSec)
+	cp.LiveUIAutoPauseInactive = cloneBoolPtr(s.LiveUIAutoPauseInactive)
+	cp.LiveUILoopbackHTTPEnabled = cloneBoolPtr(s.LiveUILoopbackHTTPEnabled)
+	cp.CustomSecretPatterns = slices.Clone(s.CustomSecretPatterns)
+	cp.Channels = CloneChannels(s.Channels)
+	cp.Keybindings = slices.Clone(s.Keybindings)
+	cp.Layout.Tabs = slices.Clone(s.Layout.Tabs)
+	return cp
+}
+
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
+func cloneIntPtr(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 func DefaultSettings() Settings {

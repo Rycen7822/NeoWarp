@@ -372,3 +372,61 @@ func TestOpenEnsuresQueryStatsAndPendingPromptIndexPlan(t *testing.T) {
 		t.Fatalf("pending prompt query missed partial index:\n%s", plan)
 	}
 }
+
+func TestChannelTablesSchemaIdempotencyAndConstraints(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "channels.db")
+	st, err := Open(ctx, OpenOptions{Path: dbPath})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	w, err := st.WriterDB()
+	if err != nil {
+		t.Fatalf("WriterDB: %v", err)
+	}
+
+	now := "2026-12-30T00:00:00Z"
+	if _, err := w.ExecContext(ctx, `
+		INSERT INTO channel_surfaces (
+			surface_id, channel_id, source_kind, source_id, external_thread_id,
+			external_ref_json, title, status, revision, last_hash, min_interval_ms,
+			paused, created_at, updated_at
+		) VALUES ('surf-1', 'demo', 'board', 'b-1', 'th-1', '{"id":"c1"}', 'Board 1', 'running', 1, 'h1', 3000, 0, ?, ?)`,
+		now, now); err != nil {
+		t.Fatalf("insert channel_surfaces: %v", err)
+	}
+	if _, err := w.ExecContext(ctx, `
+		INSERT INTO channel_chat_bindings (
+			channel_id, external_thread_id, chat_session_id, workspace_id, sender_id, created_at, updated_at
+		) VALUES ('demo', 'th-1', 'sess-1', 'ws-1', 'u-1', ?, ?)`, now, now); err != nil {
+		t.Fatalf("insert channel_chat_bindings: %v", err)
+	}
+	if _, err := w.ExecContext(ctx, `
+		INSERT INTO channel_event_dedup (channel_id, event_id, kind, received_at, expires_at)
+		VALUES ('demo', 'ev-1', 'message', ?, ?)`, now, now); err != nil {
+		t.Fatalf("insert channel_event_dedup: %v", err)
+	}
+	if _, err := w.ExecContext(ctx, `
+		INSERT INTO channel_surfaces (
+			surface_id, channel_id, source_kind, source_id, external_thread_id, status, created_at, updated_at
+		) VALUES ('surf-bad', 'demo', 'board', 'b-1', 'th-1', 'invalid', ?, ?)`, now, now); err == nil {
+		t.Fatal("expected CHECK constraint failure for invalid channel_surfaces status")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	st2, err := Open(ctx, OpenOptions{Path: dbPath})
+	if err != nil {
+		t.Fatalf("re-Open idempotent migration: %v", err)
+	}
+	defer func() { _ = st2.Close() }()
+	r2, err := st2.ReaderDB()
+	if err != nil {
+		t.Fatalf("ReaderDB: %v", err)
+	}
+	var count int
+	if err := r2.QueryRowContext(ctx, `SELECT COUNT(*) FROM channel_surfaces`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("channel_surfaces count = (%d, %v), want (1, nil)", count, err)
+	}
+}

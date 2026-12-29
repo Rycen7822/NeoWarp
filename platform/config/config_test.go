@@ -981,3 +981,78 @@ func TestHotUpdateAutoSwapSettingDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatal("expected HotUpdateAutoSwap=false after disabling")
 	}
 }
+
+func TestChannelConfigCloneNormalizeEqualityAndRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+
+	def := DefaultSettings()
+	rawDef, err := json.Marshal(def)
+	if err != nil {
+		t.Fatalf("marshal defaults: %v", err)
+	}
+	if strings.Contains(string(rawDef), `"channels"`) {
+		t.Fatalf("default JSON should omit channels via omitempty, got %s", string(rawDef))
+	}
+
+	orig := DefaultSettings()
+	orig.Channels = map[string]ChannelConfig{
+		" Demo ": {
+			Enabled: true,
+			Settings: map[string]any{
+				" domain ": "primary",
+				"nested":   map[string]any{"retry": float64(3)},
+				"   ":      "dropped",
+			},
+			AllowedSenders: []string{" user-1 ", "user-2", "user-1", ""},
+		},
+		"": {Enabled: true},
+	}
+
+	cloned := orig.Clone()
+	cloned.Channels[" Demo "].Settings["nested"].(map[string]any)["retry"] = float64(99)
+	cloned.Channels[" Demo "].AllowedSenders[0] = "mutated"
+	if orig.Channels[" Demo "].Settings["nested"].(map[string]any)["retry"] != float64(3) ||
+		orig.Channels[" Demo "].AllowedSenders[0] != " user-1 " {
+		t.Fatal("Settings.Clone must deep-copy Channels maps and slices")
+	}
+
+	if err := store.Save(ctx, orig); err != nil {
+		t.Fatalf("Save channels: %v", err)
+	}
+	loaded, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load channels: %v", err)
+	}
+	got, ok := loaded.ChannelConfig("DEMO")
+	if !ok || !got.Enabled {
+		t.Fatalf("ChannelConfig(DEMO) = (%+v, %v)", got, ok)
+	}
+	if !reflect.DeepEqual(got.AllowedSenders, []string{"user-1", "user-2"}) {
+		t.Fatalf("normalized AllowedSenders = %v", got.AllowedSenders)
+	}
+	if got.Settings["domain"] != "primary" {
+		t.Fatalf("normalized Settings = %+v", got.Settings)
+	}
+	if _, hasBlank := got.Settings[""]; hasBlank {
+		t.Fatalf("blank setting key should be stripped: %+v", got.Settings)
+	}
+
+	equiv := map[string]ChannelConfig{
+		"demo": {
+			Enabled:        true,
+			Settings:       map[string]any{"domain": "primary", "nested": map[string]any{"retry": float64(3)}},
+			AllowedSenders: []string{"user-1", "user-2"},
+		},
+	}
+	if !ChannelsEqual(orig.Channels, equiv) {
+		t.Fatalf("expected ChannelsEqual true:\n a=%+v\n b=%+v", orig.Channels, equiv)
+	}
+	equiv["demo"] = ChannelConfig{Enabled: false}
+	if ChannelsEqual(orig.Channels, equiv) {
+		t.Fatal("expected ChannelsEqual false for differing config")
+	}
+}

@@ -812,3 +812,61 @@ CREATE INDEX IF NOT EXISTS idx_workspaces_project_activity
     ON workspaces (project_id, archived_at, last_activity_at DESC);
 CREATE INDEX IF NOT EXISTS idx_workspaces_env_path
     ON workspaces (env_id, path);
+
+CREATE TABLE IF NOT EXISTS channel_surfaces (
+    surface_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    source_kind TEXT NOT NULL DEFAULT 'board' CHECK (
+        source_kind IN ('board', 'widget', 'custom')
+    ),
+    source_id TEXT NOT NULL,
+    external_thread_id TEXT NOT NULL,
+    external_ref_json TEXT NOT NULL DEFAULT '{}',
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running' CHECK (
+        status IN ('running', 'ok', 'warn', 'error', 'paused')
+    ),
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    last_hash TEXT NOT NULL DEFAULT '',
+    min_interval_ms INTEGER NOT NULL DEFAULT 3000 CHECK (min_interval_ms >= 0),
+    paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+    last_pushed_at TEXT NOT NULL DEFAULT '',
+    last_alert_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_surfaces_channel
+    ON channel_surfaces (channel_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_channel_surfaces_source
+    ON channel_surfaces (source_kind, source_id);
+CREATE INDEX IF NOT EXISTS idx_channel_surfaces_thread
+    ON channel_surfaces (channel_id, external_thread_id);
+
+CREATE TABLE IF NOT EXISTS channel_chat_bindings (
+    channel_id TEXT NOT NULL,
+    external_thread_id TEXT NOT NULL,
+    chat_session_id TEXT NOT NULL DEFAULT '',
+    workspace_id TEXT NOT NULL DEFAULT '',
+    sender_id TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, external_thread_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_chat_bindings_session
+    ON channel_chat_bindings (chat_session_id)
+    WHERE chat_session_id <> '';
+
+CREATE TABLE IF NOT EXISTS channel_event_dedup (
+    channel_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'message' CHECK (kind IN ('message', 'action')),
+    received_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_event_dedup_expires
+    ON channel_event_dedup (expires_at);

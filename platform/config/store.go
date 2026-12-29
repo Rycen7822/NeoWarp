@@ -143,6 +143,7 @@ func (s *FileStore) Load(ctx context.Context) (Settings, error) {
 			result = doc.Settings
 			result.Keybindings = cloneSlice(doc.Keybindings)
 			result.CustomSecretPatterns = cloneSlice(doc.CustomSecretPatterns)
+			result.Channels = CloneChannels(doc.Channels)
 			embeddedLayout = doc.Layout
 		}
 	}
@@ -190,6 +191,7 @@ func (s *FileStore) Save(ctx context.Context, settings Settings) error {
 	sCopy := settings
 	sCopy.Keybindings = cloneSlice(settings.Keybindings)
 	sCopy.CustomSecretPatterns = cloneSlice(settings.CustomSecretPatterns)
+	sCopy.Channels = CloneChannels(settings.Channels)
 	sDoc := settingsFileDoc{
 		Settings: sCopy,
 		Layout:   nil,
@@ -495,6 +497,7 @@ func normalizeSettings(s Settings, defaults Settings) Settings {
 	if s.ChatFontScale != 0 {
 		s.ChatFontScale = s.EffectiveChatFontScale()
 	}
+	s.Channels = NormalizeChannels(s.Channels)
 	s.Layout = normalizeLayout(s.Layout, defaults.Layout)
 	return s
 }
