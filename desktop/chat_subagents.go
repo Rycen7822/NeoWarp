@@ -307,6 +307,9 @@ func extractSubagentInvocation(
 	}
 	workerID := firstSubagentID(outMap, inMap)
 	if workerID == "" {
+		workerID = firstSubagentIDFromOutput(output)
+	}
+	if workerID == "" {
 		workerID = strings.TrimSpace(itemID)
 	}
 	if workerID == "" {
@@ -362,10 +365,14 @@ func extractSubagentInvocation(
 		}
 	}
 	summary := firstLineTruncated(firstNonEmptyString(prompt, name), 96)
-	workerStatus := workerStatusFromToolStatus(status, outMap)
-	result := strings.TrimSpace(output)
-	if result == "" && outMap != nil {
-		result = strings.TrimSpace(firstJSONString(outMap, "output", "result", "message", "text"))
+	asyncSpawn := isAsyncSubagentSpawnTool(toolName, inMap, outMap, output)
+	workerStatus := workerStatusFromToolStatus(toolName, status, inMap, outMap, output)
+	result := ""
+	if !asyncSpawn || workerStatus != "running" {
+		result = strings.TrimSpace(output)
+		if result == "" && outMap != nil {
+			result = strings.TrimSpace(firstJSONString(outMap, "output", "result", "message", "text"))
+		}
 	}
 
 	return subagentInvocation{
@@ -418,6 +425,24 @@ func firstSubagentID(maps ...map[string]any) string {
 	return ""
 }
 
+func firstSubagentIDFromOutput(output string) string {
+	s := strings.TrimSpace(output)
+	if s == "" {
+		return ""
+	}
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start >= 0 && end > start {
+		var parsed any
+		if json.Unmarshal([]byte(s[start:end+1]), &parsed) == nil {
+			if id := findSubagentIDInAny(parsed, 0); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
 func findSubagentIDInAny(v any, depth int) string {
 	if depth > 4 || v == nil {
 		return ""
@@ -450,19 +475,71 @@ func findSubagentIDInAny(v any, depth int) string {
 	return ""
 }
 
-func workerStatusFromToolStatus(st chatui.ToolStatus, outMap map[string]any) string {
-	if outMap != nil {
-		if raw := strings.ToLower(strings.TrimSpace(firstJSONString(outMap, "state", "status"))); raw != "" {
-			switch raw {
-			case "running", "working", "active", "inprogress", "in_progress", "queued", "started":
-				return "running"
-			case "failed", "error", "errored":
-				return "failed"
-			case "interrupted", "stopped", "cancelled", "canceled":
-				return "stopped"
-			case "completed", "done", "idle", "succeeded":
-				return "done"
+func isAsyncSubagentSpawnTool(toolName string, inMap, outMap map[string]any, output string) bool {
+	if inMap != nil {
+		for _, k := range []string{"run_in_background", "runInBackground", "background", "async"} {
+			if b, ok := inMap[k].(bool); ok && b {
+				return true
 			}
+		}
+	}
+	lowOut := strings.ToLower(strings.TrimSpace(output))
+	if strings.Contains(lowOut, "created the following subagent") ||
+		strings.Contains(lowOut, "will send you a message when it has completed") ||
+		strings.Contains(lowOut, "launch a subagent in the background") ||
+		strings.Contains(lowOut, "running in the background") {
+		return true
+	}
+	hasAsyncHandle := false
+	if outMap != nil {
+		if firstJSONString(outMap,
+			"conversationId", "conversation_id",
+			"agent_id", "agentId",
+			"logAbsoluteUri", "log_absolute_uri",
+			"receiverThreadId", "childThreadId",
+		) != "" {
+			hasAsyncHandle = true
+		}
+	}
+	if !hasAsyncHandle && strings.Contains(lowOut, `"conversationid"`) {
+		hasAsyncHandle = true
+	}
+	base := normalizeSubagentToolBase(toolName)
+	switch base {
+	case "invoke_subagent", "invokesubagent",
+		"spawn_subagent", "spawnsubagent",
+		"spawn_agent", "spawnagent",
+		"create_subagent", "start_subagent", "launch_subagent", "dispatch_subagent",
+		"create_agent", "start_agent", "launch_agent", "dispatch_agent":
+		return hasAsyncHandle || lowOut == ""
+	}
+	return hasAsyncHandle
+}
+
+func normalizeWorkerStatusToken(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "running", "working", "active", "inprogress", "in_progress", "queued", "started", "created", "launched", "spawned", "thinking":
+		return "running"
+	case "failed", "error", "errored":
+		return "failed"
+	case "interrupted", "stopped", "cancelled", "canceled", "killed":
+		return "stopped"
+	case "completed", "done", "idle", "succeeded", "finished":
+		return "done"
+	default:
+		return ""
+	}
+}
+
+func workerStatusFromToolStatus(
+	toolName string,
+	st chatui.ToolStatus,
+	inMap, outMap map[string]any,
+	output string,
+) string {
+	if outMap != nil {
+		if mapped := normalizeWorkerStatusToken(firstJSONString(outMap, "state", "status")); mapped != "" {
+			return mapped
 		}
 	}
 	switch st {
@@ -473,6 +550,9 @@ func workerStatusFromToolStatus(st chatui.ToolStatus, outMap map[string]any) str
 	case chatui.ToolStatusInterrupted:
 		return "stopped"
 	default:
+		if isAsyncSubagentSpawnTool(toolName, inMap, outMap, output) {
+			return "running"
+		}
 		return "done"
 	}
 }
@@ -578,7 +658,13 @@ func syncSubagentFromInvocationWithDock(
 		w.Summary = inv.summary
 	}
 	if inv.status != "" {
-		w.Status = inv.status
+		prevTerminal := w.Status == "done" || w.Status == "stopped" || w.Status == "failed"
+		if isNew || !prevTerminal || inv.status != "running" {
+			w.Status = inv.status
+		}
+	}
+	if fromHistory && dockDismissed && w.Status == "running" {
+		w.Status = "done"
 	}
 	if fromHistory {
 		if dockDismissed {
@@ -649,6 +735,17 @@ func applySubagentWireItemWithDock(
 	isNew := len(workers) > prevCount
 	w := &workers[idx]
 	tr := w.Transcript
+
+	if it.Kind == journal.ItemKindStatus {
+		if subStatus := parseSubagentStatusPayload(it.PayloadJSON, it.LifecycleState); subStatus != "" {
+			w.Status = subStatus
+			if subStatus != "running" {
+				settleChatSessionStreamingRows(tr, subStatus == "stopped")
+			}
+			sess.Workers.Set(workers)
+			return
+		}
+	}
 
 	stripped := it
 	stripped.ProducerAgentID = ""
@@ -807,5 +904,145 @@ func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHisto
 	}
 	for _, row := range batch.rows {
 		reconcileSubagentKillRow(sess, row)
+		reconcileSubagentLifecycleRow(sess, row)
+	}
+}
+
+func parseSubagentStatusPayload(payloadJSON, lifecycle string) string {
+	if raw := strings.TrimSpace(payloadJSON); raw != "" {
+		var p struct {
+			SubagentStatus string `json:"subagent_status"`
+			Status         string `json:"status"`
+		}
+		if json.Unmarshal([]byte(raw), &p) == nil {
+			if st := normalizeWorkerStatusToken(firstNonEmptyString(p.SubagentStatus, p.Status)); st != "" {
+				return st
+			}
+		}
+	}
+	return normalizeWorkerStatusToken(lifecycle)
+}
+
+func reconcileSubagentLifecycleRow(sess *chatui.SessionState, row *chatui.MessageRow) {
+	if sess == nil || row == nil {
+		return
+	}
+	workers := sess.Workers.Peek()
+	if len(workers) == 0 {
+		return
+	}
+	var updated []chatui.WorkerEntry
+	setStatus := func(wi int, status string) {
+		if status == "" || workers[wi].Status == status {
+			return
+		}
+		if updated == nil {
+			updated = slices.Clone(workers)
+		}
+		updated[wi].Status = status
+		if status != "running" && updated[wi].Transcript != nil {
+			settleChatSessionStreamingRows(updated[wi].Transcript, status == "stopped")
+		}
+	}
+
+	if txt := strings.TrimSpace(row.Text.Peek()); txt != "" && strings.Contains(txt, "sender=") {
+		for wi, w := range workers {
+			if w.ID == "" || !strings.Contains(txt, "sender="+w.ID) {
+				continue
+			}
+			low := strings.ToLower(txt)
+			nextStatus := "done"
+			if strings.Contains(low, "was canceled") || strings.Contains(low, "was cancelled") || strings.Contains(low, "killed") {
+				nextStatus = "stopped"
+			} else if strings.Contains(low, "failed with error") || strings.Contains(low, "errored") {
+				nextStatus = "failed"
+			}
+			setStatus(wi, nextStatus)
+		}
+	}
+
+	for _, blk := range row.Tools.Peek() {
+		if blk.Status != chatui.ToolStatusDone {
+			continue
+		}
+		out := strings.TrimSpace(blk.Output)
+		if out == "" {
+			continue
+		}
+		switch blk.Name {
+		case "manage_subagents":
+			reconcileManageSubagentsList(workers, out, setStatus)
+		case "wait_agent":
+			reconcileWaitAgentOutput(workers, out, setStatus)
+		}
+	}
+
+	if updated != nil {
+		sess.Workers.Set(updated)
+	}
+}
+
+func reconcileManageSubagentsList(workers []chatui.WorkerEntry, out string, setStatus func(int, string)) {
+	start := strings.IndexByte(out, '[')
+	end := strings.LastIndexByte(out, ']')
+	if start < 0 || end <= start {
+		return
+	}
+	var entries []struct {
+		ConversationID string `json:"conversationId"`
+		AgentID        string `json:"agent_id"`
+		Role           string `json:"role"`
+		State          string `json:"state"`
+		Status         string `json:"status"`
+	}
+	if json.Unmarshal([]byte(out[start:end+1]), &entries) != nil {
+		return
+	}
+	for _, ent := range entries {
+		id := firstNonEmptyString(ent.ConversationID, ent.AgentID)
+		st := normalizeWorkerStatusToken(firstNonEmptyString(ent.State, ent.Status))
+		if id == "" || st == "" {
+			continue
+		}
+		for wi, w := range workers {
+			if strings.EqualFold(w.ID, id) {
+				setStatus(wi, st)
+				break
+			}
+		}
+	}
+}
+
+func reconcileWaitAgentOutput(workers []chatui.WorkerEntry, out string, setStatus func(int, string)) {
+	start := strings.IndexByte(out, '{')
+	end := strings.LastIndexByte(out, '}')
+	if start < 0 || end <= start {
+		return
+	}
+	var payload map[string]any
+	if json.Unmarshal([]byte(out[start:end+1]), &payload) != nil {
+		return
+	}
+	states, ok := payload["agentsStates"].(map[string]any)
+	if !ok {
+		return
+	}
+	for rawID, rawState := range states {
+		st := ""
+		switch tv := rawState.(type) {
+		case string:
+			st = normalizeWorkerStatusToken(tv)
+		case map[string]any:
+			st = normalizeWorkerStatusToken(firstJSONString(tv, "state", "status"))
+		}
+		if st == "" {
+			continue
+		}
+		for wi, w := range workers {
+			if strings.EqualFold(w.ID, rawID) {
+				setStatus(wi, st)
+				break
+			}
+		}
 	}
 }

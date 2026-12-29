@@ -54,6 +54,7 @@ const (
 	RightDiff     RightPane = "diff"
 	RightBoard    RightPane = "board"
 	RightSubagent RightPane = "subagent"
+	RightSwarm    RightPane = "swarm"
 )
 
 const defaultWorkbenchSidebarWidth float32 = 288
@@ -2276,7 +2277,8 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 					).Children(func() {
 						sh.rightPaneSegTab(tokens, "Right Sidebar Diff", sh.T(i18n.KeyShellRightTabDiff), icons.GitDiff, RightDiff)
 						sh.rightPaneSegTab(tokens, "Right Sidebar Board", sh.T(i18n.KeyShellRightTabBoard), icons.Pin, RightBoard)
-						sh.rightSubagentOrSwarmTab(tokens)
+						sh.rightPaneSegTab(tokens, "Right Sidebar Subagent", sh.T(i18n.KeyShellRightTabSubagent), icons.Agent, RightSubagent)
+						sh.rightSwarmTabIfActive(tokens)
 					})
 					ui.Spacer()
 					kit.CloseButton(tokens, "Close right sidebar", kit.IconButtonStandard, func() {
@@ -2298,6 +2300,8 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 								sh.renderEmbeddedBoardPane(tokens)
 							case RightSubagent:
 								sh.renderSubagentSidebarPane(tokens)
+							case RightSwarm:
+								sh.renderSwarmSidebarPane(tokens)
 							default:
 								sh.renderReviewPane(true)
 							}
@@ -2385,8 +2389,8 @@ func (sh *Shell) renderEmbeddedBoardPane(tokens kit.Tokens) {
 }
 
 type rightSwarmTabState struct {
-	a11y  string
-	title string
+	visible bool
+	title   string
 }
 
 type subagentSidebarContext struct {
@@ -2441,33 +2445,7 @@ func (sh *Shell) swarmStateForSidebarContext(ctx subagentSidebarContext) *swarmu
 	return nil
 }
 
-func (sh *Shell) rightSubagentOrSwarmTab(tokens kit.Tokens) {
-	tabState := ui.NewMemo(func() rightSwarmTabState {
-		st := sh.swarmStateForSidebarContext(sh.activeSidebarSwarmContext())
-		title := sh.T(i18n.KeyShellRightTabSubagent)
-		a11y := "Right Sidebar Subagent"
-		if st != nil && st.Snapshot != nil {
-			snap := st.Snapshot.Get()
-			if snap.HasSwarm {
-				title = sh.T(i18n.KeyChatSwarmTitle)
-				if snap.ActiveCount > 0 {
-					title = fmt.Sprintf("%s %d", title, snap.ActiveCount)
-				}
-				a11y = "Right Sidebar Swarm"
-			}
-		}
-		return rightSwarmTabState{a11y: a11y, title: title}
-	})
-	ui.Dynamic(func() {
-		state := tabState.Get()
-		ui.Untrack(func() struct{} {
-			sh.rightPaneSegTab(tokens, state.a11y, state.title, icons.Agent, RightSubagent)
-			return struct{}{}
-		})
-	})
-}
-
-func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
+func (sh *Shell) rightSwarmTabIfActive(tokens kit.Tokens) {
 	ctxMemo := ui.NewMemo(sh.activeSidebarSwarmContext)
 	ui.Watch(ctxMemo.Get, func(cur, _ subagentSidebarContext) {
 		if cur.chatSess != nil {
@@ -2476,6 +2454,56 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 			sh.ensurePaneSwarmDiscoveryAsync(cur.paneID)
 		}
 	})
+	tabState := ui.NewMemo(func() rightSwarmTabState {
+		st := sh.swarmStateForSidebarContext(ctxMemo.Get())
+		if st != nil && st.Snapshot != nil {
+			snap := st.Snapshot.Get()
+			if snap.HasSwarm {
+				title := sh.T(i18n.KeyChatSwarmTitle)
+				if snap.ActiveCount > 0 {
+					title = fmt.Sprintf("%s %d", title, snap.ActiveCount)
+				}
+				return rightSwarmTabState{visible: true, title: title}
+			}
+		}
+		return rightSwarmTabState{}
+	})
+	ui.Dynamic(func() {
+		state := tabState.Get()
+		if !state.visible {
+			return
+		}
+		ui.Untrack(func() struct{} {
+			sh.rightPaneSegTab(tokens, "Right Sidebar Swarm", state.title, icons.SwarmView, RightSwarm)
+			return struct{}{}
+		})
+	})
+}
+
+func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
+	ctxMemo := ui.NewMemo(sh.activeSidebarSwarmContext)
+	ui.Dynamic(func() {
+		ctx := ctxMemo.Get()
+		ui.Untrack(func() struct{} {
+			if ctx.chatSess != nil {
+				chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+					Tokens:  tokens,
+					State:   ctx.chatSess,
+					Actions: sh.chatActionsFor(ctx.chatSess, ""),
+				})
+				return struct{}{}
+			}
+			chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+				Tokens: tokens,
+				State:  nil,
+			})
+			return struct{}{}
+		})
+	})
+}
+
+func (sh *Shell) renderSwarmSidebarPane(tokens kit.Tokens) {
+	ctxMemo := ui.NewMemo(sh.activeSidebarSwarmContext)
 	targetMemo := ui.NewMemo(func() subagentSidebarTarget {
 		ctx := ctxMemo.Get()
 		st := sh.swarmStateForSidebarContext(ctx)
@@ -2501,19 +2529,11 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 	ui.Dynamic(func() {
 		target := targetMemo.Get()
 		ui.Untrack(func() struct{} {
-			if target.chatSess != nil {
-				if target.swarmState != nil {
-					swarmui.RenderPanel(swarmui.PanelProps{
-						Tokens:  tokens,
-						State:   target.swarmState,
-						Actions: sh.swarmPanelActions(target.sessionID, target.chatSess),
-					})
-					return struct{}{}
-				}
-				chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+			if target.chatSess != nil && target.swarmState != nil {
+				swarmui.RenderPanel(swarmui.PanelProps{
 					Tokens:  tokens,
-					State:   target.chatSess,
-					Actions: sh.chatActionsFor(target.chatSess, ""),
+					State:   target.swarmState,
+					Actions: sh.swarmPanelActions(target.sessionID, target.chatSess),
 				})
 				return struct{}{}
 			}
@@ -2522,6 +2542,14 @@ func (sh *Shell) renderSubagentSidebarPane(tokens kit.Tokens) {
 					Tokens:  tokens,
 					State:   target.swarmState,
 					Actions: sh.paneSwarmPanelActions(target.paneID),
+				})
+				return struct{}{}
+			}
+			if target.chatSess != nil {
+				chatui.RenderSubagentPanel(chatui.SubagentPanelProps{
+					Tokens:  tokens,
+					State:   target.chatSess,
+					Actions: sh.chatActionsFor(target.chatSess, ""),
 				})
 				return struct{}{}
 			}

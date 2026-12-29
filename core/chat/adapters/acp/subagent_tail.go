@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,9 +60,56 @@ func (t *acpSubagentTailer) observeTool(toolCallID, toolName string, rawOut json
 	if logPath == "" {
 		return
 	}
-	t.watcher.Start(toolCallID, func(ctx context.Context) {
-		t.runTail(ctx, toolCallID, logPath)
+	agentID := extractACPSubagentID(rawOut)
+	if agentID == "" {
+		agentID = strings.TrimSpace(toolCallID)
+	}
+	t.watcher.Start(agentID, func(ctx context.Context) {
+		t.runTail(ctx, agentID, logPath)
 	})
+}
+
+func extractACPSubagentID(raw json.RawMessage) string {
+	var found string
+	adapters.WalkJSONMaps(raw, 5, func(tv map[string]any) bool {
+		if id := adapters.FirstStringField(tv, "conversationId", "conversation_id", "agent_id", "agentId", "subagent_id"); id != "" {
+			found = id
+			return false
+		}
+		for _, k := range []string{"text", "output", "content", "result"} {
+			if s, ok := tv[k].(string); ok {
+				if sub := extractEmbeddedJSONMap(s); sub != nil {
+					if id := adapters.FirstStringField(sub, "conversationId", "conversation_id", "agent_id", "agentId", "subagent_id"); id != "" {
+						found = id
+						return false
+					}
+				}
+			}
+		}
+		return true
+	})
+	if found == "" {
+		var rawStr string
+		if json.Unmarshal(raw, &rawStr) == nil {
+			if sub := extractEmbeddedJSONMap(rawStr); sub != nil {
+				found = adapters.FirstStringField(sub, "conversationId", "conversation_id", "agent_id", "agentId", "subagent_id")
+			}
+		}
+	}
+	return found
+}
+
+func extractEmbeddedJSONMap(s string) map[string]any {
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start < 0 || end <= start {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(s[start:end+1]), &m) == nil && m != nil {
+		return m
+	}
+	return nil
 }
 
 func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath string) {
@@ -70,10 +118,11 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath string
 
 	tailer := adapters.JSONLTailer{MaxLineBytes: acpSubagentMaxLineBytes}
 	idleTicks := 0
+	var st acpSubagentTailState
 
 	step := func() bool {
 		progressed, err := tailer.ReadNewLines(logPath, func(idx int, trimmed []byte) {
-			t.parseTranscriptLine(agentID, idx, trimmed)
+			t.parseTranscriptLine(agentID, idx, trimmed, &st)
 		})
 		if err != nil {
 			idleTicks++
@@ -100,7 +149,12 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath string
 	}
 }
 
-func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []byte) {
+type acpSubagentTailState struct {
+	sentToParent bool
+	emittedDone  bool
+}
+
+func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []byte, st *acpSubagentTailState) {
 	var rec map[string]any
 	if json.Unmarshal(line, &rec) != nil {
 		return
@@ -114,7 +168,61 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 	text := adapters.FirstStringField(rec, "text", "content", "delta", "thinking", "thought")
 	itemID := adapters.FirstStringField(rec, "id", "item_id", "tool_call_id", "call_id")
 	if itemID == "" {
-		itemID = agentID + ":l:" + string(rune('a'+(idx%26)))
+		if stepIdx, ok := rec["step_index"].(float64); ok && stepIdx >= 0 {
+			itemID = agentID + ":s:" + strconv.Itoa(int(stepIdx))
+		} else {
+			itemID = agentID + ":l:" + strconv.Itoa(idx)
+		}
+	}
+	if typ == "planner_response" {
+		if thinking := adapters.FirstStringField(rec, "thinking", "thought"); thinking != "" {
+			t.emit(adapters.SessionEvent{
+				Kind:            adapters.EventThinkingDelta,
+				SessionID:       sessID,
+				ItemID:          agentID + ":think:" + itemID,
+				ProducerAgentID: agentID,
+				Delta:           thinking,
+			})
+		}
+		if content := adapters.FirstStringField(rec, "content", "text"); content != "" {
+			t.emit(adapters.SessionEvent{
+				Kind:            adapters.EventTextDelta,
+				SessionID:       sessID,
+				ItemID:          agentID + ":text:" + itemID,
+				ProducerAgentID: agentID,
+				Delta:           content,
+			})
+		}
+		status := strings.ToLower(strings.TrimSpace(adapters.FirstStringField(rec, "status")))
+		hasToolCalls := hasNonEmptySlice(rec["tool_calls"])
+		if status == "done" && !hasToolCalls && st != nil && st.sentToParent && !st.emittedDone {
+			st.emittedDone = true
+			t.emit(adapters.SessionEvent{
+				Kind:            adapters.EventTurnCompleted,
+				SessionID:       sessID,
+				ProducerAgentID: agentID,
+				StopReason:      "done",
+			})
+		}
+		return
+	}
+	if typ == "generic" {
+		content := adapters.FirstStringField(rec, "content", "text")
+		if strings.Contains(content, "Message sent to \"") {
+			if st != nil {
+				st.sentToParent = true
+				if !st.emittedDone {
+					st.emittedDone = true
+					t.emit(adapters.SessionEvent{
+						Kind:            adapters.EventTurnCompleted,
+						SessionID:       sessID,
+						ProducerAgentID: agentID,
+						StopReason:      "done",
+					})
+				}
+			}
+		}
+		return
 	}
 	switch {
 	case strings.Contains(typ, "think") || strings.Contains(typ, "reason") || role == "reasoning":
@@ -164,25 +272,57 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 	}
 }
 
+func hasNonEmptySlice(v any) bool {
+	if s, ok := v.([]any); ok {
+		return len(s) > 0
+	}
+	return false
+}
+
 func extractACPLogFilePath(raw json.RawMessage, wslDistro string) string {
+	tryURI := func(rawURI string) string {
+		if rawURI == "" {
+			return ""
+		}
+		local, checkRoot := resolveACPLogFilePath(rawURI, wslDistro)
+		if local == "" {
+			return ""
+		}
+		if checkRoot != "" && ensureNoSymlinkPath(checkRoot, local) != nil {
+			return ""
+		}
+		info, err := os.Lstat(local)
+		if err == nil && !pathguard.IsSymlinkOrReparsePoint(info) && info.Mode().IsRegular() {
+			return local
+		}
+		return ""
+	}
 	var found string
 	adapters.WalkJSONMaps(raw, 5, func(tv map[string]any) bool {
-		if rawURI := adapters.FirstStringField(tv, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path"); rawURI != "" {
-			local, checkRoot := resolveACPLogFilePath(rawURI, wslDistro)
-			if local == "" {
-				return true
-			}
-			if checkRoot != "" && ensureNoSymlinkPath(checkRoot, local) != nil {
-				return true
-			}
-			info, err := os.Lstat(local)
-			if err == nil && !pathguard.IsSymlinkOrReparsePoint(info) && info.Mode().IsRegular() {
-				found = local
-				return false
+		if p := tryURI(adapters.FirstStringField(tv, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path")); p != "" {
+			found = p
+			return false
+		}
+		for _, k := range []string{"text", "output", "content", "result"} {
+			if s, ok := tv[k].(string); ok {
+				if sub := extractEmbeddedJSONMap(s); sub != nil {
+					if p := tryURI(adapters.FirstStringField(sub, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path")); p != "" {
+						found = p
+						return false
+					}
+				}
 			}
 		}
 		return true
 	})
+	if found == "" {
+		var rawStr string
+		if json.Unmarshal(raw, &rawStr) == nil {
+			if sub := extractEmbeddedJSONMap(rawStr); sub != nil {
+				found = tryURI(adapters.FirstStringField(sub, "logAbsoluteUri", "log_absolute_uri", "transcriptPath", "transcript_path"))
+			}
+		}
+	}
 	return found
 }
 

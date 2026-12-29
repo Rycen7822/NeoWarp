@@ -752,7 +752,7 @@ func init() {
 		KeyChatTrayClearNotifications:     {en: "Clear notifications", zh: "清空通知"},
 		KeyChatTrayExpandNotifications:    {en: "Expand notifications", zh: "展开通知"},
 		KeyChatTrayCollapseNotifications:  {en: "Collapse notifications", zh: "收起通知"},
-		KeyChatSwarmTitle:                 {en: "Swarm", zh: "蜂群"},
+		KeyChatSwarmTitle:                 {en: "Swarm", zh: "集群"},
 		KeyChatSwarmTabOverview:           {en: "Overview", zh: "概览"},
 		KeyChatSwarmTabBoard:              {en: "Board", zh: "消息板"},
 		KeyChatSwarmTabMembers:            {en: "Members", zh: "成员"},
@@ -788,7 +788,7 @@ func init() {
 		KeyChatSwarmGroupRetired:          {en: "RETIRED", zh: "已退役"},
 		KeyChatSwarmWorking:               {en: "Working", zh: "运行中"},
 		KeyChatSwarmReadOnlyHint:          {en: "Read-only mirror", zh: "只读视图"},
-		KeyChatSwarmBackToSwarm:           {en: "Back to Swarm", zh: "返回蜂群"},
+		KeyChatSwarmBackToSwarm:           {en: "Back to Swarm", zh: "返回集群"},
 		KeyChatSwarmNoPosts:               {en: "No board posts yet", zh: "暂无消息板帖子"},
 		KeyChatSwarmNoMatchingMembers:     {en: "No matching members", zh: "无匹配成员"},
 		KeyChatSwarmLoadingTranscript:     {en: "Loading worker transcript…", zh: "正在加载子代理日志…"},
@@ -810,7 +810,7 @@ func init() {
 		KeyChatSwarmLegendNoMention:       {en: "posted with no mention", zh: "发帖未提及成员"},
 		KeyChatSwarmLegendAllPostsFmt:     {en: "%d @all posts, drawn by Expand @all", zh: "%d 条 @all 帖子（开启展开 @all 显示）"},
 		KeyChatSwarmDoneCountFmt:          {en: "%d of %d done", zh: "已完成 %d / %d"},
-		KeyChatSwarmOpenBoardPillFmt:      {en: "Swarm · %d active · #%d", zh: "蜂群 · %d 运行中 · #%d"},
+		KeyChatSwarmOpenBoardPillFmt:      {en: "Swarm · %d active · #%d", zh: "集群 · %d 运行中 · #%d"},
 		KeyChatSwarmOpenSidebarView:       {en: "Open Swarm view in sidebar", zh: "在侧边栏打开 Swarm 视图"},
 	})
 }

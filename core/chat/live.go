@@ -1703,6 +1703,10 @@ func (s *Service) handleLiveAdapterEvent(
 		s.handleLiveTitleEvent(ctx, sessionID, turn, ev.Detail)
 
 	case adapters.EventTurnCompleted:
+		if strings.TrimSpace(ev.ProducerAgentID) != "" {
+			s.handleLiveSubagentCompleted(ctx, sessionID, turn, ev)
+			return
+		}
 		reason := strings.ToLower(strings.TrimSpace(ev.StopReason))
 		if reason == "cancelled" || reason == "canceled" || reason == "interrupted" {
 			s.finalizeLiveTurn(ctx, sessionID, turn, "cancelled", "")
@@ -1719,6 +1723,56 @@ func (s *Service) handleLiveAdapterEvent(
 		}
 		s.recordLiveTurnFailure(ctx, sessionID, turn, detail)
 	}
+}
+
+func (s *Service) handleLiveSubagentCompleted(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	ev adapters.SessionEvent,
+) {
+	prodID := strings.TrimSpace(ev.ProducerAgentID)
+	if prodID == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	reason := strings.ToLower(strings.TrimSpace(ev.StopReason))
+	subStatus := "done"
+	lifecycle := "completed"
+	switch reason {
+	case "failed", "error", "errored":
+		subStatus = "failed"
+		lifecycle = "failed"
+	case "cancelled", "canceled", "interrupted", "stopped", "killed":
+		subStatus = "stopped"
+		lifecycle = "cancelled"
+	}
+	payloadRaw, _ := json.Marshal(map[string]any{
+		"subagent_status": subStatus,
+		"stop_reason":     reason,
+	})
+	turn.mu.Lock()
+	epoch := turn.epoch
+	running := turn.active && !turn.finished
+	turnClearGen := turn.clearGen
+	tid := turn.turnID
+	turn.mu.Unlock()
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+		return
+	}
+	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		Epoch:       epoch,
+		TurnRunning: running,
+		Items: []chatjournal.WireItem{{
+			ItemID:          "sub-status:" + prodID,
+			TurnItemID:      tid,
+			Kind:            chatjournal.ItemKindStatus,
+			Role:            "system",
+			ProducerAgentID: prodID,
+			LifecycleState:  lifecycle,
+			PayloadJSON:     string(payloadRaw),
+		}},
+	})
 }
 
 func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, turn *liveTurnState, rawTurnID string) {

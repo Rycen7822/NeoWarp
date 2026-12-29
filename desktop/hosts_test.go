@@ -26,6 +26,7 @@ import (
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
+	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	"github.com/Rycen7822/NeoWarp/core/livestream"
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
@@ -6567,6 +6568,104 @@ func TestSubagentDockClearedOnNewPromptAndHistoryReplay(t *testing.T) {
 	if chatui.HasDockWorkers(rehydrated.Workers.Peek()) {
 		t.Fatalf("expected prepended older-history subagents dismissed from dock, got %+v",
 			chatui.DockWorkers(rehydrated.Workers.Peek()))
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestAsyncSubagentLaunchStaysRunningUntilCompletedAndCoexistsWithSwarmTab(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	dir := t.TempDir()
+	st := config.DefaultSettings()
+	st.Locale = "zh-CN"
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		Settings:    &st,
+		TerminalDir: dir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer sh.Close()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+	sess.AgentID.Set("agy")
+	sh.OpenRightSidebar(RightSubagent)
+	tt.Frame()
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: true,
+		Items: []journal.WireItem{
+			{
+				ItemID:         "call-async-1",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				ToolName:       "invoke_subagent",
+				RawInput:       json.RawMessage(`{"Role":"Backend Title Sync Engineer","Prompt":"Implement title sync"}`),
+				OutputHead: "Created the following subagent:\n" +
+					`{"conversationId":"sub-conv-1","logAbsoluteUri":"file:///tmp/t.jsonl"}` +
+					"\nThe subagent will send you a message when it has completed its task.",
+			},
+		},
+	})
+	tt.Frame()
+
+	workers := sess.Workers.Peek()
+	if len(workers) != 1 || workers[0].ID != "sub-conv-1" || workers[0].Status != "running" {
+		t.Fatalf("expected async invoke_subagent to remain running after launch receipt, got %+v", workers)
+	}
+	if workers[0].Transcript != nil && workers[0].Transcript.Row("sub-result-sub-conv-1") != nil {
+		t.Fatal("async launch receipt should not be written as final subagent assistant reply")
+	}
+
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventBatch,
+		TurnRunning: true,
+		Items: []journal.WireItem{
+			{
+				ItemID:          "sub-status:sub-conv-1",
+				Kind:            journal.ItemKindStatus,
+				Role:            "system",
+				TurnItemID:      "turn-1",
+				ProducerAgentID: "sub-conv-1",
+				LifecycleState:  "completed",
+				PayloadJSON:     `{"subagent_status":"done"}`,
+			},
+		},
+	})
+	tt.Frame()
+
+	workers = sess.Workers.Peek()
+	if len(workers) != 1 || workers[0].Status != "done" {
+		t.Fatalf("expected subagent status done after completion event, got %+v", workers)
+	}
+
+	sh.handleSwarmEvent(sess.SessionID, swarmcore.Snapshot{
+		HasSwarm:    true,
+		Status:      swarmcore.StatusLive,
+		Title:       "Cluster Test",
+		ActiveCount: 1,
+		Members:     []swarmcore.Member{{Name: "coordinator", Group: "working"}},
+	})
+	tt.Frame()
+
+	if _, ok := tt.Find("Right Sidebar Subagent"); !ok {
+		t.Fatal("expected separate Right Sidebar Subagent tab to remain visible alongside Swarm")
+	}
+	if _, ok := tt.Find("Right Sidebar Swarm"); !ok {
+		t.Fatal("expected Right Sidebar Swarm tab when swarm is active")
+	}
+	if !tt.HasText("集群 1") {
+		t.Fatalf("expected zh-CN swarm tab label to use 集群, texts=%v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 }

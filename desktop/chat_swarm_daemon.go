@@ -166,7 +166,7 @@ func (sh *Shell) maybeAutoOpenSwarmSidebarOnUI(key string, snap swarmcore.Snapsh
 		return
 	}
 	if sh.rightBoardOpen != nil && !sh.rightBoardOpen.Peek() {
-		sh.OpenRightSidebar(RightSubagent)
+		sh.OpenRightSidebar(RightSwarm)
 	}
 }
 
@@ -1075,5 +1075,5 @@ func (sh *Shell) openSwarmPanel() {
 	} else if paneID != "" {
 		sh.ensurePaneSwarmDiscoveryAsync(paneID)
 	}
-	sh.OpenRightSidebar(RightSubagent)
+	sh.OpenRightSidebar(RightSwarm)
 }

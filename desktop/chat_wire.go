@@ -1815,6 +1815,7 @@ func updateExistingChatRowFromWire(
 			existing.Done.Set(!streaming)
 			existing.Streaming.Set(streaming)
 			reconcileSubagentKillRow(sess, existing)
+			reconcileSubagentLifecycleRow(sess, existing)
 			if !streaming {
 				existing.MarkDone()
 			}
@@ -1893,6 +1894,7 @@ func updateExistingChatRowFromWire(
 	existing.Done.Set(!streaming)
 	existing.Streaming.Set(streaming)
 	reconcileSubagentKillRow(sess, existing)
+	reconcileSubagentLifecycleRow(sess, existing)
 	if !streaming {
 		existing.MarkDone()
 	}
@@ -1967,6 +1969,7 @@ func applyWireItemToChatSessionWithTool(
 	applied := sess.AppendRow(row)
 	if applied != nil {
 		reconcileSubagentKillRow(sess, applied)
+		reconcileSubagentLifecycleRow(sess, applied)
 		if !row.Streaming.Peek() {
 			applied.MarkDone()
 		}

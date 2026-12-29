@@ -3196,9 +3196,16 @@ func TestChatSwarmClearedOnClearAndHarnessSwitchAndGuardedInSidebar(t *testing.T
 		return ok
 	}
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
-		return hasWidget("Right Sidebar Swarm") && hasWidget("Old Swarm")
+		return hasWidget("Right Sidebar Subagent") && hasWidget("Right Sidebar Swarm")
 	}) {
-		t.Fatal("expected Right Sidebar Swarm and Old Swarm panel for active Antigravity swarm")
+		t.Fatal("expected separate Right Sidebar Subagent and Right Sidebar Swarm tabs for active Antigravity swarm")
+	}
+	if err := tt.Click("Right Sidebar Swarm"); err != nil {
+		t.Fatalf("Click(Right Sidebar Swarm): %v", err)
+	}
+	tt.Frame()
+	if !hasWidget("Old Swarm") {
+		t.Fatal("expected Old Swarm panel after clicking Right Sidebar Swarm")
 	}
 
 	drainUnwatched := func() {
@@ -3238,9 +3245,16 @@ func TestChatSwarmClearedOnClearAndHarnessSwitchAndGuardedInSidebar(t *testing.T
 		Members:     []swarmcore.Member{{Name: "worker-1", Group: "working"}},
 	})
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
-		return hasWidget("Right Sidebar Swarm") && hasWidget("Post Clear Swarm")
+		return hasWidget("Right Sidebar Subagent") && hasWidget("Right Sidebar Swarm")
 	}) {
-		t.Fatal("expected new Swarm after /clear to render Right Sidebar Swarm and Post Clear Swarm panel")
+		t.Fatal("expected new Swarm after /clear to show Right Sidebar Swarm alongside Subagent")
+	}
+	if err := tt.Click("Right Sidebar Swarm"); err != nil {
+		t.Fatalf("Click(Right Sidebar Swarm) after /clear: %v", err)
+	}
+	tt.Frame()
+	if !hasWidget("Post Clear Swarm") {
+		t.Fatal("expected Post Clear Swarm panel after clicking Right Sidebar Swarm")
 	}
 
 	sh.swarmMu.Lock()
@@ -3371,8 +3385,15 @@ func TestSubagentSidebarMemoAvoidsRemountOnLiveSwarmTicks(t *testing.T) {
 	sh.bumpSwarmHint()
 	tt.Frame()
 
-	if !hasWidget("Right Sidebar Swarm") || !hasWidget("Live Swarm") {
-		t.Fatal("expected Swarm panel after HasSwarm transitioned false -> true")
+	if !hasWidget("Right Sidebar Subagent") || !hasWidget("Right Sidebar Swarm") {
+		t.Fatal("expected both Right Sidebar Subagent and Right Sidebar Swarm tabs after HasSwarm transitioned false -> true")
+	}
+	if err := tt.Click("Right Sidebar Swarm"); err != nil {
+		t.Fatalf("Click(Right Sidebar Swarm): %v", err)
+	}
+	tt.Frame()
+	if !hasWidget("Live Swarm") {
+		t.Fatal("expected Live Swarm panel after selecting Right Sidebar Swarm")
 	}
 
 	agySt.GraphSpeed.Set(0.5)

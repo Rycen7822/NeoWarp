@@ -3900,3 +3900,54 @@ func TestAntigravityLSTitleGetAndUpdateFallback(t *testing.T) {
 		t.Fatalf("UpdateConversation mismatch: csrf=%q id=%q title=%q", gotCSRF, gotUpdatedID, gotUpdatedTitle)
 	}
 }
+
+func TestACPSubagentTailerUsesConversationIDAndEmitsCompletion(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "transcript.jsonl")
+	lines := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"Check files","content":"Working"}`,
+		`{"step_index":2,"type":"GENERIC","status":"DONE","content":"Message sent to \"parent-conv-1\"."}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"Done summary"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(logFile, []byte(lines), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	tailer := newACPSubagentTailer("", func() string { return "parent-conv-1" }, func(ev adapters.SessionEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	defer tailer.stopAll()
+
+	rawOut, _ := json.Marshal(map[string]any{
+		"conversationId": "sub-conv-42",
+		"logAbsoluteUri": logFile,
+	})
+	tailer.observeTool("tool-call-1", "invoke_subagent", rawOut)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		var sawText, sawDone bool
+		for _, ev := range events {
+			if ev.ProducerAgentID != "sub-conv-42" {
+				mu.Unlock()
+				t.Fatalf("ProducerAgentID = %q, want sub-conv-42", ev.ProducerAgentID)
+			}
+			if ev.Kind == adapters.EventTextDelta && strings.Contains(ev.Delta, "Working") {
+				sawText = true
+			}
+			if ev.Kind == adapters.EventTurnCompleted && ev.StopReason == "done" {
+				sawDone = true
+			}
+		}
+		mu.Unlock()
+		if sawText && sawDone {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for subagent transcript text and completion; got %d events", len(events))
+}
