@@ -1671,3 +1671,121 @@ func TestPiResumeStatsPreservesCacheStaleGuardAgentEndDedupAndAbortedCompaction(
 		t.Fatalf("pi slash command must stay at message start ahead of attachment text, got %q", gotMsg)
 	}
 }
+
+func TestPiTitleDiscoverySetTitleAndOfflineJSONL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	defer func() { _ = c2sR.Close(); _ = c2sW.Close(); _ = s2cR.Close(); _ = s2cW.Close() }()
+
+	var nameMu sync.Mutex
+	curName := "Pi Initial Title"
+	var renamedTo string
+	go func() {
+		sc := bufio.NewScanner(c2sR)
+		enc := json.NewEncoder(s2cW)
+		for sc.Scan() {
+			var req map[string]any
+			if json.Unmarshal(sc.Bytes(), &req) != nil {
+				continue
+			}
+			id, _ := req["id"].(string)
+			switch req["type"] {
+			case "get_state":
+				nameMu.Lock()
+				name := curName
+				nameMu.Unlock()
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "get_state", "success": true,
+					"data": map[string]any{
+						"sessionId":   "pi-title-1",
+						"sessionFile": "/tmp/pi-title-1.jsonl",
+						"sessionName": name,
+					},
+				})
+			case "set_session_name":
+				n, _ := req["name"].(string)
+				nameMu.Lock()
+				curName = n
+				renamedTo = n
+				nameMu.Unlock()
+				_ = enc.Encode(map[string]any{
+					"id": id, "type": "response", "command": "set_session_name", "success": true,
+				})
+			}
+		}
+	}()
+
+	titleCh := make(chan string, 4)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		PermissionMode: adapters.PermissionFullAccess,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTitle {
+				titleCh <- ev.Detail
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if got := <-titleCh; got != "Pi Initial Title" {
+		t.Fatalf("initial get_state sessionName = %q, want Pi Initial Title", got)
+	}
+
+	nameMu.Lock()
+	curName = "Pi Post-Turn Title"
+	nameMu.Unlock()
+	sess.handleRawLine([]byte(`{"type":"agent_end"}`))
+	select {
+	case got := <-titleCh:
+		if got != "Pi Post-Turn Title" {
+			t.Fatalf("post agent_end sessionName = %q, want Pi Post-Turn Title", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for post-agent_end EventTitle")
+	}
+
+	if err := sess.SetTitle(ctx, "User Renamed Pi"); err != nil {
+		t.Fatalf("SetTitle: %v", err)
+	}
+	nameMu.Lock()
+	gotRename := renamedTo
+	nameMu.Unlock()
+	if gotRename != "User Renamed Pi" {
+		t.Fatalf("set_session_name got %q, want User Renamed Pi", gotRename)
+	}
+
+	offlineFile := filepath.Join(t.TempDir(), "dormant.jsonl")
+	seed := "{\"type\":\"session\",\"version\":3,\"id\":\"root-0\"}\n" +
+		"{\"type\":\"message\",\"id\":\"leaf-9\",\"parentId\":null}\n"
+	if err := os.WriteFile(offlineFile, []byte(seed), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := AppendSessionNameToFile(offlineFile, "Offline Pi Title"); err != nil {
+		t.Fatalf("AppendSessionNameToFile: %v", err)
+	}
+	raw, err := os.ReadFile(offlineFile)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 JSONL lines, got %d: %s", len(lines), string(raw))
+	}
+	var infoRec struct {
+		Type     string `json:"type"`
+		ID       string `json:"id"`
+		ParentID string `json:"parentId"`
+		Name     string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &infoRec); err != nil {
+		t.Fatalf("unmarshal session_info: %v", err)
+	}
+	if infoRec.Type != "session_info" || infoRec.ParentID != "leaf-9" || infoRec.Name != "Offline Pi Title" || infoRec.ID == "" {
+		t.Fatalf("unexpected session_info record: %+v", infoRec)
+	}
+}

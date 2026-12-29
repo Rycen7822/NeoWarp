@@ -77,11 +77,16 @@ type acpAvailableCommand struct {
 	} `json:"_meta"`
 }
 
+type acpSessionInfo struct {
+	Title string `json:"title"`
+}
+
 type acpUpdatePayload struct {
 	SessionUpdate string           `json:"sessionUpdate"`
 	ToolCallID    string           `json:"toolCallId"`
 	Name          string           `json:"name"`
 	Title         string           `json:"title"`
+	SessionInfo   *acpSessionInfo  `json:"sessionInfo"`
 	Kind          string           `json:"kind"`
 	Status        string           `json:"status"`
 	MessageID     string           `json:"messageId"`

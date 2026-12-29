@@ -401,6 +401,7 @@ func NewServer(cfg ServerConfig) *Server {
 	s.rpc.Register(MethodSetMode, s.handleSetMode)
 	s.rpc.Register(MethodSetPlanMode, s.handleSetPlanMode)
 	s.rpc.Register(MethodSetReasoning, s.handleSetReasoning)
+	s.rpc.Register(MethodSetTitle, s.handleSetTitle)
 	s.rpc.Register(MethodRespondInbound, s.handleRespondInbound)
 	s.rpc.Register(MethodListCommands, s.handleListCommands)
 	s.rpc.Register(MethodListModels, s.handleListModels)
@@ -502,6 +503,7 @@ func detectCapabilities(live adapters.LiveSession) SessionCapabilities {
 	_, isMode := live.(ModeSetter)
 	_, isPlan := live.(PlanModeSetter)
 	_, isReason := live.(ReasoningSetter)
+	_, isTitle := live.(adapters.TitleSetter)
 	return SessionCapabilities{
 		CommandLister:   isLister,
 		ModelLister:     isModelLister,
@@ -510,6 +512,7 @@ func detectCapabilities(live adapters.LiveSession) SessionCapabilities {
 		ModeSetter:      isMode,
 		PlanModeSetter:  isPlan,
 		ReasoningSetter: isReason,
+		TitleSetter:     isTitle,
 	}
 }
 
@@ -533,6 +536,13 @@ func wrapAdapterError(err error) error {
 			Code:    rpcv1.CodePluginUnavailable,
 			Message: err.Error(),
 			Data:    marshalErrorData(errKindTransportClosed),
+		}
+	}
+	if errors.Is(err, adapters.ErrTitleSyncUnsupported) {
+		return &rpcv1.Error{
+			Code:    rpcv1.CodeUnsupportedCapability,
+			Message: err.Error(),
+			Data:    marshalErrorData(errKindTitleSyncUnsupported),
 		}
 	}
 	return &rpcv1.Error{Code: rpcv1.CodeInternalError, Message: err.Error()}
@@ -1332,6 +1342,29 @@ func (s *Server) handleSetReasoning(ctx context.Context, raw json.RawMessage) (a
 	hs.mu.Lock()
 	hs.currentEffort = strings.TrimSpace(p.Effort)
 	hs.mu.Unlock()
+	return map[string]bool{"ok": true}, nil
+}
+
+func (s *Server) handleSetTitle(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p SetTitleParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcv1.Error{Code: rpcv1.CodeInvalidParams, Message: err.Error()}
+	}
+	hs, err := s.lookupSession(p.HostedID)
+	if err != nil {
+		return nil, err
+	}
+	setter, ok := hs.session.(adapters.TitleSetter)
+	if !ok {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodeUnsupportedCapability,
+			Message: "session does not support SetTitle",
+			Data:    marshalErrorData(errKindTitleSyncUnsupported),
+		}
+	}
+	if err := setter.SetTitle(ctx, p.Title); err != nil {
+		return nil, wrapAdapterError(err)
+	}
 	return map[string]bool{"ok": true}, nil
 }
 

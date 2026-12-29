@@ -1,7 +1,12 @@
 package acp
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -654,4 +659,151 @@ func cleanTempSubdir(base, prefix string) (string, error) {
 		return real, nil
 	}
 	return dir, nil
+}
+
+var antigravityLSHTTPClient = &http.Client{Timeout: 5 * time.Second}
+
+func resolveAntigravityLSConfig(env map[string]string, wslDistro string) (addr, csrf string, ok bool) {
+	addr = lookupAgyEnv(env, "ANTIGRAVITY_LS_ADDRESS")
+	csrf = lookupAgyEnv(env, "ANTIGRAVITY_CSRF_TOKEN")
+	if strings.TrimSpace(wslDistro) == "" {
+		if addr == "" {
+			addr = strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+		}
+		if csrf == "" {
+			csrf = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+		}
+	}
+	if addr == "" || csrf == "" {
+		return "", "", false
+	}
+	return addr, csrf, true
+}
+
+func antigravityConversationURL(addr, method string) string {
+	base := strings.TrimRight(strings.TrimSpace(addr), "/")
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	return base + "/product.v1.ConversationService/" + method
+}
+
+// AntigravityGetConversationTitle queries ConversationService/GetConversation for title or summary.
+func AntigravityGetConversationTitle(ctx context.Context, addr, csrf, conversationID string) (string, error) {
+	cid := strings.TrimSpace(conversationID)
+	if cid == "" {
+		return "", nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	body, err := json.Marshal(map[string]any{"conversationId": cid})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, antigravityConversationURL(addr, "GetConversation"), bytes.NewReader(body),
+	)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("x-antigravity-csrf-token", csrf)
+	resp, err := antigravityLSHTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("antigravity GetConversation HTTP %d", resp.StatusCode)
+	}
+	return parseAntigravityConversationTitle(raw), nil
+}
+
+func parseAntigravityConversationTitle(raw []byte) string {
+	type convBody struct {
+		Title       string `json:"title"`
+		Annotations struct {
+			Title string `json:"title"`
+		} `json:"annotations"`
+		State struct {
+			Summary string `json:"summary"`
+		} `json:"state"`
+	}
+	var wrap struct {
+		Conversation *convBody `json:"conversation"`
+		convBody
+	}
+	if json.Unmarshal(raw, &wrap) != nil {
+		return ""
+	}
+	pick := func(c convBody) string {
+		if t := strings.TrimSpace(c.Annotations.Title); t != "" {
+			return t
+		}
+		if t := strings.TrimSpace(c.Title); t != "" {
+			return t
+		}
+		return strings.TrimSpace(c.State.Summary)
+	}
+	if wrap.Conversation != nil {
+		if t := pick(*wrap.Conversation); t != "" {
+			return t
+		}
+	}
+	return pick(wrap.convBody)
+}
+
+// AntigravityUpdateConversationTitle syncs a user-edited title via ConversationService/UpdateConversation.
+func AntigravityUpdateConversationTitle(ctx context.Context, addr, csrf, conversationID, title string) error {
+	cid := strings.TrimSpace(conversationID)
+	if cid == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	body, err := json.Marshal(map[string]any{
+		"conversationId": cid,
+		"annotations": map[string]any{
+			"title": strings.TrimSpace(title),
+		},
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, antigravityConversationURL(addr, "UpdateConversation"), bytes.NewReader(body),
+	)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("x-antigravity-csrf-token", csrf)
+	resp, err := antigravityLSHTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("antigravity UpdateConversation HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// SyncAntigravityTitleIfConfigured syncs a title to the Antigravity LS when env credentials are available.
+func SyncAntigravityTitleIfConfigured(
+	ctx context.Context,
+	env map[string]string,
+	wslDistro, conversationID, title string,
+) error {
+	addr, csrf, ok := resolveAntigravityLSConfig(env, wslDistro)
+	if !ok {
+		return adapters.ErrTitleSyncUnsupported
+	}
+	return AntigravityUpdateConversationTitle(ctx, addr, csrf, conversationID, title)
 }

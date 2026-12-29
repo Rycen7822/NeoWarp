@@ -35,6 +35,7 @@ type fakeLiveSession struct {
 	planModes       []bool
 	reasonings      []string
 	reverts         []string
+	titles          []string
 	commands        []adapters.SlashCommand
 	liveModels      []catalog.ModelInfo
 	sendFn          func(ctx context.Context, s *fakeLiveSession, req adapters.PromptRequest) error
@@ -116,6 +117,13 @@ func (f *fakeLiveSession) ListModels(_ context.Context) ([]catalog.ModelInfo, er
 func (f *fakeLiveSession) Revert(_ context.Context, turnID string) error {
 	f.mu.Lock()
 	f.reverts = append(f.reverts, turnID)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeLiveSession) SetTitle(_ context.Context, title string) error {
+	f.mu.Lock()
+	f.titles = append(f.titles, title)
 	f.mu.Unlock()
 	return nil
 }
@@ -1731,5 +1739,100 @@ func TestAgentIdleRingCompactionAndOpenLocksPruned(t *testing.T) {
 
 	if err := rs.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestAgentHostTitleSetterAndEventTitlePassthrough(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var fakeSess *fakeLiveSession
+	_, ep, cleanup := startInProcessHost(t, "agent-title-sync", ServerConfig{
+		GraceTimeout: 5 * time.Second,
+		AdapterFactory: func(provider string) (adapters.Adapter, error) {
+			if provider == "minimal" {
+				return &funcAdapter{
+					provider: "minimal",
+					openFn: func(_ context.Context, _ adapters.SessionConfig) (adapters.LiveSession, error) {
+						return &minimalLiveSession{id: "min-1"}, nil
+					},
+				}, nil
+			}
+			return &funcAdapter{
+				provider: provider,
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					fakeSess = &fakeLiveSession{
+						id:  "codex-title-host-1",
+						cfg: cfg,
+					}
+					return fakeSess, nil
+				},
+			}, nil
+		},
+	})
+	defer cleanup()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	titleCh := make(chan string, 4)
+	rs, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-title-host",
+		Provider:   "codex",
+		Config: adapters.SessionConfig{
+			CWD: t.TempDir(),
+			OnEvent: func(ev adapters.SessionEvent) {
+				if ev.Kind == adapters.EventTitle {
+					titleCh <- ev.Detail
+				}
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach: %v", err)
+	}
+	defer func() { _ = rs.Close(ctx) }()
+
+	if !rs.Capabilities().TitleSetter {
+		t.Fatal("expected Capabilities().TitleSetter=true for TitleSetter adapter")
+	}
+	if err := rs.SetTitle(ctx, "Hosted Renamed Title"); err != nil {
+		t.Fatalf("RemoteSession.SetTitle: %v", err)
+	}
+	fakeSess.mu.Lock()
+	gotTitles := append([]string(nil), fakeSess.titles...)
+	fakeSess.mu.Unlock()
+	if len(gotTitles) != 1 || gotTitles[0] != "Hosted Renamed Title" {
+		t.Fatalf("forwarded titles = %v, want [Hosted Renamed Title]", gotTitles)
+	}
+
+	fakeSess.cfg.OnEvent(adapters.SessionEvent{
+		Kind:      adapters.EventTitle,
+		SessionID: fakeSess.id,
+		Detail:    "Harness Generated Title",
+	})
+	select {
+	case got := <-titleCh:
+		if got != "Harness Generated Title" {
+			t.Fatalf("forwarded EventTitle = %q, want Harness Generated Title", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for forwarded EventTitle")
+	}
+
+	minRS, _, _, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "sess-min-title",
+		Provider:   "minimal",
+		Config:     adapters.SessionConfig{CWD: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatalf("OpenOrReattach minimal: %v", err)
+	}
+	defer func() { _ = minRS.Close(ctx) }()
+	if minRS.Capabilities().TitleSetter {
+		t.Fatal("expected Capabilities().TitleSetter=false for minimalLiveSession")
+	}
+	if err := minRS.SetTitle(ctx, "Nope"); !errors.Is(err, adapters.ErrTitleSyncUnsupported) {
+		t.Fatalf("minimal SetTitle err = %v, want ErrTitleSyncUnsupported", err)
 	}
 }

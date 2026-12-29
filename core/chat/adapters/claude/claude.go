@@ -3,6 +3,7 @@
 package claude
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -22,6 +25,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -580,6 +584,9 @@ type Session struct {
 
 	mu                sync.Mutex
 	sessionID         string
+	lastTitle         string
+	pendingTitle      string
+	hasPendingTitle   bool
 	mode              adapters.PermissionMode
 	planMode          bool
 	activeModel       string
@@ -599,6 +606,8 @@ type Session struct {
 	commands          []adapters.SlashCommand
 	tasks             claudeTaskTracker
 }
+
+var _ adapters.TitleSetter = (*Session)(nil)
 
 func (sc *claudeStreamScope) ensureMaps() {
 	if sc.streamBlocks == nil {
@@ -754,6 +763,11 @@ func OpenWithStream(
 		sessCancel()
 		_ = s.peer.Close()
 		return nil, err
+	}
+	if strings.TrimSpace(cfg.SessionID) != "" && strings.TrimSpace(cfg.WSLDistro) == "" {
+		if title := readClaudeSessionTitle(cfg.CWD, cfg.AccountHome, cfg.SessionID); title != "" {
+			s.emitTitleIfChanged(title)
+		}
 	}
 	return s, nil
 }
@@ -976,6 +990,266 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	return nil
 }
 
+// SetTitle appends a custom-title record to Claude Code's session JSONL (deferring if not yet on disk).
+func (s *Session) SetTitle(_ context.Context, title string) error {
+	if strings.TrimSpace(s.cfg.WSLDistro) != "" {
+		return adapters.ErrTitleSyncUnsupported
+	}
+	trimmed := strings.TrimSpace(title)
+	s.mu.Lock()
+	sid := strings.TrimSpace(s.sessionID)
+	if sid == "" {
+		s.pendingTitle = trimmed
+		s.hasPendingTitle = true
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	err := WriteCustomTitle(s.cfg.CWD, s.cfg.AccountHome, sid, trimmed)
+	if errors.Is(err, os.ErrNotExist) {
+		s.mu.Lock()
+		s.pendingTitle = trimmed
+		s.hasPendingTitle = true
+		s.mu.Unlock()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.pendingTitle = ""
+	s.hasPendingTitle = false
+	s.lastTitle = trimmed
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Session) flushPendingTitleAsync() {
+	if strings.TrimSpace(s.cfg.WSLDistro) != "" {
+		return
+	}
+	s.mu.Lock()
+	if !s.hasPendingTitle || strings.TrimSpace(s.sessionID) == "" {
+		s.mu.Unlock()
+		return
+	}
+	sid := strings.TrimSpace(s.sessionID)
+	title := s.pendingTitle
+	s.mu.Unlock()
+	go func() {
+		if WriteCustomTitle(s.cfg.CWD, s.cfg.AccountHome, sid, title) == nil {
+			s.mu.Lock()
+			if s.pendingTitle == title {
+				s.pendingTitle = ""
+				s.hasPendingTitle = false
+				s.lastTitle = title
+			}
+			s.mu.Unlock()
+		}
+	}()
+}
+
+func (s *Session) emitTitleIfChanged(raw string) {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.lastTitle == title {
+		s.mu.Unlock()
+		return
+	}
+	s.lastTitle = title
+	sid := s.sessionID
+	s.mu.Unlock()
+	s.emit(adapters.SessionEvent{
+		Kind:      adapters.EventTitle,
+		SessionID: sid,
+		Detail:    title,
+	})
+}
+
+func resolveClaudeConfigDir(accountHome string) (string, error) {
+	if h := strings.TrimSpace(accountHome); h != "" {
+		return h, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", errors.New("claude: unable to resolve home directory")
+	}
+	return filepath.Join(home, ".claude"), nil
+}
+
+func encodeClaudeProjectDir(workspaceDir string) string {
+	dir := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(workspaceDir), `\`, "/"), "/")
+	var b strings.Builder
+	b.Grow(len(dir))
+	for _, r := range dir {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+func isSafeClaudeSessionID(sessionID string) bool {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" || sid == "." || sid == ".." {
+		return false
+	}
+	return !strings.ContainsAny(sid, `/\`+"\x00") && !strings.Contains(sid, "..")
+}
+
+func locateClaudeSessionFile(workspaceDir, accountHome, sessionID string) (string, error) {
+	if !isSafeClaudeSessionID(sessionID) {
+		return "", errors.New("claude: invalid session id")
+	}
+	cfgDir, err := resolveClaudeConfigDir(accountHome)
+	if err != nil {
+		return "", err
+	}
+	projectsRoot := filepath.Join(cfgDir, "projects")
+	fileName := strings.TrimSpace(sessionID) + ".jsonl"
+	if encoded := encodeClaudeProjectDir(workspaceDir); encoded != "" {
+		cand := filepath.Join(projectsRoot, encoded, fileName)
+		if info, serr := os.Lstat(cand); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+			return cand, nil
+		}
+	}
+	entries, err := os.ReadDir(projectsRoot)
+	if err != nil {
+		return "", err
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		cand := filepath.Join(projectsRoot, ent.Name(), fileName)
+		if info, serr := os.Lstat(cand); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+			return cand, nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+// WriteCustomTitle appends Claude Code's official custom-title record to the session JSONL file.
+func WriteCustomTitle(workspaceDir, accountHome, sessionID, title string) error {
+	path, err := locateClaudeSessionFile(workspaceDir, accountHome, sessionID)
+	if err != nil {
+		return err
+	}
+	unlock := pathguard.LockPath(path)
+	defer unlock()
+
+	needsNewline := false
+	if f, rerr := os.Open(path); rerr == nil {
+		if st, serr := f.Stat(); serr == nil && st.Size() > 0 {
+			var tail [1]byte
+			if _, perr := f.ReadAt(tail[:], st.Size()-1); perr == nil && tail[0] != '\n' {
+				needsNewline = true
+			}
+		}
+		_ = f.Close()
+	}
+	rec := map[string]string{
+		"type":        "custom-title",
+		"customTitle": strings.TrimSpace(title),
+		"sessionId":   strings.TrimSpace(sessionID),
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	var payload []byte
+	if needsNewline {
+		payload = append(payload, '\n')
+	}
+	payload = append(payload, raw...)
+	payload = append(payload, '\n')
+
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(payload)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
+func readClaudeSessionTitle(workspaceDir, accountHome, sessionID string) string {
+	path, err := locateClaudeSessionFile(workspaceDir, accountHome, sessionID)
+	if err != nil {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return ""
+	}
+	const maxTailBytes = 512 * 1024
+	if st.Size() > maxTailBytes {
+		if _, err := f.Seek(st.Size()-maxTailBytes, io.SeekStart); err != nil {
+			return ""
+		}
+	}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	if st.Size() > maxTailBytes {
+		scanner.Scan()
+	}
+	var lastCustom, lastSummary string
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var rec struct {
+			Type        string `json:"type"`
+			CustomTitle string `json:"customTitle"`
+			CustomSnake string `json:"custom_title"`
+			Summary     string `json:"summary"`
+			Title       string `json:"title"`
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			continue
+		}
+		switch rec.Type {
+		case "custom-title":
+			if t := firstNonEmptyClaude(rec.CustomTitle, rec.CustomSnake, rec.Title); t != "" {
+				lastCustom = t
+			}
+		case "summary":
+			if t := firstNonEmptyClaude(rec.Summary, rec.Title); t != "" {
+				lastSummary = t
+			}
+		}
+	}
+	if lastCustom != "" {
+		return lastCustom
+	}
+	return lastSummary
+}
+
+func firstNonEmptyClaude(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
 	if s.sessionCancel != nil {
@@ -1057,6 +1331,12 @@ func (s *Session) handleRawLine(line []byte) bool {
 		IsError               bool            `json:"is_error"`
 		Result                string          `json:"result"`
 		Errors                []string        `json:"errors"`
+		CustomTitle           string          `json:"customTitle"`
+		CustomTitleSnake      string          `json:"custom_title"`
+		Summary               string          `json:"summary"`
+		Title                 string          `json:"title"`
+		SessionTitle          string          `json:"session_title"`
+		SessionTitleCamel     string          `json:"sessionTitle"`
 		Usage                 json.RawMessage `json:"usage"`
 		SlashCommands         []string        `json:"slash_commands"`
 		Skills                []string        `json:"skills"`
@@ -1077,17 +1357,35 @@ func (s *Session) handleRawLine(line []byte) bool {
 	}
 	if env.SessionID != "" {
 		s.mu.Lock()
+		bound := false
 		if s.sessionID == "" {
 			s.sessionID = env.SessionID
+			bound = true
 		}
+		hasPending := s.hasPendingTitle
 		s.mu.Unlock()
+		if bound && hasPending {
+			s.flushPendingTitleAsync()
+		}
 	}
 
 	switch env.Type {
+	case "custom-title", "summary", "session_title":
+		if t := firstNonEmptyClaude(
+			env.CustomTitle, env.CustomTitleSnake, env.SessionTitle, env.SessionTitleCamel, env.Summary, env.Title,
+		); t != "" {
+			s.emitTitleIfChanged(t)
+		}
+		return true
 	case "system":
 		sub := strings.ToLower(strings.TrimSpace(env.Subtype))
 		switch sub {
 		case "init":
+			if t := firstNonEmptyClaude(
+				env.CustomTitle, env.CustomTitleSnake, env.SessionTitle, env.SessionTitleCamel, env.Title,
+			); t != "" {
+				s.emitTitleIfChanged(t)
+			}
 			if m := strings.TrimSpace(env.Model); m != "" {
 				s.mu.Lock()
 				if s.activeModel == "" {
@@ -1108,6 +1406,12 @@ func (s *Session) handleRawLine(line []byte) bool {
 					SessionID: s.SessionID(),
 					Commands:  slices.Clone(cmds),
 				})
+			}
+		case "custom-title", "summary", "session_title":
+			if t := firstNonEmptyClaude(
+				env.CustomTitle, env.CustomTitleSnake, env.SessionTitle, env.SessionTitleCamel, env.Summary, env.Title,
+			); t != "" {
+				s.emitTitleIfChanged(t)
 			}
 		case "status":
 			stLow := strings.ToLower(strings.TrimSpace(env.Status))
@@ -1367,6 +1671,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 			TurnID:     turnID,
 			StopReason: env.Subtype,
 		})
+		s.flushPendingTitleAsync()
 	}
 	return true
 }

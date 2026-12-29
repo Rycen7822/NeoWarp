@@ -1197,3 +1197,95 @@ func TestClaudeTodoWriteAndTaskToolsEmitEventPlan(t *testing.T) {
 		t.Fatalf("unexpected TaskList plan: %+v", plans[3])
 	}
 }
+
+func TestClaudeTitleDiscoveryResumeAndWriteCustomTitle(t *testing.T) {
+	ctx := context.Background()
+	workDir := filepath.Join(t.TempDir(), "my-repo")
+	cfgDir := filepath.Join(t.TempDir(), "claude-home")
+	projDir := filepath.Join(cfgDir, "projects", encodeClaudeProjectDir(workDir))
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	sessFile := filepath.Join(projDir, "claude-sess-1.jsonl")
+	seed := "{\"type\":\"summary\",\"summary\":\"Auto Summary Title\",\"sessionId\":\"claude-sess-1\"}\n" +
+		"{\"type\":\"custom-title\",\"customTitle\":\"Saved Custom Title\",\"sessionId\":\"claude-sess-1\"}\n"
+	if err := os.WriteFile(sessFile, []byte(seed), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRawLine: func(line []byte) bool {
+			var env struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+			}
+			if json.Unmarshal(line, &env) == nil && env.Type == "control_request" {
+				_ = srv.SendRaw(map[string]any{
+					"type": "control_response",
+					"response": map[string]any{
+						"subtype": "success", "request_id": env.RequestID, "response": map[string]any{"ok": true},
+					},
+				})
+			}
+			return true
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	var titles []string
+	var titleMu sync.Mutex
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		CWD:         workDir,
+		AccountHome: cfgDir,
+		SessionID:   "claude-sess-1",
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTitle {
+				titleMu.Lock()
+				titles = append(titles, ev.Detail)
+				titleMu.Unlock()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenWithStream resume: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	sess.handleRawLine([]byte(`{"type":"summary","summary":"Stream Summary","session_id":"claude-sess-1"}`))
+	sess.handleRawLine([]byte(`{"type":"custom-title","customTitle":"Stream Custom","session_id":"claude-sess-1"}`))
+	sess.handleRawLine([]byte(`{"type":"session_title","session_title":"Stream Session Title","session_id":"claude-sess-1"}`))
+
+	titleMu.Lock()
+	gotTitles := slices.Clone(titles)
+	titleMu.Unlock()
+	wantTitles := []string{"Saved Custom Title", "Stream Summary", "Stream Custom", "Stream Session Title"}
+	if !slices.Equal(gotTitles, wantTitles) {
+		t.Fatalf("claude EventTitle sequence = %v, want %v", gotTitles, wantTitles)
+	}
+
+	if err := sess.SetTitle(ctx, "User Renamed Claude"); err != nil {
+		t.Fatalf("SetTitle: %v", err)
+	}
+	raw, err := os.ReadFile(sessFile)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 JSONL lines after SetTitle, got %d: %s", len(lines), string(raw))
+	}
+	var rec struct {
+		Type        string `json:"type"`
+		CustomTitle string `json:"customTitle"`
+		SessionID   string `json:"sessionId"`
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &rec); err != nil {
+		t.Fatalf("unmarshal custom-title: %v", err)
+	}
+	if rec.Type != "custom-title" || rec.CustomTitle != "User Renamed Claude" || rec.SessionID != "claude-sess-1" {
+		t.Fatalf("unexpected custom-title record: %+v", rec)
+	}
+}

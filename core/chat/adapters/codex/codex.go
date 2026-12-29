@@ -396,6 +396,8 @@ type Session struct {
 	cfg                    adapters.SessionConfig
 	goos                   string
 	threadCfg              map[string]any
+	sessCtx                context.Context
+	sessCancel             context.CancelFunc
 	loss                   adapters.LossGuard
 	mu                     sync.Mutex
 	permMu                 sync.Mutex
@@ -404,12 +406,18 @@ type Session struct {
 	mode                   adapters.PermissionMode
 	model                  string
 	effort                 string
+	lastTitle              string
+	pendingTitle           string
+	hasPendingTitle        bool
+	pendingTitleGen        uint64
 	streamedItems          map[string]bool
 	lastContextUsage       *adapters.TokenUsage
 	compactionBeforeTokens map[string]int64
 	skillRefs              map[string]codexSkillRef
 	subPoller              *codexSubagentPoller
 }
+
+var _ adapters.TitleSetter = (*Session)(nil)
 
 // Open spawns a dedicated Codex app-server process (never pooled on Windows),
 // runs the handshake, and opens or resumes a thread.
@@ -479,10 +487,13 @@ func OpenWithStream(
 	if cfg.ReadOnlyMode != adapters.ReadOnlyNone || mode == "" {
 		mode = adapters.PermissionAsk
 	}
+	sessCtx, sessCancel := context.WithCancel(context.Background())
 	s := &Session{
 		proc:                   proc,
 		cfg:                    cfg,
 		goos:                   goos,
+		sessCtx:                sessCtx,
+		sessCancel:             sessCancel,
 		mode:                   mode,
 		model:                  cfg.Model,
 		effort:                 cfg.Effort,
@@ -501,6 +512,9 @@ func OpenWithStream(
 	defer func() {
 		if !committed {
 			s.loss.MarkClosing()
+			if s.sessCancel != nil {
+				s.sessCancel()
+			}
 			_ = s.peer.Close()
 		}
 	}()
@@ -578,9 +592,14 @@ func isCodexSessionRestoreFailure(ctx context.Context, err error) bool {
 
 type codexThreadResp struct {
 	Thread struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Title string `json:"title"`
 	} `json:"thread"`
 	ThreadID        string `json:"threadId"`
+	ThreadName      string `json:"threadName"`
+	Name            string `json:"name"`
+	Title           string `json:"title"`
 	Model           string `json:"model"`
 	ReasoningEffort string `json:"reasoningEffort"`
 }
@@ -595,6 +614,18 @@ func (r codexThreadResp) applyTo(s *Session, fallbackID string) {
 		s.effort = strings.TrimSpace(r.ReasoningEffort)
 	}
 	s.mu.Unlock()
+	if title := r.resolvedTitle(); title != "" {
+		s.emitTitleIfChanged(title)
+	}
+}
+
+func (r codexThreadResp) resolvedTitle() string {
+	for _, cand := range []string{r.Thread.Name, r.Thread.Title, r.ThreadName, r.Name, r.Title} {
+		if t := strings.TrimSpace(cand); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 func (r codexThreadResp) resolvedID(fallback string) string {
@@ -888,8 +919,120 @@ func (s *Session) Revert(ctx context.Context, turnID string) error {
 	}, nil)
 }
 
+// SetTitle sets the Codex thread name, deferring until the first turn creates a rollout if needed.
+func (s *Session) SetTitle(ctx context.Context, title string) error {
+	trimmed := strings.TrimSpace(title)
+	s.mu.Lock()
+	threadID := s.id
+	s.pendingTitleGen++
+	gen := s.pendingTitleGen
+	if threadID == "" {
+		s.pendingTitle = trimmed
+		s.hasPendingTitle = true
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	err := s.peer.Call(ctx, "thread/name/set", map[string]any{
+		"threadId": threadID,
+		"name":     trimmed,
+	}, nil)
+	if err != nil {
+		if isCodexNoRolloutError(err) {
+			s.mu.Lock()
+			if s.pendingTitleGen == gen {
+				s.pendingTitle = trimmed
+				s.hasPendingTitle = true
+			}
+			s.mu.Unlock()
+			return nil
+		}
+		var rpcErr *jsonlrpc.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+			return adapters.ErrTitleSyncUnsupported
+		}
+		return mapCodexTransportErr(err)
+	}
+	s.mu.Lock()
+	if s.pendingTitleGen == gen {
+		s.pendingTitle = ""
+		s.hasPendingTitle = false
+	}
+	s.lastTitle = trimmed
+	s.mu.Unlock()
+	return nil
+}
+
+func isCodexNoRolloutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no rollout found") || strings.Contains(msg, "rollout not found")
+}
+
+func (s *Session) flushPendingTitleAsync() {
+	s.mu.Lock()
+	if !s.hasPendingTitle || s.id == "" {
+		s.mu.Unlock()
+		return
+	}
+	threadID := s.id
+	title := s.pendingTitle
+	gen := s.pendingTitleGen
+	baseCtx := s.sessCtx
+	s.mu.Unlock()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	go func() {
+		callCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		defer cancel()
+		err := s.peer.Call(callCtx, "thread/name/set", map[string]any{
+			"threadId": threadID,
+			"name":     title,
+		}, nil)
+		if err != nil {
+			return
+		}
+		s.mu.Lock()
+		if s.pendingTitleGen == gen {
+			s.pendingTitle = ""
+			s.hasPendingTitle = false
+			s.lastTitle = title
+		}
+		s.mu.Unlock()
+	}()
+}
+
+func (s *Session) emitTitleIfChanged(raw string) {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.lastTitle == title {
+		s.mu.Unlock()
+		return
+	}
+	s.lastTitle = title
+	sessID := s.id
+	s.mu.Unlock()
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventTitle,
+			SessionID: sessID,
+			Detail:    title,
+		})
+	}
+}
+
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
+	if s.sessCancel != nil {
+		s.sessCancel()
+	}
 	if s.subPoller != nil {
 		s.subPoller.stopAll()
 	}
@@ -899,6 +1042,9 @@ func (s *Session) Close(_ context.Context) error {
 }
 
 func (s *Session) onPeerClose(err error) {
+	if s.sessCancel != nil {
+		s.sessCancel()
+	}
 	if s.subPoller != nil {
 		s.subPoller.stopAll()
 	}
@@ -1033,12 +1179,14 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		clear(s.streamedItems)
 		s.mu.Unlock()
 		emit(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: s.SessionID(), TurnID: turnID})
+		s.flushPendingTitleAsync()
 	case "turn/completed":
 		s.mu.Lock()
 		turnID := s.turnID
 		s.turnID = ""
 		clear(s.streamedItems)
 		s.mu.Unlock()
+		s.flushPendingTitleAsync()
 
 		var status, errMsg string
 		if t, ok := payload["turn"].(map[string]any); ok {
@@ -1219,6 +1367,16 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 				TurnID:    turnID,
 				Plan:      steps,
 			})
+		}
+	case "thread/name/updated":
+		title := firstCodexString(payload, "threadName", "name", "title")
+		if title == "" {
+			if th, ok := payload["thread"].(map[string]any); ok {
+				title = firstCodexString(th, "name", "title")
+			}
+		}
+		if title != "" {
+			s.emitTitleIfChanged(title)
 		}
 	case "thread/tokenUsage/updated":
 		if usage := extractCodexTokenUsage(params); usage != nil {

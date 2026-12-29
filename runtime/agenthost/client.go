@@ -236,9 +236,6 @@ func decodeRemoteError(err error) error {
 	if !errors.As(err, &rpcErr) {
 		return err
 	}
-	if rpcErr.Code == rpcv1.CodeUnsupportedCapability {
-		return fmt.Errorf("%w: %s", ErrUnsupportedCapability, rpcErr.Message)
-	}
 	if len(rpcErr.Data) > 0 {
 		var d errorData
 		if json.Unmarshal(rpcErr.Data, &d) == nil {
@@ -247,8 +244,13 @@ func decodeRemoteError(err error) error {
 				return fmt.Errorf("%w: %s", adapters.ErrSessionRestoreFailed, rpcErr.Message)
 			case errKindTransportClosed:
 				return fmt.Errorf("%w: %s", adapters.ErrTransportClosed, rpcErr.Message)
+			case errKindTitleSyncUnsupported:
+				return fmt.Errorf("%w: %s", adapters.ErrTitleSyncUnsupported, rpcErr.Message)
 			}
 		}
+	}
+	if rpcErr.Code == rpcv1.CodeUnsupportedCapability {
+		return fmt.Errorf("%w: %s", ErrUnsupportedCapability, rpcErr.Message)
 	}
 	return err
 }
@@ -345,6 +347,10 @@ func (c *Client) SetPlanMode(ctx context.Context, hostedID string, enabled bool)
 
 func (c *Client) SetReasoning(ctx context.Context, hostedID, effort string) error {
 	return c.call(ctx, MethodSetReasoning, SetReasoningParams{HostedID: hostedID, Effort: effort}, nil)
+}
+
+func (c *Client) SetTitle(ctx context.Context, hostedID, title string) error {
+	return c.call(ctx, MethodSetTitle, SetTitleParams{HostedID: hostedID, Title: title}, nil)
 }
 
 func (c *Client) RespondInbound(ctx context.Context, p RespondInboundParams) error {

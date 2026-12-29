@@ -5,7 +5,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -269,6 +272,7 @@ type piResponse struct {
 type State struct {
 	SessionFile         string `json:"sessionFile"`
 	SessionID           string `json:"sessionId"`
+	SessionName         string `json:"sessionName"`
 	ThinkingLevel       string `json:"thinkingLevel"`
 	IsStreaming         bool   `json:"isStreaming"`
 	IsCompacting        bool   `json:"isCompacting"`
@@ -295,6 +299,7 @@ type Session struct {
 
 	mu                  sync.Mutex
 	sessionID           string
+	lastTitle           string
 	contextWindow       int64
 	instructionsTokens  int64
 	messageCount        int
@@ -309,6 +314,8 @@ type Session struct {
 	nowFn               func() time.Time
 	subTail             *piSubagentTailer
 }
+
+var _ adapters.TitleSetter = (*Session)(nil)
 
 func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
 	cmdName := adapters.ResolveCommand(cfg.Command, a.Command, "pi")
@@ -504,6 +511,9 @@ func OpenWithStream(
 	if s.cfg.OnEvent != nil && state.MessageCount > 0 {
 		s.syncSessionStatsAsync(true)
 	}
+	if strings.TrimSpace(state.SessionName) != "" {
+		s.emitTitleIfChanged(state.SessionName)
+	}
 	return s, nil
 }
 
@@ -514,6 +524,9 @@ func (s *Session) SessionID() string {
 }
 
 func (s *Session) Command(ctx context.Context, cmdType string, fields map[string]any, out any) error {
+	if s == nil || s.peer == nil || s.pending == nil {
+		return adapters.ErrTransportClosed
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -810,6 +823,154 @@ func (s *Session) SetPermissionMode(_ context.Context, mode adapters.PermissionM
 		return ErrFullAccessOnly
 	}
 	return nil
+}
+
+// SetTitle updates Pi's session name via the set_session_name RPC command.
+func (s *Session) SetTitle(ctx context.Context, title string) error {
+	trimmed := strings.TrimSpace(title)
+	if err := s.Command(ctx, "set_session_name", map[string]any{"name": trimmed}, nil); err != nil {
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "unknown command") || strings.Contains(low, "unsupported") {
+			return adapters.ErrTitleSyncUnsupported
+		}
+		return err
+	}
+	s.mu.Lock()
+	s.lastTitle = trimmed
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Session) emitTitleIfChanged(raw string) {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.lastTitle == title {
+		s.mu.Unlock()
+		return
+	}
+	s.lastTitle = title
+	sessID := s.sessionID
+	s.mu.Unlock()
+	if s.cfg.OnEvent != nil {
+		s.cfg.OnEvent(adapters.SessionEvent{
+			Kind:      adapters.EventTitle,
+			SessionID: sessID,
+			Detail:    title,
+		})
+	}
+}
+
+func (s *Session) syncSessionNameAsync() {
+	if s == nil || s.cfg.OnEvent == nil || s.peer == nil || s.pending == nil {
+		return
+	}
+	go func() {
+		baseCtx := s.ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+		defer cancel()
+		st, err := s.GetState(ctx)
+		if err != nil || baseCtx.Err() != nil {
+			return
+		}
+		if strings.TrimSpace(st.SessionName) != "" {
+			s.emitTitleIfChanged(st.SessionName)
+		}
+	}()
+}
+
+// AppendSessionNameToFile appends a Pi session_info entry to an existing local session JSONL file.
+func AppendSessionNameToFile(sessionFile, title string) error {
+	cleanPath := strings.TrimSpace(sessionFile)
+	if cleanPath == "" {
+		return errors.New("pi: session file path is required")
+	}
+	info, err := os.Lstat(cleanPath)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return errors.New("pi: session file must be a regular non-symlink file")
+	}
+	unlock := pathguard.LockPath(cleanPath)
+	defer unlock()
+
+	parentID, needsNewline := readPiSessionTailInfo(cleanPath)
+	var idBytes [4]byte
+	_, _ = rand.Read(idBytes[:])
+	entry := map[string]any{
+		"type":      "session_info",
+		"id":        hex.EncodeToString(idBytes[:]),
+		"parentId":  parentID,
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"name":      strings.TrimSpace(title),
+	}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	var payload []byte
+	if needsNewline {
+		payload = append(payload, '\n')
+	}
+	payload = append(payload, line...)
+	payload = append(payload, '\n')
+
+	f, err := os.OpenFile(cleanPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(payload)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
+func readPiSessionTailInfo(path string) (parentID any, needsNewline bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return nil, false
+	}
+	const tailWindow = 64 * 1024
+	start := st.Size() - tailWindow
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil, false
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, tailWindow+1))
+	if err != nil || len(buf) == 0 {
+		return nil, false
+	}
+	needsNewline = buf[len(buf)-1] != '\n'
+	lines := bytes.Split(buf, []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		trimmed := bytes.TrimSpace(lines[i])
+		if len(trimmed) == 0 {
+			continue
+		}
+		var rec struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+		}
+		if json.Unmarshal(trimmed, &rec) == nil && rec.Type != "session" && strings.TrimSpace(rec.ID) != "" {
+			return strings.TrimSpace(rec.ID), needsNewline
+		}
+	}
+	return nil, needsNewline
 }
 
 func (s *Session) Compact(ctx context.Context, instructions string) error {
@@ -1352,6 +1513,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 			Kind:      adapters.EventTurnCompleted,
 			SessionID: s.SessionID(),
 		})
+		s.syncSessionNameAsync()
 	}
 	return true
 }

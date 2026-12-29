@@ -562,7 +562,7 @@ func (s *Service) pendingPromptCount(sessionID string) int {
 }
 
 func (s *Service) enrichWireEvent(sessionID string, ev chatjournal.WireEvent) chatjournal.WireEvent {
-	if ev.Type == chatjournal.WireEventEnd {
+	if ev.Type == chatjournal.WireEventEnd || ev.Type == chatjournal.WireEventSessionTitle {
 		return ev
 	}
 	if ev.Compacting == nil && s.isLiveTurnCompacting(sessionID) {
@@ -621,5 +621,38 @@ func (s *Service) emitWireBatchAtClearGen(
 		Epoch:       epoch,
 		Items:       items,
 		TurnRunning: running,
+	})
+}
+
+type sessionTitleWirePayload struct {
+	Title  string `json:"title"`
+	Source string `json:"source"`
+}
+
+func encodeSessionTitlePayload(title, source string) string {
+	b, _ := json.Marshal(sessionTitleWirePayload{
+		Title:  title,
+		Source: source,
+	})
+	return string(b)
+}
+
+func (s *Service) emitSessionTitleEvent(sessionID, epoch, title, source string, running bool) {
+	s.emitWireEvent(sessionID, chatjournal.WireEvent{
+		Type:        chatjournal.WireEventSessionTitle,
+		Epoch:       epoch,
+		TurnRunning: running,
+		PayloadJSON: encodeSessionTitlePayload(title, source),
+	})
+}
+
+func (s *Service) emitSessionTitleEventAtClearGen(
+	sessionID, epoch string, expectedClearGen uint64, title, source string, running bool,
+) {
+	s.emitWireEventAtClearGen(sessionID, expectedClearGen, chatjournal.WireEvent{
+		Type:        chatjournal.WireEventSessionTitle,
+		Epoch:       epoch,
+		TurnRunning: running,
+		PayloadJSON: encodeSessionTitlePayload(title, source),
 	})
 }

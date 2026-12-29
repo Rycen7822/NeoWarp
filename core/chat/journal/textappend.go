@@ -55,10 +55,11 @@ type WireItem struct {
 type WireEventType string
 
 const (
-	WireEventSnapshot WireEventType = "snapshot"
-	WireEventReset    WireEventType = "reset"
-	WireEventBatch    WireEventType = "batch"
-	WireEventEnd      WireEventType = "end"
+	WireEventSnapshot     WireEventType = "snapshot"
+	WireEventReset        WireEventType = "reset"
+	WireEventBatch        WireEventType = "batch"
+	WireEventEnd          WireEventType = "end"
+	WireEventSessionTitle WireEventType = "session_title"
 )
 
 // WireEvent is a single subscription event processed symmetrically by sender and reader.
@@ -75,6 +76,7 @@ type WireEvent struct {
 	CommandsJSON     string        `json:"commands_json,omitempty"`
 	NoticeText       string        `json:"notice_text,omitempty"`
 	NoticeLevel      string        `json:"notice_level,omitempty"`
+	PayloadJSON      string        `json:"payload_json,omitempty"`
 }
 
 type baseEntry struct {
@@ -230,7 +232,7 @@ func NewTextAppendEncoder(caps TextAppendCaps) *TextAppendEncoder {
 // Encode transforms a WireEvent, replacing growing text with TextAppend suffixes
 // when the item extends the encoder's synchronized LRU base.
 func (e *TextAppendEncoder) Encode(ev WireEvent) WireEvent {
-	if !e.state.caps.TextAppend || ev.Type == WireEventEnd {
+	if !e.state.caps.TextAppend || ev.Type == WireEventEnd || ev.Type == WireEventSessionTitle {
 		return ev
 	}
 	if ev.Type == WireEventSnapshot || ev.Type == WireEventReset {
@@ -279,7 +281,7 @@ func NewTextAppendDecoder(caps TextAppendCaps) *TextAppendDecoder {
 // Decode restores full text on compressed items. Returns ErrTextAppendMismatch
 // when an append frame cannot attach to the reader's base so caller can resync.
 func (d *TextAppendDecoder) Decode(ev WireEvent) (WireEvent, error) {
-	if !d.state.caps.TextAppend || ev.Type == WireEventEnd {
+	if !d.state.caps.TextAppend || ev.Type == WireEventEnd || ev.Type == WireEventSessionTitle {
 		return ev, nil
 	}
 	if ev.Type == WireEventSnapshot || ev.Type == WireEventReset {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -3695,5 +3697,206 @@ func TestAntigravityUpdateStepsAndPlanUpdateNormalization(t *testing.T) {
 	}
 	if len(plans[2]) != 0 {
 		t.Fatalf("plan_removed should emit empty plan, got %+v", plans[2])
+	}
+}
+
+func TestACPTitleDiscoveryAndSetTitleFallbacks(t *testing.T) {
+	ctx := context.Background()
+	spec, _ := LookupSpec("opencode")
+
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+
+	var mu sync.Mutex
+	var calls []string
+	var mode atomic.Int32
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			mu.Lock()
+			calls = append(calls, method)
+			mu.Unlock()
+			switch method {
+			case "initialize":
+				return map[string]any{"protocolVersion": 1}, nil
+			case "session/new":
+				return map[string]any{"sessionId": "acp-title-1", "title": "Initial ACP Title"}, nil
+			case "session/set_title":
+				if mode.Load() == 0 {
+					return map[string]any{}, nil
+				}
+				return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "not found"}
+			case "_session/rename":
+				if mode.Load() == 1 {
+					return map[string]any{}, nil
+				}
+				return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "not found"}
+			default:
+				return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "not found"}
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	titleCh := make(chan string, 8)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD: `D:\repo`,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTitle {
+				titleCh <- ev.Detail
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if got := <-titleCh; got != "Initial ACP Title" {
+		t.Fatalf("initial title = %q, want Initial ACP Title", got)
+	}
+
+	if err := srv.Notify("session/update", map[string]any{
+		"sessionId": "acp-title-1",
+		"update": map[string]any{
+			"sessionUpdate": "session_info_update",
+			"title":         "Updated ACP Title",
+		},
+	}); err != nil {
+		t.Fatalf("notify title: %v", err)
+	}
+	select {
+	case got := <-titleCh:
+		if got != "Updated ACP Title" {
+			t.Fatalf("session_info_update title = %q, want Updated ACP Title", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for EventTitle from session_info_update")
+	}
+
+	if err := srv.Notify("session/update", map[string]any{
+		"sessionId": "acp-title-1",
+		"update": map[string]any{
+			"sessionUpdate": "session_info_update",
+			"sessionInfo":   map[string]any{"title": "Nested Info Title"},
+		},
+	}); err != nil {
+		t.Fatalf("notify nested title: %v", err)
+	}
+	select {
+	case got := <-titleCh:
+		if got != "Nested Info Title" {
+			t.Fatalf("nested sessionInfo title = %q, want Nested Info Title", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for nested sessionInfo EventTitle")
+	}
+
+	if err := sess.SetTitle(ctx, "Direct Title"); err != nil {
+		t.Fatalf("SetTitle direct: %v", err)
+	}
+	mode.Store(1)
+	if err := sess.SetTitle(ctx, "Fallback Rename Title"); err != nil {
+		t.Fatalf("SetTitle _session/rename fallback: %v", err)
+	}
+	mode.Store(2)
+	if err := sess.SetTitle(ctx, "Unsupported Title"); !errors.Is(err, adapters.ErrTitleSyncUnsupported) {
+		t.Fatalf("SetTitle unsupported = %v, want ErrTitleSyncUnsupported", err)
+	}
+
+	mu.Lock()
+	gotCalls := append([]string(nil), calls...)
+	mu.Unlock()
+	for _, want := range []string{"session/set_title", "_session/rename", "session/rename"} {
+		if !slices.Contains(gotCalls, want) {
+			t.Fatalf("expected RPC call %q in %v", want, gotCalls)
+		}
+	}
+}
+
+func TestAntigravityLSTitleGetAndUpdateFallback(t *testing.T) {
+	ctx := context.Background()
+	var gotCSRF, gotUpdatedTitle, gotUpdatedID string
+	var mu sync.Mutex
+
+	lsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotCSRF = r.Header.Get("x-antigravity-csrf-token")
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/product.v1.ConversationService/GetConversation":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"conversation": map[string]any{
+					"id":          "agy-conv-1",
+					"annotations": map[string]any{"title": ""},
+					"state":       map[string]any{"summary": "LS Auto Summary"},
+				},
+			})
+		case "/product.v1.ConversationService/UpdateConversation":
+			var body struct {
+				ConversationID string `json:"conversationId"`
+				Annotations    struct {
+					Title string `json:"title"`
+				} `json:"annotations"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotUpdatedID = body.ConversationID
+			gotUpdatedTitle = body.Annotations.Title
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": body.ConversationID})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer lsSrv.Close()
+
+	spec, _ := LookupSpec("antigravity")
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{
+					"protocolVersion": 1,
+					"agentInfo":       map[string]any{"name": AntigravityServerName, "version": "1.6.0"},
+				}, nil
+			case "session/new":
+				return map[string]any{"sessionId": "agy-conv-1"}, nil
+			default:
+				return nil, &jsonlrpc.RPCError{Code: CodeMethodNotFound, Message: "not found"}
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	titleCh := make(chan string, 4)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD: t.TempDir(),
+		Env: map[string]string{
+			"ANTIGRAVITY_LS_ADDRESS": strings.TrimPrefix(lsSrv.URL, "http://"),
+			"ANTIGRAVITY_CSRF_TOKEN": "csrf-secret",
+		},
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTitle {
+				titleCh <- ev.Detail
+			}
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream antigravity: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if got := <-titleCh; got != "LS Auto Summary" {
+		t.Fatalf("LS GetConversation title = %q, want LS Auto Summary", got)
+	}
+	if err := sess.SetTitle(ctx, "User Renamed Agy"); err != nil {
+		t.Fatalf("SetTitle via LS fallback: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if gotCSRF != "csrf-secret" || gotUpdatedID != "agy-conv-1" || gotUpdatedTitle != "User Renamed Agy" {
+		t.Fatalf("UpdateConversation mismatch: csrf=%q id=%q title=%q", gotCSRF, gotUpdatedID, gotUpdatedTitle)
 	}
 }

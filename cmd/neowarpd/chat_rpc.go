@@ -96,6 +96,15 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		OnProviderSessionBound: func(sessionID, _ string) {
 			d.onProviderSessionBound(sessionID)
 		},
+		OnSessionTitleChanged: func(sessionID, title, source string) {
+			if d.server != nil {
+				_, _ = d.server.PublishEvent("chat", "chat.session.title_changed", map[string]any{
+					"session_id": sessionID,
+					"title":      title,
+					"source":     source,
+				})
+			}
+		},
 		OnTurnFinalized: func() {
 			d.scheduleDBShrink(10 * time.Second)
 		},

@@ -18,11 +18,13 @@ var (
 	_ adapters.CommandLister = (*RemoteSession)(nil)
 	_ adapters.ModelLister   = (*RemoteSession)(nil)
 	_ adapters.Compactor     = (*RemoteSession)(nil)
+	_ adapters.TitleSetter   = (*RemoteSession)(nil)
 	_ Reverter               = (*RemoteSession)(nil)
 	_ ModelSetter            = (*RemoteSession)(nil)
 	_ ModeSetter             = (*RemoteSession)(nil)
 	_ PlanModeSetter         = (*RemoteSession)(nil)
 	_ ReasoningSetter        = (*RemoteSession)(nil)
+	_ TitleSetter            = (*RemoteSession)(nil)
 )
 
 // SessionHooks defines client-side callbacks wired into a RemoteSession.
@@ -510,6 +512,17 @@ func (r *RemoteSession) SetReasoning(ctx context.Context, effort string) error {
 		return err
 	}
 	return cli.SetReasoning(ctx, r.hostedID, effort)
+}
+
+func (r *RemoteSession) SetTitle(ctx context.Context, title string) error {
+	if !r.Capabilities().TitleSetter {
+		return adapters.ErrTitleSyncUnsupported
+	}
+	cli, err := r.activeClient()
+	if err != nil {
+		return err
+	}
+	return cli.SetTitle(ctx, r.hostedID, title)
 }
 
 func (r *RemoteSession) Compact(ctx context.Context, instructions string) error {

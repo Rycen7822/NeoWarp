@@ -5254,3 +5254,259 @@ func TestRunIdleDBMaintenanceIdempotentAndPreservesData(t *testing.T) {
 		t.Fatalf("second RunIdleDBMaintenance = (%+v, %v), want Skipped=true", rep2, err)
 	}
 }
+
+type titleSyncFakeSession struct {
+	id         string
+	cfg        adapters.SessionConfig
+	mu         sync.Mutex
+	setTitles  []string
+	onSetTitle func(title string) error
+}
+
+func (f *titleSyncFakeSession) SessionID() string                                      { return f.id }
+func (f *titleSyncFakeSession) Send(_ context.Context, _ adapters.PromptRequest) error { return nil }
+func (f *titleSyncFakeSession) Interrupt(_ context.Context) error                      { return nil }
+func (f *titleSyncFakeSession) SetModel(_ context.Context, _, _ string) error          { return nil }
+func (f *titleSyncFakeSession) SetPermissionMode(_ context.Context, _ adapters.PermissionMode) error {
+	return nil
+}
+func (f *titleSyncFakeSession) Close(_ context.Context) error { return nil }
+func (f *titleSyncFakeSession) SetTitle(_ context.Context, title string) error {
+	f.mu.Lock()
+	f.setTitles = append(f.setTitles, title)
+	fn := f.onSetTitle
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(title)
+	}
+	return nil
+}
+
+type titleSyncFakeAdapter struct {
+	openFn func(cfg adapters.SessionConfig) adapters.LiveSession
+}
+
+func (a *titleSyncFakeAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "title-fake", Provider: "codex"}
+}
+func (a *titleSyncFakeAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+func (a *titleSyncFakeAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return a.openFn(cfg), nil
+}
+
+func TestBidirectionalSessionTitleSyncAndUserProtection(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "title.db"))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := migrations.Apply(db); err != nil {
+		t.Fatalf("migrations.Apply: %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE chat_session_options (
+			session_id TEXT PRIMARY KEY,
+			model TEXT NOT NULL DEFAULT '',
+			effort TEXT NOT NULL DEFAULT '',
+			fast INTEGER NOT NULL DEFAULT 0 CHECK (fast IN (0, 1)),
+			plan_steps_json TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		) WITHOUT ROWID;`); err != nil {
+		t.Fatalf("seed legacy chat_session_options: %v", err)
+	}
+
+	var fakeLive *titleSyncFakeSession
+	var hookMu sync.Mutex
+	var hookCalls []string
+	var wireMu sync.Mutex
+	var titleWires []chatjournal.WireEvent
+
+	var svc *Service
+	svc, err = NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     t.TempDir(),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(_ string) (adapters.Adapter, error) {
+			return &titleSyncFakeAdapter{
+				openFn: func(cfg adapters.SessionConfig) adapters.LiveSession {
+					fakeLive = &titleSyncFakeSession{
+						id:  "prov-title-1",
+						cfg: cfg,
+						onSetTitle: func(title string) error {
+							svc.sendMu.Lock()
+							svc.sendMu.Unlock()
+							return nil
+						},
+					}
+					return fakeLive
+				},
+			}, nil
+		},
+		OnSessionTitleChanged: func(sessionID, title, source string) {
+			hookMu.Lock()
+			hookCalls = append(hookCalls, fmt.Sprintf("%s|%s|%s", sessionID, title, source))
+			hookMu.Unlock()
+		},
+		EmitWireEvent: func(_ string, ev chatjournal.WireEvent) {
+			if ev.Type == chatjournal.WireEventSessionTitle {
+				wireMu.Lock()
+				titleWires = append(titleWires, ev)
+				wireMu.Unlock()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	workDir := t.TempDir()
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-title-1", WorkspaceDir: workDir, ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc.Send(ctx, SendRequest{SessionID: "s-title-1", Text: "hello"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.hasActiveLiveSession("s-title-1") && fakeLive != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if fakeLive == nil {
+		t.Fatal("timed out waiting for live session")
+	}
+
+	fakeLive.cfg.OnEvent(adapters.SessionEvent{
+		Kind:      adapters.EventTitle,
+		SessionID: fakeLive.id,
+		Detail:    "Harness Default Title",
+	})
+	snap, err := svc.GetSession(ctx, "s-title-1")
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if snap.Session.Title != "Harness Default Title" {
+		t.Fatalf("title after EventTitle = %q, want Harness Default Title", snap.Session.Title)
+	}
+	if opts := svc.loadSessionOptions(ctx, "s-title-1"); opts.TitleSource != "harness" {
+		t.Fatalf("title_source = %q, want harness", opts.TitleSource)
+	}
+
+	userTitle := "User Custom Title"
+	snap, err = svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-title-1",
+		Title:     &userTitle,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSessionOptions rename: %v", err)
+	}
+	if snap.Session.Title != "User Custom Title" {
+		t.Fatalf("title after user rename = %q, want User Custom Title", snap.Session.Title)
+	}
+	if opts := svc.loadSessionOptions(ctx, "s-title-1"); opts.TitleSource != "user" {
+		t.Fatalf("title_source after user rename = %q, want user", opts.TitleSource)
+	}
+	fakeLive.mu.Lock()
+	synced := slices.Clone(fakeLive.setTitles)
+	fakeLive.mu.Unlock()
+	if !slices.Equal(synced, []string{"User Custom Title"}) {
+		t.Fatalf("live SetTitle calls = %v, want [User Custom Title]", synced)
+	}
+
+	fakeLive.cfg.OnEvent(adapters.SessionEvent{
+		Kind:      adapters.EventTitle,
+		SessionID: fakeLive.id,
+		Detail:    "Late Harness Override Attempt",
+	})
+	snap, err = svc.GetSession(ctx, "s-title-1")
+	if err != nil {
+		t.Fatalf("GetSession after late EventTitle: %v", err)
+	}
+	if snap.Session.Title != "User Custom Title" {
+		t.Fatalf("late harness EventTitle overwrote user title: got %q", snap.Session.Title)
+	}
+
+	hookMu.Lock()
+	gotHooks := slices.Clone(hookCalls)
+	hookMu.Unlock()
+	wantHooks := []string{
+		"s-title-1|Harness Default Title|harness",
+		"s-title-1|User Custom Title|user",
+	}
+	if !slices.Equal(gotHooks, wantHooks) {
+		t.Fatalf("OnSessionTitleChanged hooks = %v, want %v", gotHooks, wantHooks)
+	}
+
+	wireMu.Lock()
+	gotWires := slices.Clone(titleWires)
+	wireMu.Unlock()
+	if len(gotWires) != 2 ||
+		gotWires[0].PayloadJSON != `{"title":"Harness Default Title","source":"harness"}` ||
+		gotWires[1].PayloadJSON != `{"title":"User Custom Title","source":"user"}` {
+		t.Fatalf("unexpected session_title wire events: %+v", gotWires)
+	}
+
+	claudeHome := filepath.Join(t.TempDir(), "claude-home")
+	claudeWork := filepath.Join(t.TempDir(), "claude-proj")
+	var encB strings.Builder
+	for _, r := range strings.TrimRight(strings.ReplaceAll(claudeWork, `\`, "/"), "/") {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			encB.WriteRune(r)
+		} else {
+			encB.WriteByte('-')
+		}
+	}
+	claudeProjDir := filepath.Join(claudeHome, "projects", encB.String())
+	if err := os.MkdirAll(claudeProjDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll claude: %v", err)
+	}
+	claudeFile := filepath.Join(claudeProjDir, "cl-off-1.jsonl")
+	if err := os.WriteFile(claudeFile, []byte("{\"type\":\"user\"}\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile claude: %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-claude-off", WorkspaceDir: claudeWork, ProviderKind: "claude",
+		ProviderSessionID: "cl-off-1", AccountHome: claudeHome,
+	}); err != nil {
+		t.Fatalf("CreateSession claude offline: %v", err)
+	}
+	clTitle := "Offline Claude Title"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-claude-off", Title: &clTitle,
+	}); err != nil {
+		t.Fatalf("UpdateSessionOptions claude offline: %v", err)
+	}
+	clRaw, _ := os.ReadFile(claudeFile)
+	if !strings.Contains(string(clRaw), `"customTitle":"Offline Claude Title"`) {
+		t.Fatalf("offline claude jsonl missing customTitle: %s", string(clRaw))
+	}
+
+	piFile := filepath.Join(t.TempDir(), "pi-off-1.jsonl")
+	if err := os.WriteFile(piFile, []byte("{\"type\":\"session\",\"id\":\"r0\"}\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile pi: %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID: "s-pi-off", WorkspaceDir: t.TempDir(), ProviderKind: "pi", ProviderSessionID: piFile,
+	}); err != nil {
+		t.Fatalf("CreateSession pi offline: %v", err)
+	}
+	piTitle := "Offline Pi Title"
+	if _, err := svc.UpdateSessionOptions(ctx, UpdateSessionOptionsRequest{
+		SessionID: "s-pi-off", Title: &piTitle,
+	}); err != nil {
+		t.Fatalf("UpdateSessionOptions pi offline: %v", err)
+	}
+	piRaw, _ := os.ReadFile(piFile)
+	if !strings.Contains(string(piRaw), `"type":"session_info"`) ||
+		!strings.Contains(string(piRaw), `"name":"Offline Pi Title"`) {
+		t.Fatalf("offline pi jsonl missing session_info: %s", string(piRaw))
+	}
+}

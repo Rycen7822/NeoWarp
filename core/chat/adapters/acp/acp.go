@@ -170,8 +170,11 @@ type Session struct {
 	agyPollCancel      context.CancelFunc
 	agyPollDone        chan struct{}
 	subTail            *acpSubagentTailer
+	lastTitle          string
 	closedOnce         sync.Once
 }
+
+var _ adapters.TitleSetter = (*Session)(nil)
 
 func BuildLaunchArgs(spec LaunchSpec, cfg adapters.SessionConfig) []string {
 	fullAccess := cfg.PermissionMode == adapters.PermissionFullAccess && cfg.ReadOnlyMode != adapters.ReadOnlyToolFree
@@ -601,7 +604,66 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 			},
 		})
 	}
+	if initTitle := extractACPResponseTitle(resp); initTitle != "" {
+		s.emitTitleIfChanged(initTitle)
+	} else if s.spec.Agent == "antigravity" {
+		s.mu.Lock()
+		alreadyTitled := s.lastTitle != ""
+		sessID := s.sessionID
+		s.mu.Unlock()
+		if !alreadyTitled && sessID != "" {
+			if addr, csrf, ok := resolveAntigravityLSConfig(s.cfg.Env, s.cfg.WSLDistro); ok {
+				lsCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				title, gerr := AntigravityGetConversationTitle(lsCtx, addr, csrf, sessID)
+				cancel()
+				if gerr == nil && title != "" {
+					s.emitTitleIfChanged(title)
+				}
+			}
+		}
+	}
 	return nil
+}
+
+func extractACPResponseTitle(resp map[string]any) string {
+	if len(resp) == 0 {
+		return ""
+	}
+	for _, key := range []string{"title", "name"} {
+		if v, ok := resp[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	for _, key := range []string{"sessionInfo", "session"} {
+		if m, ok := resp[key].(map[string]any); ok {
+			for _, tk := range []string{"title", "name"} {
+				if v, ok := m[tk].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Session) emitTitleIfChanged(raw string) {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.lastTitle == title {
+		s.mu.Unlock()
+		return
+	}
+	s.lastTitle = title
+	sessID := s.sessionID
+	s.mu.Unlock()
+	s.emit(adapters.SessionEvent{
+		Kind:      adapters.EventTitle,
+		SessionID: sessID,
+		Detail:    title,
+	})
 }
 
 func (s *Session) Authenticate(ctx context.Context, methodID string) error {
@@ -1027,6 +1089,50 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode adapters.Permissio
 	return nil
 }
 
+// SetTitle syncs a session rename via standard ACP session/set_title with fallbacks.
+func (s *Session) SetTitle(ctx context.Context, title string) error {
+	trimmed := strings.TrimSpace(title)
+	sessID := s.SessionID()
+	if sessID == "" {
+		return adapters.ErrTitleSyncUnsupported
+	}
+	params := map[string]any{
+		"sessionId": sessID,
+		"title":     trimmed,
+	}
+	methods := []string{"session/set_title", "_session/rename", "session/rename"}
+	for _, method := range methods {
+		err := s.peer.Call(ctx, method, params, nil)
+		if err == nil {
+			s.mu.Lock()
+			s.lastTitle = trimmed
+			s.mu.Unlock()
+			return nil
+		}
+		if isACPMethodNotFound(err) {
+			continue
+		}
+		return classifyACPError(err)
+	}
+	if s.spec.Agent == "antigravity" {
+		if addr, csrf, ok := resolveAntigravityLSConfig(s.cfg.Env, s.cfg.WSLDistro); ok {
+			if err := AntigravityUpdateConversationTitle(ctx, addr, csrf, sessID, trimmed); err != nil {
+				return err
+			}
+			s.mu.Lock()
+			s.lastTitle = trimmed
+			s.mu.Unlock()
+			return nil
+		}
+	}
+	return adapters.ErrTitleSyncUnsupported
+}
+
+func isACPMethodNotFound(err error) bool {
+	var rpcErr *jsonlrpc.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == CodeMethodNotFound
+}
+
 // Close closes the ACP peer, terminates the child process tree, and removes any temp directory.
 func (s *Session) Close(_ context.Context) error {
 	s.loss.MarkClosing()
@@ -1089,6 +1195,15 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 			Commands:  slices.Clone(cmds),
 		})
 		return
+	}
+	if u.SessionUpdate == "session_info_update" {
+		title := strings.TrimSpace(u.Title)
+		if title == "" && u.SessionInfo != nil {
+			title = strings.TrimSpace(u.SessionInfo.Title)
+		}
+		if title != "" {
+			s.emitTitleIfChanged(title)
+		}
 	}
 	if s.loading.Load() {
 		return

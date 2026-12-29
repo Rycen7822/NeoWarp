@@ -1699,6 +1699,9 @@ func (s *Service) handleLiveAdapterEvent(
 	case adapters.EventCommands:
 		s.handleLiveCommandsEvent(ctx, sessionID, turn, ev.Commands)
 
+	case adapters.EventTitle:
+		s.handleLiveTitleEvent(ctx, sessionID, turn, ev.Detail)
+
 	case adapters.EventTurnCompleted:
 		reason := strings.ToLower(strings.TrimSpace(ev.StopReason))
 		if reason == "cancelled" || reason == "canceled" || reason == "interrupted" {
@@ -2978,6 +2981,62 @@ func (s *Service) handleLiveNoticeEvent(
 		PayloadJSON:    payloadJSON,
 		CreatedAt:      chatjournal.FormatTime(now),
 	}}, running)
+}
+
+func (s *Service) handleLiveTitleEvent(
+	ctx context.Context,
+	sessionID string,
+	turn *liveTurnState,
+	rawTitle string,
+) {
+	title := strings.TrimSpace(rawTitle)
+	if title == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
+		return
+	}
+	var epoch string
+	var running bool
+	turnClearGen := s.sessionClearGen(sessionID)
+	if turn != nil {
+		turn.mu.Lock()
+		epoch = turn.epoch
+		running = turn.active && !turn.finished
+		turnClearGen = turn.clearGen
+		turn.mu.Unlock()
+	}
+	if s.sessionClearGen(sessionID) != turnClearGen {
+		return
+	}
+
+	persisted := false
+	s.sendMu.Lock()
+	if !s.isSessionClosed(sessionID) && s.sessionClearGen(sessionID) == turnClearGen {
+		sess, err := s.journal.GetSession(ctx, sessionID)
+		if err == nil && !isSessionRecordClosed(sess) {
+			opts := s.loadSessionOptions(ctx, sessionID)
+			if opts.TitleSource != "user" && strings.TrimSpace(sess.Title) != title {
+				now := chatjournal.FormatTime(time.Now().UTC())
+				if res, uerr := s.db.ExecContext(ctx,
+					`UPDATE chat_sessions SET title = ?, updated_at = ?
+					 WHERE id = ? AND closed_at IS NULL AND claim_status != 'closed'`,
+					title, now, sessionID,
+				); uerr == nil {
+					if n, _ := res.RowsAffected(); n > 0 {
+						_ = s.saveSessionTitleSource(ctx, sessionID, "harness")
+						persisted = true
+					}
+				}
+			}
+		}
+	}
+	s.sendMu.Unlock()
+
+	if !persisted || ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+		return
+	}
+	s.emitSessionTitleEventAtClearGen(sessionID, epoch, turnClearGen, title, "harness", running)
+	if s.opts.OnSessionTitleChanged != nil {
+		s.opts.OnSessionTitleChanged(sessionID, title, "harness")
+	}
 }
 
 func isSwarmToolName(name string) bool {

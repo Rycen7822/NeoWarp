@@ -20,6 +20,9 @@ import (
 
 var ErrTransportClosed = errors.New("adapters: transport closed")
 
+// ErrTitleSyncUnsupported indicates the live adapter/provider does not support remote title updates.
+var ErrTitleSyncUnsupported = errors.New("adapters: session title sync unsupported")
+
 // ErrSessionRestoreFailed indicates the provider rejected resuming a saved ID;
 // callers may recover by opening a fresh native session with carried-over context.
 var ErrSessionRestoreFailed = errors.New("adapters: saved provider session could not be restored")
@@ -78,6 +81,7 @@ const (
 	EventCompaction      EventKind = "compaction"
 	EventNotice          EventKind = "notice"
 	EventCommands        EventKind = "commands"
+	EventTitle           EventKind = "title"
 	EventError           EventKind = "error"
 	EventSessionLost     EventKind = "session_lost"
 )
@@ -255,6 +259,10 @@ type CommandProber interface {
 
 type Compactor interface {
 	Compact(ctx context.Context, instructions string) error
+}
+
+type TitleSetter interface {
+	SetTitle(ctx context.Context, title string) error
 }
 
 type Adapter interface {

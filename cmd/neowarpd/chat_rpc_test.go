@@ -3738,3 +3738,82 @@ func TestChatItemOutputRPC(t *testing.T) {
 		t.Fatalf("expected Found=false for missing item, got %+v", missing)
 	}
 }
+
+func TestChatSessionTitleChangedDaemonEvent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+
+	chatEvCh := make(chan chatjournal.WireEvent, 4)
+	pubEvCh := make(chan ipc.EventEnvelope, 4)
+	cli := attachTestIPCClient(t, ctx, d, func(method string, params json.RawMessage) {
+		switch method {
+		case rpcv1.MethodChatEvent:
+			var msg struct {
+				SessionID string                `json:"session_id"`
+				Event     chatjournal.WireEvent `json:"event"`
+			}
+			if json.Unmarshal(params, &msg) == nil && msg.Event.Type == chatjournal.WireEventSessionTitle {
+				chatEvCh <- msg.Event
+			}
+		case rpcv1.MethodEventNotify:
+			var env ipc.EventEnvelope
+			if json.Unmarshal(params, &env) == nil && env.Type == "chat.session.title_changed" {
+				pubEvCh <- env
+			}
+		}
+	})
+
+	ws := t.TempDir()
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id": "s-title-rpc", "workspace_dir": ws, "provider_kind": "codex",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": "s-title-rpc"}, nil); err != nil {
+		t.Fatalf("chat.subscribe: %v", err)
+	}
+	if err := cli.Call(ctx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "chat"}, nil); err != nil {
+		t.Fatalf("event.subscribe(chat): %v", err)
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionUpdate, map[string]any{
+		"session_id": "s-title-rpc",
+		"title":      "Daemon Renamed Session",
+	}, nil); err != nil {
+		t.Fatalf("chat.session.update: %v", err)
+	}
+
+	select {
+	case ev := <-chatEvCh:
+		if ev.Type != chatjournal.WireEventSessionTitle ||
+			ev.PayloadJSON != `{"title":"Daemon Renamed Session","source":"user"}` {
+			t.Fatalf("unexpected chat.event wire: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for session_title wire event on chat.subscribe")
+	}
+
+	select {
+	case env := <-pubEvCh:
+		if env.Topic != "chat" || env.Type != "chat.session.title_changed" ||
+			!strings.Contains(string(env.Payload), `"session_id":"s-title-rpc"`) ||
+			!strings.Contains(string(env.Payload), `"title":"Daemon Renamed Session"`) ||
+			!strings.Contains(string(env.Payload), `"source":"user"`) {
+			t.Fatalf("unexpected event.notify envelope: %+v payload=%s", env, string(env.Payload))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for chat.session.title_changed event.notify")
+	}
+}

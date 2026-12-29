@@ -1206,3 +1206,104 @@ func TestCodexTurnPlanUpdatedEmitsEventPlan(t *testing.T) {
 		t.Fatalf("unexpected codex plan normalization: %+v", plans[0])
 	}
 }
+
+func TestCodexTitleDiscoveryAndDeferredSetTitle(t *testing.T) {
+	ctx := context.Background()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+
+	var rolloutReady atomic.Bool
+	nameSetCh := make(chan string, 4)
+
+	srv := jsonlrpc.NewPeer(c2sR, s2cW, pipeCloser{r: c2sR, w: s2cW}, jsonlrpc.Config{
+		OmitJSONRPCVersion: true,
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
+			var p map[string]any
+			_ = json.Unmarshal(params, &p)
+			switch method {
+			case "initialize":
+				return map[string]any{"userAgent": "codex-test/0.178.0"}, nil
+			case "thread/start":
+				return map[string]any{
+					"thread": map[string]any{"id": "thr-title-1", "name": "Codex Initial Name"},
+				}, nil
+			case "thread/name/set":
+				if !rolloutReady.Load() {
+					return nil, &jsonlrpc.RPCError{Code: -32600, Message: "no rollout found for thread thr-title-1"}
+				}
+				name, _ := p["name"].(string)
+				nameSetCh <- name
+				return map[string]any{}, nil
+			default:
+				return nil, &jsonlrpc.RPCError{Code: -32601, Message: "unknown"}
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	titleCh := make(chan string, 4)
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, adapters.SessionConfig{
+		CWD:            t.TempDir(),
+		PermissionMode: adapters.PermissionFullAccess,
+		OnEvent: func(ev adapters.SessionEvent) {
+			if ev.Kind == adapters.EventTitle {
+				titleCh <- ev.Detail
+			}
+		},
+	}, "windows")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+
+	if got := <-titleCh; got != "Codex Initial Name" {
+		t.Fatalf("initial thread.name = %q, want Codex Initial Name", got)
+	}
+
+	if err := srv.Notify("thread/name/updated", map[string]any{
+		"threadId":   "thr-title-1",
+		"threadName": "Codex Auto Title",
+	}); err != nil {
+		t.Fatalf("notify thread/name/updated: %v", err)
+	}
+	select {
+	case got := <-titleCh:
+		if got != "Codex Auto Title" {
+			t.Fatalf("thread/name/updated = %q, want Codex Auto Title", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for EventTitle from thread/name/updated")
+	}
+
+	if err := sess.SetTitle(ctx, "Deferred User Title"); err != nil {
+		t.Fatalf("SetTitle before rollout: %v", err)
+	}
+
+	rolloutReady.Store(true)
+	if err := srv.Notify("turn/started", map[string]any{
+		"threadId": "thr-title-1",
+		"turnId":   "turn-1",
+	}); err != nil {
+		t.Fatalf("notify turn/started: %v", err)
+	}
+	select {
+	case got := <-nameSetCh:
+		if got != "Deferred User Title" {
+			t.Fatalf("deferred thread/name/set = %q, want Deferred User Title", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deferred thread/name/set flush")
+	}
+
+	if err := sess.SetTitle(ctx, "Live Rename Title"); err != nil {
+		t.Fatalf("SetTitle live: %v", err)
+	}
+	select {
+	case got := <-nameSetCh:
+		if got != "Live Rename Title" {
+			t.Fatalf("live thread/name/set = %q, want Live Rename Title", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live thread/name/set")
+	}
+}

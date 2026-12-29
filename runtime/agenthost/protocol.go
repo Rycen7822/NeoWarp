@@ -27,6 +27,7 @@ const (
 	MethodSetMode        = "agent.set_mode"
 	MethodSetPlanMode    = "agent.set_plan_mode"
 	MethodSetReasoning   = "agent.set_reasoning"
+	MethodSetTitle       = "agent.set_title"
 	MethodRespondInbound = "agent.respond_inbound"
 	MethodListCommands   = "agent.list_commands"
 	MethodListModels     = "agent.list_models"
@@ -61,6 +62,7 @@ var (
 const (
 	errKindSessionRestoreFailed = "session_restore_failed"
 	errKindTransportClosed      = "transport_closed"
+	errKindTitleSyncUnsupported = "title_sync_unsupported"
 )
 
 type errorData struct {
@@ -92,6 +94,11 @@ type ReasoningSetter interface {
 	SetReasoning(ctx context.Context, effort string) error
 }
 
+// TitleSetter updates the session title on compatible live sessions.
+type TitleSetter interface {
+	SetTitle(ctx context.Context, title string) error
+}
+
 // HostRef identifies a hosted session on a specific neowarp-agent endpoint.
 type HostRef struct {
 	Endpoint        ipc.Endpoint `json:"endpoint"`
@@ -111,6 +118,7 @@ type SessionCapabilities struct {
 	ModeSetter      bool `json:"mode_setter,omitempty"`
 	PlanModeSetter  bool `json:"plan_mode_setter,omitempty"`
 	ReasoningSetter bool `json:"reasoning_setter,omitempty"`
+	TitleSetter     bool `json:"title_setter,omitempty"`
 }
 
 // SessionConfigWire is the JSON-serializable subset of adapters.SessionConfig.
@@ -339,6 +347,11 @@ type SetPlanModeParams struct {
 type SetReasoningParams struct {
 	HostedID string `json:"hosted_id"`
 	Effort   string `json:"effort"`
+}
+
+type SetTitleParams struct {
+	HostedID string `json:"hosted_id"`
+	Title    string `json:"title"`
 }
 
 type RespondInboundParams struct {

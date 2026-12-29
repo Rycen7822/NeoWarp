@@ -88,6 +88,7 @@ type Capabilities struct {
 	Reasoning      bool `json:"reasoning,omitempty"`
 	Rewind         bool `json:"rewind,omitempty"`
 	Commands       bool `json:"commands,omitempty"`
+	Title          bool `json:"title,omitempty"`
 }
 
 // Manifest describes a declarative external chat harness adapter plugin.

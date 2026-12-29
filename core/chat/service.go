@@ -68,6 +68,7 @@ type ServiceOptions struct {
 	OnSessionClosed        func(sessionID string)
 	OnSwarmToolObserved    func(sessionID string)
 	OnProviderSessionBound func(sessionID, providerSessionID string)
+	OnSessionTitleChanged  func(sessionID, title, source string)
 	OnTurnFinalized        func()
 	EmitWireEvent          func(sessionID string, event chatjournal.WireEvent)
 	OwnerPID               int
@@ -204,6 +205,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 	js.SetBeforeUpsertHook(svc.FlushStream)
 	recCtx, recCancel := context.WithTimeout(svc.liveCtx, 5*time.Second)
+	_ = svc.ensureSessionOptionsTable(recCtx)
 	_, _ = svc.ReattachHostedSessionsOnStartup(recCtx)
 	_ = svc.RecoverOnRestart(recCtx)
 	recCancel()

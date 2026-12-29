@@ -17,7 +17,9 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/agui"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/claude"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/extplugin"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/pi"
 	"github.com/Rycen7822/NeoWarp/core/chat/attachments"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/core/chat/checkpoints"
@@ -25,6 +27,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
+	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
 type CreateSessionRequest struct {
@@ -613,10 +616,18 @@ func (s *Service) UpdateSessionOptions(
 			}
 		}
 		if req.Title != nil {
+			trimmedTitle := strings.TrimSpace(*req.Title)
 			if _, err := s.db.ExecContext(ctx,
 				`UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?`,
-				strings.TrimSpace(*req.Title), now, sessID,
+				trimmedTitle, now, sessID,
 			); err != nil {
+				return err
+			}
+			titleSource := ""
+			if trimmedTitle != "" {
+				titleSource = "user"
+			}
+			if err := s.saveSessionTitleSource(ctx, sessID, titleSource); err != nil {
 				return err
 			}
 		}
@@ -657,7 +668,63 @@ func (s *Service) UpdateSessionOptions(
 		snap, lerr = s.loadSessionSnapshot(ctx, sessID)
 		return lerr
 	})
+	if err == nil && req.Title != nil {
+		trimmedTitle := strings.TrimSpace(*req.Title)
+		s.syncSessionTitleToProvider(ctx, snap.Session, trimmedTitle)
+		s.emitSessionTitleEvent(sessID, snap.State.Epoch, trimmedTitle, "user", snap.Busy)
+		if s.opts.OnSessionTitleChanged != nil {
+			s.opts.OnSessionTitleChanged(sessID, trimmedTitle, "user")
+		}
+	}
 	return snap, err
+}
+
+func (s *Service) syncSessionTitleToProvider(ctx context.Context, sess chatjournal.Session, title string) {
+	sessID := strings.TrimSpace(sess.ID)
+	if sessID == "" {
+		return
+	}
+	canonProvider := CanonicalProvider(sess.ProviderKind)
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	if live, entry := s.currentLiveSession(sessID); live != nil && entry != nil && entry.providerKind == canonProvider {
+		if setter, ok := liveCapability[adapters.TitleSetter](
+			live, func(c agenthost.SessionCapabilities) bool { return c.TitleSetter },
+		); ok {
+			syncCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+			serr := setter.SetTitle(syncCtx, title)
+			cancel()
+			if serr == nil || !errors.Is(serr, adapters.ErrTransportClosed) {
+				return
+			}
+			s.evictLiveSessionEntry(sessID, entry, false)
+		} else {
+			return
+		}
+	}
+	if title == "" {
+		return
+	}
+	pid := strings.TrimSpace(sess.ProviderSessionID)
+	if pid == "" {
+		return
+	}
+	wslDistro := resolveWSLDistro(sess.EnvID, "")
+	if wslDistro != "" {
+		return
+	}
+	switch canonProvider {
+	case "claude":
+		_ = claude.WriteCustomTitle(sess.WorkspaceDir, sess.AccountHome, pid, title)
+	case "pi":
+		_ = pi.AppendSessionNameToFile(pid, title)
+	case "antigravity":
+		syncCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+		_ = acp.SyncAntigravityTitleIfConfigured(syncCtx, nil, "", pid, title)
+		cancel()
+	}
 }
 
 func (s *Service) GetState(ctx context.Context, sessionID string) (chatjournal.State, error) {
@@ -2354,6 +2421,7 @@ type sessionOptionsRecord struct {
 	Effort        string
 	Fast          bool
 	PlanStepsJSON string
+	TitleSource   string
 }
 
 func (s *Service) ensureSessionOptionsTable(ctx context.Context) error {
@@ -2369,9 +2437,15 @@ func (s *Service) ensureSessionOptionsTable(ctx context.Context) error {
 			effort TEXT NOT NULL DEFAULT '',
 			fast INTEGER NOT NULL DEFAULT 0 CHECK (fast IN (0, 1)),
 			plan_steps_json TEXT NOT NULL DEFAULT '',
+			title_source TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL DEFAULT '',
 			FOREIGN KEY (session_id) REFERENCES chat_sessions (id) ON DELETE CASCADE
 		) WITHOUT ROWID;`); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`ALTER TABLE chat_session_options ADD COLUMN title_source TEXT NOT NULL DEFAULT ''`,
+	); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
 		return err
 	}
 	s.optSchemaReady = true
@@ -2383,12 +2457,13 @@ func (s *Service) loadSessionOptions(ctx context.Context, sessionID string) sess
 	if s == nil || rdb == nil || strings.TrimSpace(sessionID) == "" {
 		return sessionOptionsRecord{}
 	}
+	_ = s.ensureSessionOptionsTable(ctx)
 	var rec sessionOptionsRecord
 	var fastInt int
 	err := rdb.QueryRowContext(ctx, `
-		SELECT model, effort, fast, plan_steps_json
+		SELECT model, effort, fast, plan_steps_json, title_source
 		FROM chat_session_options WHERE session_id = ?`, sessionID,
-	).Scan(&rec.Model, &rec.Effort, &fastInt, &rec.PlanStepsJSON)
+	).Scan(&rec.Model, &rec.Effort, &fastInt, &rec.PlanStepsJSON, &rec.TitleSource)
 	if err != nil {
 		return sessionOptionsRecord{}
 	}
@@ -2405,14 +2480,32 @@ func (s *Service) saveSessionOptions(ctx context.Context, sessionID string, rec 
 		fastInt = 1
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO chat_session_options (session_id, model, effort, fast, plan_steps_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO chat_session_options (session_id, model, effort, fast, plan_steps_json, title_source, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			model = excluded.model,
 			effort = excluded.effort,
 			fast = excluded.fast,
 			updated_at = excluded.updated_at`,
-		sessionID, rec.Model, rec.Effort, fastInt, rec.PlanStepsJSON, chatjournal.FormatTime(time.Now().UTC()),
+		sessionID, rec.Model, rec.Effort, fastInt, rec.PlanStepsJSON, rec.TitleSource, chatjournal.FormatTime(time.Now().UTC()),
+	)
+	return err
+}
+
+func (s *Service) saveSessionTitleSource(ctx context.Context, sessionID, titleSource string) error {
+	if s == nil || s.db == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	if err := s.ensureSessionOptionsTable(ctx); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO chat_session_options (session_id, title_source, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(session_id) DO UPDATE SET
+			title_source = excluded.title_source,
+			updated_at = excluded.updated_at`,
+		sessionID, strings.TrimSpace(titleSource), chatjournal.FormatTime(time.Now().UTC()),
 	)
 	return err
 }

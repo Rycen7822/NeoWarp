@@ -39,6 +39,7 @@ const (
 	MethodSessionSetReasoning   = "session.set_reasoning"
 	MethodSessionListCommands   = "session.list_commands"
 	MethodSessionRevert         = "session.revert"
+	MethodSessionSetTitle       = "session.set_title"
 	MethodSessionRespondInbound = "session.respond_inbound"
 	MethodSessionClose          = "session.close"
 
@@ -93,6 +94,7 @@ var (
 	_ adapters.LiveSession   = (*Session)(nil)
 	_ adapters.CommandLister = (*Session)(nil)
 	_ adapters.Compactor     = (*Session)(nil)
+	_ adapters.TitleSetter   = (*Session)(nil)
 	_ ModelSetter            = (*Session)(nil)
 	_ ModeSetter             = (*Session)(nil)
 	_ PlanModeSetter         = (*Session)(nil)
@@ -792,6 +794,30 @@ func (s *Session) Revert(ctx context.Context, turnID string) error {
 	}, nil))
 }
 
+// SetTitle updates the remote session title over session.set_title.
+func (s *Session) SetTitle(ctx context.Context, title string) error {
+	if err := s.ensureOpen(); err != nil {
+		return err
+	}
+	if !s.manifest.Capabilities.Title {
+		return fmt.Errorf("%w: title", ErrUnsupportedCapability)
+	}
+	callCtx, cancel := withDefaultTimeout(ctx, s.controlTimeout)
+	defer cancel()
+	err := s.peer.Call(callCtx, MethodSessionSetTitle, map[string]any{
+		"session_id": s.SessionID(),
+		"title":      strings.TrimSpace(title),
+	}, nil)
+	if err != nil {
+		var rpcErr *jsonlrpc.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+			return adapters.ErrTitleSyncUnsupported
+		}
+		return mapTransportErr(err)
+	}
+	return nil
+}
+
 // Close gracefully requests session.close, waits boundedly for exit, and reaps the job tree.
 func (s *Session) Close(ctx context.Context) error {
 	if s == nil {
@@ -995,18 +1021,30 @@ func decodeSessionEvent(raw json.RawMessage) (adapters.SessionEvent, bool) {
 		Event     json.RawMessage `json:"event,omitempty"`
 	}
 	if err := json.Unmarshal(trimmed, &wrapper); err == nil && len(bytes.TrimSpace(wrapper.Event)) > 0 {
-		var ev adapters.SessionEvent
-		if err := json.Unmarshal(wrapper.Event, &ev); err != nil {
+		ev, ok := decodeSessionEventBody(wrapper.Event)
+		if !ok {
 			return adapters.SessionEvent{}, false
 		}
 		if strings.TrimSpace(ev.SessionID) == "" && strings.TrimSpace(wrapper.SessionID) != "" {
 			ev.SessionID = strings.TrimSpace(wrapper.SessionID)
 		}
-		return ev, ev.Kind != ""
+		return ev, true
 	}
+	return decodeSessionEventBody(trimmed)
+}
+
+func decodeSessionEventBody(raw json.RawMessage) (adapters.SessionEvent, bool) {
 	var ev adapters.SessionEvent
-	if err := json.Unmarshal(trimmed, &ev); err != nil {
+	if err := json.Unmarshal(raw, &ev); err != nil {
 		return adapters.SessionEvent{}, false
+	}
+	if ev.Kind == adapters.EventTitle && strings.TrimSpace(ev.Detail) == "" {
+		var extra struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(raw, &extra) == nil && strings.TrimSpace(extra.Title) != "" {
+			ev.Detail = strings.TrimSpace(extra.Title)
+		}
 	}
 	return ev, ev.Kind != ""
 }
@@ -1304,46 +1342,115 @@ func (c rewindCap) Revert(ctx context.Context, turnID string) error {
 	return c.s.Revert(ctx, turnID)
 }
 
+type titleCap struct{ s *Session }
+
+func (c titleCap) SetTitle(ctx context.Context, title string) error {
+	return c.s.SetTitle(ctx, title)
+}
+
 func wrapSessionCapabilities(s *Session) adapters.LiveSession {
 	caps := s.manifest.Capabilities
-	if caps.Compaction && caps.Commands && caps.Rewind {
-		return s
+	mask := 0
+	if caps.Compaction {
+		mask |= 1
+	}
+	if caps.Commands {
+		mask |= 2
+	}
+	if caps.Rewind {
+		mask |= 4
+	}
+	if caps.Title {
+		mask |= 8
 	}
 	base := liveBase{s: s}
-	switch {
-	case caps.Compaction && caps.Commands:
+	switch mask {
+	case 15:
+		return s
+	case 14:
 		return struct {
 			liveBase
-			compactCap
 			commandCap
-		}{base, compactCap{s}, commandCap{s}}
-	case caps.Compaction && caps.Rewind:
+			rewindCap
+			titleCap
+		}{base, commandCap{s}, rewindCap{s}, titleCap{s}}
+	case 13:
 		return struct {
 			liveBase
 			compactCap
 			rewindCap
-		}{base, compactCap{s}, rewindCap{s}}
-	case caps.Commands && caps.Rewind:
+			titleCap
+		}{base, compactCap{s}, rewindCap{s}, titleCap{s}}
+	case 12:
+		return struct {
+			liveBase
+			rewindCap
+			titleCap
+		}{base, rewindCap{s}, titleCap{s}}
+	case 11:
+		return struct {
+			liveBase
+			compactCap
+			commandCap
+			titleCap
+		}{base, compactCap{s}, commandCap{s}, titleCap{s}}
+	case 10:
+		return struct {
+			liveBase
+			commandCap
+			titleCap
+		}{base, commandCap{s}, titleCap{s}}
+	case 9:
+		return struct {
+			liveBase
+			compactCap
+			titleCap
+		}{base, compactCap{s}, titleCap{s}}
+	case 8:
+		return struct {
+			liveBase
+			titleCap
+		}{base, titleCap{s}}
+	case 7:
+		return struct {
+			liveBase
+			compactCap
+			commandCap
+			rewindCap
+		}{base, compactCap{s}, commandCap{s}, rewindCap{s}}
+	case 6:
 		return struct {
 			liveBase
 			commandCap
 			rewindCap
 		}{base, commandCap{s}, rewindCap{s}}
-	case caps.Compaction:
+	case 5:
 		return struct {
 			liveBase
 			compactCap
-		}{base, compactCap{s}}
-	case caps.Commands:
-		return struct {
-			liveBase
-			commandCap
-		}{base, commandCap{s}}
-	case caps.Rewind:
+			rewindCap
+		}{base, compactCap{s}, rewindCap{s}}
+	case 4:
 		return struct {
 			liveBase
 			rewindCap
 		}{base, rewindCap{s}}
+	case 3:
+		return struct {
+			liveBase
+			compactCap
+			commandCap
+		}{base, compactCap{s}, commandCap{s}}
+	case 2:
+		return struct {
+			liveBase
+			commandCap
+		}{base, commandCap{s}}
+	case 1:
+		return struct {
+			liveBase
+			compactCap
+		}{base, compactCap{s}}
 	default:
 		return base
 	}

@@ -242,6 +242,17 @@ func runHelperPlugin() {
 			MethodSessionInterrupt:
 			reply(req.ID, map[string]any{"ok": true})
 
+		case MethodSessionSetTitle:
+			var p struct {
+				Title string `json:"title"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			notify(NotificationSessionEvent, adapters.SessionEvent{
+				Kind:   adapters.EventTitle,
+				Detail: p.Title,
+			})
+			reply(req.ID, map[string]any{"ok": true})
+
 		case MethodSessionClose:
 			if mode == "hang-on-close" {
 				time.Sleep(30 * time.Second)
@@ -502,6 +513,7 @@ func TestRealSubprocessEndToEndRoundTrip(t *testing.T) {
 			Reasoning:      true,
 			Rewind:         true,
 			Commands:       true,
+			Title:          true,
 		},
 	}
 	rawManifest, err := json.MarshalIndent(manifestDoc, "", "  ")
@@ -658,6 +670,13 @@ func TestRealSubprocessEndToEndRoundTrip(t *testing.T) {
 	if err := reverter.Revert(ctx, "turn-1"); err != nil {
 		t.Fatalf("Revert: %v", err)
 	}
+	titleSetter, ok := live.(adapters.TitleSetter)
+	if !ok {
+		t.Fatal("live session must satisfy adapters.TitleSetter")
+	}
+	if err := titleSetter.SetTitle(ctx, "Renamed Ext Session"); err != nil {
+		t.Fatalf("SetTitle: %v", err)
+	}
 	if err := live.Interrupt(ctx); err != nil {
 		t.Fatalf("Interrupt: %v", err)
 	}
@@ -704,6 +723,7 @@ func TestRealSubprocessEndToEndRoundTrip(t *testing.T) {
 		MethodSessionSetPlanMode,
 		MethodSessionSetReasoning,
 		MethodSessionRevert,
+		MethodSessionSetTitle,
 		MethodSessionInterrupt,
 		MethodSessionClose,
 	} {
@@ -713,13 +733,16 @@ func TestRealSubprocessEndToEndRoundTrip(t *testing.T) {
 	}
 
 	evMu.Lock()
-	sawLost, sawCompaction := false, false
+	sawLost, sawCompaction, sawTitle := false, false, false
 	for _, ev := range events {
 		if ev.Kind == adapters.EventSessionLost {
 			sawLost = true
 		}
 		if ev.Kind == adapters.EventCompaction {
 			sawCompaction = true
+		}
+		if ev.Kind == adapters.EventTitle && ev.Detail == "Renamed Ext Session" {
+			sawTitle = true
 		}
 	}
 	evMu.Unlock()
@@ -728,6 +751,9 @@ func TestRealSubprocessEndToEndRoundTrip(t *testing.T) {
 	}
 	if !sawCompaction {
 		t.Fatal("expected EventCompaction from Compact()")
+	}
+	if !sawTitle {
+		t.Fatal("expected EventTitle from SetTitle()")
 	}
 }
 
@@ -763,6 +789,9 @@ func TestCapabilityGatingOnOpen(t *testing.T) {
 	}
 	if _, ok := live.(Reverter); ok {
 		t.Fatal("minimal session must not satisfy Reverter")
+	}
+	if _, ok := live.(adapters.TitleSetter); ok {
+		t.Fatal("minimal session must not satisfy adapters.TitleSetter")
 	}
 	if err := live.SetModel(ctx, "m1", ""); !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatalf("SetModel error = %v, want ErrUnsupportedCapability", err)
