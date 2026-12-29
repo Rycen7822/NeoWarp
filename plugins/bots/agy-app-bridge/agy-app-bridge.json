@@ -1,0 +1,41 @@
+{
+  "protocol_version": 1,
+  "id": "agy-app-bridge",
+  "display_name": "Antigravity App Bridge",
+  "description": "Managed Antigravity App Global Plugin Sidecar & official agentapi send-message bridge for NeoWarp Bots.",
+  "command": "./bots/neowarp-plugin-agy-bridge.exe",
+  "args": [],
+  "config_schema": [
+    {
+      "key": "target_mode",
+      "type": "enum",
+      "enum": ["auto", "local", "wsl"],
+      "enum_labels": {
+        "auto": "Auto-detect (Windows + running WSL)",
+        "local": "Local only",
+        "wsl": "WSL only"
+      },
+      "default": "auto",
+      "label": "Target environment",
+      "description": "Choose where to install and monitor the Antigravity App Global Plugin Sidecar."
+    },
+    {
+      "key": "default_delivery_mode",
+      "type": "enum",
+      "enum": ["as_user", "notify"],
+      "enum_labels": {
+        "as_user": "Continue as user (--as-user)",
+        "notify": "Agent notification (notify)"
+      },
+      "default": "as_user",
+      "label": "Default delivery mode",
+      "description": "Default mode passed to official agentapi send-message."
+    }
+  ],
+  "mcp": {
+    "name": "agy-app-bridge",
+    "transport": "stdio",
+    "args": ["mcp"]
+  },
+  "skill_dir": "./bots/agy-app-bridge/skills"
+}
