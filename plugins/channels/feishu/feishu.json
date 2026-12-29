@@ -1,0 +1,47 @@
+{
+  "protocol_version": 1,
+  "id": "feishu",
+  "display_name": "Feishu / Lark",
+  "command": "./channels/neowarp-channel-feishu.exe",
+  "args": [],
+  "capabilities": {
+    "realtime_surface": true,
+    "native_chart": true,
+    "streaming_chat": true,
+    "image_upload": true,
+    "approval_card": true
+  },
+  "limits": {
+    "min_update_interval_ms": 3000,
+    "max_chart_points": 120,
+    "max_charts_per_surface": 5,
+    "max_tables_per_surface": 5
+  },
+  "config_schema": [
+    {
+      "key": "domain",
+      "type": "enum",
+      "enum": ["feishu", "lark"],
+      "default": "feishu",
+      "label_key": "Domain"
+    },
+    {
+      "key": "app_id",
+      "type": "string",
+      "required": true,
+      "label_key": "App ID"
+    },
+    {
+      "key": "app_secret",
+      "type": "secret",
+      "required": true,
+      "label_key": "App Secret"
+    },
+    {
+      "key": "proxy_url",
+      "type": "string",
+      "required": false,
+      "label_key": "Proxy URL"
+    }
+  ]
+}
