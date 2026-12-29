@@ -1088,3 +1088,130 @@ func TestChannelSecurityFixesAndConfigureRejection(t *testing.T) {
 		t.Fatalf("expected approval.reject alias to resolve deny, got %+v approvals=%+v", validDeny, chatB.approvals)
 	}
 }
+
+type fakeBotBridge struct {
+	bots   []BotSummary
+	paused map[string]bool
+	calls  []BotSessionRequest
+	seq    int
+}
+
+func (f *fakeBotBridge) ListBots(_ context.Context) ([]BotSummary, error) {
+	return append([]BotSummary(nil), f.bots...), nil
+}
+
+func (f *fakeBotBridge) EnsureBotSession(_ context.Context, req BotSessionRequest) (BotSessionResult, error) {
+	f.calls = append(f.calls, req)
+	for _, b := range f.bots {
+		if strings.EqualFold(b.ID, req.BotRef) || strings.EqualFold(b.Slug, req.BotRef) {
+			if f.paused[b.ID] || b.Paused {
+				return BotSessionResult{}, fmt.Errorf("bot %q is paused", b.Name)
+			}
+			sessID := fmt.Sprintf("bot-%s-%s", b.ID, req.ExternalThreadID)
+			if req.SessionMode == BotSessionModeHome && !req.ForceNew {
+				sessID = fmt.Sprintf("bot-%s-default", b.ID)
+			} else if req.ForceNew {
+				f.seq++
+				sessID = fmt.Sprintf("bot-%s-new-%d", b.ID, f.seq)
+			} else if req.ExistingSessionID != "" && strings.HasPrefix(req.ExistingSessionID, "bot-"+b.ID+"-") {
+				sessID = req.ExistingSessionID
+			}
+			return BotSessionResult{BotID: b.ID, BotSlug: b.Slug, BotName: b.Name, SessionID: sessID}, nil
+		}
+	}
+	return BotSessionResult{}, fmt.Errorf("bot %q not found", req.BotRef)
+}
+
+type fakeBindingConfig struct {
+	defaultBot string
+	mode       string
+}
+
+func (f fakeBindingConfig) DefaultBotBinding(_ string) (string, string) {
+	return f.defaultBot, f.mode
+}
+
+func TestRouterBotBindingCommandsPerThreadAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	chStore := openChannelTestStore(t)
+	allow := NewMemoryAllowlist(map[string][]string{"feishu": {"u1"}})
+	chatB := &fakeChatBridge{}
+	botB := &fakeBotBridge{
+		bots: []BotSummary{
+			{ID: "bot-exp", Slug: "exp", Name: "Exp Bot", Agent: "codex"},
+			{ID: "bot-ops", Slug: "ops", Name: "Ops Bot", Agent: "claude"},
+		},
+		paused: map[string]bool{},
+	}
+	bindCfg := &fakeBindingConfig{defaultBot: "bot-exp", mode: BotSessionModePerThread}
+	router := NewRouter(RouterOptions{
+		Store:         chStore,
+		Allowlist:     allow,
+		Chat:          chatB,
+		Bots:          botB,
+		BindingConfig: bindCfg,
+	})
+
+	botsRes, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-bots", ThreadID: "th-1", SenderID: "u1", Text: "/bots",
+	})
+	if err != nil || !botsRes.Accepted || !strings.Contains(botsRes.ReplyText, "exp (Exp Bot)") ||
+		!strings.Contains(botsRes.ReplyText, "[active]") {
+		t.Fatalf("/bots reply = (%+v, %v)", botsRes, err)
+	}
+
+	if _, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-msg-1", ThreadID: "th-1", SenderID: "u1", Text: "check loss",
+	}); err != nil {
+		t.Fatalf("msg th-1: %v", err)
+	}
+	if _, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-msg-2", ThreadID: "th-2", SenderID: "u1", Text: "check gpu",
+	}); err != nil {
+		t.Fatalf("msg th-2: %v", err)
+	}
+	if len(chatB.forwarded) != 2 || chatB.forwarded[0].BotID != "bot-exp" || chatB.forwarded[1].BotID != "bot-exp" ||
+		chatB.forwarded[0].ChatSessionID == chatB.forwarded[1].ChatSessionID {
+		t.Fatalf("expected isolated per-thread bot sessions, got %+v", chatB.forwarded)
+	}
+
+	useRes, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-use", ThreadID: "th-2", SenderID: "u1", Text: "/bot use ops",
+	})
+	if err != nil || !strings.Contains(useRes.ReplyText, "Ops Bot") {
+		t.Fatalf("/bot use ops = (%+v, %v)", useRes, err)
+	}
+	if _, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-msg-3", ThreadID: "th-2", SenderID: "u1", Text: "deploy status",
+	}); err != nil {
+		t.Fatalf("msg th-2 ops: %v", err)
+	}
+	if chatB.forwarded[2].BotID != "bot-ops" {
+		t.Fatalf("expected th-2 routed to bot-ops, got %+v", chatB.forwarded[2])
+	}
+
+	newRes, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-new", ThreadID: "th-2", SenderID: "u1", Text: "/new",
+	})
+	if err != nil || !strings.Contains(newRes.ReplyText, "bot-bot-ops-new-1") {
+		t.Fatalf("/new = (%+v, %v)", newRes, err)
+	}
+
+	botB.paused["bot-ops"] = true
+	pausedRes, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-paused", ThreadID: "th-2", SenderID: "u1", Text: "hello paused",
+	})
+	if err != nil || !pausedRes.Accepted || !strings.Contains(pausedRes.ReplyText, "paused") {
+		t.Fatalf("expected fail-closed paused reply, got (%+v, %v)", pausedRes, err)
+	}
+	if len(chatB.forwarded) != 3 {
+		t.Fatalf("paused bot must not forward to ChatBridge, sent=%d", len(chatB.forwarded))
+	}
+
+	clearRes, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-clear", ThreadID: "th-2", SenderID: "u1", Text: "/bot clear",
+	})
+	if err != nil || !strings.Contains(clearRes.ReplyText, "bot-exp") {
+		t.Fatalf("/bot clear = (%+v, %v)", clearRes, err)
+	}
+}

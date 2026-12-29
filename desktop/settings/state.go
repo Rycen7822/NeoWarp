@@ -46,6 +46,14 @@ type ChannelConfigField struct {
 	LabelKey string
 }
 
+type ChannelBotOption struct {
+	ID     string
+	Slug   string
+	Name   string
+	Agent  string
+	Paused bool
+}
+
 type ChannelPluginSummary struct {
 	ID                string
 	DisplayName       string
@@ -57,6 +65,8 @@ type ChannelPluginSummary struct {
 	Settings          map[string]any
 	ConfiguredSecrets []string
 	AllowedSenders    []string
+	DefaultBotID      string
+	BotSessionMode    string
 	ActiveWatches     int
 }
 
@@ -66,6 +76,8 @@ type ChannelSaveRequest struct {
 	Settings       map[string]any
 	Secrets        map[string]string
 	AllowedSenders []string
+	DefaultBotID   string
+	BotSessionMode string
 }
 
 type ChannelTestRequest struct {
@@ -93,6 +105,8 @@ type ChannelCardDraft struct {
 	EnumFields     map[string]*ui.Signal[string]
 	AllowedSenders *ui.Signal[[]string]
 	NewSenderInput *ui.Signal[string]
+	DefaultBotID   *ui.Signal[string]
+	BotSessionMode *ui.Signal[string]
 	Busy           *ui.Signal[bool]
 	Feedback       *ui.Signal[ChannelFeedback]
 	Pairing        *ui.Signal[ChannelPairingResult]
@@ -121,6 +135,7 @@ type State struct {
 	ShowAllTermFonts    *ui.Signal[bool]
 	GraphicsChanged     *ui.Signal[bool]
 	Channels            *ui.Signal[[]ChannelPluginSummary]
+	ChannelBotOptions   *ui.Signal[[]ChannelBotOption]
 	ChannelsLoading     *ui.Signal[bool]
 	ChannelsError       *ui.Signal[string]
 	channelDrafts       map[string]*ChannelCardDraft
@@ -150,6 +165,7 @@ func NewState(initial config.Settings) *State {
 		ShowAllTermFonts:    ui.NewSignal(false),
 		GraphicsChanged:     ui.NewSignal(false),
 		Channels:            ui.NewSignalFunc[[]ChannelPluginSummary](nil, nil),
+		ChannelBotOptions:   ui.NewSignalFunc[[]ChannelBotOption](nil, nil),
 		ChannelsLoading:     ui.NewSignal(false),
 		ChannelsError:       ui.NewSignal(""),
 		channelDrafts:       make(map[string]*ChannelCardDraft),
@@ -214,6 +230,8 @@ func (st *State) ChannelDraft(ch ChannelPluginSummary) *ChannelCardDraft {
 			EnumFields:     make(map[string]*ui.Signal[string]),
 			AllowedSenders: ui.NewSignalFunc(append([]string(nil), ch.AllowedSenders...), slices.Equal),
 			NewSenderInput: ui.NewSignal(""),
+			DefaultBotID:   ui.NewSignal(strings.TrimSpace(ch.DefaultBotID)),
+			BotSessionMode: ui.NewSignal(config.NormalizeChannelBotSessionMode(ch.BotSessionMode)),
 			Busy:           ui.NewSignal(false),
 			Feedback:       ui.NewSignal(ChannelFeedback{}),
 			Pairing:        ui.NewSignal(ChannelPairingResult{}),
@@ -233,6 +251,12 @@ func hydrateChannelDraft(d *ChannelCardDraft, ch ChannelPluginSummary, force boo
 	if force {
 		d.Enabled.Set(ch.Enabled)
 		d.AllowedSenders.Set(append([]string(nil), ch.AllowedSenders...))
+		if d.DefaultBotID != nil {
+			d.DefaultBotID.Set(strings.TrimSpace(ch.DefaultBotID))
+		}
+		if d.BotSessionMode != nil {
+			d.BotSessionMode.Set(config.NormalizeChannelBotSessionMode(ch.BotSessionMode))
+		}
 	}
 	for _, f := range ch.ConfigSchema {
 		raw, hasSetting := ch.Settings[f.Key]
@@ -288,6 +312,16 @@ func (st *State) SyncChannels(list []ChannelPluginSummary, forceHydrate bool) {
 		}
 	}
 	st.Channels.Set(cloned)
+}
+
+// SyncChannelBotOptions updates the selectable NeoWarp Bot list for channel bindings on the UI thread.
+func (st *State) SyncChannelBotOptions(list []ChannelBotOption) {
+	if st == nil || st.ChannelBotOptions == nil {
+		return
+	}
+	cloned := make([]ChannelBotOption, len(list))
+	copy(cloned, list)
+	st.ChannelBotOptions.Set(cloned)
 }
 
 // UpdateChannelStatus applies a live status event to an existing channel without resetting user drafts.

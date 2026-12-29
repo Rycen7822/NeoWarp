@@ -27,6 +27,8 @@ type ChannelSummary struct {
 	Settings          map[string]any          `json:"settings,omitempty"`
 	ConfiguredSecrets []string                `json:"configured_secrets,omitempty"`
 	AllowedSenders    []string                `json:"allowed_senders,omitempty"`
+	DefaultBotID      string                  `json:"default_bot_id,omitempty"`
+	BotSessionMode    string                  `json:"bot_session_mode,omitempty"`
 	ActiveWatches     int                     `json:"active_watches"`
 }
 
@@ -42,6 +44,8 @@ type ChannelConfigureParams struct {
 	Settings       map[string]any    `json:"settings,omitempty"`
 	Secrets        map[string]string `json:"secrets,omitempty"`
 	AllowedSenders []string          `json:"allowed_senders,omitempty"`
+	DefaultBotID   *string           `json:"default_bot_id,omitempty"`
+	BotSessionMode string            `json:"bot_session_mode,omitempty"`
 }
 
 // ChannelConfigureResult reports the immediate outcome of channel.configure.

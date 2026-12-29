@@ -2025,12 +2025,22 @@ func buildChannelRequests(ch ChannelPluginSummary, draft *ChannelCardDraft) (Cha
 		}
 	}
 	senders := append([]string(nil), draft.AllowedSenders.Peek()...)
+	defaultBotID := ""
+	if draft.DefaultBotID != nil {
+		defaultBotID = strings.TrimSpace(draft.DefaultBotID.Peek())
+	}
+	sessionMode := config.ChannelBotSessionPerThread
+	if draft.BotSessionMode != nil {
+		sessionMode = config.NormalizeChannelBotSessionMode(draft.BotSessionMode.Peek())
+	}
 	saveReq := ChannelSaveRequest{
 		ChannelID:      ch.ID,
 		Enabled:        draft.Enabled.Peek(),
 		Settings:       settingsMap,
 		Secrets:        secretsMap,
 		AllowedSenders: senders,
+		DefaultBotID:   defaultBotID,
+		BotSessionMode: sessionMode,
 	}
 	testReq := ChannelTestRequest{
 		ChannelID: ch.ID,
@@ -2137,6 +2147,7 @@ func (v viewRenderer) renderChannelPluginCard(tokens kit.Tokens, ch ChannelPlugi
 			v.renderChannelSchemaField(tokens, ch, draft, field, saveNow)
 		}
 
+		v.renderChannelBotBindingSection(tokens, ch, draft)
 		v.renderChannelAllowedSenders(tokens, ch, draft)
 		v.renderChannelPairingSection(tokens, ch, draft)
 
@@ -2294,6 +2305,124 @@ func (v viewRenderer) renderChannelSchemaField(
 				ph := formatChannelFieldString(field.Default)
 				renderTextInput(tokens, sig, ph, a11y, 260, onSubmit)
 			}
+		})
+	})
+}
+
+func (v viewRenderer) renderChannelBotBindingSection(
+	tokens kit.Tokens,
+	ch ChannelPluginSummary,
+	draft *ChannelCardDraft,
+) {
+	if draft == nil || draft.DefaultBotID == nil || draft.BotSessionMode == nil {
+		return
+	}
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(8, 0, 2, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+		s.Gap(8),
+	).Children(func() {
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(12),
+			s.Wrap(true),
+		).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(2)).Children(func() {
+				ui.Text(v.T(i18n.KeySettingsChannelsDefaultBot)).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+					s.FontWeight(s.Semibold),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+				ui.Text(v.T(i18n.KeySettingsChannelsDefaultBotDesc)).Style(
+					kit.ApplyUIFont(tokens.UIFont),
+					s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
+					s.TextColor(kit.Color(p.TextSub)),
+				)
+			})
+			ui.Dynamic(func() {
+				cur := strings.TrimSpace(draft.DefaultBotID.Get())
+				bots := []ChannelBotOption(nil)
+				if v.state != nil && v.state.ChannelBotOptions != nil {
+					bots = v.state.ChannelBotOptions.Get()
+				}
+				opts := make([]selectOption, 0, len(bots)+2)
+				opts = append(opts, selectOption{
+					value: "",
+					label: v.T(i18n.KeySettingsChannelsDefaultBotNone),
+				})
+				matched := cur == ""
+				for _, b := range bots {
+					label := strings.TrimSpace(b.Name)
+					if label == "" {
+						label = b.ID
+					}
+					if b.Slug != "" && !strings.EqualFold(b.Slug, label) {
+						label = fmt.Sprintf("%s (%s)", label, b.Slug)
+					}
+					if b.Paused {
+						label += " [" + v.T(i18n.KeySettingsChannelsBotPausedTag) + "]"
+					}
+					if strings.EqualFold(b.ID, cur) || strings.EqualFold(b.Slug, cur) {
+						matched = true
+					}
+					opts = append(opts, selectOption{value: b.ID, label: label})
+				}
+				if !matched && cur != "" {
+					opts = append(opts, selectOption{
+						value: cur,
+						label: v.Tf(i18n.KeySettingsChannelsBotMissingFmt, cur),
+					})
+				}
+				renderSelect(tokens, "Default Bot "+ch.ID, 260, cur, opts, func(val string) {
+					draft.DefaultBotID.Set(strings.TrimSpace(val))
+				})
+			})
+		})
+
+		ui.Row().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(12),
+			s.Wrap(true),
+		).Children(func() {
+			ui.Text(v.T(i18n.KeySettingsChannelsBotSessionMode)).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+			ui.Dynamic(func() {
+				mode := config.NormalizeChannelBotSessionMode(draft.BotSessionMode.Get())
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   tokens,
+					Label:    "Bot session mode " + ch.ID,
+					Selected: mode,
+					Compact:  true,
+					Options: []kit.SegmentedOption{
+						{
+							ID:    config.ChannelBotSessionPerThread,
+							Label: v.T(i18n.KeySettingsChannelsBotSessionPerThread),
+							A11y:  "Bot session mode " + ch.ID + " per_thread",
+						},
+						{
+							ID:    config.ChannelBotSessionHome,
+							Label: v.T(i18n.KeySettingsChannelsBotSessionHome),
+							A11y:  "Bot session mode " + ch.ID + " home",
+						},
+					},
+					OnSelect: func(id string) {
+						draft.BotSessionMode.Set(config.NormalizeChannelBotSessionMode(id))
+					},
+				})
+			})
 		})
 	})
 }

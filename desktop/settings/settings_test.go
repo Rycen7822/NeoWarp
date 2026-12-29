@@ -1030,6 +1030,10 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 				t.Fatalf("channelRefreshCalls = %d, want 1", host.channelRefreshCalls)
 			}
 
+			st.SyncChannelBotOptions([]ChannelBotOption{
+				{ID: "bot-exp", Slug: "exp", Name: "Exp Monitor", Agent: "codex"},
+				{ID: "bot-ops", Slug: "ops", Name: "Ops Helper", Agent: "claude", Paused: true},
+			})
 			st.SyncChannels([]ChannelPluginSummary{
 				{
 					ID:          "generic-chat",
@@ -1052,6 +1056,7 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 					},
 					ConfiguredSecrets: []string{"client_secret"},
 					AllowedSenders:    []string{"sender-alice"},
+					DefaultBotID:      "bot-exp",
 					ActiveWatches:     2,
 				},
 			}, true)
@@ -1077,6 +1082,12 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 			}
 			if err := tt.Click("Channel generic-chat tls_strict"); err != nil {
 				t.Fatalf("toggle bool field tls_strict: %v", err)
+			}
+			if draft.BotSessionMode.Peek() != config.ChannelBotSessionPerThread {
+				t.Fatalf("default BotSessionMode = %q, want %q", draft.BotSessionMode.Peek(), config.ChannelBotSessionPerThread)
+			}
+			if err := tt.Click("Bot session mode generic-chat home"); err != nil {
+				t.Fatalf("select bot session mode home: %v", err)
 			}
 			draft.NewSenderInput.Set("sender-bob")
 			if err := tt.Click("Add allowed sender generic-chat"); err != nil {
@@ -1127,6 +1138,9 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 			}
 			if len(gotSave.AllowedSenders) != 2 || gotSave.AllowedSenders[1] != "sender-bob" {
 				t.Fatalf("AllowedSenders = %v, want [sender-alice sender-bob]", gotSave.AllowedSenders)
+			}
+			if gotSave.DefaultBotID != "bot-exp" || gotSave.BotSessionMode != config.ChannelBotSessionHome {
+				t.Fatalf("bot binding save = (%q, %q), want (bot-exp, home)", gotSave.DefaultBotID, gotSave.BotSessionMode)
 			}
 			if !tt.HasText(tr.T(i18n.KeySettingsChannelsSaved)) {
 				t.Fatal("expected inline saved feedback")

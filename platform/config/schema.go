@@ -214,11 +214,27 @@ type SecretPattern struct {
 	Pattern string `json:"pattern"`
 }
 
-// ChannelConfig stores non-secret per-channel settings and sender allowlists.
+const (
+	ChannelBotSessionPerThread = "per_thread"
+	ChannelBotSessionHome      = "home"
+)
+
+func NormalizeChannelBotSessionMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case ChannelBotSessionHome:
+		return ChannelBotSessionHome
+	default:
+		return ChannelBotSessionPerThread
+	}
+}
+
+// ChannelConfig stores non-secret per-channel settings, sender allowlists, and default Bot bindings.
 type ChannelConfig struct {
 	Enabled        bool           `json:"enabled,omitempty"`
 	Settings       map[string]any `json:"settings,omitempty"`
 	AllowedSenders []string       `json:"allowed_senders,omitempty"`
+	DefaultBotID   string         `json:"default_bot_id,omitempty"`
+	BotSessionMode string         `json:"bot_session_mode,omitempty"`
 }
 
 // Clone returns a deep defensive copy of c.
@@ -227,13 +243,19 @@ func (c ChannelConfig) Clone() ChannelConfig {
 		Enabled:        c.Enabled,
 		Settings:       cloneAnyMap(c.Settings),
 		AllowedSenders: slices.Clone(c.AllowedSenders),
+		DefaultBotID:   c.DefaultBotID,
+		BotSessionMode: c.BotSessionMode,
 	}
 }
 
 // Normalized returns a defensive copy with trimmed, deduplicated sender IDs and clean keys.
 func (c ChannelConfig) Normalized() ChannelConfig {
 	out := ChannelConfig{
-		Enabled: c.Enabled,
+		Enabled:      c.Enabled,
+		DefaultBotID: strings.TrimSpace(c.DefaultBotID),
+	}
+	if mode := strings.TrimSpace(c.BotSessionMode); mode != "" {
+		out.BotSessionMode = NormalizeChannelBotSessionMode(mode)
 	}
 	if len(c.Settings) > 0 {
 		cleaned := make(map[string]any, len(c.Settings))
@@ -273,7 +295,8 @@ func (c ChannelConfig) Normalized() ChannelConfig {
 func (c ChannelConfig) Equal(other ChannelConfig) bool {
 	nc := c.Normalized()
 	no := other.Normalized()
-	if nc.Enabled != no.Enabled {
+	if nc.Enabled != no.Enabled || nc.DefaultBotID != no.DefaultBotID ||
+		NormalizeChannelBotSessionMode(nc.BotSessionMode) != NormalizeChannelBotSessionMode(no.BotSessionMode) {
 		return false
 	}
 	if !slices.Equal(nc.AllowedSenders, no.AllowedSenders) {

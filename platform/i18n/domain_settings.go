@@ -315,6 +315,14 @@ const (
 	KeySettingsChannelsActiveWatches          Key = "settings.channels.active_watches"
 	KeySettingsChannelsDaemonOffline          Key = "settings.channels.daemon_offline"
 	KeySettingsChannelsRequired               Key = "settings.channels.required"
+	KeySettingsChannelsDefaultBot             Key = "settings.channels.default_bot"
+	KeySettingsChannelsDefaultBotDesc         Key = "settings.channels.default_bot_desc"
+	KeySettingsChannelsDefaultBotNone         Key = "settings.channels.default_bot_none"
+	KeySettingsChannelsBotSessionMode         Key = "settings.channels.bot_session_mode"
+	KeySettingsChannelsBotSessionPerThread    Key = "settings.channels.bot_session_per_thread"
+	KeySettingsChannelsBotSessionHome         Key = "settings.channels.bot_session_home"
+	KeySettingsChannelsBotPausedTag           Key = "settings.channels.bot_paused_tag"
+	KeySettingsChannelsBotMissingFmt          Key = "settings.channels.bot_missing_fmt"
 )
 
 func init() {
@@ -772,6 +780,17 @@ func init() {
 			en: "Connect to background daemon to load or manage channel plugins.",
 			zh: "连接后台守护进程后即可加载与管理远程通道插件。",
 		},
-		KeySettingsChannelsRequired: {en: "Required", zh: "必填"},
+		KeySettingsChannelsRequired:   {en: "Required", zh: "必填"},
+		KeySettingsChannelsDefaultBot: {en: "Default bound Bot", zh: "默认绑定 Bot"},
+		KeySettingsChannelsDefaultBotDesc: {
+			en: "Route messages, approvals, and scheduled updates for this channel to a NeoWarp Bot (override per chat with /bot use).",
+			zh: "将该通道的消息、审批卡片与定时摘要默认路由到指定 NeoWarp Bot（可在各聊天窗口用 /bot use 临时切换）。",
+		},
+		KeySettingsChannelsDefaultBotNone:      {en: "None (plain chat session)", zh: "不绑定（普通对话）"},
+		KeySettingsChannelsBotSessionMode:      {en: "Chat window session mode", zh: "聊天窗口会话模式"},
+		KeySettingsChannelsBotSessionPerThread: {en: "Per-chat window", zh: "按聊天窗口隔离"},
+		KeySettingsChannelsBotSessionHome:      {en: "Share Bot main chat", zh: "复用 Bot 主对话"},
+		KeySettingsChannelsBotPausedTag:        {en: "paused", zh: "已暂停"},
+		KeySettingsChannelsBotMissingFmt:       {en: "Unavailable Bot (%s)", zh: "不可用 Bot（%s）"},
 	})
 }

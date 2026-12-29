@@ -170,13 +170,20 @@ type Engine struct {
 	cfg EngineConfig
 	now func() time.Time
 
-	mu            sync.RWMutex
-	pending       map[string]*PendingApproval
-	grants        map[string]*ApprovalGrant
-	invalidations []GrantInvalidationRecord
-	audit         []AuditRecord
-	nextGrantSeq  int64
-	nextAuditSeq  int64
+	mu                sync.RWMutex
+	pending           map[string]*PendingApproval
+	grants            map[string]*ApprovalGrant
+	invalidations     []GrantInvalidationRecord
+	audit             []AuditRecord
+	nextGrantSeq      int64
+	nextAuditSeq      int64
+	onPendingApproval func(PendingApproval)
+}
+
+func (e *Engine) SetOnPendingApproval(fn func(PendingApproval)) {
+	e.mu.Lock()
+	e.onPendingApproval = fn
+	e.mu.Unlock()
 }
 
 var _ Evaluator = (*Engine)(nil)
@@ -243,6 +250,16 @@ func (e *Engine) EvaluateWithPreview(
 		ts = time.Now().UTC()
 	}
 
+	var (
+		notifyFn      func(PendingApproval)
+		notifyPending *PendingApproval
+	)
+	defer func() {
+		if notifyFn != nil && notifyPending != nil {
+			notifyFn(*notifyPending)
+		}
+	}()
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -263,7 +280,10 @@ func (e *Engine) EvaluateWithPreview(
 	unattendedL3 := initiator.IsUnattended() && reqLevel == LevelL3
 
 	finish := func(grantID string, dec PolicyDecision) (PolicyDecision, error) {
-		e.recordEvalDecisionLocked(req, grantID, preview, dec, ts)
+		if created := e.recordEvalDecisionLocked(req, grantID, preview, dec, ts); created != nil && e.onPendingApproval != nil {
+			notifyFn = e.onPendingApproval
+			notifyPending = created
+		}
 		return dec, nil
 	}
 	decide := func(
@@ -420,9 +440,10 @@ func (e *Engine) EvaluateWithPreview(
 
 func (e *Engine) recordEvalDecisionLocked(
 	req ActionRequest, grantID string, preview ApprovalPreview, dec PolicyDecision, ts time.Time,
-) {
+) *PendingApproval {
+	var created *PendingApproval
 	if dec.Outcome == DecisionRequireApproval {
-		e.enqueuePendingLocked(req, preview, dec, ts)
+		created = e.enqueuePendingLocked(req, preview, dec, ts)
 	}
 	e.appendAuditLocked(AuditRecord{
 		Timestamp:           ts,
@@ -438,6 +459,7 @@ func (e *Engine) recordEvalDecisionLocked(
 		Reason:              dec.Reason,
 		InvalidationReasons: cloneReasons(dec.InvalidationReasons),
 	})
+	return created
 }
 
 // Approve resolves a pending approval request, mints and caches a validated
@@ -824,11 +846,11 @@ func (e *Engine) invalidateSingleGrantLocked(
 
 func (e *Engine) enqueuePendingLocked(
 	req ActionRequest, preview ApprovalPreview, dec PolicyDecision, ts time.Time,
-) {
+) *PendingApproval {
 	if existing, ok := e.pending[req.RequestID]; ok {
 		switch existing.Status {
 		case ApprovalDenied, ApprovalHandled:
-			return
+			return nil
 		case ApprovalPending:
 			existing.ReasonCode = dec.ReasonCode
 			existing.Reason = dec.Reason
@@ -842,10 +864,10 @@ func (e *Engine) enqueuePendingLocked(
 			if preview.DiffPreview != "" {
 				existing.Preview.DiffPreview = preview.DiffPreview
 			}
-			return
+			return nil
 		}
 	}
-	e.pending[req.RequestID] = &PendingApproval{
+	entry := &PendingApproval{
 		RequestID:           req.RequestID,
 		RunID:               req.RunID,
 		StepID:              req.StepID,
@@ -867,6 +889,9 @@ func (e *Engine) enqueuePendingLocked(
 		Status:              ApprovalPending,
 		CreatedAt:           ts,
 	}
+	e.pending[req.RequestID] = entry
+	cp := clonePending(*entry)
+	return &cp
 }
 
 func (e *Engine) appendAuditLocked(rec AuditRecord) {

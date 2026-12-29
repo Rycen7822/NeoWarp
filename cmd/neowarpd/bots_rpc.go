@@ -470,6 +470,7 @@ func (d *Daemon) runBotBackgroundTurn(ctx context.Context, req botsservice.BotTu
 	if req.ReadOnly {
 		perm = delivery.PermissionAsk
 	}
+	pushStreams := d.attachChannelBotTurnPush(ctx, chatSvc, req.Bot, sessID, req.Title, req.Kind)
 	_, err = chatSvc.Send(ctx, chat.SendRequest{
 		SessionID:           sessID,
 		Text:                req.Prompt,
@@ -479,6 +480,9 @@ func (d *Daemon) runBotBackgroundTurn(ctx context.Context, req botsservice.BotTu
 		RequestedPermission: perm,
 	})
 	if err != nil {
+		for _, ps := range pushStreams {
+			ps.Abort(err.Error())
+		}
 		return botsservice.BotTurnResult{SessionID: sessID}, err
 	}
 	return botsservice.BotTurnResult{SessionID: sessID}, nil

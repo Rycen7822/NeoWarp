@@ -13,6 +13,7 @@ import (
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 const (
@@ -69,6 +70,8 @@ type ChannelSummary struct {
 	Settings          map[string]any       `json:"settings,omitempty"`
 	ConfiguredSecrets []string             `json:"configured_secrets,omitempty"`
 	AllowedSenders    []string             `json:"allowed_senders,omitempty"`
+	DefaultBotID      string               `json:"default_bot_id,omitempty"`
+	BotSessionMode    string               `json:"bot_session_mode,omitempty"`
 	ActiveWatches     int                  `json:"active_watches,omitempty"`
 }
 
@@ -82,6 +85,8 @@ type ChannelConfigureParams struct {
 	Settings       map[string]any    `json:"settings,omitempty"`
 	Secrets        map[string]string `json:"secrets,omitempty"`
 	AllowedSenders []string          `json:"allowed_senders,omitempty"`
+	DefaultBotID   *string           `json:"default_bot_id,omitempty"`
+	BotSessionMode string            `json:"bot_session_mode,omitempty"`
 }
 
 type ChannelConfigureResult struct {
@@ -419,6 +424,8 @@ func toSettingsChannelSummaries(list []ChannelSummary) []settingsui.ChannelPlugi
 			Settings:          settingsCopy,
 			ConfiguredSecrets: append([]string(nil), ch.ConfiguredSecrets...),
 			AllowedSenders:    append([]string(nil), ch.AllowedSenders...),
+			DefaultBotID:      strings.TrimSpace(ch.DefaultBotID),
+			BotSessionMode:    strings.TrimSpace(ch.BotSessionMode),
 			ActiveWatches:     ch.ActiveWatches,
 		})
 	}
@@ -459,6 +466,27 @@ func toBoardRemoteWatches(list []ChannelWatchSummary) []boards.RemoteWatchInfo {
 	return out
 }
 
+func fetchChannelBotOptions(ctx context.Context, client *ipc.Client) ([]settingsui.ChannelBotOption, error) {
+	if client == nil {
+		return nil, errChannelClientNil
+	}
+	var res rpcv1.BotListResult
+	if err := client.Call(ctx, rpcv1.MethodBotList, nil, &res); err != nil {
+		return nil, err
+	}
+	out := make([]settingsui.ChannelBotOption, 0, len(res.Bots))
+	for _, b := range res.Bots {
+		out = append(out, settingsui.ChannelBotOption{
+			ID:     strings.TrimSpace(b.ID),
+			Slug:   strings.TrimSpace(b.Slug),
+			Name:   strings.TrimSpace(b.Name),
+			Agent:  strings.TrimSpace(b.Agent),
+			Paused: b.Paused,
+		})
+	}
+	return out, nil
+}
+
 func (sh *Shell) refreshChannelsOnConnect(client *ipc.Client) {
 	if sh == nil || client == nil || sh.closed.Load() {
 		return
@@ -474,10 +502,14 @@ func (sh *Shell) refreshChannelsOnConnect(client *ipc.Client) {
 		defer cancel()
 		channels, chErr := rpcCli.ListChannels(ctx)
 		watches, wErr := rpcCli.ListChannelWatches(ctx, ChannelWatchListParams{SourceKind: "board"})
+		botOpts, bErr := fetchChannelBotOptions(ctx, client)
 		if sh.closed.Load() {
 			return
 		}
 		sh.postSurfaceUI(func() {
+			if bErr == nil && sh.settingsState != nil {
+				sh.settingsState.SyncChannelBotOptions(botOpts)
+			}
 			if chErr == nil && sh.channelsSeq.Load() == seq {
 				sh.applyChannelsListUI(channels, false)
 			}
@@ -516,8 +548,11 @@ func (sh *Shell) refreshChannelsAsync(allowSpawn, forceHydrate bool) {
 		channels, err := ade.ListChannels(ctx, allowSpawn)
 		var watches []ChannelWatchSummary
 		var wErr error
+		var botOpts []settingsui.ChannelBotOption
+		var bErr error
 		if err == nil {
 			watches, wErr = ade.ListChannelWatches(ctx, ChannelWatchListParams{SourceKind: "board"}, false)
+			botOpts, bErr = fetchChannelBotOptions(ctx, ade.DaemonClient())
 		}
 		if sh.closed.Load() {
 			return
@@ -536,6 +571,9 @@ func (sh *Shell) refreshChannelsAsync(allowSpawn, forceHydrate bool) {
 				}
 				return
 			}
+			if bErr == nil && sh.settingsState != nil {
+				sh.settingsState.SyncChannelBotOptions(botOpts)
+			}
 			sh.applyChannelsListUI(channels, forceHydrate)
 			if wErr == nil && sh.boardWatchesSeq.Load() == wseq && sh.boardRemoteWatchesSig != nil {
 				sh.boardRemoteWatchesSig.Set(toBoardRemoteWatches(watches))
@@ -548,6 +586,24 @@ func (sh *Shell) applyChannelsListUI(channels []ChannelSummary, forceHydrate boo
 	if sh.settingsState != nil {
 		if sh.settingsState.ChannelsError != nil {
 			sh.settingsState.ChannelsError.Set("")
+		}
+		if sh.settingsState.ChannelBotOptions != nil && len(sh.settingsState.ChannelBotOptions.Peek()) == 0 &&
+			sh.wb != nil && sh.wb.ade != nil {
+			if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil && mod.State.Bots != nil {
+				if curBots := mod.State.Bots.Peek(); len(curBots) > 0 {
+					opts := make([]settingsui.ChannelBotOption, 0, len(curBots))
+					for _, b := range curBots {
+						opts = append(opts, settingsui.ChannelBotOption{
+							ID:     strings.TrimSpace(b.ID),
+							Slug:   strings.TrimSpace(b.Slug),
+							Name:   strings.TrimSpace(b.Name),
+							Agent:  strings.TrimSpace(b.Agent),
+							Paused: b.Paused,
+						})
+					}
+					sh.settingsState.SyncChannelBotOptions(opts)
+				}
+			}
 		}
 		sh.settingsState.SyncChannels(toSettingsChannelSummaries(channels), forceHydrate)
 	}
@@ -599,12 +655,15 @@ func (sh *Shell) saveChannelConfigAsync(req settingsui.ChannelSaveRequest) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
+		defaultBot := strings.TrimSpace(req.DefaultBotID)
 		res, err := ade.ConfigureChannel(ctx, ChannelConfigureParams{
 			ChannelID:      cid,
 			Enabled:        req.Enabled,
 			Settings:       req.Settings,
 			Secrets:        req.Secrets,
 			AllowedSenders: slices.Clone(req.AllowedSenders),
+			DefaultBotID:   &defaultBot,
+			BotSessionMode: strings.TrimSpace(req.BotSessionMode),
 		})
 		if sh.closed.Load() {
 			return

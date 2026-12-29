@@ -86,6 +86,98 @@ type ChatSessionSummary struct {
 	Status      string
 }
 
+const (
+	BotSessionModePerThread = "per_thread"
+	BotSessionModeHome      = "home"
+)
+
+func NormalizeBotSessionMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case BotSessionModeHome:
+		return BotSessionModeHome
+	default:
+		return BotSessionModePerThread
+	}
+}
+
+// BotSummary describes one NeoWarp Bot available for channel binding and /bots.
+type BotSummary struct {
+	ID     string
+	Slug   string
+	Name   string
+	Agent  string
+	Paused bool
+}
+
+// BotSessionRequest asks the daemon to resolve or create a Bot chat session for a channel thread.
+type BotSessionRequest struct {
+	ChannelID         string
+	ExternalThreadID  string
+	BotRef            string
+	SessionMode       string
+	ExistingSessionID string
+	ForceNew          bool
+}
+
+// BotSessionResult returns the canonical Bot identity and chat session bound to a channel thread.
+type BotSessionResult struct {
+	BotID       string
+	BotSlug     string
+	BotName     string
+	SessionID   string
+	WorkspaceID string
+}
+
+// BotBridge connects the channel Router to NeoWarp's Bot service.
+type BotBridge interface {
+	ListBots(ctx context.Context) ([]BotSummary, error)
+	EnsureBotSession(ctx context.Context, req BotSessionRequest) (BotSessionResult, error)
+}
+
+// ChannelBindingConfig provides persisted per-channel default Bot bindings and session modes.
+type ChannelBindingConfig interface {
+	DefaultBotBinding(channelID string) (botID string, sessionMode string)
+}
+
+// ChatBindingMeta holds structured Bot override metadata stored in channel_chat_bindings.metadata_json.
+type ChatBindingMeta struct {
+	BotID            string `json:"bot_id,omitempty"`
+	BotSlug          string `json:"bot_slug,omitempty"`
+	BotName          string `json:"bot_name,omitempty"`
+	BypassDefaultBot bool   `json:"bypass_default_bot,omitempty"`
+}
+
+// ParseChatBindingMeta extracts Bot binding fields from channel_chat_bindings.metadata_json.
+func ParseChatBindingMeta(raw json.RawMessage) ChatBindingMeta {
+	if len(raw) == 0 {
+		return ChatBindingMeta{}
+	}
+	var m ChatBindingMeta
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ChatBindingMeta{}
+	}
+	m.BotID = strings.TrimSpace(m.BotID)
+	m.BotSlug = strings.TrimSpace(m.BotSlug)
+	m.BotName = strings.TrimSpace(m.BotName)
+	return m
+}
+
+func mergeChatBindingMeta(raw json.RawMessage, patch func(map[string]any)) json.RawMessage {
+	obj := make(map[string]any)
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &obj)
+	}
+	patch(obj)
+	if len(obj) == 0 {
+		return json.RawMessage(`{}`)
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return json.RawMessage(b)
+}
+
 // ChatForwardRequest forwards an authorized remote chat message to the local chat layer.
 type ChatForwardRequest struct {
 	ChannelID        string
@@ -93,6 +185,7 @@ type ChatForwardRequest struct {
 	SenderID         string
 	SenderName       string
 	ChatSessionID    string
+	BotID            string
 	Text             string
 }
 
@@ -137,6 +230,8 @@ type RouterOptions struct {
 	Watch            *WatchManager
 	Allowlist        AllowlistStore
 	Chat             ChatBridge
+	Bots             BotBridge
+	BindingConfig    ChannelBindingConfig
 	ActionExecutor   ActionExecutor
 	IsHighRiskAction func(actionID string, params map[string]any) bool
 	DedupTTL         time.Duration
@@ -161,6 +256,8 @@ type Router struct {
 	watch          *WatchManager
 	allowlist      AllowlistStore
 	chat           ChatBridge
+	bots           BotBridge
+	bindingCfg     ChannelBindingConfig
 	actionExecutor ActionExecutor
 	isHighRisk     func(actionID string, params map[string]any) bool
 	dedupTTL       time.Duration
@@ -193,6 +290,8 @@ func NewRouter(opts RouterOptions) *Router {
 		watch:          opts.Watch,
 		allowlist:      opts.Allowlist,
 		chat:           opts.Chat,
+		bots:           opts.Bots,
+		bindingCfg:     opts.BindingConfig,
 		actionExecutor: opts.ActionExecutor,
 		isHighRisk:     riskFn,
 		dedupTTL:       defaultDuration(opts.DedupTTL, DefaultDedupTTL),
@@ -364,11 +463,18 @@ func (r *Router) handleBind(
 		return channelv1.InboundMessageResult{}, err
 	}
 	if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
-		_ = r.store.UpsertChatBinding(ctx, ChatBinding{
+		next := ChatBinding{
 			ChannelID:        channelID,
 			ExternalThreadID: params.ThreadID,
 			SenderID:         senderID,
-		})
+		}
+		if prev, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
+			next.ChatSessionID = prev.ChatSessionID
+			next.WorkspaceID = prev.WorkspaceID
+			next.Metadata = prev.Metadata
+			next.CreatedAt = prev.CreatedAt
+		}
+		_ = r.store.UpsertChatBinding(ctx, next)
 	}
 	return channelv1.InboundMessageResult{
 		Accepted:  true,
@@ -394,13 +500,25 @@ func (r *Router) handleCommand(
 		return channelv1.InboundMessageResult{
 			Accepted: true,
 			ReplyText: "Commands:\n" +
+				"/bots - list available NeoWarp Bots\n" +
+				"/bot [use <slug|id> | clear] - inspect or bind this chat window to a Bot\n" +
+				"/new - start a fresh session in this chat window\n" +
 				"/boards - list available boards and widgets\n" +
 				"/watch <source_id> [board|widget] - start syncing a surface\n" +
 				"/unwatch <surface_id> - stop syncing a surface\n" +
-				"/status - show channel and active surface status\n" +
+				"/status - show channel, bound Bot, and active surface status\n" +
 				"/sessions [use <session_id>] - list or bind chat sessions\n" +
 				"/help - show this help",
 		}, nil
+
+	case "/bots":
+		return r.handleBotsCommand(ctx, channelID, params)
+
+	case "/bot":
+		return r.handleBotCommand(ctx, channelID, params, args)
+
+	case "/new":
+		return r.handleNewCommand(ctx, channelID, params)
 
 	case "/boards":
 		if r.watch == nil {
@@ -464,7 +582,7 @@ func (r *Router) handleCommand(
 		}, nil
 
 	case "/status":
-		return r.handleStatusCommand(ctx, channelID)
+		return r.handleStatusCommand(ctx, channelID, params)
 
 	case "/sessions":
 		return r.handleSessionsCommand(ctx, channelID, params, args)
@@ -477,12 +595,281 @@ func (r *Router) handleCommand(
 	}
 }
 
-func (r *Router) handleStatusCommand(ctx context.Context, channelID string) (channelv1.InboundMessageResult, error) {
+func (r *Router) defaultBotBinding(channelID string) (string, string) {
+	if r.bindingCfg == nil {
+		return "", BotSessionModePerThread
+	}
+	botID, mode := r.bindingCfg.DefaultBotBinding(channelID)
+	return strings.TrimSpace(botID), NormalizeBotSessionMode(mode)
+}
+
+func (r *Router) resolveEffectiveBot(ctx context.Context, channelID, threadID string) (
+	binding ChatBinding, meta ChatBindingMeta, effectiveRef string, source string, mode string,
+) {
+	defaultBot, sessionMode := r.defaultBotBinding(channelID)
+	if r.store != nil && strings.TrimSpace(threadID) != "" {
+		if b, err := r.store.GetChatBinding(ctx, channelID, threadID); err == nil {
+			binding = b
+			meta = ParseChatBindingMeta(b.Metadata)
+		}
+	}
+	if meta.BotID != "" {
+		return binding, meta, meta.BotID, "thread", sessionMode
+	}
+	if defaultBot != "" && !meta.BypassDefaultBot {
+		return binding, meta, defaultBot, "channel", sessionMode
+	}
+	return binding, meta, "", "", sessionMode
+}
+
+func (r *Router) handleBotsCommand(
+	ctx context.Context,
+	channelID string,
+	params channelv1.InboundMessageParams,
+) (channelv1.InboundMessageResult, error) {
+	if r.bots == nil {
+		return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Bot bridge unavailable."}, nil
+	}
+	list, err := r.bots.ListBots(ctx)
+	if err != nil {
+		return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Failed to list bots: " + err.Error()}, nil
+	}
+	if len(list) == 0 {
+		return channelv1.InboundMessageResult{Accepted: true, ReplyText: "No NeoWarp Bots configured."}, nil
+	}
+	_, _, effectiveRef, _, _ := r.resolveEffectiveBot(ctx, channelID, params.ThreadID)
+	var b strings.Builder
+	b.WriteString("Bots:\n")
+	for _, item := range list {
+		slug := strings.TrimSpace(item.Slug)
+		if slug == "" {
+			slug = item.ID
+		}
+		tags := ""
+		if item.Paused {
+			tags += " [paused]"
+		}
+		if effectiveRef != "" && (strings.EqualFold(effectiveRef, item.ID) || strings.EqualFold(effectiveRef, item.Slug)) {
+			tags += " [active]"
+		}
+		fmt.Fprintf(&b, "- %s (%s) agent=%s%s\n", slug, item.Name, item.Agent, tags)
+	}
+	b.WriteString("Use /bot use <slug> to bind this chat window.")
+	return channelv1.InboundMessageResult{Accepted: true, ReplyText: strings.TrimSpace(b.String())}, nil
+}
+
+func (r *Router) handleBotCommand(
+	ctx context.Context,
+	channelID string,
+	params channelv1.InboundMessageParams,
+	args []string,
+) (channelv1.InboundMessageResult, error) {
+	if len(args) == 0 {
+		binding, meta, effectiveRef, source, mode := r.resolveEffectiveBot(ctx, channelID, params.ThreadID)
+		if effectiveRef == "" {
+			return channelv1.InboundMessageResult{
+				Accepted:  true,
+				ReplyText: fmt.Sprintf("No Bot bound (mode=%s). Use /bots to list or /bot use <slug> to bind.", mode),
+			}, nil
+		}
+		label := effectiveRef
+		if meta.BotName != "" && strings.EqualFold(meta.BotID, effectiveRef) {
+			if meta.BotSlug != "" {
+				label = fmt.Sprintf("%s (%s)", meta.BotName, meta.BotSlug)
+			} else {
+				label = meta.BotName
+			}
+		}
+		sessLine := ""
+		if strings.TrimSpace(binding.ChatSessionID) != "" {
+			sessLine = " session=" + binding.ChatSessionID
+		}
+		return channelv1.InboundMessageResult{
+			Accepted:  true,
+			ReplyText: fmt.Sprintf("Bound Bot: %s [%s default, mode=%s]%s", label, source, mode, sessLine),
+		}, nil
+	}
+
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	switch sub {
+	case "use", "bind":
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Usage: /bot use <slug|id>"}, nil
+		}
+		if r.bots == nil {
+			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Bot bridge unavailable."}, nil
+		}
+		binding, _, _, _, mode := r.resolveEffectiveBot(ctx, channelID, params.ThreadID)
+		res, err := r.bots.EnsureBotSession(ctx, BotSessionRequest{
+			ChannelID:        channelID,
+			ExternalThreadID: params.ThreadID,
+			BotRef:           strings.TrimSpace(args[1]),
+			SessionMode:      mode,
+		})
+		if err != nil {
+			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Bind bot failed: " + err.Error()}, nil
+		}
+		if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
+			nextMeta := mergeChatBindingMeta(binding.Metadata, func(m map[string]any) {
+				delete(m, "bypass_default_bot")
+				m["bot_id"] = res.BotID
+				if res.BotSlug != "" {
+					m["bot_slug"] = res.BotSlug
+				} else {
+					delete(m, "bot_slug")
+				}
+				if res.BotName != "" {
+					m["bot_name"] = res.BotName
+				} else {
+					delete(m, "bot_name")
+				}
+			})
+			if err := r.store.UpsertChatBinding(ctx, ChatBinding{
+				ChannelID:        channelID,
+				ExternalThreadID: params.ThreadID,
+				ChatSessionID:    res.SessionID,
+				WorkspaceID:      res.WorkspaceID,
+				SenderID:         params.SenderID,
+				Metadata:         nextMeta,
+				CreatedAt:        binding.CreatedAt,
+			}); err != nil {
+				return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Save bot binding failed: " + err.Error()}, nil
+			}
+		}
+		label := res.BotName
+		if label == "" {
+			label = res.BotID
+		}
+		if res.BotSlug != "" {
+			label = fmt.Sprintf("%s (%s)", label, res.BotSlug)
+		}
+		return channelv1.InboundMessageResult{
+			Accepted:  true,
+			ReplyText: fmt.Sprintf("Bound this chat window to Bot %s (session %s, mode=%s).", label, res.SessionID, mode),
+		}, nil
+
+	case "clear", "unbind", "reset":
+		if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
+			if prev, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
+				nextMeta := mergeChatBindingMeta(prev.Metadata, func(m map[string]any) {
+					delete(m, "bot_id")
+					delete(m, "bot_slug")
+					delete(m, "bot_name")
+					delete(m, "bypass_default_bot")
+				})
+				_ = r.store.UpsertChatBinding(ctx, ChatBinding{
+					ChannelID:        channelID,
+					ExternalThreadID: params.ThreadID,
+					ChatSessionID:    "",
+					WorkspaceID:      "",
+					SenderID:         params.SenderID,
+					Metadata:         nextMeta,
+					CreatedAt:        prev.CreatedAt,
+				})
+			}
+		}
+		defaultBot, _ := r.defaultBotBinding(channelID)
+		if defaultBot != "" {
+			return channelv1.InboundMessageResult{
+				Accepted:  true,
+				ReplyText: fmt.Sprintf("Cleared thread Bot override; falling back to channel default Bot %s.", defaultBot),
+			}, nil
+		}
+		return channelv1.InboundMessageResult{
+			Accepted:  true,
+			ReplyText: "Cleared thread Bot binding.",
+		}, nil
+
+	default:
+		return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Usage: /bot [use <slug|id> | clear]"}, nil
+	}
+}
+
+func (r *Router) handleNewCommand(
+	ctx context.Context,
+	channelID string,
+	params channelv1.InboundMessageParams,
+) (channelv1.InboundMessageResult, error) {
+	binding, meta, effectiveRef, _, mode := r.resolveEffectiveBot(ctx, channelID, params.ThreadID)
+	if effectiveRef != "" {
+		if r.bots == nil {
+			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Bot bridge unavailable."}, nil
+		}
+		res, err := r.bots.EnsureBotSession(ctx, BotSessionRequest{
+			ChannelID:        channelID,
+			ExternalThreadID: params.ThreadID,
+			BotRef:           effectiveRef,
+			SessionMode:      mode,
+			ForceNew:         true,
+		})
+		if err != nil {
+			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Start new bot session failed: " + err.Error()}, nil
+		}
+		if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
+			nextMeta := binding.Metadata
+			if meta.BotID != "" {
+				nextMeta = mergeChatBindingMeta(binding.Metadata, func(m map[string]any) {
+					m["bot_id"] = res.BotID
+					if res.BotSlug != "" {
+						m["bot_slug"] = res.BotSlug
+					}
+					if res.BotName != "" {
+						m["bot_name"] = res.BotName
+					}
+				})
+			}
+			_ = r.store.UpsertChatBinding(ctx, ChatBinding{
+				ChannelID:        channelID,
+				ExternalThreadID: params.ThreadID,
+				ChatSessionID:    res.SessionID,
+				WorkspaceID:      res.WorkspaceID,
+				SenderID:         params.SenderID,
+				Metadata:         nextMeta,
+				CreatedAt:        binding.CreatedAt,
+			})
+		}
+		return channelv1.InboundMessageResult{
+			Accepted:  true,
+			ReplyText: fmt.Sprintf("Started new session %s for Bot %s.", res.SessionID, nonEmptyStr(res.BotName, res.BotID)),
+		}, nil
+	}
+	if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
+		_ = r.store.UpsertChatBinding(ctx, ChatBinding{
+			ChannelID:        channelID,
+			ExternalThreadID: params.ThreadID,
+			ChatSessionID:    "",
+			WorkspaceID:      "",
+			SenderID:         params.SenderID,
+			Metadata:         binding.Metadata,
+			CreatedAt:        binding.CreatedAt,
+		})
+	}
+	return channelv1.InboundMessageResult{
+		Accepted:  true,
+		ReplyText: "Reset chat session. Your next message will start a fresh session.",
+	}, nil
+}
+
+func (r *Router) handleStatusCommand(
+	ctx context.Context,
+	channelID string,
+	params channelv1.InboundMessageParams,
+) (channelv1.InboundMessageResult, error) {
 	var b strings.Builder
 	if r.host != nil {
 		if st, ok := r.host.Status(channelID); ok {
 			fmt.Fprintf(&b, "Channel %s: state=%s restarts=%d\n", st.ChannelID, st.State, st.RestartCount)
 		}
+	}
+	binding, meta, effectiveRef, source, mode := r.resolveEffectiveBot(ctx, channelID, params.ThreadID)
+	if effectiveRef != "" {
+		label := nonEmptyStr(meta.BotName, effectiveRef)
+		fmt.Fprintf(&b, "Bot binding: %s (%s, mode=%s)\n", label, source, mode)
+		if binding.ChatSessionID != "" {
+			fmt.Fprintf(&b, "Active session: %s\n", binding.ChatSessionID)
+		}
+	} else {
+		fmt.Fprintf(&b, "Bot binding: none (mode=%s)\n", mode)
 	}
 	if r.watch != nil {
 		watches, err := r.watch.ListWatches(ctx, channelID)
@@ -512,11 +899,26 @@ func (r *Router) handleSessionsCommand(
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Session binding store unavailable."}, nil
 		}
 		targetSession := strings.TrimSpace(args[1])
+		var prevMeta json.RawMessage
+		var prevCreated time.Time
+		if prev, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
+			prevMeta = mergeChatBindingMeta(prev.Metadata, func(m map[string]any) {
+				delete(m, "bot_id")
+				delete(m, "bot_slug")
+				delete(m, "bot_name")
+				m["bypass_default_bot"] = true
+			})
+			prevCreated = prev.CreatedAt
+		} else {
+			prevMeta = json.RawMessage(`{"bypass_default_bot":true}`)
+		}
 		if err := r.store.UpsertChatBinding(ctx, ChatBinding{
 			ChannelID:        channelID,
 			ExternalThreadID: params.ThreadID,
 			ChatSessionID:    targetSession,
 			SenderID:         params.SenderID,
+			Metadata:         prevMeta,
+			CreatedAt:        prevCreated,
 		}); err != nil {
 			return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Bind session failed: " + err.Error()}, nil
 		}
@@ -552,18 +954,53 @@ func (r *Router) forwardChat(
 	if r.chat == nil {
 		return channelv1.InboundMessageResult{Accepted: false, Error: "chat bridge not configured"}, nil
 	}
-	var sessionID string
-	if r.store != nil && strings.TrimSpace(params.ThreadID) != "" {
-		if b, err := r.store.GetChatBinding(ctx, channelID, params.ThreadID); err == nil {
-			sessionID = b.ChatSessionID
+	binding, meta, effectiveBotRef, _, mode := r.resolveEffectiveBot(ctx, channelID, params.ThreadID)
+	sessionID := strings.TrimSpace(binding.ChatSessionID)
+	resolvedBotID := ""
+	nextMeta := binding.Metadata
+
+	if effectiveBotRef != "" {
+		if r.bots == nil {
+			return channelv1.InboundMessageResult{
+				Accepted:  true,
+				ReplyText: "Bound Bot is unavailable: bot bridge not configured.",
+			}, nil
+		}
+		botSess, err := r.bots.EnsureBotSession(ctx, BotSessionRequest{
+			ChannelID:         channelID,
+			ExternalThreadID:  params.ThreadID,
+			BotRef:            effectiveBotRef,
+			SessionMode:       mode,
+			ExistingSessionID: sessionID,
+		})
+		if err != nil {
+			return channelv1.InboundMessageResult{
+				Accepted:  true,
+				ReplyText: "Bound Bot unavailable: " + err.Error(),
+			}, nil
+		}
+		sessionID = botSess.SessionID
+		resolvedBotID = botSess.BotID
+		if meta.BotID != "" {
+			nextMeta = mergeChatBindingMeta(binding.Metadata, func(m map[string]any) {
+				m["bot_id"] = botSess.BotID
+				if botSess.BotSlug != "" {
+					m["bot_slug"] = botSess.BotSlug
+				}
+				if botSess.BotName != "" {
+					m["bot_name"] = botSess.BotName
+				}
+			})
 		}
 	}
+
 	res, err := r.chat.SendMessage(ctx, ChatForwardRequest{
 		ChannelID:        channelID,
 		ExternalThreadID: params.ThreadID,
 		SenderID:         params.SenderID,
 		SenderName:       params.SenderName,
 		ChatSessionID:    sessionID,
+		BotID:            resolvedBotID,
 		Text:             text,
 	})
 	if err != nil {
@@ -576,12 +1013,21 @@ func (r *Router) forwardChat(
 			ChatSessionID:    res.ChatSessionID,
 			WorkspaceID:      res.WorkspaceID,
 			SenderID:         params.SenderID,
+			Metadata:         nextMeta,
+			CreatedAt:        binding.CreatedAt,
 		})
 	}
 	return channelv1.InboundMessageResult{
 		Accepted:  true,
 		ReplyText: res.ReplyText,
 	}, nil
+}
+
+func nonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
 }
 
 func (r *Router) issueConfirmation(

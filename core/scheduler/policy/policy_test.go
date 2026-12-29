@@ -1279,3 +1279,42 @@ func TestEngineApproveL2InL3PlanAndTerminalDecisionNoResurrection(t *testing.T) 
 		}
 	}
 }
+
+func TestEngineOnPendingApprovalCallbackRunsOutsideLockOnce(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 30, 2, 0, 0, 0, time.UTC)
+	cfg := DefaultEngineConfig()
+	cfg.Now = func() time.Time { return now }
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	var got []PendingApproval
+	eng.SetOnPendingApproval(func(p PendingApproval) {
+		if len(eng.PendingApprovals()) == 0 {
+			t.Error("expected pending approval visible re-entrantly outside lock")
+		}
+		got = append(got, p)
+	})
+	req := ActionRequest{
+		RequestID:    "req-cb-1",
+		RunID:        "run-cb",
+		BotID:        "bot-cb",
+		Initiator:    InitiatorPerson,
+		Action:       ActionPushDefaultBranch,
+		WorktreeRoot: "/repo",
+		PlanDigest:   "plan-cb",
+		PlanMaxLevel: LevelL3,
+		RequestedAt:  now,
+	}
+	dec, err := eng.EvaluateWithPreview(ctx, req, nil, ApprovalPreview{Summary: "push main"})
+	if err != nil || dec.Outcome != DecisionRequireApproval {
+		t.Fatalf("EvaluateWithPreview 1 = (%+v, %v)", dec, err)
+	}
+	if _, err := eng.EvaluateWithPreview(ctx, req, nil, ApprovalPreview{Summary: "push main updated"}); err != nil {
+		t.Fatalf("EvaluateWithPreview 2: %v", err)
+	}
+	if len(got) != 1 || got[0].RequestID != "req-cb-1" || got[0].BotID != "bot-cb" {
+		t.Fatalf("callback invocations = %+v, want exactly 1 for req-cb-1", got)
+	}
+}

@@ -14,6 +14,8 @@ import (
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/channels"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -207,7 +209,7 @@ func runDaemonMockChannelHelper() {
 	marker := os.Getenv("NEOWARP_SHUTDOWN_MARKER")
 	var peer *jsonlrpc.Peer
 	peer = jsonlrpc.NewPeerPaused(os.Stdin, os.Stdout, nil, jsonlrpc.Config{
-		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, rawParams json.RawMessage) (any, *jsonlrpc.RPCError) {
 			switch method {
 			case channelv1.MethodChannelInitialize:
 				return channelv1.InitializeResult{ProtocolVersion: 1, PluginID: "mockbot", PluginVersion: "1.0.0"}, nil
@@ -224,6 +226,11 @@ func runDaemonMockChannelHelper() {
 				return channelv1.SurfacePublishResult{ExternalRef: json.RawMessage(`{"card_id":"c-1","sequence":0}`)}, nil
 			case channelv1.MethodSurfaceUpdate:
 				return channelv1.SurfaceUpdateResult{ExternalRef: json.RawMessage(`{"card_id":"c-1","sequence":1}`)}, nil
+			case channelv1.MethodApprovalPrompt:
+				if apFile := os.Getenv("NEOWARP_APPROVAL_PROMPT_FILE"); apFile != "" {
+					_ = os.WriteFile(apFile, rawParams, 0o600)
+				}
+				return channelv1.ApprovalPromptResult{ExternalRef: json.RawMessage(`{"card_id":"appr-card-1"}`)}, nil
 			case channelv1.MethodChannelShutdown:
 				if marker != "" {
 					_ = os.WriteFile(marker, []byte("shutdown\n"), 0o600)
@@ -241,4 +248,172 @@ func runDaemonMockChannelHelper() {
 	peer.Start()
 	<-peer.Done()
 	os.Exit(0)
+}
+
+func TestChannelBotBindingAndProactiveApprovalPush(t *testing.T) {
+	if os.Getenv("NEOWARP_DAEMON_MOCK_CHANNEL") == "1" {
+		runDaemonMockChannelHelper()
+		return
+	}
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	approvalPromptFile := filepath.Join(dataDir, "approval-prompt.json")
+
+	channelsDir := channels.PluginDir(dataDir)
+	if err := os.MkdirAll(channelsDir, 0o755); err != nil {
+		t.Fatalf("mkdir channels.d: %v", err)
+	}
+	manifest := channelv1.Manifest{
+		ProtocolVersion: 1,
+		ID:              "mockbot",
+		DisplayName:     "Mock Channel Bot",
+		Command:         exe,
+		Args:            []string{"-test.run=TestChannelBotBindingAndProactiveApprovalPush"},
+		Env: map[string]string{
+			"NEOWARP_DAEMON_MOCK_CHANNEL":  "1",
+			"NEOWARP_APPROVAL_PROMPT_FILE": approvalPromptFile,
+		},
+		Capabilities: channelv1.Capabilities{ApprovalCard: true, StreamingChat: true},
+		Limits:       channelv1.Limits{MinUpdateIntervalMs: 3000},
+	}
+	rawManifest, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(channelsDir, "mockbot.json"), rawManifest, 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	t.Cleanup(d.Close)
+
+	botSvc, err := d.ensureBotsService(ctx)
+	if err != nil {
+		t.Fatalf("ensureBotsService: %v", err)
+	}
+	botRec, err := botSvc.CreateBot(ctx, rpcv1.BotCreateParams{
+		Slug:  "exp-monitor",
+		Name:  "Exp Monitor",
+		Agent: "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateBot: %v", err)
+	}
+
+	defaultBotID := botRec.ID
+	cfgParams, _ := json.Marshal(rpcv1.ChannelConfigureParams{
+		ChannelID:      "mockbot",
+		Enabled:        true,
+		AllowedSenders: []string{"owner-1"},
+		DefaultBotID:   &defaultBotID,
+		BotSessionMode: config.ChannelBotSessionPerThread,
+	})
+	if _, err := d.handleChannelConfigure(ctx, cfgParams); err != nil {
+		t.Fatalf("channel.configure: %v", err)
+	}
+
+	listRaw, err := d.handleChannelList(ctx, nil)
+	if err != nil {
+		t.Fatalf("channel.list: %v", err)
+	}
+	listRes := listRaw.(rpcv1.ChannelListResult)
+	if len(listRes.Channels) != 1 || listRes.Channels[0].DefaultBotID != botRec.ID ||
+		listRes.Channels[0].BotSessionMode != config.ChannelBotSessionPerThread {
+		t.Fatalf("channel.list bot binding = %+v", listRes.Channels)
+	}
+
+	rt, err := d.ensureChannelsRuntime(ctx)
+	if err != nil {
+		t.Fatalf("ensureChannelsRuntime: %v", err)
+	}
+	sess1, err := rt.botBridge.EnsureBotSession(ctx, channels.BotSessionRequest{
+		ChannelID:        "mockbot",
+		ExternalThreadID: "chat-win-1",
+		BotRef:           "exp-monitor",
+		SessionMode:      channels.BotSessionModePerThread,
+	})
+	if err != nil || !strings.HasPrefix(sess1.SessionID, "bot-"+botRec.ID+"-ch-") {
+		t.Fatalf("per_thread EnsureBotSession = (%+v, %v)", sess1, err)
+	}
+	sessHome, err := rt.botBridge.EnsureBotSession(ctx, channels.BotSessionRequest{
+		ChannelID:        "mockbot",
+		ExternalThreadID: "chat-win-1",
+		BotRef:           "exp-monitor",
+		SessionMode:      channels.BotSessionModeHome,
+	})
+	if err != nil || sessHome.SessionID != "bot-"+botRec.ID+"-default" {
+		t.Fatalf("home EnsureBotSession = (%+v, %v)", sessHome, err)
+	}
+
+	if err := rt.store.UpsertChatBinding(ctx, channels.ChatBinding{
+		ChannelID:        "mockbot",
+		ExternalThreadID: "chat-win-1",
+		ChatSessionID:    sess1.SessionID,
+		SenderID:         "owner-1",
+	}); err != nil {
+		t.Fatalf("UpsertChatBinding: %v", err)
+	}
+
+	dec, err := d.policyEngine().EvaluateWithPreview(ctx, policy.ActionRequest{
+		RequestID:    "appr-bot-push-1",
+		RunID:        "run-bot-1",
+		BotID:        botRec.ID,
+		Initiator:    policy.InitiatorPerson,
+		Action:       policy.ActionPushDefaultBranch,
+		WorktreeRoot: "/repo",
+		PlanDigest:   "plan-1",
+		PlanMaxLevel: policy.LevelL3,
+		RequestedAt:  time.Now().UTC(),
+	}, nil, policy.ApprovalPreview{Summary: "Push experimental branch", CommandPreview: "git push origin main"})
+	if err != nil || dec.Outcome != policy.DecisionRequireApproval {
+		t.Fatalf("EvaluateWithPreview = (%+v, %v)", dec, err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var rawPrompt []byte
+	for time.Now().Before(deadline) {
+		if data, rerr := os.ReadFile(approvalPromptFile); rerr == nil && len(data) > 0 {
+			rawPrompt = data
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(rawPrompt) == 0 {
+		t.Fatal("timed out waiting for proactive approval.prompt delivery to bound channel")
+	}
+	var sentPrompt channelv1.ApprovalPromptParams
+	if err := json.Unmarshal(rawPrompt, &sentPrompt); err != nil {
+		t.Fatalf("unmarshal approval prompt: %v", err)
+	}
+	if sentPrompt.ApprovalID != "appr-bot-push-1" || sentPrompt.ExternalThreadID != "chat-win-1" ||
+		sentPrompt.RiskLevel != "high" || !strings.Contains(sentPrompt.Title, "Exp Monitor") {
+		t.Fatalf("unexpected proactive approval prompt: %+v", sentPrompt)
+	}
+
+	step1, err := rt.router.HandleInboundAction(ctx, "mockbot", channelv1.InboundActionParams{
+		EventID:  "act-appr-1",
+		SenderID: "owner-1",
+		ActionID: "approval.approve",
+		Params:   map[string]any{"approval_id": "appr-bot-push-1"},
+	})
+	if err != nil || !step1.NeedsConfirm || step1.ConfirmToken == "" {
+		t.Fatalf("expected 2-step confirmation for approval.approve, got (%+v, %v)", step1, err)
+	}
+	step2, err := rt.router.HandleInboundAction(ctx, "mockbot", channelv1.InboundActionParams{
+		EventID:  "act-appr-2",
+		SenderID: "owner-1",
+		ActionID: "approval.approve",
+		Params:   map[string]any{"approval_id": "appr-bot-push-1", "confirm_token": step1.ConfirmToken},
+	})
+	if err != nil || !step2.OK {
+		t.Fatalf("confirm approval.approve = (%+v, %v)", step2, err)
+	}
+	if got, ok := d.policyEngine().GetApproval("appr-bot-push-1"); !ok || got.Status != policy.ApprovalApproved {
+		t.Fatalf("policy approval status = (%+v, %v), want approved", got, ok)
+	}
 }

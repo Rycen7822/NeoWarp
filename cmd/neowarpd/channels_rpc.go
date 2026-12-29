@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
+	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
 	"github.com/Rycen7822/NeoWarp/core/channels"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
@@ -37,18 +40,22 @@ const (
 )
 
 type channelsRuntime struct {
-	d          *Daemon
-	host       *channels.PluginHost
-	secrets    *channels.SecretStore
-	store      *channels.Store
-	evaluator  *channels.OpenUISurfaceEvaluator
-	watch      *channels.WatchManager
-	router     *channels.Router
-	allowlist  *daemonChannelAllowlist
-	chatBridge *daemonChannelChatBridge
-	lifeCtx    context.Context
-	lifeCancel context.CancelFunc
-	shutOnce   sync.Once
+	d               *Daemon
+	host            *channels.PluginHost
+	secrets         *channels.SecretStore
+	store           *channels.Store
+	evaluator       *channels.OpenUISurfaceEvaluator
+	watch           *channels.WatchManager
+	router          *channels.Router
+	allowlist       *daemonChannelAllowlist
+	bindingCfg      *daemonChannelBindingConfig
+	botBridge       *daemonChannelBotBridge
+	chatBridge      *daemonChannelChatBridge
+	approvalPushMu  sync.Mutex
+	pushedApprovals map[string]struct{}
+	lifeCtx         context.Context
+	lifeCancel      context.CancelFunc
+	shutOnce        sync.Once
 }
 
 func (rt *channelsRuntime) Shutdown(ctx context.Context) error {
@@ -369,6 +376,146 @@ func (a *daemonChannelAllowlist) AddAllowedSender(ctx context.Context, channelID
 	return fs.Save(ctx, st)
 }
 
+type daemonChannelBindingConfig struct {
+	d *Daemon
+}
+
+func (c *daemonChannelBindingConfig) DefaultBotBinding(channelID string) (string, string) {
+	if c == nil || c.d == nil {
+		return "", config.ChannelBotSessionPerThread
+	}
+	cid := strings.ToLower(strings.TrimSpace(channelID))
+	st := c.d.loadSettingsForDaemon(context.Background())
+	cfg, ok := st.Channels[cid]
+	if !ok {
+		return "", config.ChannelBotSessionPerThread
+	}
+	return strings.TrimSpace(cfg.DefaultBotID), config.NormalizeChannelBotSessionMode(cfg.BotSessionMode)
+}
+
+type daemonChannelBotBridge struct {
+	d *Daemon
+}
+
+func (b *daemonChannelBotBridge) ListBots(ctx context.Context) ([]channels.BotSummary, error) {
+	svc, err := b.d.ensureBotsService(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := svc.ListBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]channels.BotSummary, 0, len(list))
+	for _, item := range list {
+		out = append(out, channels.BotSummary{
+			ID:     item.ID,
+			Slug:   item.Slug,
+			Name:   item.Name,
+			Agent:  item.Agent,
+			Paused: item.Paused,
+		})
+	}
+	return out, nil
+}
+
+func resolveDaemonBotByRef(ctx context.Context, svc *botsservice.Service, ref string) (bots.Bot, error) {
+	clean := strings.TrimSpace(ref)
+	if clean == "" {
+		return bots.Bot{}, errors.New("bot reference is required")
+	}
+	if bot, err := svc.GetBot(ctx, clean); err == nil {
+		return bot, nil
+	}
+	list, err := svc.ListBots(ctx)
+	if err != nil {
+		return bots.Bot{}, err
+	}
+	for _, item := range list {
+		if strings.EqualFold(item.ID, clean) || strings.EqualFold(item.Slug, clean) {
+			return item, nil
+		}
+	}
+	for _, item := range list {
+		if strings.EqualFold(strings.TrimSpace(item.Name), clean) {
+			return item, nil
+		}
+	}
+	return bots.Bot{}, fmt.Errorf("bot %q not found", clean)
+}
+
+func channelThreadBotChatID(channelID, threadID string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(channelID)) + "\x00" + strings.TrimSpace(threadID)))
+	return "ch-" + hex.EncodeToString(sum[:6])
+}
+
+func (b *daemonChannelBotBridge) EnsureBotSession(
+	ctx context.Context,
+	req channels.BotSessionRequest,
+) (channels.BotSessionResult, error) {
+	botSvc, err := b.d.ensureBotsService(ctx)
+	if err != nil {
+		return channels.BotSessionResult{}, err
+	}
+	bot, err := resolveDaemonBotByRef(ctx, botSvc, req.BotRef)
+	if err != nil {
+		return channels.BotSessionResult{}, err
+	}
+	if bot.Paused {
+		return channels.BotSessionResult{}, fmt.Errorf("bot %q is paused", firstNonEmptyStr(bot.Name, bot.Slug, bot.ID))
+	}
+
+	mode := channels.NormalizeBotSessionMode(req.SessionMode)
+	prefix := "bot-" + strings.TrimSpace(bot.ID) + "-"
+	homeSessionID := prefix + "default"
+	existing := strings.TrimSpace(req.ExistingSessionID)
+	if !req.ForceNew && existing != "" && strings.HasPrefix(existing, prefix) {
+		modeMatch := (mode == channels.BotSessionModeHome && existing == homeSessionID) ||
+			(mode == channels.BotSessionModePerThread && existing != homeSessionID)
+		if modeMatch {
+			if chatSvc, cerr := b.d.ensureChatService(ctx); cerr == nil {
+				if snap, gerr := chatSvc.GetSession(ctx, existing); gerr == nil && snap.Session.ClosedAt.IsZero() {
+					return channels.BotSessionResult{
+						BotID:       bot.ID,
+						BotSlug:     bot.Slug,
+						BotName:     bot.Name,
+						SessionID:   snap.Session.ID,
+						WorkspaceID: snap.Session.WorkspaceID,
+					}, nil
+				}
+			}
+		}
+	}
+
+	var chatID, title string
+	switch {
+	case mode == channels.BotSessionModeHome && !req.ForceNew:
+		chatID = "default"
+	case req.ForceNew:
+		chatID = "ch-" + newChannelShortID("s")
+		title = fmt.Sprintf("Channel %s", req.ChannelID)
+	default:
+		chatID = channelThreadBotChatID(req.ChannelID, req.ExternalThreadID)
+		title = fmt.Sprintf("Channel %s", req.ChannelID)
+	}
+
+	rec, err := botSvc.CreateSession(ctx, rpcv1.BotSessionCreateParams{
+		BotID:        bot.ID,
+		ChatID:       chatID,
+		Title:        title,
+		WorkspaceDir: bot.Folder,
+	})
+	if err != nil {
+		return channels.BotSessionResult{}, err
+	}
+	return channels.BotSessionResult{
+		BotID:     bot.ID,
+		BotSlug:   bot.Slug,
+		BotName:   bot.Name,
+		SessionID: rec.SessionID,
+	}, nil
+}
+
 type daemonChannelChatBridge struct {
 	d       *Daemon
 	host    *channels.PluginHost
@@ -409,15 +556,21 @@ func (b *daemonChannelChatBridge) SendMessage(
 		return channels.ChatForwardResult{}, err
 	}
 	sessionID := strings.TrimSpace(req.ChatSessionID)
+	botID := strings.TrimSpace(req.BotID)
 	workspaceID := ""
 	if sessionID != "" {
 		if snap, gerr := svc.GetSession(ctx, sessionID); gerr == nil && snap.Session.ClosedAt.IsZero() {
 			workspaceID = snap.Session.WorkspaceID
+		} else if botID != "" {
+			return channels.ChatForwardResult{}, fmt.Errorf("bot session %s unavailable: %w", sessionID, gerr)
 		} else {
 			sessionID = ""
 		}
 	}
 	if sessionID == "" {
+		if botID != "" {
+			return channels.ChatForwardResult{}, errors.New("bound bot session_id is required")
+		}
 		settings := b.d.loadSettingsForDaemon(ctx)
 		snap, cerr := svc.CreateSession(ctx, chat.CreateSessionRequest{
 			ProviderKind: settings.EffectiveChatDefaultAgent(),
@@ -430,16 +583,28 @@ func (b *daemonChannelChatBridge) SendMessage(
 		workspaceID = snap.Session.WorkspaceID
 	}
 
-	replyID := newChannelShortID("reply")
-	subID := "channel-reply:" + replyID
-	stream := newChannelReplyStreamer(b.lifeCtx, b.host, svc, sessionID, subID, replyID, req.ChannelID, req.ExternalThreadID)
-	stream.Start()
-
-	if _, serr := svc.Send(ctx, chat.SendRequest{
+	sendReq := chat.SendRequest{
 		SessionID: sessionID,
 		Text:      req.Text,
 		Mode:      delivery.ModeQueue,
-	}); serr != nil {
+	}
+	if botID != "" {
+		if botSvc, berr := b.d.ensureBotsService(ctx); berr == nil {
+			if bot, gerr := botSvc.GetBot(ctx, botID); gerr == nil {
+				sendReq.TargetAgent = bot.Agent
+				sendReq.Model = bot.Model
+				sendReq.Effort = bot.Effort
+				sendReq.RequestedPermission = delivery.PermissionMode(bot.PermissionMode)
+			}
+		}
+	}
+
+	replyID := newChannelShortID("reply")
+	subID := "channel-reply:" + replyID
+	stream := newChannelReplyStreamer(b.lifeCtx, b.host, svc, sessionID, subID, replyID, req.ChannelID, req.ExternalThreadID, "")
+	stream.Start()
+
+	if _, serr := svc.Send(ctx, sendReq); serr != nil {
 		stream.Abort(serr.Error())
 		return channels.ChatForwardResult{}, serr
 	}
@@ -455,15 +620,25 @@ func (b *daemonChannelChatBridge) ResolveApproval(_ context.Context, req channel
 		return errors.New("policy engine unavailable")
 	}
 	actor := fmt.Sprintf("channel:%s:%s", req.ChannelID, req.SenderID)
+	var err error
 	if req.Approve {
-		_, err := eng.Approve(req.ApprovalID, policy.ApproveOptions{
+		_, err = eng.Approve(req.ApprovalID, policy.ApproveOptions{
 			ApprovedBy: actor,
 			SingleUse:  true,
 			Note:       req.Reason,
 		})
-		return err
+	} else {
+		err = eng.Deny(req.ApprovalID, actor, req.Reason)
 	}
-	return eng.Deny(req.ApprovalID, actor, req.Reason)
+	if err == nil && b.d.server != nil {
+		_, _ = b.d.server.PublishEvent("approval", "approval.resolved", map[string]any{
+			"request_id": req.ApprovalID,
+			"approved":   req.Approve,
+			"actor":      actor,
+			"reason":     req.Reason,
+		})
+	}
+	return err
 }
 
 type channelReplyUpdate struct {
@@ -481,6 +656,7 @@ type channelReplyStreamer struct {
 	replyID   string
 	channelID string
 	threadID  string
+	prefix    string
 
 	mu        sync.Mutex
 	itemOrder []string
@@ -496,7 +672,7 @@ func newChannelReplyStreamer(
 	parentCtx context.Context,
 	host *channels.PluginHost,
 	svc *chat.Service,
-	sessionID, subID, replyID, channelID, threadID string,
+	sessionID, subID, replyID, channelID, threadID, prefix string,
 ) *channelReplyStreamer {
 	if parentCtx == nil {
 		parentCtx = context.Background()
@@ -510,6 +686,7 @@ func newChannelReplyStreamer(
 		replyID:   replyID,
 		channelID: channelID,
 		threadID:  threadID,
+		prefix:    prefix,
 		itemTexts: make(map[string]string),
 		updates:   make(chan channelReplyUpdate, 1),
 		abortCh:   make(chan string, 1),
@@ -590,7 +767,11 @@ func (s *channelReplyStreamer) buildCombinedTextLocked() string {
 			parts = append(parts, txt)
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	body := strings.Join(parts, "\n\n")
+	if body != "" && strings.TrimSpace(s.prefix) != "" {
+		return s.prefix + body
+	}
+	return body
 }
 
 func (s *channelReplyStreamer) run() {
@@ -718,6 +899,8 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 	})
 	lifeCtx, lifeCancel := context.WithCancel(context.Background())
 	allowlist := &daemonChannelAllowlist{dataDir: dataDir}
+	bindingCfg := &daemonChannelBindingConfig{d: d}
+	botBridge := &daemonChannelBotBridge{d: d}
 	chatBridge := &daemonChannelChatBridge{d: d, host: host, lifeCtx: lifeCtx}
 	router := channels.NewRouter(channels.RouterOptions{
 		Store:          chStore,
@@ -725,6 +908,8 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 		Watch:          watch,
 		Allowlist:      allowlist,
 		Chat:           chatBridge,
+		Bots:           botBridge,
+		BindingConfig:  bindingCfg,
 		ActionExecutor: d.executeChannelSurfaceAction,
 	})
 
@@ -735,17 +920,20 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 	host.SetInboundHandlers(handlers)
 
 	rt := &channelsRuntime{
-		d:          d,
-		host:       host,
-		secrets:    secrets,
-		store:      chStore,
-		evaluator:  evaluator,
-		watch:      watch,
-		router:     router,
-		allowlist:  allowlist,
-		chatBridge: chatBridge,
-		lifeCtx:    lifeCtx,
-		lifeCancel: lifeCancel,
+		d:               d,
+		host:            host,
+		secrets:         secrets,
+		store:           chStore,
+		evaluator:       evaluator,
+		watch:           watch,
+		router:          router,
+		allowlist:       allowlist,
+		bindingCfg:      bindingCfg,
+		botBridge:       botBridge,
+		chatBridge:      chatBridge,
+		pushedApprovals: make(map[string]struct{}),
+		lifeCtx:         lifeCtx,
+		lifeCancel:      lifeCancel,
 	}
 
 	d.svcMu.Lock()
@@ -763,10 +951,212 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 	d.channelsRT = rt
 	d.svcMu.Unlock()
 
+	if pol := d.policyEngine(); pol != nil {
+		pol.SetOnPendingApproval(d.onPolicyPendingApproval)
+	}
+
 	if err := watch.Start(ctx); err != nil && d.logger != nil {
 		d.logger.Warn("start channel watch manager", "err", err)
 	}
 	return rt, nil
+}
+
+type botChannelTarget struct {
+	ChannelID        string
+	ExternalThreadID string
+}
+
+func (d *Daemon) resolveBotChannelTargets(ctx context.Context, rt *channelsRuntime, botID string) []botChannelTarget {
+	cleanBot := strings.TrimSpace(botID)
+	if d == nil || rt == nil || rt.store == nil || cleanBot == "" {
+		return nil
+	}
+	settings := d.loadSettingsForDaemon(ctx)
+	if len(settings.Channels) == 0 {
+		return nil
+	}
+	bindings, err := rt.store.ListChatBindings(ctx, "")
+	if err != nil || len(bindings) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{})
+	coveredCh := make(map[string]struct{})
+	var targets []botChannelTarget
+	addTarget := func(cid, tid string) {
+		key := cid + "\x00" + tid
+		if cid == "" || tid == "" {
+			return
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		coveredCh[cid] = struct{}{}
+		targets = append(targets, botChannelTarget{ChannelID: cid, ExternalThreadID: tid})
+	}
+
+	botPrefix := "bot-" + cleanBot + "-"
+	for _, b := range bindings {
+		cid := strings.ToLower(strings.TrimSpace(b.ChannelID))
+		cfg, ok := settings.Channels[cid]
+		if !ok || !cfg.Enabled {
+			continue
+		}
+		meta := channels.ParseChatBindingMeta(b.Metadata)
+		if strings.EqualFold(meta.BotID, cleanBot) || strings.HasPrefix(strings.TrimSpace(b.ChatSessionID), botPrefix) {
+			addTarget(cid, strings.TrimSpace(b.ExternalThreadID))
+		}
+	}
+
+	for cid, cfg := range settings.Channels {
+		normID := strings.ToLower(strings.TrimSpace(cid))
+		if !cfg.Enabled || !strings.EqualFold(strings.TrimSpace(cfg.DefaultBotID), cleanBot) {
+			continue
+		}
+		if _, already := coveredCh[normID]; already {
+			continue
+		}
+		var fallbackThread string
+		for _, b := range bindings {
+			if !strings.EqualFold(strings.TrimSpace(b.ChannelID), normID) {
+				continue
+			}
+			tid := strings.TrimSpace(b.ExternalThreadID)
+			if tid == "" {
+				continue
+			}
+			if fallbackThread == "" {
+				fallbackThread = tid
+			}
+			meta := channels.ParseChatBindingMeta(b.Metadata)
+			if !meta.BypassDefaultBot && (meta.BotID == "" || strings.EqualFold(meta.BotID, cleanBot)) {
+				addTarget(normID, tid)
+				fallbackThread = ""
+				break
+			}
+		}
+		if fallbackThread != "" {
+			addTarget(normID, fallbackThread)
+		}
+	}
+	return targets
+}
+
+func (d *Daemon) onPolicyPendingApproval(pending policy.PendingApproval) {
+	if d == nil || d.draining.Load() || strings.TrimSpace(pending.BotID) == "" {
+		return
+	}
+	d.svcMu.Lock()
+	rt := d.channelsRT
+	d.svcMu.Unlock()
+	if rt == nil || rt.host == nil || rt.store == nil {
+		return
+	}
+	reqID := strings.TrimSpace(pending.RequestID)
+	if reqID == "" {
+		return
+	}
+	rt.approvalPushMu.Lock()
+	if _, dup := rt.pushedApprovals[reqID]; dup {
+		rt.approvalPushMu.Unlock()
+		return
+	}
+	if len(rt.pushedApprovals) >= 1024 {
+		clear(rt.pushedApprovals)
+	}
+	rt.pushedApprovals[reqID] = struct{}{}
+	rt.approvalPushMu.Unlock()
+
+	go d.pushBotApprovalToChannels(rt, pending)
+}
+
+func (d *Daemon) pushBotApprovalToChannels(rt *channelsRuntime, pending policy.PendingApproval) {
+	parentCtx := rt.lifeCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+	defer cancel()
+
+	targets := d.resolveBotChannelTargets(ctx, rt, pending.BotID)
+	if len(targets) == 0 {
+		return
+	}
+
+	botLabel := strings.TrimSpace(pending.BotID)
+	if botSvc, err := d.ensureBotsService(ctx); err == nil {
+		if bot, gerr := botSvc.GetBot(ctx, pending.BotID); gerr == nil {
+			botLabel = firstNonEmptyStr(bot.Name, bot.Slug, bot.ID)
+		}
+	}
+
+	summary := firstNonEmptyStr(pending.Preview.Summary, pending.Reason, string(pending.Action))
+	if cmd := strings.TrimSpace(pending.Preview.CommandPreview); cmd != "" && !strings.Contains(summary, cmd) {
+		summary += "\n\n`" + cmd + "`"
+	}
+	risk := string(pending.RequiredLevel)
+	switch pending.RequiredLevel {
+	case policy.LevelL3:
+		risk = "high"
+	case policy.LevelL2:
+		risk = "medium"
+	}
+
+	for _, target := range targets {
+		_, err := rt.host.PromptApproval(ctx, target.ChannelID, channelv1.ApprovalPromptParams{
+			ApprovalID:       pending.RequestID,
+			ExternalThreadID: target.ExternalThreadID,
+			Title:            fmt.Sprintf("Approval Required · %s", botLabel),
+			Summary:          summary,
+			RiskLevel:        risk,
+			ActionID:         string(pending.Action),
+			Params: map[string]any{
+				"approval_id": pending.RequestID,
+				"bot_id":      pending.BotID,
+			},
+		})
+		if err != nil && d.logger != nil {
+			d.logger.Warn("push bot approval card to channel failed",
+				"channel", target.ChannelID, "bot_id", pending.BotID, "request_id", pending.RequestID, "err", err)
+		}
+	}
+}
+
+func (d *Daemon) attachChannelBotTurnPush(
+	ctx context.Context,
+	chatSvc *chat.Service,
+	bot bots.Bot,
+	sessionID, title, kind string,
+) []*channelReplyStreamer {
+	if d == nil || chatSvc == nil || d.draining.Load() {
+		return nil
+	}
+	if kind != "automation" && kind != "look_around" {
+		return nil
+	}
+	d.svcMu.Lock()
+	rt := d.channelsRT
+	d.svcMu.Unlock()
+	if rt == nil || rt.host == nil || rt.store == nil {
+		return nil
+	}
+	targets := d.resolveBotChannelTargets(ctx, rt, bot.ID)
+	if len(targets) == 0 {
+		return nil
+	}
+	botLabel := firstNonEmptyStr(bot.Name, bot.Slug, bot.ID)
+	runLabel := firstNonEmptyStr(title, kind)
+	prefix := fmt.Sprintf("**[%s · %s]**\n\n", botLabel, runLabel)
+	streamers := make([]*channelReplyStreamer, 0, len(targets))
+	for _, target := range targets {
+		replyID := newChannelShortID("botpush")
+		subID := "channel-botpush:" + replyID
+		st := newChannelReplyStreamer(rt.lifeCtx, rt.host, chatSvc, sessionID, subID, replyID, target.ChannelID, target.ExternalThreadID, prefix)
+		st.Start()
+		streamers = append(streamers, st)
+	}
+	return streamers
 }
 
 func (d *Daemon) startEnabledChannels(ctx context.Context) {
@@ -810,6 +1200,9 @@ func (d *Daemon) startEnabledChannels(ctx context.Context) {
 func (d *Daemon) shutdownChannels(ctx context.Context) {
 	if d == nil {
 		return
+	}
+	if pol := d.policyEngine(); pol != nil {
+		pol.SetOnPendingApproval(nil)
 	}
 	d.svcMu.Lock()
 	rt := d.channelsRT
@@ -935,6 +1328,8 @@ func (d *Daemon) handleChannelList(ctx context.Context, _ json.RawMessage) (any,
 			Settings:          stripSecretSettings(m.ConfigSchema, cfg.Settings),
 			ConfiguredSecrets: configuredSecrets,
 			AllowedSenders:    slices.Clone(cfg.AllowedSenders),
+			DefaultBotID:      strings.TrimSpace(cfg.DefaultBotID),
+			BotSessionMode:    config.NormalizeChannelBotSessionMode(cfg.BotSessionMode),
 			ActiveWatches:     watchCounts[m.ID],
 		})
 	}
@@ -989,10 +1384,20 @@ func (d *Daemon) handleChannelConfigure(ctx context.Context, raw json.RawMessage
 	if nextSenders == nil {
 		nextSenders = prev.AllowedSenders
 	}
+	nextDefaultBot := prev.DefaultBotID
+	if params.DefaultBotID != nil {
+		nextDefaultBot = strings.TrimSpace(*params.DefaultBotID)
+	}
+	nextSessionMode := prev.BotSessionMode
+	if strings.TrimSpace(params.BotSessionMode) != "" {
+		nextSessionMode = config.NormalizeChannelBotSessionMode(params.BotSessionMode)
+	}
 	st.Channels[cid] = config.ChannelConfig{
 		Enabled:        params.Enabled,
 		Settings:       cleanSettings,
 		AllowedSenders: nextSenders,
+		DefaultBotID:   nextDefaultBot,
+		BotSessionMode: nextSessionMode,
 	}.Normalized()
 	if err := fs.Save(ctx, st); err != nil {
 		return nil, err
