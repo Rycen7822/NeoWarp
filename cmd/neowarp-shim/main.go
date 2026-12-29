@@ -132,7 +132,13 @@ func run(args []string, deps shimDeps) int {
 		Stdout: deps.stdout,
 		Stderr: deps.stderr,
 	})
-	_, _ = cleanupOldVersionsWithDataDirs(resolved.AppRoot, extraDataDirs, ptr.Version, ptr.PreviousVersion)
+	if curPtr, curErr := ReadCurrentPointer(resolved.AppRoot); curErr == nil {
+		if strings.EqualFold(curPtr.Version, ptr.Version) {
+			_, _ = cleanupOldVersionsWithDataDirs(
+				resolved.AppRoot, extraDataDirs, curPtr.Version, curPtr.PreviousVersion,
+			)
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(deps.stderr, "neowarp-shim: launch %s: %v\n", resolved.TargetExe, err)
 		if code == 0 {

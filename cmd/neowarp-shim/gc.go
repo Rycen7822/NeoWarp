@@ -19,6 +19,11 @@ type shimHostLeaseRecord struct {
 	StartedAtUnix int64  `json:"started_at_unix"`
 }
 
+type shimGUIHealthRecord struct {
+	Version string `json:"version"`
+	PID     int    `json:"pid"`
+}
+
 func resolveVersionFromExePath(exePath string) string {
 	normalized := strings.ReplaceAll(strings.TrimSpace(exePath), `\`, "/")
 	if normalized == "" {
@@ -73,6 +78,18 @@ func collectLiveHostLeaseVersions(appRoot string, extraDataDirs ...string) []str
 	seenVer := make(map[string]struct{})
 	var out []string
 	for _, dataDir := range dataDirs {
+		if raw, err := os.ReadFile(filepath.Join(dataDir, "run", "gui-health.json")); err == nil {
+			var gh shimGUIHealthRecord
+			if json.Unmarshal(raw, &gh) == nil && gh.PID > 0 && isSameProcess(gh.PID, "", 0) {
+				if ver := strings.TrimSpace(gh.Version); ver != "" && ver != "1.0.0-dev" {
+					key := strings.ToLower(ver)
+					if _, ok := seenVer[key]; !ok {
+						seenVer[key] = struct{}{}
+						out = append(out, ver)
+					}
+				}
+			}
+		}
 		leaseDir := filepath.Join(dataDir, "run", "active-hosts")
 		entries, err := os.ReadDir(leaseDir)
 		if err != nil {
@@ -161,11 +178,21 @@ func cleanupOldVersionsWithDataDirs(
 		return res, fmt.Errorf("read %s: %w", versionsDir, err)
 	}
 
-	keep := make(map[string]struct{}, len(keepVersions)+4)
+	keep := make(map[string]struct{}, len(keepVersions)+6)
 	for _, v := range keepVersions {
 		if v != "" {
 			keep[strings.ToLower(v)] = struct{}{}
 		}
+	}
+	if curPtr, curErr := ReadCurrentPointer(absRoot); curErr == nil {
+		if curPtr.Version != "" {
+			keep[strings.ToLower(curPtr.Version)] = struct{}{}
+		}
+		if curPtr.PreviousVersion != "" {
+			keep[strings.ToLower(curPtr.PreviousVersion)] = struct{}{}
+		}
+	} else if !errors.Is(curErr, os.ErrNotExist) {
+		return res, fmt.Errorf("read live current pointer before gc: %w", curErr)
 	}
 	for _, v := range collectLiveHostLeaseVersions(absRoot, extraDataDirs...) {
 		keep[strings.ToLower(v)] = struct{}{}
@@ -232,9 +259,17 @@ func cleanupOldVersionsWithDataDirs(
 			})
 			continue
 		}
-		if isVersionProtectedByLiveLease(absRoot, extraDataDirs, name) {
+		if isVersionProtectedByCurrentPointer(absRoot, name) || isVersionProtectedByLiveLease(absRoot, extraDataDirs, name) {
 			_ = os.Rename(stagedPath, fullPath)
 			res.Kept = append(res.Kept, name)
+			continue
+		}
+		if lockReason := detectLockedBinaryInDir(stagedPath); lockReason != "" {
+			_ = os.Rename(stagedPath, fullPath)
+			res.Skipped = append(res.Skipped, GCSkip{
+				Version: name,
+				Reason:  lockReason,
+			})
 			continue
 		}
 		if rmErr := os.RemoveAll(stagedPath); rmErr != nil {
@@ -248,4 +283,39 @@ func cleanupOldVersionsWithDataDirs(
 		res.Removed = append(res.Removed, name)
 	}
 	return res, nil
+}
+
+func isVersionProtectedByCurrentPointer(appRoot, version string) bool {
+	target := strings.ToLower(strings.TrimSpace(version))
+	if target == "" {
+		return false
+	}
+	ptr, err := ReadCurrentPointer(appRoot)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return strings.EqualFold(ptr.Version, target) || strings.EqualFold(ptr.PreviousVersion, target)
+}
+
+func detectLockedBinaryInDir(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext != ".exe" && ext != ".dll" {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		f, oerr := os.OpenFile(p, os.O_RDWR, 0)
+		if oerr != nil {
+			return fmt.Sprintf("binary in use (%s): %v", e.Name(), oerr)
+		}
+		_ = f.Close()
+	}
+	return ""
 }

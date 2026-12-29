@@ -1602,3 +1602,54 @@ func TestShimSwitchVersionProtocolFlagsAndUpdatePoke(t *testing.T) {
 		t.Fatalf("current.json mutated after rejected flag: ptr=%+v err=%v", ptrAfterBad, err)
 	}
 }
+
+func TestRunPostExitGCDoesNotDeleteHotSwappedActiveVersion(t *testing.T) {
+	appRoot := t.TempDir()
+	createVersionFixture(t, appRoot, "1.0.0-alpha.0", []byte("v0-exe"), []byte("v0-vt"), []byte("v0-conpty"), true)
+	createVersionFixture(t, appRoot, "1.0.0-alpha.1", []byte("v1-exe"), []byte("v1-vt"), []byte("v1-conpty"), true)
+	createVersionFixture(t, appRoot, "1.0.0-alpha.2", []byte("v2-exe"), []byte("v2-vt"), []byte("v2-conpty"), true)
+
+	if _, err := SwitchVersion(appRoot, "1.0.0-alpha.1", SwitchOptions{}); err != nil {
+		t.Fatalf("SwitchVersion v1: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run(nil, shimDeps{
+		appRoot: appRoot,
+		stdout:  &stdout,
+		stderr:  &stderr,
+		launcher: func(req LaunchRequest) (int, error) {
+			if req.Target.Version != "1.0.0-alpha.1" {
+				t.Fatalf("expected launch of v1, got %q", req.Target.Version)
+			}
+			if _, err := SwitchVersion(appRoot, "1.0.0-alpha.2", SwitchOptions{}); err != nil {
+				t.Fatalf("SwitchVersion v2 during v1 run: %v", err)
+			}
+			return 0, nil
+		},
+	})
+	if code != 0 {
+		t.Fatalf("run() exited %d: %s", code, stderr.String())
+	}
+
+	for _, rel := range []string{
+		filepath.Join("versions", "1.0.0-alpha.2", defaultTargetExe),
+		filepath.Join("versions", "1.0.0-alpha.2", defaultGhosttyVTDLL),
+		filepath.Join("versions", "1.0.0-alpha.1", defaultTargetExe),
+	} {
+		if _, err := os.Stat(filepath.Join(appRoot, rel)); err != nil {
+			t.Fatalf("expected %s intact after hot-swap exit, err=%v", rel, err)
+		}
+	}
+
+	res, err := CleanupOldVersions(appRoot, "1.0.0-alpha.0")
+	if err != nil {
+		t.Fatalf("CleanupOldVersions with stale keep: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(appRoot, "versions", "1.0.0-alpha.2", defaultGhosttyVTDLL)); err != nil {
+		t.Fatalf("CleanupOldVersions must always protect live current.json version v2: %v (res=%+v)", err, res)
+	}
+	if _, err := os.Stat(filepath.Join(appRoot, "versions", "1.0.0-alpha.1", defaultGhosttyVTDLL)); err != nil {
+		t.Fatalf("CleanupOldVersions must always protect live current.json previous_version v1: %v (res=%+v)", err, res)
+	}
+}
