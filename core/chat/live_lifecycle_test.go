@@ -6104,3 +6104,344 @@ func TestExternalTranscriptRewindBaselineSkipsRewoundTurns(t *testing.T) {
 		t.Fatal("expected post-rewind external reply to be synced")
 	}
 }
+
+func TestExternalTranscriptMultiHarnessAccountHomeDiscovery(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	workDir := t.TempDir()
+	baseHome := t.TempDir()
+
+	cpHome := filepath.Join(baseHome, "copilot-acct")
+	cpFile := filepath.Join(cpHome, "session-state", "cp-ext-1", "events.jsonl")
+	if err := os.MkdirAll(filepath.Dir(cpFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cpLines := strings.Join([]string{
+		`{"type":"user.message","id":"c1","timestamp":"2026-12-29T23:20:00Z","data":{"content":"copilot first"}}`,
+		`{"type":"assistant.message","id":"c2","timestamp":"2026-12-29T23:20:01Z","data":{"content":"copilot r1"}}`,
+		`{"type":"user.message","id":"c3","timestamp":"2026-12-29T23:21:00Z","data":{"content":"copilot ext"}}`,
+		`{"type":"assistant.message","id":"c4","timestamp":"2026-12-29T23:21:02Z","data":{"content":"copilot ext reply"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(cpFile, []byte(cpLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gkHome := filepath.Join(baseHome, "grok-acct")
+	gkFile := filepath.Join(gkHome, "sessions", "proj-a", "gk-ext-1", "chat_history.jsonl")
+	if err := os.MkdirAll(filepath.Dir(gkFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gkLines := strings.Join([]string{
+		`{"id":"g1","role":"user","timestamp":"2026-12-29T23:20:00Z","message":{"content":"grok first"}}`,
+		`{"id":"g2","role":"assistant","timestamp":"2026-12-29T23:20:01Z","message":{"content":"grok r1"}}`,
+		`{"id":"g3","role":"user","timestamp":"2026-12-29T23:21:00Z","message":{"content":"grok ext"}}`,
+		`{"id":"g4","role":"assistant","timestamp":"2026-12-29T23:21:02Z","message":{"content":"grok ext reply"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(gkFile, []byte(gkLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	clHome := filepath.Join(baseHome, "claude-acct")
+	var clEnc strings.Builder
+	for _, r := range strings.TrimRight(strings.ReplaceAll(workDir, `\`, "/"), "/") {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			clEnc.WriteRune(r)
+		} else {
+			clEnc.WriteByte('-')
+		}
+	}
+	clFile := filepath.Join(clHome, "projects", clEnc.String(), "cl-ext-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(clFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workJSON, _ := json.Marshal(workDir)
+	clLines := strings.Join([]string{
+		`{"type":"user","sessionId":"cl-ext-1","cwd":` + string(workJSON) +
+			`,"uuid":"u1","timestamp":"2026-12-29T23:20:00Z","message":{"role":"user","content":"claude first"}}`,
+		`{"type":"assistant","sessionId":"cl-ext-1","cwd":` + string(workJSON) +
+			`,"uuid":"a1","timestamp":"2026-12-29T23:20:01Z","message":{"role":"assistant","content":[{"type":"text","text":"claude r1"}]}}`,
+		`{"type":"user","sessionId":"cl-ext-1","cwd":` + string(workJSON) +
+			`,"uuid":"u2","timestamp":"2026-12-29T23:21:00Z","message":{"role":"user","content":"claude ext"}}`,
+		`{"type":"assistant","sessionId":"cl-ext-1","cwd":` + string(workJSON) +
+			`,"uuid":"a2","timestamp":"2026-12-29T23:21:02Z","message":{"role":"assistant","content":[{"type":"text","text":"claude ext reply"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(clFile, []byte(clLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cxHome := filepath.Join(baseHome, "codex-acct")
+	cxFile := filepath.Join(cxHome, "sessions", "2026", "12", "29", "rollout-2026-12-29T23-20-00-cx-ext-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(cxFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cxLines := strings.Join([]string{
+		`{"type":"session_meta","timestamp":"2026-12-29T23:20:00Z",` +
+			`"payload":{"id":"cx-ext-1","cwd":` + string(workJSON) + `,"timestamp":"2026-12-29T23:20:00Z"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-29T23:20:01Z","payload":{"type":"user_message","message":"codex first"}}`,
+		`{"type":"response_item","timestamp":"2026-12-29T23:20:02Z",` +
+			`"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"codex r1"}]}}`,
+		`{"type":"event_msg","timestamp":"2026-12-29T23:21:00Z","payload":{"type":"user_message","message":"codex ext"}}`,
+		`{"type":"response_item","timestamp":"2026-12-29T23:21:02Z",` +
+			`"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"codex ext reply"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(cxFile, []byte(cxLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ompHome := filepath.Join(baseHome, "omp-acct")
+	ompFile := filepath.Join(ompHome, "sessions", "--proj--", "2026-12-29_omp-ext-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(ompFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ompLines := strings.Join([]string{
+		`{"type":"session","id":"omp-ext-1","cwd":` + string(workJSON) + `,"timestamp":"2026-12-29T23:20:00Z"}`,
+		`{"type":"message","id":"o1","timestamp":"2026-12-29T23:20:01Z","message":{"role":"user","content":"omp first"}}`,
+		`{"type":"message","id":"o2","timestamp":"2026-12-29T23:20:02Z","message":{"role":"assistant","content":"omp r1"}}`,
+		`{"type":"message","id":"o3","timestamp":"2026-12-29T23:21:00Z","message":{"role":"user","content":"omp ext"}}`,
+		`{"type":"message","id":"o4","timestamp":"2026-12-29T23:21:02Z","message":{"role":"assistant","content":"omp ext reply"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(ompFile, []byte(ompLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		sessID   string
+		provider string
+		provSID  string
+		acctHome string
+		seedUser string
+		seedAsst string
+		wantExt  string
+	}{
+		{"s-cp-ext", "copilot", "cp-ext-1", cpHome, "copilot first", "copilot r1", "copilot ext reply"},
+		{"s-gk-ext", "grok", "gk-ext-1", gkHome, "grok first", "grok r1", "grok ext reply"},
+		{"s-cl-ext", "claude", "cl-ext-1", clHome, "claude first", "claude r1", "claude ext reply"},
+		{"s-cx-ext", "codex", "cx-ext-1", cxHome, "codex first", "codex r1", "codex ext reply"},
+		{"s-omp-ext", "omp", "omp-ext-1", ompHome, "omp first", "omp r1", "omp ext reply"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.provider, func(t *testing.T) {
+			snap, err := svc.CreateSession(ctx, CreateSessionRequest{
+				ID:                tc.sessID,
+				WorkspaceDir:      workDir,
+				ProviderKind:      tc.provider,
+				ProviderSessionID: tc.provSID,
+				AccountHome:       tc.acctHome,
+			})
+			if err != nil {
+				t.Fatalf("CreateSession(%s): %v", tc.provider, err)
+			}
+			if err := svc.journal.UpsertItems(ctx, []chatjournal.Item{
+				{
+					SessionID: tc.sessID, Epoch: snap.State.Epoch, ItemID: "u-0", Ordinal: 1, Sequence: 1,
+					TurnItemID: "t-0", Kind: chatjournal.ItemKindMessage, Role: "user",
+					LifecycleState: "completed", PayloadJSON: `{"text":"` + tc.seedUser + `"}`,
+				},
+				{
+					SessionID: tc.sessID, Epoch: snap.State.Epoch, ItemID: "a-0", Ordinal: 2, Sequence: 2,
+					TurnItemID: "t-0", Kind: chatjournal.ItemKindMessage, Role: "assistant",
+					LifecycleState: "completed", PayloadJSON: `{"text":"` + tc.seedAsst + `"}`,
+				},
+			}); err != nil {
+				t.Fatalf("seed(%s): %v", tc.provider, err)
+			}
+			page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: tc.sessID})
+			if err != nil {
+				t.Fatalf("HistoryPage(%s): %v", tc.provider, err)
+			}
+			var assts []string
+			for _, it := range page.Items {
+				if it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant" {
+					assts = append(assts, extractJSONPayloadText(it.PayloadJSON))
+				}
+			}
+			if !slices.Equal(assts, []string{tc.seedAsst, tc.wantExt}) {
+				t.Fatalf("%s assistant texts = %v, want [%q, %q]", tc.provider, assts, tc.seedAsst, tc.wantExt)
+			}
+		})
+	}
+}
+
+type replayScriptAdapter struct {
+	openFn func(ctx context.Context, cfg adapters.SessionConfig) error
+	sendFn func(ctx context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error
+}
+
+func (a *replayScriptAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "gemini", Provider: "gemini"}
+}
+
+func (a *replayScriptAdapter) ProbeModels(_ context.Context, _ catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *replayScriptAdapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	if a.openFn != nil {
+		if err := a.openFn(ctx, cfg); err != nil {
+			return nil, err
+		}
+	}
+	return &lifecycleScriptSession{cfg: cfg, sendFn: a.sendFn}, nil
+}
+
+func TestACPHistoryReplayShiftsPendingUserAndDeduplicates(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	promptDone := make(chan struct{}, 2)
+
+	adp := &replayScriptAdapter{
+		openFn: func(_ context.Context, cfg adapters.SessionConfig) error {
+			if cfg.OnEvent != nil {
+				cfg.OnEvent(adapters.SessionEvent{
+					Kind:      adapters.EventHistoryReplay,
+					SessionID: cfg.SessionID,
+					ReplayMessages: []adapters.HistoryReplayMessage{
+						{
+							ID:     "r-u1",
+							Role:   "user",
+							Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "initial neowarp prompt"}},
+						},
+						{
+							ID:     "r-a1",
+							Role:   "assistant",
+							Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "initial neowarp reply"}},
+						},
+						{
+							ID:     "r-u2",
+							Role:   "user",
+							Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "external cli prompt"}},
+						},
+						{
+							ID:     "r-a2",
+							Role:   "assistant",
+							Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "external cli reply"}},
+						},
+					},
+				})
+			}
+			return nil
+		},
+		sendFn: func(_ context.Context, cfg adapters.SessionConfig, req adapters.PromptRequest) error {
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, SessionID: cfg.SessionID, TurnID: "t-live"})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, SessionID: cfg.SessionID, Delta: "live reply to " + req.Text})
+			cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, SessionID: cfg.SessionID, TurnID: "t-live"})
+			promptDone <- struct{}{}
+			return nil
+		},
+	}
+
+	svc, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(t.TempDir(), "att"),
+		EnableLiveAdapters: true,
+		AdapterFactory: func(providerKind string) (adapters.Adapter, error) {
+			return adp, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	snap, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:                "s-acp-replay",
+		WorkspaceDir:      t.TempDir(),
+		ProviderKind:      "gemini",
+		ProviderSessionID: "gem-prov-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := svc.journal.UpsertItems(ctx, []chatjournal.Item{
+		{
+			SessionID: "s-acp-replay", Epoch: snap.State.Epoch, ItemID: "u-init", Ordinal: 1, Sequence: 1,
+			TurnItemID: "t-init", Kind: chatjournal.ItemKindMessage, Role: "user",
+			LifecycleState: "completed", PayloadJSON: `{"text":"initial neowarp prompt"}`,
+		},
+		{
+			SessionID: "s-acp-replay", Epoch: snap.State.Epoch, ItemID: "a-init", Ordinal: 2, Sequence: 2,
+			TurnItemID: "t-init", Kind: chatjournal.ItemKindMessage, Role: "assistant",
+			LifecycleState: "completed", PayloadJSON: `{"text":"initial neowarp reply"}`,
+		},
+	}); err != nil {
+		t.Fatalf("seed UpsertItems: %v", err)
+	}
+
+	var wireMu sync.Mutex
+	var sawShiftedBatch bool
+	svc.SubscribeWire("s-acp-replay", "sub-1", func(ev chatjournal.WireEvent) bool {
+		if slices.Contains(ev.RemovedItemIDs, "u-next") {
+			wireMu.Lock()
+			sawShiftedBatch = true
+			wireMu.Unlock()
+		}
+		return true
+	})
+
+	if _, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-acp-replay",
+		MessageID: "u-next",
+		Text:      "back in neowarp",
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-promptDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for live prompt completion")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && svc.IsSessionLiveRunning("s-acp-replay") {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	wireMu.Lock()
+	shifted := sawShiftedBatch
+	wireMu.Unlock()
+	if !shifted {
+		t.Fatal("expected WireEventBatch to shift pending u-next below replayed external items")
+	}
+
+	page, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-acp-replay"})
+	if err != nil {
+		t.Fatalf("HistoryPage: %v", err)
+	}
+	var transcript []string
+	for _, it := range page.Items {
+		if it.Kind == chatjournal.ItemKindMessage && (it.Role == "user" || it.Role == "assistant") {
+			transcript = append(transcript, it.Role+":"+extractJSONPayloadText(it.PayloadJSON))
+		}
+	}
+	want := []string{
+		"user:initial neowarp prompt",
+		"assistant:initial neowarp reply",
+		"user:external cli prompt",
+		"assistant:external cli reply",
+		"user:back in neowarp",
+		"assistant:live reply to back in neowarp",
+	}
+	if !slices.Equal(transcript, want) {
+		t.Fatalf("transcript order = %v, want %v", transcript, want)
+	}
+
+	added := svc.applyLiveHistoryReplay(ctx, "s-acp-replay", snap.State.Epoch, "gem-prov-1", "", []adapters.HistoryReplayMessage{
+		{ID: "r-u1", Role: "user", Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "initial neowarp prompt"}}},
+		{ID: "r-a1", Role: "assistant", Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "initial neowarp reply"}}},
+		{ID: "r-u2", Role: "user", Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "external cli prompt"}}},
+		{ID: "r-a2", Role: "assistant", Blocks: []adapters.HistoryReplayBlock{{Type: "text", Text: "external cli reply"}}},
+	})
+	if added != 0 {
+		t.Fatalf("repeat replay added %d items, want 0", added)
+	}
+}

@@ -4104,3 +4104,118 @@ func TestACPSubagentParentTranscriptDiscoveryToolsAndSystemMessageCompletion(t *
 	defer mu.Unlock()
 	t.Fatalf("missing expected parent/child subagent lifecycle events; got %+v", events)
 }
+
+func TestACPSessionLoadEmitsHistoryReplayWithoutLeakingLiveEvents(t *testing.T) {
+	spec, ok := LookupSpec("gemini")
+	if !ok {
+		t.Fatal("gemini spec missing")
+	}
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+	var srv *jsonlrpc.Peer
+	srv = jsonlrpc.NewPeer(c2sR, s2cW, jsonlrpc.StreamCloser(c2sR, s2cW), jsonlrpc.Config{
+		OnRequest: func(_ context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+			switch method {
+			case "initialize":
+				return map[string]any{"protocolVersion": 1, "capabilities": map[string]any{}}, nil
+			case "session/load":
+				notify := func(update map[string]any) {
+					_ = srv.Notify("session/update", map[string]any{
+						"sessionId": "gem-sess-1",
+						"update":    update,
+					})
+				}
+				notify(map[string]any{
+					"sessionUpdate": "user_message_chunk",
+					"messageId":     "u-ext-1",
+					"content":       map[string]any{"type": "text", "text": "hello "},
+				})
+				notify(map[string]any{
+					"sessionUpdate": "user_message_chunk",
+					"messageId":     "u-ext-1",
+					"content":       map[string]any{"type": "text", "text": "from cli"},
+				})
+				notify(map[string]any{
+					"sessionUpdate": "agent_thought_chunk",
+					"content":       map[string]any{"type": "text", "text": "checking repo"},
+				})
+				notify(map[string]any{
+					"sessionUpdate": "tool_call",
+					"toolCallId":    "tc-1",
+					"name":          "edit_file",
+					"rawInput":      map[string]any{"file_path": "main.go"},
+				})
+				notify(map[string]any{
+					"sessionUpdate": "tool_call_update",
+					"toolCallId":    "tc-1",
+					"status":        "completed",
+					"content": []map[string]any{
+						{"type": "diff", "path": "main.go", "oldText": "a\n", "newText": "b\n"},
+						{"type": "text", "text": "edited ok"},
+					},
+				})
+				notify(map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"messageId":     "a-ext-1",
+					"content":       map[string]any{"type": "text", "text": "all set"},
+				})
+				return map[string]any{"sessionId": "gem-sess-1"}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		},
+	})
+	defer func() { _ = srv.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	sess, err := OpenWithStream(ctx, s2cR, c2sW, nil, spec, adapters.SessionConfig{
+		CWD:       t.TempDir(),
+		SessionID: "gem-sess-1",
+		OnEvent: func(ev adapters.SessionEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	}, "")
+	if err != nil {
+		t.Fatalf("OpenWithStream: %v", err)
+	}
+	defer func() { _ = sess.Close(context.Background()) }()
+
+	mu.Lock()
+	defer mu.Unlock()
+	var replayEv *adapters.SessionEvent
+	for i := range events {
+		if events[i].Kind == adapters.EventTextDelta || events[i].Kind == adapters.EventToolStart {
+			t.Fatalf("session/load replay leaked live event: %+v", events[i])
+		}
+		if events[i].Kind == adapters.EventHistoryReplay {
+			replayEv = &events[i]
+		}
+	}
+	if replayEv == nil {
+		t.Fatalf("expected EventHistoryReplay after session/load, got %+v", events)
+	}
+	if len(replayEv.ReplayMessages) != 4 {
+		t.Fatalf("replay count = %d, want 4 (user, thought, tool, assistant): %+v",
+			len(replayEv.ReplayMessages), replayEv.ReplayMessages)
+	}
+	if replayEv.ReplayMessages[0].Role != "user" || replayEv.ReplayMessages[0].Blocks[0].Text != "hello from cli" {
+		t.Fatalf("unexpected user replay msg: %+v", replayEv.ReplayMessages[0])
+	}
+	if replayEv.ReplayMessages[1].Role != "reasoning" || replayEv.ReplayMessages[1].Blocks[0].Text != "checking repo" {
+		t.Fatalf("unexpected thought replay msg: %+v", replayEv.ReplayMessages[1])
+	}
+	toolBlk := replayEv.ReplayMessages[2].Blocks[0]
+	if toolBlk.ToolName != "edit_file" || toolBlk.FilePath != "main.go" ||
+		!strings.Contains(toolBlk.Output, "edited ok") || toolBlk.DiffPatch == "" {
+		t.Fatalf("unexpected tool replay block: %+v", toolBlk)
+	}
+	if replayEv.ReplayMessages[3].Role != "assistant" || replayEv.ReplayMessages[3].Blocks[0].Text != "all set" {
+		t.Fatalf("unexpected assistant replay msg: %+v", replayEv.ReplayMessages[3])
+	}
+}

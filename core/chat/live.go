@@ -1464,6 +1464,10 @@ func (s *Service) openOrGetLiveSession(
 		earlyEvents = nil
 		earlyMu.Unlock()
 		for _, ev := range batch {
+			if ev.Kind == adapters.EventHistoryReplay {
+				s.applyLiveHistoryReplay(ctx, sessID, in.Epoch, ev.SessionID, in.MessageID, ev.ReplayMessages)
+				continue
+			}
 			s.handleLiveAdapterEvent(sessID, in.Epoch, entry, ev)
 		}
 	}
@@ -1705,6 +1709,17 @@ func (s *Service) handleLiveAdapterEvent(
 
 	case adapters.EventTitle:
 		s.handleLiveTitleEvent(ctx, sessionID, turn, ev.Detail)
+
+	case adapters.EventHistoryReplay:
+		beforeID := ""
+		if turn != nil {
+			turn.mu.Lock()
+			if !turn.turnStartedEmitted {
+				beforeID = turn.userMessageID
+			}
+			turn.mu.Unlock()
+		}
+		s.applyLiveHistoryReplay(ctx, sessionID, fallbackEpoch, ev.SessionID, beforeID, ev.ReplayMessages)
 
 	case adapters.EventTurnCompleted:
 		if strings.TrimSpace(ev.ProducerAgentID) != "" {

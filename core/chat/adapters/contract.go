@@ -82,9 +82,31 @@ const (
 	EventNotice          EventKind = "notice"
 	EventCommands        EventKind = "commands"
 	EventTitle           EventKind = "title"
+	EventHistoryReplay   EventKind = "history_replay"
 	EventError           EventKind = "error"
 	EventSessionLost     EventKind = "session_lost"
 )
+
+type HistoryReplayBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text,omitempty"`
+	CallID    string          `json:"call_id,omitempty"`
+	ToolName  string          `json:"tool_name,omitempty"`
+	RawInput  json.RawMessage `json:"raw_input,omitempty"`
+	Output    string          `json:"output,omitempty"`
+	FilePath  string          `json:"file_path,omitempty"`
+	DiffPatch string          `json:"diff_patch,omitempty"`
+	Added     int             `json:"added,omitempty"`
+	Removed   int             `json:"removed,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
+}
+
+type HistoryReplayMessage struct {
+	ID          string               `json:"id,omitempty"`
+	Role        string               `json:"role"`
+	Blocks      []HistoryReplayBlock `json:"blocks,omitempty"`
+	TimestampMs int64                `json:"timestamp_ms,omitempty"`
+}
 
 type SlashCommand struct {
 	Name         string `json:"name"`
@@ -132,30 +154,31 @@ type TokenUsage struct {
 }
 
 type SessionEvent struct {
-	Kind              EventKind       `json:"kind"`
-	SessionID         string          `json:"session_id,omitempty"`
-	TurnID            string          `json:"turn_id,omitempty"`
-	ItemID            string          `json:"item_id,omitempty"`
-	ProducerAgentID   string          `json:"producer_agent_id,omitempty"`
-	ProducerParentRef string          `json:"producer_parent_ref,omitempty"`
-	ToolName          string          `json:"tool_name,omitempty"`
-	Delta             string          `json:"delta,omitempty"`
-	ReplaceOutput     bool            `json:"replace_output,omitempty"`
-	RawInput          json.RawMessage `json:"raw_input,omitempty"`
-	RawOutput         json.RawMessage `json:"raw_output,omitempty"`
-	IsError           bool            `json:"is_error,omitempty"`
-	StopReason        string          `json:"stop_reason,omitempty"`
-	Usage             *TokenUsage     `json:"usage,omitempty"`
-	Plan              []PlanStep      `json:"plan,omitempty"`
-	Commands          []SlashCommand  `json:"commands,omitempty"`
-	FilePath          string          `json:"file_path,omitempty"`
-	DiffPatch         string          `json:"diff_patch,omitempty"`
-	Added             int             `json:"added,omitempty"`
-	Removed           int             `json:"removed,omitempty"`
-	ExitCode          *int            `json:"exit_code,omitempty"`
-	Detail            string          `json:"detail,omitempty"`
-	NoticeLevel       string          `json:"notice_level,omitempty"`
-	Transient         bool            `json:"transient,omitempty"`
+	Kind              EventKind              `json:"kind"`
+	SessionID         string                 `json:"session_id,omitempty"`
+	TurnID            string                 `json:"turn_id,omitempty"`
+	ItemID            string                 `json:"item_id,omitempty"`
+	ProducerAgentID   string                 `json:"producer_agent_id,omitempty"`
+	ProducerParentRef string                 `json:"producer_parent_ref,omitempty"`
+	ToolName          string                 `json:"tool_name,omitempty"`
+	Delta             string                 `json:"delta,omitempty"`
+	ReplaceOutput     bool                   `json:"replace_output,omitempty"`
+	RawInput          json.RawMessage        `json:"raw_input,omitempty"`
+	RawOutput         json.RawMessage        `json:"raw_output,omitempty"`
+	IsError           bool                   `json:"is_error,omitempty"`
+	StopReason        string                 `json:"stop_reason,omitempty"`
+	Usage             *TokenUsage            `json:"usage,omitempty"`
+	Plan              []PlanStep             `json:"plan,omitempty"`
+	Commands          []SlashCommand         `json:"commands,omitempty"`
+	FilePath          string                 `json:"file_path,omitempty"`
+	DiffPatch         string                 `json:"diff_patch,omitempty"`
+	Added             int                    `json:"added,omitempty"`
+	Removed           int                    `json:"removed,omitempty"`
+	ExitCode          *int                   `json:"exit_code,omitempty"`
+	Detail            string                 `json:"detail,omitempty"`
+	NoticeLevel       string                 `json:"notice_level,omitempty"`
+	Transient         bool                   `json:"transient,omitempty"`
+	ReplayMessages    []HistoryReplayMessage `json:"replay_messages,omitempty"`
 }
 
 // InboundRequest represents an interactive approval, question, or elicitation

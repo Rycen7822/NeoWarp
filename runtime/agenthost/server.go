@@ -722,6 +722,13 @@ func estimateEventBytes(ev adapters.SessionEvent) int {
 	for _, cmd := range ev.Commands {
 		n += len(cmd.Name) + len(cmd.Description) + len(cmd.Source) + len(cmd.ArgumentHint) + 16
 	}
+	for _, rm := range ev.ReplayMessages {
+		n += len(rm.ID) + len(rm.Role) + 24
+		for _, blk := range rm.Blocks {
+			n += len(blk.Type) + len(blk.Text) + len(blk.CallID) + len(blk.ToolName) +
+				len(blk.RawInput) + len(blk.Output) + len(blk.FilePath) + len(blk.DiffPatch) + 32
+		}
+	}
 	return n
 }
 

@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	"github.com/Rycen7822/NeoWarp/core/workspace"
@@ -209,8 +210,6 @@ func (s *Service) hasWireSubscribers(sessionID string) bool {
 	return n > 0
 }
 
-// markExternalTranscriptBaseline pins the current transcript EOF for the active epoch
-// after a rewind so rewound turns remaining on disk are never re-imported.
 func (s *Service) markExternalTranscriptBaseline(ctx context.Context, sessionID string) {
 	sid := strings.TrimSpace(sessionID)
 	if s == nil || sid == "" || ctx.Err() != nil {
@@ -258,7 +257,6 @@ func (s *Service) markExternalTranscriptBaseline(ctx context.Context, sessionID 
 	s.extSyncMu.Unlock()
 }
 
-// syncExternalTranscript catches up external provider turns into chat_items.
 func (s *Service) syncExternalTranscript(
 	ctx context.Context,
 	sessionID string,
@@ -526,6 +524,7 @@ func (s *Service) resolveExternalTranscriptPath(ctx context.Context, sess chatjo
 	if family == "antigravity" {
 		return s.resolveExternalAntigravityPath(ctx, pid, wslDistro, cwd, accountHome, envMap)
 	}
+	envMap = withProviderAccountHomeEnv(family, accountHome, envMap)
 
 	home := ""
 	var mapper workspace.PathMapper
@@ -727,6 +726,39 @@ func inferExternalWSLHome(cwd, accountHome string, envMap map[string]string) str
 	return ""
 }
 
+func withProviderAccountHomeEnv(family, accountHome string, envMap map[string]string) map[string]string {
+	home := strings.TrimSpace(accountHome)
+	if home == "" {
+		return envMap
+	}
+	var key string
+	switch family {
+	case "claude":
+		key = "CLAUDE_CONFIG_DIR"
+	case "codex":
+		key = "CODEX_HOME"
+	case "pi", "omp":
+		key = "PI_CODING_AGENT_DIR"
+	case "grok":
+		key = "GROK_HOME"
+	case "copilot":
+		key = "COPILOT_HOME"
+	case "opencode":
+		key = "XDG_DATA_HOME"
+	default:
+		return envMap
+	}
+	if lookupEnvFold(envMap, key) != "" {
+		return envMap
+	}
+	out := make(map[string]string, len(envMap)+1)
+	for k, v := range envMap {
+		out[k] = v
+	}
+	out[key] = home
+	return out
+}
+
 func lookupEnvFold(env map[string]string, keys ...string) string {
 	for _, key := range keys {
 		if v, ok := env[key]; ok && strings.TrimSpace(v) != "" {
@@ -904,6 +936,15 @@ func (s *Service) loadDBTranscriptAnchor(
 	sessionID, epoch string,
 	contextBoundary int64,
 ) (dbTranscriptAnchor, error) {
+	return s.loadDBTranscriptAnchorExcluding(ctx, sessionID, epoch, contextBoundary, "")
+}
+
+func (s *Service) loadDBTranscriptAnchorExcluding(
+	ctx context.Context,
+	sessionID, epoch string,
+	contextBoundary int64,
+	excludeItemID string,
+) (dbTranscriptAnchor, error) {
 	anchor := dbTranscriptAnchor{
 		existingExtItems: make(map[string]existingExtItemInfo),
 	}
@@ -919,11 +960,15 @@ func (s *Service) loadDBTranscriptAnchor(
 	}
 	defer rows.Close()
 
+	exclude := strings.TrimSpace(excludeItemID)
 	for rows.Next() {
 		var itemID, kind, role, lifecycle, payloadJSON, createdRaw string
 		var blobLen sql.NullInt64
 		if err := rows.Scan(&itemID, &kind, &role, &lifecycle, &payloadJSON, &blobLen, &createdRaw); err != nil {
 			return anchor, err
+		}
+		if exclude != "" && itemID == exclude {
+			continue
 		}
 		if strings.HasPrefix(itemID, "ext-") {
 			anchor.existingExtItems[itemID] = existingExtItemInfo{
@@ -1608,7 +1653,9 @@ func formatExternalEditPatch(ep *sessions.ChatEditPatch) (filePath, patch string
 	}
 	var b strings.Builder
 	for _, h := range ep.Hunks {
-		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldLines, h.NewStart, h.NewLines)
+		if h.OldStart > 0 || h.NewStart > 0 || h.OldLines > 0 || h.NewLines > 0 {
+			fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldLines, h.NewStart, h.NewLines)
+		}
 		for _, line := range h.Lines {
 			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
 				added++
@@ -1751,4 +1798,335 @@ func syncTextMatches(a, b string) bool {
 		return true
 	}
 	return false
+}
+
+func (s *Service) applyLiveHistoryReplay(
+	ctx context.Context,
+	sessionID, fallbackEpoch, providerSessionID, beforeItemID string,
+	replayMsgs []adapters.HistoryReplayMessage,
+) int {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" || len(replayMsgs) == 0 || s.journal == nil || s.db == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil || s.isSessionClosed(sid) {
+		return 0
+	}
+
+	mu := s.externalSyncLockFor(sid)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if ctx.Err() != nil || s.isSessionClosed(sid) {
+		return 0
+	}
+	sess, state, err := s.journal.GetSessionAndState(ctx, sid)
+	if err != nil || isSessionRecordClosed(sess) {
+		return 0
+	}
+	epoch := state.Epoch
+	if epoch == "" {
+		epoch = fallbackEpoch
+	}
+	provSID := strings.TrimSpace(providerSessionID)
+	if provSID == "" {
+		provSID = strings.TrimSpace(sess.ProviderSessionID)
+	}
+	if provSID == "" {
+		provSID = sid
+	}
+	startClearGen := s.sessionClearGen(sid)
+
+	decoded := decodedFromHistoryReplay(replayMsgs)
+	if len(decoded) == 0 {
+		return 0
+	}
+	anchor, err := s.loadDBTranscriptAnchorExcluding(ctx, sid, epoch, state.ContextBoundary, beforeItemID)
+	if err != nil {
+		return 0
+	}
+	startIdx := alignExternalTranscriptStart(anchor, decoded, state.ContextBoundary)
+	if startIdx < 0 || startIdx >= len(decoded) {
+		return 0
+	}
+	candidates, _ := buildExternalJournalItems(sid, epoch, provSID, decoded[startIdx:])
+	var changed []externalBuiltItem
+	for _, cand := range candidates {
+		if prevInfo, exists := anchor.existingExtItems[cand.item.ItemID]; exists {
+			if prevInfo.payloadJSON == cand.item.PayloadJSON &&
+				prevInfo.lifecycle == cand.item.LifecycleState &&
+				prevInfo.blobLen == len(cand.item.OutputBlob) {
+				continue
+			}
+		}
+		changed = append(changed, cand)
+	}
+	if len(changed) == 0 {
+		return 0
+	}
+
+	ok, removedIDs, wires := s.commitExternalReplayItems(
+		ctx, sid, epoch, startClearGen, strings.TrimSpace(beforeItemID), changed,
+	)
+	if !ok || len(wires) == 0 {
+		return 0
+	}
+	if !s.isSessionClosed(sid) && s.sessionClearGen(sid) == startClearGen {
+		s.emitWireEventAtClearGen(sid, startClearGen, chatjournal.WireEvent{
+			Type:           chatjournal.WireEventBatch,
+			Epoch:          epoch,
+			RemovedItemIDs: removedIDs,
+			Items:          wires,
+			TurnRunning:    s.isTurnRunning(sid),
+		})
+	}
+	return len(changed)
+}
+
+func decodedFromHistoryReplay(replayMsgs []adapters.HistoryReplayMessage) []externalDecodedMsg {
+	out := make([]externalDecodedMsg, 0, len(replayMsgs))
+	for i, rm := range replayMsgs {
+		id := strings.TrimSpace(rm.ID)
+		if id == "" {
+			id = fmt.Sprintf("replay:%d", i+1)
+		}
+		role := sessions.ChatRoleAssistant
+		switch strings.ToLower(strings.TrimSpace(rm.Role)) {
+		case "user":
+			role = sessions.ChatRoleUser
+		case "reasoning":
+			role = sessions.ChatRoleReasoning
+		case "tool":
+			role = sessions.ChatRoleTool
+		}
+		var blocks []sessions.ChatBlock
+		for bIdx, blk := range rm.Blocks {
+			switch blk.Type {
+			case "thinking":
+				if strings.TrimSpace(blk.Text) != "" {
+					blocks = append(blocks, sessions.ChatBlock{
+						Type:         sessions.ChatBlockText,
+						Text:         blk.Text,
+						Presentation: "thinking",
+					})
+				}
+			case "text":
+				if strings.TrimSpace(blk.Text) != "" {
+					blocks = append(blocks, sessions.ChatBlock{
+						Type: sessions.ChatBlockText,
+						Text: blk.Text,
+					})
+				}
+			case "tool_call":
+				cid := strings.TrimSpace(blk.CallID)
+				if cid == "" {
+					cid = fmt.Sprintf("%s:%d", id, bIdx)
+				}
+				var inputAny any
+				if len(blk.RawInput) > 0 {
+					_ = json.Unmarshal(blk.RawInput, &inputAny)
+				}
+				blocks = append(blocks, sessions.ChatBlock{
+					Type:   sessions.ChatBlockToolCall,
+					Name:   blk.ToolName,
+					Input:  inputAny,
+					CallID: cid,
+				})
+				if blk.Output != "" || blk.DiffPatch != "" || blk.FilePath != "" || blk.IsError {
+					var ep *sessions.ChatEditPatch
+					if blk.DiffPatch != "" || blk.FilePath != "" {
+						ep = editPatchFromUnified(blk.FilePath, blk.DiffPatch)
+					}
+					blocks = append(blocks, sessions.ChatBlock{
+						Type:      sessions.ChatBlockToolResult,
+						CallID:    cid,
+						Output:    blk.Output,
+						IsError:   blk.IsError,
+						EditPatch: ep,
+					})
+				}
+			case "tool_result":
+				blocks = append(blocks, sessions.ChatBlock{
+					Type:    sessions.ChatBlockToolResult,
+					CallID:  strings.TrimSpace(blk.CallID),
+					Output:  blk.Output,
+					IsError: blk.IsError,
+				})
+			}
+		}
+		if len(blocks) == 0 {
+			continue
+		}
+		msg := sessions.ChatMessage{
+			ID:           id,
+			Role:         role,
+			Blocks:       blocks,
+			TimestampMs:  rm.TimestampMs,
+			HasTimestamp: rm.TimestampMs > 0,
+			Source:       sessions.ChatSourceTranscript,
+		}
+		out = append(out, externalDecodedMsg{msg: msg})
+	}
+	return out
+}
+
+func editPatchFromUnified(filePath, diffPatch string) *sessions.ChatEditPatch {
+	if strings.TrimSpace(filePath) == "" && strings.TrimSpace(diffPatch) == "" {
+		return nil
+	}
+	ep := &sessions.ChatEditPatch{FilePath: strings.TrimSpace(filePath)}
+	if strings.TrimSpace(diffPatch) != "" {
+		lines := strings.Split(strings.TrimRight(strings.ReplaceAll(diffPatch, "\r\n", "\n"), "\n"), "\n")
+		ep.Hunks = []sessions.ChatEditHunk{{Lines: lines}}
+	}
+	return ep
+}
+
+func (s *Service) commitExternalReplayItems(
+	ctx context.Context,
+	sessionID, epoch string,
+	expectedClearGen uint64,
+	beforeItemID string,
+	built []externalBuiltItem,
+) (bool, []string, []chatjournal.WireItem) {
+	if len(built) == 0 || ctx.Err() != nil {
+		return false, nil, nil
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != expectedClearGen {
+		return false, nil, nil
+	}
+	sess, state, err := s.journal.GetSessionAndState(ctx, sessionID)
+	if err != nil || isSessionRecordClosed(sess) || state.Epoch != epoch {
+		return false, nil, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, nil, nil
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		insertStartSeq = state.LastSequence + 1
+		finalMaxSeq    = state.LastSequence + int64(len(built))
+		removedIDs     []string
+		shiftedWire    *chatjournal.WireItem
+	)
+	if beforeItemID != "" {
+		var (
+			bSeq, bOrd                           int64
+			bTurn, bKind, bRole, bLife, bPayload string
+			bCreated, bUpdated                   string
+		)
+		scanErr := tx.QueryRowContext(ctx, `
+			SELECT sequence, ordinal, COALESCE(turn_item_id, ''), kind, role,
+			       lifecycle_state, payload_json, created_at, updated_at
+			FROM chat_items
+			WHERE session_id = ? AND epoch = ? AND item_id = ?`,
+			sessionID, epoch, beforeItemID,
+		).Scan(&bSeq, &bOrd, &bTurn, &bKind, &bRole, &bLife, &bPayload, &bCreated, &bUpdated)
+		if scanErr == nil && bSeq == state.LastSequence {
+			newBeforeSeq := bSeq + int64(len(built))
+			if _, uerr := tx.ExecContext(ctx, `
+				UPDATE chat_items SET ordinal = ?, sequence = ?
+				WHERE session_id = ? AND epoch = ? AND item_id = ?`,
+				newBeforeSeq, newBeforeSeq, sessionID, epoch, beforeItemID,
+			); uerr != nil {
+				return false, nil, nil
+			}
+			insertStartSeq = bSeq
+			finalMaxSeq = newBeforeSeq
+			removedIDs = []string{beforeItemID}
+			shiftedWire = &chatjournal.WireItem{
+				ItemID:         beforeItemID,
+				Kind:           chatjournal.ItemKind(bKind),
+				Role:           bRole,
+				TurnItemID:     bTurn,
+				LifecycleState: bLife,
+				Text:           extractJSONPayloadText(bPayload),
+				PayloadJSON:    bPayload,
+				CreatedAt:      bCreated,
+				UpdatedAt:      bUpdated,
+			}
+		}
+	}
+
+	const upsertSQL = `
+		INSERT INTO chat_items (
+			session_id, epoch, item_id, ordinal, revision, sequence, turn_item_id,
+			kind, role, producer_agent_id, producer_parent_ref, lifecycle_state,
+			payload_json, output_blob, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, epoch, item_id) DO UPDATE SET
+			revision = chat_items.revision + 1,
+			turn_item_id = excluded.turn_item_id,
+			kind = excluded.kind,
+			role = excluded.role,
+			lifecycle_state = excluded.lifecycle_state,
+			payload_json = excluded.payload_json,
+			output_blob = excluded.output_blob,
+			updated_at = excluded.updated_at`
+
+	now := time.Now().UTC()
+	nowRaw := chatjournal.FormatTime(now)
+	wires := make([]chatjournal.WireItem, 0, len(built)+1)
+	invalidateOutline := false
+	for i, b := range built {
+		seq := insertStartSeq + int64(i)
+		it := b.item
+		if it.CreatedAt.IsZero() {
+			it.CreatedAt = now
+		}
+		if it.UpdatedAt.IsZero() {
+			it.UpdatedAt = now
+		}
+		if _, err := tx.ExecContext(ctx, upsertSQL,
+			it.SessionID, it.Epoch, it.ItemID, seq, 1, seq,
+			chatjournal.NullableText(it.TurnItemID), string(it.Kind), it.Role,
+			chatjournal.NullableText(it.ProducerAgentID), chatjournal.NullableText(it.ProducerParentRef),
+			it.LifecycleState, it.PayloadJSON, it.OutputBlob,
+			chatjournal.FormatTime(it.CreatedAt), chatjournal.FormatTime(it.UpdatedAt),
+		); err != nil {
+			return false, nil, nil
+		}
+		if it.Kind == chatjournal.ItemKindMessage && it.Role == "user" {
+			invalidateOutline = true
+		}
+		wires = append(wires, b.wire)
+	}
+	if invalidateOutline || shiftedWire != nil {
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM chat_outline_cache WHERE session_id = ? AND epoch = ?`,
+			sessionID, epoch,
+		); err != nil {
+			return false, nil, nil
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE chat_state
+		SET last_sequence = MAX(last_sequence, ?), last_activity_at = ?
+		WHERE session_id = ? AND epoch = ?`,
+		finalMaxSeq, nowRaw, sessionID, epoch,
+	); err != nil {
+		return false, nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND closed_at IS NULL`,
+		nowRaw, sessionID,
+	); err != nil {
+		return false, nil, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, nil, nil
+	}
+	if shiftedWire != nil {
+		wires = append(wires, *shiftedWire)
+	}
+	return true, removedIDs, wires
 }

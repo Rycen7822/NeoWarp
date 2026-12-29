@@ -515,6 +515,100 @@ func DiscoverAntigravityTranscript(rootDir, sessionID string) (string, bool) {
 	return "", false
 }
 
+// DiscoverCopilotTranscript locates a Copilot CLI session events.jsonl under rootDir.
+func DiscoverCopilotTranscript(rootDir, sessionID string) (string, bool) {
+	if hasControlChars(sessionID) {
+		return "", false
+	}
+	root := filepath.Clean(strings.TrimSpace(rootDir))
+	sid := strings.TrimSpace(sessionID)
+	if root == "" || root == "." || !isValidAntigravitySessionID(sid) {
+		return "", false
+	}
+	for _, sub := range []string{"session-state", "sessions"} {
+		base := filepath.Clean(filepath.Join(root, sub))
+		for _, cand := range []string{
+			filepath.Join(base, sid, "events.jsonl"),
+			filepath.Join(base, sid+".jsonl"),
+		} {
+			if !pathguard.IsStrictlyWithinRoot(base, cand) {
+				continue
+			}
+			if info, err := os.Lstat(cand); err == nil && info.Mode().IsRegular() {
+				return cand, true
+			}
+		}
+	}
+	return "", false
+}
+
+// DiscoverGrokTranscript locates a Grok CLI chat_history.jsonl under rootDir/sessions.
+func DiscoverGrokTranscript(rootDir, sessionID string) (string, bool) {
+	if hasControlChars(sessionID) {
+		return "", false
+	}
+	root := filepath.Clean(strings.TrimSpace(rootDir))
+	sid := strings.TrimSpace(sessionID)
+	if root == "" || root == "." || !isValidAntigravitySessionID(sid) {
+		return "", false
+	}
+	sessionsRoot := filepath.Clean(filepath.Join(root, "sessions"))
+	direct := filepath.Join(sessionsRoot, sid, "chat_history.jsonl")
+	if pathguard.IsStrictlyWithinRoot(sessionsRoot, direct) {
+		if info, err := os.Lstat(direct); err == nil && info.Mode().IsRegular() {
+			return direct, true
+		}
+	}
+	groups, err := os.ReadDir(sessionsRoot)
+	if err != nil {
+		return "", false
+	}
+	const maxGroups = 512
+	scanned := 0
+	for _, g := range groups {
+		if !g.IsDir() || g.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		scanned++
+		if scanned > maxGroups {
+			break
+		}
+		cand := filepath.Join(sessionsRoot, g.Name(), sid, "chat_history.jsonl")
+		if !pathguard.IsStrictlyWithinRoot(sessionsRoot, cand) {
+			continue
+		}
+		if info, serr := os.Lstat(cand); serr == nil && info.Mode().IsRegular() {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
+// DiscoverOpenCodeTranscript locates an OpenCode JSONL transcript under rootDir when present.
+func DiscoverOpenCodeTranscript(rootDir, sessionID string) (string, bool) {
+	if hasControlChars(sessionID) {
+		return "", false
+	}
+	root := filepath.Clean(strings.TrimSpace(rootDir))
+	sid := strings.TrimSpace(sessionID)
+	if root == "" || root == "." || !isValidAntigravitySessionID(sid) {
+		return "", false
+	}
+	for _, cand := range []string{
+		filepath.Join(root, "sessions", sid+".jsonl"),
+		filepath.Join(root, "storage", "transcript", sid+".jsonl"),
+		filepath.Join(root, "transcripts", sid+".jsonl"),
+	} {
+		if !pathguard.IsStrictlyWithinRoot(root, cand) {
+			continue
+		}
+		if info, err := os.Lstat(cand); err == nil && info.Mode().IsRegular() {
+			return cand, true
+		}
+	}
+	return "", false
+}
+
 func hasControlChars(s string) bool {
 	for _, r := range s {
 		if r < 0x20 || r == 0x7f {

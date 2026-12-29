@@ -145,6 +145,8 @@ type Session struct {
 	releaseInst        func()
 	loss               adapters.LossGuard
 	loading            atomic.Bool
+	replayMu           sync.Mutex
+	replay             *acpReplayCollector
 	permMu             sync.Mutex
 	agyDrainMu         sync.Mutex
 	mu                 sync.Mutex
@@ -505,11 +507,23 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	isLoad := s.cfg.SessionID != ""
 	var resp map[string]any
 	if isLoad {
+		if method == "session/load" {
+			s.replayMu.Lock()
+			s.replay = newACPReplayCollector()
+			s.replayMu.Unlock()
+		}
 		s.loading.Store(true)
 	}
 	callErr := s.peer.Call(ctx, method, params, &resp)
+	var replayMsgs []adapters.HistoryReplayMessage
 	if isLoad {
 		s.loading.Store(false)
+		s.replayMu.Lock()
+		if s.replay != nil {
+			replayMsgs = s.replay.finish()
+			s.replay = nil
+		}
+		s.replayMu.Unlock()
 	}
 	if callErr != nil {
 		classified := classifyACPError(callErr)
@@ -569,6 +583,13 @@ func (s *Session) openOrResumeSession(ctx context.Context, initResp map[string]a
 	if subTail != nil {
 		subTail.configureParentTranscript(func() string {
 			return resolveAntigravityTranscriptPath(s.cfg, s.SessionID())
+		})
+	}
+	if len(replayMsgs) > 0 && !s.toolFree {
+		s.emit(adapters.SessionEvent{
+			Kind:           adapters.EventHistoryReplay,
+			SessionID:      s.SessionID(),
+			ReplayMessages: replayMsgs,
 		})
 	}
 
@@ -1165,9 +1186,6 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		return
 	}
 	u := payload.Update
-	if payload.Meta.IsReplay || u.Meta.IsReplay {
-		return
-	}
 	if u.SessionUpdate == "available_commands_update" {
 		cmds := parseACPAvailableCommands(u.AvailableCommands, s.spec.WithheldCommands)
 		s.mu.Lock()
@@ -1190,6 +1208,14 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 		}
 	}
 	if s.loading.Load() {
+		s.replayMu.Lock()
+		if s.replay != nil {
+			s.replay.observe(u)
+		}
+		s.replayMu.Unlock()
+		return
+	}
+	if payload.Meta.IsReplay || u.Meta.IsReplay {
 		return
 	}
 

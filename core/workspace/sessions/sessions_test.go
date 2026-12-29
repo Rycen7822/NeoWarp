@@ -143,6 +143,52 @@ func TestAntigravityDecoderAndDiscovery(t *testing.T) {
 	}
 }
 
+func TestDiscoverCopilotGrokAndOpenCodeTranscripts(t *testing.T) {
+	root := t.TempDir()
+
+	cpFile := filepath.Join(root, "copilot", "session-state", "cp-sess-1", "events.jsonl")
+	if err := os.MkdirAll(filepath.Dir(cpFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cpFile, []byte(`{"type":"user.message","id":"u1","data":{"content":"hi"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := DiscoverCopilotTranscript(filepath.Join(root, "copilot"), "cp-sess-1"); !ok || got != cpFile {
+		t.Fatalf("DiscoverCopilotTranscript = (%q, %v), want %q", got, ok, cpFile)
+	}
+	if p, ok := DiscoverCopilotTranscript(filepath.Join(root, "copilot"), "../escape"); ok {
+		t.Fatalf("DiscoverCopilotTranscript traversal succeeded: %q", p)
+	}
+
+	grokFile := filepath.Join(root, "grok", "sessions", "proj-hash-1", "gk-sess-1", "chat_history.jsonl")
+	if err := os.MkdirAll(filepath.Dir(grokFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(grokFile, []byte(`{"role":"user","message":{"content":"hi grok"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := DiscoverGrokTranscript(filepath.Join(root, "grok"), "gk-sess-1"); !ok || got != grokFile {
+		t.Fatalf("DiscoverGrokTranscript = (%q, %v), want %q", got, ok, grokFile)
+	}
+	if p, ok := DiscoverGrokTranscript(filepath.Join(root, "grok"), `..\escape`); ok {
+		t.Fatalf("DiscoverGrokTranscript traversal succeeded: %q", p)
+	}
+
+	ocFile := filepath.Join(root, "opencode", "sessions", "oc-sess-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(ocFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ocFile, []byte(`{"id":"m1","role":"user","text":"hi oc"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := DiscoverOpenCodeTranscript(filepath.Join(root, "opencode"), "oc-sess-1"); !ok || got != ocFile {
+		t.Fatalf("DiscoverOpenCodeTranscript = (%q, %v), want %q", got, ok, ocFile)
+	}
+	if p, ok := DiscoverOpenCodeTranscript(filepath.Join(root, "opencode"), "../escape"); ok {
+		t.Fatalf("DiscoverOpenCodeTranscript traversal succeeded: %q", p)
+	}
+}
+
 func TestMultiAgentDecodersAndStreamingLimits(t *testing.T) {
 	codexLine := `{"type":"event_msg","timestamp":"2026-12-18T01:00:00Z",` +
 		`"payload":{"type":"user_message","message":"hello codex"}}`

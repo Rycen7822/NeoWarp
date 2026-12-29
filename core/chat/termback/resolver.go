@@ -206,6 +206,12 @@ func resolveLocalProviderPath(family string, opts ResolveOptions) (string, error
 }
 
 func resolveProviderTranscript(family, distro string, opts ResolveOptions) (string, error) {
+	if family == "omp" {
+		return resolveOMPTranscript(distro, opts)
+	}
+	if family == "copilot" || family == "grok" || family == "opencode" {
+		return resolveExtraCLITranscript(family, distro, opts)
+	}
 	prov, ok := domainProviderForFamily(family)
 	if !ok {
 		return "", nil
@@ -221,6 +227,142 @@ func resolveProviderTranscript(family, distro string, opts ResolveOptions) (stri
 		PathMapper:  opts.PathMapper,
 	}
 	return locateSessionTranscriptNative(q, opts.SessionID)
+}
+
+func resolveOMPTranscript(distro string, opts ResolveOptions) (string, error) {
+	var envCandidates []map[string]string
+	if envDir := lookupEnvFoldResolver(opts.Environment, "PI_CODING_AGENT_DIR"); envDir != "" {
+		envCandidates = append(envCandidates, opts.Environment)
+	}
+	ompEnv := make(map[string]string, len(opts.Environment)+1)
+	for k, v := range opts.Environment {
+		ompEnv[k] = v
+	}
+	if opts.Home != "" {
+		if distro != "" {
+			ompEnv["PI_CODING_AGENT_DIR"] = strings.TrimRight(opts.Home, "/") + "/.omp/agent"
+		} else {
+			ompEnv["PI_CODING_AGENT_DIR"] = filepath.Join(opts.Home, ".omp", "agent")
+		}
+		envCandidates = append(envCandidates, ompEnv)
+	}
+	for _, envMap := range envCandidates {
+		q := sessions.Query{
+			Host:        domain.Host{Distro: distro},
+			Directory:   opts.CWD,
+			Home:        opts.Home,
+			Provider:    domain.ProviderPi,
+			Environment: envMap,
+			StartedAt:   opts.StartedAt,
+			Resuming:    true,
+			PathMapper:  opts.PathMapper,
+		}
+		if found, err := locateSessionTranscriptNative(q, opts.SessionID); err == nil && found != "" {
+			return found, nil
+		}
+	}
+	return "", nil
+}
+
+func resolveExtraCLITranscript(family, distro string, opts ResolveOptions) (string, error) {
+	sid := strings.TrimSpace(opts.SessionID)
+	if sid == "" {
+		return "", nil
+	}
+	toNative := func(p string) string {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return ""
+		}
+		if distro == "" {
+			return filepath.Clean(trimmed)
+		}
+		if wspath.IsWSLUNC(trimmed) {
+			return filepath.Clean(trimmed)
+		}
+		if strings.HasPrefix(trimmed, "/") {
+			if opts.PathMapper != nil {
+				if mapped, err := opts.PathMapper.ToNative(trimmed); err == nil {
+					return mapped
+				}
+			}
+			return `\\wsl.localhost\` + distro + strings.ReplaceAll(trimmed, "/", `\`)
+		}
+		return ""
+	}
+	joinHost := func(base, rel string) string {
+		if distro != "" {
+			return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(rel, "/")
+		}
+		return filepath.Join(base, filepath.FromSlash(rel))
+	}
+
+	var roots []string
+	addRoot := func(raw string) {
+		if n := toNative(raw); n != "" {
+			roots = append(roots, n)
+		}
+	}
+	switch family {
+	case "copilot":
+		if d := lookupEnvFoldResolver(opts.Environment, "COPILOT_HOME"); d != "" {
+			addRoot(d)
+		}
+		if opts.Home != "" {
+			addRoot(joinHost(opts.Home, ".copilot"))
+		}
+		for _, r := range roots {
+			if p, ok := sessions.DiscoverCopilotTranscript(r, sid); ok {
+				return p, nil
+			}
+		}
+	case "grok":
+		if d := lookupEnvFoldResolver(opts.Environment, "GROK_HOME"); d != "" {
+			addRoot(d)
+		}
+		if opts.Home != "" {
+			addRoot(joinHost(opts.Home, ".grok"))
+		}
+		for _, r := range roots {
+			if p, ok := sessions.DiscoverGrokTranscript(r, sid); ok {
+				return p, nil
+			}
+		}
+	case "opencode":
+		if d := lookupEnvFoldResolver(opts.Environment, "XDG_DATA_HOME"); d != "" {
+			addRoot(joinHost(d, "opencode"))
+			addRoot(d)
+		}
+		if opts.Home != "" {
+			addRoot(joinHost(opts.Home, ".local/share/opencode"))
+			if distro == "" {
+				addRoot(joinHost(opts.Home, "AppData/Local/opencode"))
+			}
+		}
+		if distro == "" {
+			if la := lookupEnvFoldResolver(opts.Environment, "LOCALAPPDATA"); la != "" {
+				addRoot(filepath.Join(la, "opencode"))
+			}
+		}
+		for _, r := range roots {
+			if p, ok := sessions.DiscoverOpenCodeTranscript(r, sid); ok {
+				return p, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func lookupEnvFoldResolver(env map[string]string, key string) string {
+	if v, ok := env[key]; ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	for k, v := range env {
+		if strings.EqualFold(k, key) && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func locateSessionTranscriptNative(q sessions.Query, sessionID string) (string, error) {
