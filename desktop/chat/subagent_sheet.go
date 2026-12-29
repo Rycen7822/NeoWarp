@@ -183,9 +183,7 @@ func formatWorkerToolStep(t kit.Tokens, tb ToolBlock) string {
 		}
 		return strings.TrimSpace(t.T(i18n.KeyChatVerbRan) + " " + tr.command)
 	}
-	verb := ToolVerb(tb.Name, status)
-	dispVerb := localizedToolVerb(t, tb.Name, status)
-	target, useFileLink := formatToolTarget(verb, dispVerb, tb)
+	_, dispVerb, target, useFileLink := resolveToolStepVerbAndTarget(t, tb, status)
 	target = displayToolStepTarget(tb, target, useFileLink)
 	suffix := ""
 	if status == ToolStatusRunning {

@@ -1653,6 +1653,8 @@ func TestSlashPickerGroupingSkillPrefixLimitAndUnixPathPills(t *testing.T) {
 func TestSkillReadPresentationAndIcon(t *testing.T) {
 	zhToks := testChatTokens()
 	zhToks.Locale = config.LocaleZhCN
+	enToks := testChatTokens()
+	enToks.Locale = config.LocaleEN
 
 	skillBlk := ToolBlock{
 		ID:      "sk1",
@@ -1665,6 +1667,12 @@ func TestSkillReadPresentationAndIcon(t *testing.T) {
 	pres := resolveToolBlockPresentation(zhToks, skillBlk)
 	if pres.iconName != icons.Skill {
 		t.Fatalf("skill read icon = %q, want %q", pres.iconName, icons.Skill)
+	}
+	if pres.displayVerb != "已读取SKILL" {
+		t.Fatalf("zh skill read verb = %q, want %q", pres.displayVerb, "已读取SKILL")
+	}
+	if presEN := resolveToolBlockPresentation(enToks, skillBlk); presEN.displayVerb != "Read SKILL" {
+		t.Fatalf("en skill read verb = %q, want %q", presEN.displayVerb, "Read SKILL")
 	}
 	if pres.linkLabel != "github" || pres.target != "github" {
 		t.Fatalf("skill read label/target = (%q, %q), want (github, github)", pres.linkLabel, pres.target)
@@ -1682,15 +1690,18 @@ func TestSkillReadPresentationAndIcon(t *testing.T) {
 		Status: ToolStatusDone,
 	}
 	fmPres := resolveToolBlockPresentation(zhToks, fmBlk)
-	if fmPres.linkLabel != "antigravity-guide" || fmPres.iconName != icons.Skill {
-		t.Fatalf("frontmatter skill = (%q, %q), want (antigravity-guide, %q)", fmPres.linkLabel, fmPres.iconName, icons.Skill)
+	if fmPres.linkLabel != "antigravity-guide" || fmPres.iconName != icons.Skill || fmPres.displayVerb != "已读取SKILL" {
+		t.Fatalf("frontmatter skill = (%q, %q, %q)", fmPres.linkLabel, fmPres.iconName, fmPres.displayVerb)
 	}
 
 	liveBlk := skillBlk
 	liveBlk.Status = ToolStatusRunning
 	liveLbl, liveIcon := formatLiveStepStatus(zhToks, liveBlk)
-	if liveLbl != "正在读取 github" || liveIcon != icons.Skill {
-		t.Fatalf("live skill status = (%q, %q), want (%q, %q)", liveLbl, liveIcon, "正在读取 github", icons.Skill)
+	if liveLbl != "正在读取SKILL github" || liveIcon != icons.Skill {
+		t.Fatalf("live skill status = (%q, %q), want (%q, %q)", liveLbl, liveIcon, "正在读取SKILL github", icons.Skill)
+	}
+	if liveEN, _ := formatLiveStepStatus(enToks, liveBlk); liveEN != "Reading SKILL github" {
+		t.Fatalf("en live skill status = %q, want %q", liveEN, "Reading SKILL github")
 	}
 
 	editSkill := ToolBlock{ID: "ed1", Kind: "tool", Name: "edit_file", Path: skillBlk.Path, Status: ToolStatusDone}
@@ -1730,14 +1741,119 @@ func TestSkillReadPresentationAndIcon(t *testing.T) {
 			hasRawSkillMD = true
 		}
 	}
-	if !hasGithub || hasRawSkillMD {
-		t.Fatalf("expected rendered skill name 'github' without 'SKILL.md', texts=%v", tt.Texts())
+	if !hasGithub || hasRawSkillMD || !tt.HasText("已读取SKILL") {
+		t.Fatalf("expected rendered skill verb '已读取SKILL' and name 'github' without 'SKILL.md', texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Open " + skillBlk.Path); err != nil {
 		t.Fatalf("click skill file link: %v", err)
 	}
 	if opened != skillBlk.Path {
 		t.Fatalf("opened path = %q, want %q", opened, skillBlk.Path)
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestSwarmStepVerbsIconsAndWaitingActivityLine(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+	enToks := testChatTokens()
+	enToks.Locale = config.LocaleEN
+
+	for _, blk := range []ToolBlock{
+		{ID: "sw-st-1", Kind: "tool", Name: "swarm_status", Summary: "swarm_status", Status: ToolStatusDone},
+		{ID: "sw-st-2", Kind: "tool", Name: "swarm", Summary: "status", Status: ToolStatusDone},
+		{ID: "sw-st-3", Kind: "tool", Name: "default_api:swarm", Summary: "swarm status", Status: ToolStatusDone},
+	} {
+		pZH := resolveToolBlockPresentation(zhToks, blk)
+		if pZH.displayVerb != "已获取集群状态" || pZH.target != "" || pZH.iconName != icons.SwarmView {
+			t.Fatalf("zh swarm status %s = %+v, want 已获取集群状态 / empty target / SwarmView", blk.ID, pZH)
+		}
+		pEN := resolveToolBlockPresentation(enToks, blk)
+		if pEN.displayVerb != "Got swarm status" || pEN.target != "" || pEN.iconName != icons.SwarmView {
+			t.Fatalf("en swarm status %s = %+v, want Got swarm status / empty target / SwarmView", blk.ID, pEN)
+		}
+		live := blk
+		live.Status = ToolStatusRunning
+		if lbl, ic := formatLiveStepStatus(zhToks, live); lbl != "正在获取集群状态" || ic != icons.SwarmView {
+			t.Fatalf("zh live swarm status %s = (%q, %q)", blk.ID, lbl, ic)
+		}
+		if lbl, ic := formatLiveStepStatus(enToks, live); lbl != "Getting swarm status" || ic != icons.SwarmView {
+			t.Fatalf("en live swarm status %s = (%q, %q)", blk.ID, lbl, ic)
+		}
+	}
+
+	nonSwarmStatus := ToolBlock{ID: "git-st", Kind: "tool", Name: "status", Summary: "status", Status: ToolStatusDone}
+	if p := resolveToolBlockPresentation(zhToks, nonSwarmStatus); p.displayVerb == "已获取集群状态" || p.iconName == icons.SwarmView {
+		t.Fatalf("non-swarm status tool must not be treated as swarm status: %+v", p)
+	}
+
+	swarmCases := []struct {
+		name     string
+		wantZH   string
+		wantEN   string
+		wantIcon string
+	}{
+		{"read_board", "已读取消息板", "Read board", icons.SwarmView},
+		{"default_api:read_board", "已读取消息板", "Read board", icons.SwarmView},
+		{"post_message", "已发送到消息板", "Posted to board", icons.SwarmView},
+		{"swarm_wait", "已等待集群", "Waited on swarm", icons.SwarmView},
+		{"swarm", "已运行", "Ran", icons.SwarmView},
+	}
+	for _, tc := range swarmCases {
+		blk := ToolBlock{ID: "sw-" + tc.name, Kind: "tool", Name: tc.name, Summary: tc.name, Status: ToolStatusDone}
+		pZH := resolveToolBlockPresentation(zhToks, blk)
+		pEN := resolveToolBlockPresentation(enToks, blk)
+		if pZH.displayVerb != tc.wantZH || pEN.displayVerb != tc.wantEN || pZH.iconName != tc.wantIcon {
+			t.Fatalf("%s presentation = zh(%q,%q) en(%q), want zh(%q,%q) en(%q)",
+				tc.name, pZH.displayVerb, pZH.iconName, pEN.displayVerb, tc.wantZH, tc.wantIcon, tc.wantEN)
+		}
+	}
+
+	state := NewSessionState("s-wait", "Wait")
+	state.Busy.Set(true)
+	ans := NewMessageRow("a1", "t1", RoleAssistant, "Swarm workers are running.", true)
+	state.AppendRow(ans)
+	if got := deriveActivityLine(zhToks, state); got != "处理中…" {
+		t.Fatalf("without swarm/subagent, activity = %q, want 处理中…", got)
+	}
+
+	state.SwarmActive.Set(true)
+	if got := deriveActivityLine(zhToks, state); got != "等待中…" {
+		t.Fatalf("with SwarmActive, zh activity = %q, want 等待中…", got)
+	}
+	if got := deriveActivityLine(enToks, state); got != "Waiting…" {
+		t.Fatalf("with SwarmActive, en activity = %q, want Waiting…", got)
+	}
+
+	toolRow := NewMessageRow("m-tool", "t1", RoleTool, "", true)
+	toolRow.SetTools([]ToolBlock{{ID: "cmd-1", Kind: "tool", Name: "run_command", Command: "go test ./...", Status: ToolStatusRunning}})
+	state.AppendRow(toolRow)
+	if got := deriveActivityLine(zhToks, state); got != "正在运行 go test ./...…" {
+		t.Fatalf("running normal tool while SwarmActive = %q, want 正在运行 go test ./...…", got)
+	}
+
+	state.SwarmActive.Set(false)
+	toolRow.SetTools([]ToolBlock{{ID: "wait-1", Kind: "tool", Name: "swarm_wait", Summary: "swarm_wait", Status: ToolStatusRunning}})
+	if got := deriveActivityLine(zhToks, state); got != "等待中…" {
+		t.Fatalf("running swarm_wait activity = %q, want 等待中…", got)
+	}
+
+	toolRow.SetTools([]ToolBlock{{ID: "wait-1", Kind: "tool", Name: "swarm_wait", Summary: "swarm_wait", Status: ToolStatusDone}})
+	state.Workers.Set([]WorkerEntry{{ID: "w1", Name: "auditor", Status: "running"}})
+	if got := deriveActivityLine(zhToks, state); got != "等待中…" {
+		t.Fatalf("running subagent worker activity = %q, want 等待中…", got)
+	}
+	if got := deriveActivityLine(enToks, state); got != "Waiting…" {
+		t.Fatalf("running subagent worker en activity = %q, want Waiting…", got)
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: zhToks, State: state, Actions: &CallbackActions{}})
+	}, 900, 600)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("等待中…") {
+		t.Fatalf("expected ChatView status bar to render 等待中…, texts=%v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
 }

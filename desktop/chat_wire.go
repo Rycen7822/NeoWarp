@@ -787,7 +787,7 @@ func isRawSubagentManagerTool(name string) bool {
 
 func isSpecializedSubagentActionTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "spawn_subagent", "kill_subagent", "wait_agent", "send_input":
+	case "spawn_subagent", "kill_subagent", "wait_agent", "send_input", "swarm_status":
 		return true
 	default:
 		return false

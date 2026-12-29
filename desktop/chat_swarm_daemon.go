@@ -170,6 +170,16 @@ func (sh *Shell) maybeAutoOpenSwarmSidebarOnUI(key string, snap swarmcore.Snapsh
 	}
 }
 
+func setSessionSwarmActive(sess *chatui.SessionState, snap swarmcore.Snapshot) {
+	if sess == nil || sess.SwarmActive == nil {
+		return
+	}
+	active := snap.HasSwarm && (snap.Status == swarmcore.StatusLive || snap.ActiveCount > 0)
+	if sess.SwarmActive.Peek() != active {
+		sess.SwarmActive.Set(active)
+	}
+}
+
 func (sh *Shell) handleSwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 	sid := strings.TrimSpace(sessionID)
 	if sh == nil || sid == "" || sh.wb == nil || sh.wb.ade == nil || sh.wb.ade.ChatSession(sid) == nil {
@@ -198,6 +208,7 @@ func (sh *Shell) handleSwarmEvent(sessionID string, snap swarmcore.Snapshot) {
 			return
 		}
 		st.ApplySnapshot(snap)
+		setSessionSwarmActive(sess, snap)
 		sh.bumpSwarmHint()
 		sh.maybeAutoOpenSwarmSidebarOnUI(sid, snap)
 		if worker := strings.TrimSpace(st.SelectedWorker.Peek()); worker != "" {
@@ -344,6 +355,7 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 					return
 				}
 				st.ApplySnapshot(snap)
+				setSessionSwarmActive(sess, snap)
 				sh.bumpSwarmHint()
 				sh.maybeAutoOpenSwarmSidebarOnUI(sid, snap)
 			})
@@ -367,6 +379,9 @@ func (sh *Shell) releaseChatSwarm(sessionID string) {
 	sh.postUI(func() {
 		if oldSt != nil {
 			oldSt.ApplySnapshot(swarmcore.Snapshot{})
+		}
+		if sh.wb != nil && sh.wb.ade != nil {
+			setSessionSwarmActive(sh.wb.ade.ChatSession(sid), swarmcore.Snapshot{})
 		}
 		sh.bumpSwarmHint()
 	})

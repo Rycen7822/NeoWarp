@@ -190,6 +190,7 @@ const (
 	KeyChatCopyDiff                       Key = "chat.copy_diff"
 	KeyChatNoMatchingFiles                Key = "chat.no_matching_files"
 	KeyChatOpenuiStreaming                Key = "chat.openui_streaming"
+	KeyChatWaiting                        Key = "chat.waiting"
 	KeyChatWorking                        Key = "chat.working"
 	KeyChatWorkingShort                   Key = "chat.working_short"
 	KeyChatYesterday                      Key = "chat.yesterday"
@@ -267,6 +268,16 @@ const (
 	KeyChatVerbRan                  Key = "chat.verb_ran"
 	KeyChatVerbRead                 Key = "chat.verb_read"
 	KeyChatVerbReading              Key = "chat.verb_reading"
+	KeyChatVerbReadSkill            Key = "chat.verb_read_skill"
+	KeyChatVerbReadingSkill         Key = "chat.verb_reading_skill"
+	KeyChatVerbGettingSwarmStatus   Key = "chat.verb_getting_swarm_status"
+	KeyChatVerbGotSwarmStatus       Key = "chat.verb_got_swarm_status"
+	KeyChatVerbReadingBoard         Key = "chat.verb_reading_board"
+	KeyChatVerbReadBoard            Key = "chat.verb_read_board"
+	KeyChatVerbPostingBoard         Key = "chat.verb_posting_board"
+	KeyChatVerbPostedBoard          Key = "chat.verb_posted_board"
+	KeyChatVerbWaitingSwarm         Key = "chat.verb_waiting_swarm"
+	KeyChatVerbWaitedSwarm          Key = "chat.verb_waited_swarm"
 	KeyChatVerbRunning              Key = "chat.verb_running"
 	KeyChatVerbSearched             Key = "chat.verb_searched"
 	KeyChatVerbSearching            Key = "chat.verb_searching"
@@ -603,6 +614,7 @@ func init() {
 		KeyChatCopyDiff:                   {en: "Copy diff", zh: "复制 Diff"},
 		KeyChatNoMatchingFiles:            {en: "No matching files", zh: "无匹配文件"},
 		KeyChatOpenuiStreaming:            {en: "Building view…", zh: "正在生成界面…"},
+		KeyChatWaiting:                    {en: "Waiting…", zh: "等待中…"},
 		KeyChatWorking:                    {en: "Working…", zh: "处理中…"},
 		KeyChatWorkingShort:               {en: "Working", zh: "工作中"},
 		KeyChatYesterday:                  {en: "Yesterday", zh: "昨天"},
@@ -679,6 +691,16 @@ func init() {
 		KeyChatVerbRan:                    {en: "Ran", zh: "已运行"},
 		KeyChatVerbRead:                   {en: "Read", zh: "已读取"},
 		KeyChatVerbReading:                {en: "Reading", zh: "正在读取"},
+		KeyChatVerbReadSkill:              {en: "Read SKILL", zh: "已读取SKILL"},
+		KeyChatVerbReadingSkill:           {en: "Reading SKILL", zh: "正在读取SKILL"},
+		KeyChatVerbGettingSwarmStatus:     {en: "Getting swarm status", zh: "正在获取集群状态"},
+		KeyChatVerbGotSwarmStatus:         {en: "Got swarm status", zh: "已获取集群状态"},
+		KeyChatVerbReadingBoard:           {en: "Reading board", zh: "正在读取消息板"},
+		KeyChatVerbReadBoard:              {en: "Read board", zh: "已读取消息板"},
+		KeyChatVerbPostingBoard:           {en: "Posting to board", zh: "正在发送到消息板"},
+		KeyChatVerbPostedBoard:            {en: "Posted to board", zh: "已发送到消息板"},
+		KeyChatVerbWaitingSwarm:           {en: "Waiting on swarm", zh: "正在等待集群"},
+		KeyChatVerbWaitedSwarm:            {en: "Waited on swarm", zh: "已等待集群"},
 		KeyChatVerbRunning:                {en: "Running", zh: "正在运行"},
 		KeyChatVerbSearched:               {en: "Searched", zh: "已搜索"},
 		KeyChatVerbSearching:              {en: "Searching", zh: "正在搜索"},

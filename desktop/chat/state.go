@@ -1246,6 +1246,7 @@ type SessionState struct {
 	UsageLimit              *ui.Signal[UsageLimitNotice]
 	RecoveryBanner          *ui.Signal[RecoveryBannerState]
 	Workers                 *ui.Signal[[]WorkerEntry]
+	SwarmActive             *ui.Signal[bool]
 	ActiveSubagentID        *ui.Signal[string]
 	SelectedSidebarSubagent *ui.Signal[string]
 	ActivityLine            *ui.Signal[string]
@@ -1406,6 +1407,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		UsageLimit:              ui.NewSignal(UsageLimitNotice{}),
 		RecoveryBanner:          ui.NewSignalFunc(RecoveryBannerState{}, nil),
 		Workers:                 ui.NewSignalFunc[[]WorkerEntry](nil, nil),
+		SwarmActive:             ui.NewSignal(false),
 		ActiveSubagentID:        ui.NewSignal(""),
 		SelectedSidebarSubagent: ui.NewSignal(""),
 		ActivityLine:            ui.NewSignal(""),
@@ -2411,6 +2413,9 @@ func (s *SessionState) Clear() {
 		}
 		if s.Workers != nil && len(s.Workers.Peek()) > 0 {
 			s.Workers.Set(nil)
+		}
+		if s.SwarmActive != nil && s.SwarmActive.Peek() {
+			s.SwarmActive.Set(false)
 		}
 		s.ClearTrayNotices()
 		s.promptEpoch.Add(1)

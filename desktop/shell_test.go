@@ -3196,9 +3196,9 @@ func TestChatSwarmClearedOnClearAndHarnessSwitchAndGuardedInSidebar(t *testing.T
 		return ok
 	}
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
-		return hasWidget("Right Sidebar Subagent") && hasWidget("Right Sidebar Swarm")
+		return hasWidget("Right Sidebar Subagent") && hasWidget("Right Sidebar Swarm") && sess.SwarmActive.Peek()
 	}) {
-		t.Fatal("expected separate Right Sidebar Subagent and Right Sidebar Swarm tabs for active Antigravity swarm")
+		t.Fatal("expected separate Right Sidebar Subagent and Right Sidebar Swarm tabs with SwarmActive=true")
 	}
 	if err := tt.Click("Right Sidebar Swarm"); err != nil {
 		t.Fatalf("Click(Right Sidebar Swarm): %v", err)
@@ -3230,6 +3230,7 @@ func TestChatSwarmClearedOnClearAndHarnessSwitchAndGuardedInSidebar(t *testing.T
 	}
 	if !waitUntilFrame(tt, 2*time.Second, func() bool {
 		return sh.swarmStateIfExists(sess.SessionID) == nil &&
+			!sess.SwarmActive.Peek() &&
 			hasWidget("Right Sidebar Subagent") &&
 			!hasWidget("Right Sidebar Swarm") &&
 			!hasWidget("Old Swarm")

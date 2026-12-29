@@ -319,6 +319,25 @@ func TestProviderAntigravitySolidSilhouetteAndSymmetry(t *testing.T) {
 	}
 }
 
+func TestSwarmViewCircularOutlineAndCenterDot(t *testing.T) {
+	img := renderMonochromeProvider64(t, icons.SwarmView)
+	if img.RGBAAt(32, 32).A < 200 {
+		t.Fatalf("expected solid center dot at (32,32), got alpha=%d", img.RGBAAt(32, 32).A)
+	}
+	if img.RGBAAt(32, 5).A == 0 && img.RGBAAt(32, 6).A == 0 {
+		t.Fatalf("expected outer circle stroke near top (32,5..6), got alpha=(%d,%d)",
+			img.RGBAAt(32, 5).A, img.RGBAAt(32, 6).A)
+	}
+	if img.RGBAAt(58, 32).A == 0 && img.RGBAAt(59, 32).A == 0 {
+		t.Fatalf("expected outer circle stroke near right (58..59,32), got alpha=(%d,%d)",
+			img.RGBAAt(58, 32).A, img.RGBAAt(59, 32).A)
+	}
+	if img.RGBAAt(8, 8).A > 0 || img.RGBAAt(55, 8).A > 0 {
+		t.Fatalf("expected old corner brackets removed at (8,8)/(55,8), got alpha=(%d,%d)",
+			img.RGBAAt(8, 8).A, img.RGBAAt(55, 8).A)
+	}
+}
+
 func absInt(v int) int {
 	if v < 0 {
 		return -v

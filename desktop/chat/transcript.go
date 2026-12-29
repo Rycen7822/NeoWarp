@@ -475,6 +475,28 @@ var (
 	})
 )
 
+func hasRunningSubagentWorkers(state *SessionState) bool {
+	if state == nil || state.Workers == nil {
+		return false
+	}
+	for _, w := range state.Workers.Get() {
+		if strings.EqualFold(strings.TrimSpace(w.Status), "running") {
+			return true
+		}
+	}
+	return false
+}
+
+func isWaitingOnSwarmOrSubagent(state *SessionState) bool {
+	if state == nil {
+		return false
+	}
+	if state.SwarmActive != nil && state.SwarmActive.Get() {
+		return true
+	}
+	return hasRunningSubagentWorkers(state)
+}
+
 func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 	if state == nil {
 		return ""
@@ -515,12 +537,13 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 			if isReasoningBlock(tb) {
 				return t.T(i18n.KeyChatThinking) + "\u2026"
 			}
+			if isWaitToolName(tb.Name) {
+				return t.T(i18n.KeyChatWaiting)
+			}
 			if tr := parseThenRunBlock(tb); tr.active && tr.status == "running" && tr.command != "" {
 				return strings.TrimSpace(t.T(i18n.KeyChatVerbRunning)+" "+tr.command) + "\u2026"
 			}
-			verb := ToolVerb(tb.Name, ToolStatusRunning)
-			dispVerb := localizedToolVerb(t, tb.Name, ToolStatusRunning)
-			target, useFileLink := formatToolTarget(verb, dispVerb, tb)
+			_, dispVerb, target, useFileLink := resolveToolStepVerbAndTarget(t, tb, ToolStatusRunning)
 			target = displayToolStepTarget(tb, target, useFileLink)
 			if target != "" {
 				return strings.TrimSpace(dispVerb+" "+target) + "\u2026"
@@ -533,11 +556,18 @@ func deriveActivityLine(t kit.Tokens, state *SessionState) string {
 			hasStreamedRow = true
 		}
 	}
+	waiting := isWaitingOnSwarmOrSubagent(state)
 	if hasStreamedRow {
+		if waiting {
+			return t.T(i18n.KeyChatWaiting)
+		}
 		return t.T(i18n.KeyChatWorking)
 	}
-	if explicit != "" {
+	if explicit != "" && (!waiting || explicit != t.T(i18n.KeyChatWorking)) {
 		return explicit
+	}
+	if waiting {
+		return t.T(i18n.KeyChatWaiting)
 	}
 	return t.T(i18n.KeyChatWorking)
 }

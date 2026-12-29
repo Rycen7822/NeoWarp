@@ -168,7 +168,7 @@ func resolveSubagentActionDisplay(
 				return "swarm", workerName, true, true
 			}
 		case "status":
-			return "swarm", "swarm status", true, true
+			return "swarm_status", "", true, true
 		case "models":
 			return "swarm", "swarm models", true, true
 		}

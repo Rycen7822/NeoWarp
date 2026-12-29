@@ -5820,6 +5820,27 @@ func TestBuildWireToolBlockSwarmAndManageSubagentActions(t *testing.T) {
 		t.Fatalf("mergeExistingToolBlocks lost specialized swarm kill metadata: %+v", merged)
 	}
 
+	statusBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "sw-status-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		ToolName:       "swarm",
+		LifecycleState: "completed",
+		RawInput:       []byte(`{"action":"status"}`),
+	})
+	if !ok || statusBlk.Name != "swarm_status" {
+		t.Fatalf("swarm status block = %+v (ok=%v), want swarm_status", statusBlk, ok)
+	}
+	mergedStatus := mergeExistingToolBlocks([]chatui.ToolBlock{statusBlk}, []chatui.ToolBlock{{
+		ID:      "sw-status-1",
+		Name:    "swarm",
+		Summary: "swarm",
+		Status:  chatui.ToolStatusDone,
+	}})
+	if len(mergedStatus) != 1 || mergedStatus[0].Name != "swarm_status" {
+		t.Fatalf("mergeExistingToolBlocks lost swarm_status specialization: %+v", mergedStatus)
+	}
+
 	manageKill, ok := buildWireToolBlock(journal.WireItem{
 		ItemID:         "ms-kill-1",
 		Kind:           journal.ItemKindToolCall,

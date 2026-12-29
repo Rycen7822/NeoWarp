@@ -3050,9 +3050,7 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		mutationStatus = ToolStatusDone
 		mutationLive = false
 	}
-	verb := ToolVerb(blk.Name, mutationStatus)
-	displayVerb := localizedToolVerb(t, blk.Name, mutationStatus)
-	target, useFileLink := formatToolTarget(verb, displayVerb, blk)
+	verb, displayVerb, target, useFileLink := resolveToolStepVerbAndTarget(t, blk, mutationStatus)
 	linkPath := blk.Path
 	linkLine := blk.Line
 	linkEndLine := blk.EndLine
@@ -3070,9 +3068,13 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		linkEndLine = 0
 	}
 	linkLabel := ""
-	if skillName, ok := skillReadInfo(blk, linkPath); ok && skillName != "" {
-		linkLabel = skillName
-		target = skillName
+	if skillName, ok := skillReadInfo(blk, linkPath); ok {
+		verb = pickVerb(mutationStatus == ToolStatusRunning, "Reading SKILL", "Read SKILL")
+		displayVerb = localizedVerbString(t, verb)
+		if skillName != "" {
+			linkLabel = skillName
+			target = skillName
+		}
 	}
 	return toolBlockPresentation{
 		verb:          verb,

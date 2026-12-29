@@ -127,6 +127,50 @@ func normalizeToolBaseName(name string) string {
 	return lower
 }
 
+func stripToolNamespace(name string) string {
+	base := normalizeToolBaseName(name)
+	if idx := strings.LastIndex(base, "__"); idx >= 0 && idx+2 < len(base) {
+		base = base[idx+2:]
+	}
+	if idx := strings.LastIndexByte(base, ':'); idx >= 0 && idx+1 < len(base) {
+		base = base[idx+1:]
+	}
+	return strings.TrimSpace(base)
+}
+
+func isSwarmStepToolName(name string) bool {
+	base := stripToolNamespace(name)
+	switch base {
+	case "swarm", "swarm_status", "swarm_models", "swarm_wait", "read_board", "post_message":
+		return true
+	case "swarm_add", "swarm_kill":
+		return false
+	default:
+		return strings.HasPrefix(base, "swarm_")
+	}
+}
+
+func isWaitToolName(name string) bool {
+	switch stripToolNamespace(name) {
+	case "swarm_wait", "wait_agent", "wait_subagent", "subagents_wait":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSwarmStatusBlock(b ToolBlock) bool {
+	base := stripToolNamespace(b.Name)
+	if base == "swarm_status" {
+		return true
+	}
+	if base == "swarm" {
+		sum := strings.ToLower(strings.TrimSpace(b.Summary))
+		return sum == "status" || sum == "swarm status"
+	}
+	return false
+}
+
 func isTodoReadToolName(name string) bool {
 	switch normalizeToolBaseName(name) {
 	case "todoread", "todo_read", "tasklist", "task_list":
@@ -175,6 +219,9 @@ func toolBlockIcon(b ToolBlock) string {
 	if isBackgroundTaskManagerToolName(b.Name) {
 		return icons.Terminal
 	}
+	if isSwarmStepToolName(b.Name) {
+		return icons.SwarmView
+	}
 	lower := strings.ToLower(strings.TrimSpace(b.Name + " " + b.Kind))
 	switch {
 	case strings.Contains(lower, "image") || strings.Contains(lower, "screenshot"):
@@ -213,7 +260,9 @@ func toolBlockIcon(b ToolBlock) string {
 		strings.Contains(lower, "task_stop") || strings.Contains(lower, "taskstop") ||
 		strings.Contains(lower, "team_delete") || strings.Contains(lower, "teamdelete"):
 		return icons.SubagentKill
-	case strings.Contains(lower, "subagent") || strings.Contains(lower, "swarm") ||
+	case strings.Contains(lower, "swarm"):
+		return icons.SwarmView
+	case strings.Contains(lower, "subagent") ||
 		strings.Contains(lower, "wait_agent") || strings.Contains(lower, "list_agents") ||
 		strings.Contains(lower, "send_input"):
 		return icons.Agent
@@ -318,6 +367,7 @@ func pickVerb(live bool, prog, past string) string {
 
 func ToolVerb(name string, status ToolStatus) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
+	base := stripToolNamespace(name)
 	live := status == ToolStatusRunning
 	switch {
 	case isTodoReadToolName(name):
@@ -326,6 +376,16 @@ func ToolVerb(name string, status ToolStatus) string {
 		return pickVerb(live, "Updating tasks", "Updated tasks")
 	case isBackgroundTaskManagerToolName(name):
 		return pickVerb(live, "Checking task", "Task")
+	case base == "swarm_status":
+		return pickVerb(live, "Getting swarm status", "Got swarm status")
+	case base == "read_board":
+		return pickVerb(live, "Reading board", "Read board")
+	case base == "post_message":
+		return pickVerb(live, "Posting to board", "Posted to board")
+	case base == "swarm_wait":
+		return pickVerb(live, "Waiting on swarm", "Waited on swarm")
+	case base == "skill":
+		return pickVerb(live, "Reading SKILL", "Read SKILL")
 	case strings.Contains(lower, "read") || strings.Contains(lower, "view"):
 		return pickVerb(live, "Reading", "Read")
 	case strings.Contains(lower, "edit") || strings.Contains(lower, "write") || strings.Contains(lower, "patch"):
@@ -357,36 +417,64 @@ func SummarizeToolRun(blocks []ToolBlock) string {
 }
 
 var toolVerbKeys = map[string]i18n.Key{
-	"Reading":           i18n.KeyChatVerbReading,
-	"Read":              i18n.KeyChatVerbRead,
-	"Editing":           i18n.KeyChatVerbEditing,
-	"Edited":            i18n.KeyChatVerbEdited,
-	"Searching":         i18n.KeyChatVerbSearching,
-	"Searched":          i18n.KeyChatVerbSearched,
-	"Fetching":          i18n.KeyChatVerbFetching,
-	"Fetched":           i18n.KeyChatVerbFetched,
-	"Running":           i18n.KeyChatVerbRunning,
-	"Ran":               i18n.KeyChatVerbRan,
-	"Spawning subagent": i18n.KeyChatVerbSpawningSubagent,
-	"Spawned subagent":  i18n.KeyChatVerbSpawnedSubagent,
-	"Killing subagent":  i18n.KeyChatVerbKillingSubagent,
-	"Killed subagent":   i18n.KeyChatVerbKilledSubagent,
-	"Updating tasks":    i18n.KeyChatVerbUpdatingTasks,
-	"Updated tasks":     i18n.KeyChatVerbUpdatedTasks,
-	"Reading tasks":     i18n.KeyChatVerbReadingTasks,
-	"Read tasks":        i18n.KeyChatVerbReadTasks,
-	"Checking task":     i18n.KeyChatVerbCheckingTask,
-	"Task":              i18n.KeyChatVerbTask,
-	"Thinking":          i18n.KeyChatThinking,
-	"Thought":           i18n.KeyChatThought,
+	"Reading":              i18n.KeyChatVerbReading,
+	"Read":                 i18n.KeyChatVerbRead,
+	"Reading SKILL":        i18n.KeyChatVerbReadingSkill,
+	"Read SKILL":           i18n.KeyChatVerbReadSkill,
+	"Getting swarm status": i18n.KeyChatVerbGettingSwarmStatus,
+	"Got swarm status":     i18n.KeyChatVerbGotSwarmStatus,
+	"Reading board":        i18n.KeyChatVerbReadingBoard,
+	"Read board":           i18n.KeyChatVerbReadBoard,
+	"Posting to board":     i18n.KeyChatVerbPostingBoard,
+	"Posted to board":      i18n.KeyChatVerbPostedBoard,
+	"Waiting on swarm":     i18n.KeyChatVerbWaitingSwarm,
+	"Waited on swarm":      i18n.KeyChatVerbWaitedSwarm,
+	"Editing":              i18n.KeyChatVerbEditing,
+	"Edited":               i18n.KeyChatVerbEdited,
+	"Searching":            i18n.KeyChatVerbSearching,
+	"Searched":             i18n.KeyChatVerbSearched,
+	"Fetching":             i18n.KeyChatVerbFetching,
+	"Fetched":              i18n.KeyChatVerbFetched,
+	"Running":              i18n.KeyChatVerbRunning,
+	"Ran":                  i18n.KeyChatVerbRan,
+	"Spawning subagent":    i18n.KeyChatVerbSpawningSubagent,
+	"Spawned subagent":     i18n.KeyChatVerbSpawnedSubagent,
+	"Killing subagent":     i18n.KeyChatVerbKillingSubagent,
+	"Killed subagent":      i18n.KeyChatVerbKilledSubagent,
+	"Updating tasks":       i18n.KeyChatVerbUpdatingTasks,
+	"Updated tasks":        i18n.KeyChatVerbUpdatedTasks,
+	"Reading tasks":        i18n.KeyChatVerbReadingTasks,
+	"Read tasks":           i18n.KeyChatVerbReadTasks,
+	"Checking task":        i18n.KeyChatVerbCheckingTask,
+	"Task":                 i18n.KeyChatVerbTask,
+	"Thinking":             i18n.KeyChatThinking,
+	"Thought":              i18n.KeyChatThought,
+}
+
+func localizedVerbString(t kit.Tokens, verb string) string {
+	if key, ok := toolVerbKeys[verb]; ok {
+		return t.T(key)
+	}
+	return verb
 }
 
 func localizedToolVerb(t kit.Tokens, name string, status ToolStatus) string {
-	v := ToolVerb(name, status)
-	if key, ok := toolVerbKeys[v]; ok {
-		return t.T(key)
+	return localizedVerbString(t, ToolVerb(name, status))
+}
+
+func resolveToolStepVerbAndTarget(t kit.Tokens, b ToolBlock, status ToolStatus) (verb, dispVerb, target string, useFileLink bool) {
+	if isSwarmStatusBlock(b) {
+		verb = pickVerb(status == ToolStatusRunning, "Getting swarm status", "Got swarm status")
+		return verb, localizedVerbString(t, verb), "", false
 	}
-	return v
+	verb = ToolVerb(b.Name, status)
+	dispVerb = localizedVerbString(t, verb)
+	target, useFileLink = formatToolTarget(verb, dispVerb, b)
+	if _, ok := skillReadInfo(b, target); ok {
+		verb = pickVerb(status == ToolStatusRunning, "Reading SKILL", "Read SKILL")
+		dispVerb = localizedVerbString(t, verb)
+	}
+	return verb, dispVerb, target, useFileLink
 }
 
 func localizedToolRunStatsSummary(t kit.Tokens, blocks []ToolBlock) string {
@@ -474,9 +562,7 @@ func formatLiveStepStatus(t kit.Tokens, b ToolBlock) (label, icon string) {
 	if tr := parseThenRunBlock(b); tr.active && tr.status == "running" && tr.command != "" {
 		return strings.TrimSpace(t.T(i18n.KeyChatVerbRunning) + " " + tr.command), icons.Terminal
 	}
-	verb := ToolVerb(b.Name, ToolStatusRunning)
-	dispVerb := localizedToolVerb(t, b.Name, ToolStatusRunning)
-	target, useFileLink := formatToolTarget(verb, dispVerb, b)
+	_, dispVerb, target, useFileLink := resolveToolStepVerbAndTarget(t, b, ToolStatusRunning)
 	target = displayToolStepTarget(b, target, useFileLink)
 	ic := toolBlockIcon(b)
 	if target != "" {
