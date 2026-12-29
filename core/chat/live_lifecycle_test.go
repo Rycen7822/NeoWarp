@@ -205,6 +205,7 @@ func TestLiveInterleavingChronologyAndTerminalSettlement(t *testing.T) {
 	}
 
 	wantOrder := []string{
+		"message:user",
 		"turn:",
 		"message:reasoning",
 		"tool-call:tool",
@@ -248,9 +249,8 @@ func TestLiveInterleavingChronologyAndTerminalSettlement(t *testing.T) {
 			_ = json.Unmarshal([]byte(it.PayloadJSON), &failPayload)
 		}
 	}
-	wantReload := append([]string{"message:user"}, wantOrder...)
-	if !slices.Equal(reloadKinds, wantReload) {
-		t.Fatalf("reload order = %v, want %v", reloadKinds, wantReload)
+	if !slices.Equal(reloadKinds, wantOrder) {
+		t.Fatalf("reload order = %v, want %v", reloadKinds, wantOrder)
 	}
 	if editPayload["file_path"] != "internal/chat/live.go" || editPayload["output"] != "patched ok" ||
 		editPayload["status"] != "completed" || !strings.Contains(editPayload["text"].(string), "patched ok") {
@@ -5637,5 +5637,56 @@ func TestCrossDaemonSendQueuesWhileForeignOwnerActiveThenAutoDrainsOnRelease(t *
 	}
 	if v1SendCount.Load() != 1 || v2SendCount.Load() != 1 {
 		t.Fatalf("send counts = (v1=%d, v2=%d), want (1, 1)", v1SendCount.Load(), v2SendCount.Load())
+	}
+}
+
+func TestSendEmitsImmediateUserWireEventForLiveSubscribers(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-remote-user-wire",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	gotUser := make(chan chatjournal.WireItem, 4)
+	svc.SubscribeWire("s-remote-user-wire", "desktop-sub", func(ev chatjournal.WireEvent) bool {
+		for _, it := range ev.Items {
+			if it.Kind == chatjournal.ItemKindMessage && it.Role == "user" {
+				gotUser <- it
+			}
+		}
+		return true
+	})
+
+	res, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-remote-user-wire",
+		MessageID: "m-feishu-1",
+		Text:      "hello from feishu",
+	})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if res.Admission.Outcome != delivery.AdmissionImmediate {
+		t.Fatalf("expected immediate admission, got %+v", res.Admission)
+	}
+	select {
+	case it := <-gotUser:
+		if it.ItemID != "m-feishu-1" || it.Text != "hello from feishu" || it.LifecycleState != "completed" {
+			t.Fatalf("unexpected user wire item: %+v", it)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for immediate user WireItem from Service.Send")
 	}
 }

@@ -788,6 +788,7 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 	}
 	var out SendResult
 	var dispatch *liveDispatchInput
+	var userWire *chatjournal.WireItem
 	var dividerWire *chatjournal.WireItem
 	var detachedLive adapters.LiveSession
 	err := s.withOpenSession(ctx, req.SessionID, func(sess chatjournal.Session) error {
@@ -922,6 +923,16 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 			}); err != nil {
 				return err
 			}
+			userWire = &chatjournal.WireItem{
+				ItemID:         msgID,
+				Kind:           chatjournal.ItemKindMessage,
+				Role:           "user",
+				TurnItemID:     userTurnID,
+				LifecycleState: "completed",
+				Text:           req.Text,
+				PayloadJSON:    payloadJSON,
+				CreatedAt:      chatjournal.FormatTime(time.Now().UTC()),
+			}
 			if s.liveAdaptersEnabled() {
 				turnRunning = true
 			}
@@ -954,8 +965,15 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 	if err != nil {
 		return SendResult{}, err
 	}
-	if dividerWire != nil {
-		s.emitWireBatch(out.SessionID, out.Epoch, []chatjournal.WireItem{*dividerWire}, out.TurnRunning)
+	if dividerWire != nil || userWire != nil {
+		wires := make([]chatjournal.WireItem, 0, 2)
+		if dividerWire != nil {
+			wires = append(wires, *dividerWire)
+		}
+		if userWire != nil {
+			wires = append(wires, *userWire)
+		}
+		s.emitWireBatch(out.SessionID, out.Epoch, wires, out.TurnRunning)
 	}
 	if dispatch != nil {
 		s.startLiveDispatch(*dispatch)
