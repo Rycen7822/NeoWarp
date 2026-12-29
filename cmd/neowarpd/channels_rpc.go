@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -31,28 +30,31 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/sqliteinspect"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
-const (
-	channelChatStreamTimeout = 15 * time.Minute
-	channelChatFlushInterval = 500 * time.Millisecond
-)
-
 type channelsRuntime struct {
-	host            *channels.PluginHost
-	secrets         *channels.SecretStore
-	store           *channels.Store
-	evaluator       *channels.OpenUISurfaceEvaluator
-	watch           *channels.WatchManager
-	router          *channels.Router
-	botBridge       *daemonChannelBotBridge
-	approvalPushMu  sync.Mutex
-	pushedApprovals map[string]struct{}
-	lifeCtx         context.Context
-	lifeCancel      context.CancelFunc
-	shutOnce        sync.Once
+	host              *channels.PluginHost
+	secrets           *channels.SecretStore
+	store             *channels.Store
+	evaluator         *channels.OpenUISurfaceEvaluator
+	watch             *channels.WatchManager
+	router            *channels.Router
+	botBridge         *daemonChannelBotBridge
+	approvalPushMu    sync.Mutex
+	pushedApprovals   map[string]struct{}
+	activeStreamersMu sync.Mutex
+	activeStreamers   map[string]*channelReplyStreamer
+	pendingRepliesMu  sync.Mutex
+	pendingReplies    map[string]pendingChannelReply
+	reconcileMu       sync.Mutex
+	reconciling       map[string]bool
+	isProcessAlive    func(int) bool
+	lifeCtx           context.Context
+	lifeCancel        context.CancelFunc
+	shutOnce          sync.Once
 }
 
 func (rt *channelsRuntime) Shutdown(ctx context.Context) error {
@@ -614,13 +616,25 @@ func (b *daemonChannelChatBridge) SendMessage(
 
 	replyID := newChannelShortID("reply")
 	subID := "channel-reply:" + replyID
-	stream := newChannelReplyStreamer(b.d, b.host, svc, sessionID, subID, replyID, req.ChannelID, req.ExternalThreadID, "")
+	stream := newChannelReplyStreamerWithOptions(
+		b.d, b.host, svc, sessionID, subID, replyID, req.ChannelID, req.ExternalThreadID, "",
+		channelReplyStreamerOptions{interactive: true},
+	)
 	stream.Start()
 
-	if _, serr := svc.Send(ctx, sendReq); serr != nil {
+	sendRes, serr := svc.Send(ctx, sendReq)
+	if serr != nil {
 		stream.Abort("")
 		return channels.ChatForwardResult{}, serr
 	}
+	queued := sendRes.Admission.Outcome == delivery.AdmissionQueued
+	queuePos := 0
+	if queued {
+		if qList, qerr := svc.ListQueue(ctx, sessionID, ""); qerr == nil {
+			queuePos = len(qList.Cards)
+		}
+	}
+	stream.SetSubmission(sendRes.MessageID, queued, queuePos)
 	return channels.ChatForwardResult{
 		ChatSessionID: sessionID,
 		WorkspaceID:   workspaceID,
@@ -652,356 +666,6 @@ func (b *daemonChannelChatBridge) ResolveApproval(_ context.Context, req channel
 		})
 	}
 	return err
-}
-
-const methodChannelReplyForward = "channel.reply.forward"
-
-type channelReplyForwardParams struct {
-	ChannelID string                    `json:"channel_id"`
-	Reply     channelv1.ChatReplyParams `json:"reply"`
-}
-
-type channelReplyUpdate struct {
-	text string
-	done bool
-	err  string
-}
-
-type channelReplyStreamer struct {
-	d         *Daemon
-	parentCtx context.Context
-	host      *channels.PluginHost
-	svc       *chat.Service
-	sessionID string
-	subID     string
-	replyID   string
-	channelID string
-	threadID  string
-	prefix    string
-
-	mu          sync.Mutex
-	itemOrder   []string
-	itemTexts   map[string]string
-	seenRun     bool
-	closed      bool
-	releaseHold func()
-	updates     chan channelReplyUpdate
-	abortCh     chan string
-	abortOnce   sync.Once
-}
-
-func (d *Daemon) channelReplyParentCtx() context.Context {
-	if d != nil {
-		d.handoffMu.Lock()
-		ctx := d.serveCtx
-		d.handoffMu.Unlock()
-		if ctx != nil {
-			return ctx
-		}
-	}
-	return context.Background()
-}
-
-func (d *Daemon) holdHandoffInflight() func() {
-	if d == nil {
-		return func() {}
-	}
-	d.handoffMu.Lock()
-	d.handoffInflight++
-	d.handoffMu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			d.handoffMu.Lock()
-			if d.handoffInflight > 0 {
-				d.handoffInflight--
-			}
-			d.handoffMu.Unlock()
-		})
-	}
-}
-
-func newChannelReplyStreamer(
-	d *Daemon,
-	host *channels.PluginHost,
-	svc *chat.Service,
-	sessionID, subID, replyID, channelID, threadID, prefix string,
-) *channelReplyStreamer {
-	return &channelReplyStreamer{
-		d:         d,
-		parentCtx: d.channelReplyParentCtx(),
-		host:      host,
-		svc:       svc,
-		sessionID: sessionID,
-		subID:     subID,
-		replyID:   replyID,
-		channelID: channelID,
-		threadID:  threadID,
-		prefix:    prefix,
-		itemTexts: make(map[string]string),
-		updates:   make(chan channelReplyUpdate, 1),
-		abortCh:   make(chan string, 1),
-	}
-}
-
-func (s *channelReplyStreamer) Start() {
-	s.svc.SubscribeWire(s.sessionID, s.subID, s.onWireEvent)
-	go s.run()
-}
-
-func (s *channelReplyStreamer) acquireFinalDeliveryHoldLocked() {
-	if s.releaseHold == nil && s.d != nil {
-		s.releaseHold = s.d.holdHandoffInflight()
-	}
-}
-
-func (s *channelReplyStreamer) releaseFinalDeliveryHold() {
-	s.mu.Lock()
-	rel := s.releaseHold
-	s.releaseHold = nil
-	s.mu.Unlock()
-	if rel != nil {
-		rel()
-	}
-}
-
-func (s *channelReplyStreamer) Abort(errMsg string) {
-	s.abortOnce.Do(func() {
-		s.mu.Lock()
-		s.closed = true
-		if errMsg != "" {
-			s.acquireFinalDeliveryHoldLocked()
-		}
-		s.mu.Unlock()
-		select {
-		case s.abortCh <- errMsg:
-		default:
-		}
-	})
-}
-
-func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return false
-	}
-	if ev.TurnRunning {
-		s.seenRun = true
-	}
-	changed := false
-	for _, it := range ev.Items {
-		if !strings.EqualFold(it.Role, "assistant") || it.ItemID == "" {
-			continue
-		}
-		if it.Kind != chatjournal.ItemKindMessage {
-			continue
-		}
-		cur, exists := s.itemTexts[it.ItemID]
-		if !exists {
-			s.itemOrder = append(s.itemOrder, it.ItemID)
-		}
-		if it.TextAppend != nil {
-			if it.TextAppend.From >= 0 && it.TextAppend.From <= len(cur) {
-				cur = cur[:it.TextAppend.From] + it.TextAppend.Text
-			} else {
-				cur += it.TextAppend.Text
-			}
-			s.itemTexts[it.ItemID] = cur
-			changed = true
-		} else if it.Text != "" {
-			s.itemTexts[it.ItemID] = it.Text
-			changed = true
-		}
-	}
-	done := ev.Type == chatjournal.WireEventEnd || (s.seenRun && !ev.TurnRunning && len(s.itemOrder) > 0)
-	if !changed && !done {
-		return true
-	}
-	text := s.buildCombinedTextLocked()
-	if done {
-		s.closed = true
-		if text != "" {
-			s.acquireFinalDeliveryHoldLocked()
-		}
-	}
-	select {
-	case <-s.updates:
-	default:
-	}
-	s.updates <- channelReplyUpdate{text: text, done: done}
-	return !done
-}
-
-func (s *channelReplyStreamer) buildCombinedTextLocked() string {
-	var parts []string
-	for _, id := range s.itemOrder {
-		if txt := strings.TrimSpace(s.itemTexts[id]); txt != "" {
-			parts = append(parts, txt)
-		}
-	}
-	body := strings.Join(parts, "\n\n")
-	if body != "" && strings.TrimSpace(s.prefix) != "" {
-		return s.prefix + body
-	}
-	return body
-}
-
-func (d *Daemon) forwardChannelReplyToPrimary(
-	channelID string,
-	reply channelv1.ChatReplyParams,
-) (channelv1.ChatReplyResult, error) {
-	if d == nil {
-		return channelv1.ChatReplyResult{}, errors.New("daemon unavailable")
-	}
-	ep := d.channelRelayEP
-	customEP := strings.TrimSpace(ep.Address) != ""
-	if !customEP {
-		var err error
-		ep, err = ipc.DefaultEndpoint(d.cfg.DataDir)
-		if err != nil {
-			return channelv1.ChatReplyResult{}, err
-		}
-	}
-	budget := 2500 * time.Millisecond
-	if reply.Phase == channelv1.ChatReplyFinish || reply.Phase == channelv1.ChatReplyError {
-		budget = 12 * time.Second
-	}
-	deadline := time.Now().Add(budget)
-	backoff := 150 * time.Millisecond
-	var lastErr error
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			if lastErr == nil {
-				lastErr = context.DeadlineExceeded
-			}
-			return channelv1.ChatReplyResult{}, lastErr
-		}
-		attemptTimeout := min(remaining, 3*time.Second)
-		callCtx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
-		cli, err := ipc.Dial(callCtx, ep, ipc.ClientConfig{})
-		if err == nil {
-			hello, herr := cli.Hello(callCtx, "neowarpd-channel-relay", effectiveDaemonVersion())
-			if herr != nil {
-				err = herr
-			} else if !customEP && hello.PID == os.Getpid() {
-				err = errDraining
-			} else {
-				var res channelv1.ChatReplyResult
-				err = cli.Call(callCtx, methodChannelReplyForward, channelReplyForwardParams{
-					ChannelID: channelID,
-					Reply:     reply,
-				}, &res)
-				_ = cli.Close()
-				cancel()
-				if err == nil {
-					return res, nil
-				}
-				lastErr = err
-				goto waitRetry
-			}
-			_ = cli.Close()
-		}
-		cancel()
-		lastErr = err
-	waitRetry:
-		sleepDur := min(backoff, time.Until(deadline))
-		if sleepDur <= 0 {
-			return channelv1.ChatReplyResult{}, lastErr
-		}
-		time.Sleep(sleepDur)
-		if backoff < 500*time.Millisecond {
-			backoff = min(backoff*2, 500*time.Millisecond)
-		}
-	}
-}
-
-func (s *channelReplyStreamer) run() {
-	defer s.releaseFinalDeliveryHold()
-	ctx, cancel := context.WithTimeout(s.parentCtx, channelChatStreamTimeout)
-	defer cancel()
-	ticker := time.NewTicker(channelChatFlushInterval)
-	defer ticker.Stop()
-
-	var (
-		extRef   json.RawMessage
-		started  bool
-		lastSent string
-		latest   string
-		dirty    bool
-	)
-	sendReply := func(phase channelv1.ChatReplyPhase, text, errMsg string) {
-		if strings.TrimSpace(s.threadID) == "" {
-			return
-		}
-		reply := channelv1.ChatReplyParams{
-			ReplyID:          s.replyID,
-			ExternalThreadID: s.threadID,
-			ExternalRef:      extRef,
-			Phase:            phase,
-			Text:             text,
-			Error:            errMsg,
-		}
-		var (
-			res channelv1.ChatReplyResult
-			err error
-		)
-		localAllowed := s.host != nil && (s.d == nil || !s.d.handoffDraining.Load())
-		if localAllowed {
-			callCtx, callCancel := context.WithTimeout(context.Background(), 10*time.Second)
-			res, err = s.host.ReplyChat(callCtx, s.channelID, reply)
-			callCancel()
-		}
-		if (!localAllowed || err != nil) && s.d != nil && (s.d.handoffDraining.Load() || !localAllowed) {
-			res, err = s.d.forwardChannelReplyToPrimary(s.channelID, reply)
-		}
-		if err == nil && len(res.ExternalRef) > 0 {
-			extRef = res.ExternalRef
-		}
-	}
-
-	for {
-		select {
-		case errMsg := <-s.abortCh:
-			if started || errMsg != "" {
-				sendReply(channelv1.ChatReplyError, latest, errMsg)
-			}
-			return
-		case <-ctx.Done():
-			if started {
-				sendReply(channelv1.ChatReplyFinish, latest, "")
-			}
-			return
-		case upd := <-s.updates:
-			latest = upd.text
-			dirty = latest != lastSent
-			if upd.done {
-				if latest != "" || started {
-					sendReply(channelv1.ChatReplyFinish, latest, upd.err)
-				}
-				return
-			}
-			if !started && latest != "" {
-				started = true
-				lastSent = latest
-				dirty = false
-				sendReply(channelv1.ChatReplyStart, latest, "")
-			}
-		case <-ticker.C:
-			if !dirty || latest == "" {
-				continue
-			}
-			phase := channelv1.ChatReplyDelta
-			if !started {
-				phase = channelv1.ChatReplyStart
-				started = true
-			}
-			lastSent = latest
-			dirty = false
-			sendReply(phase, latest, "")
-		}
-	}
 }
 
 func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, error) {
@@ -1068,12 +732,6 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 		ActionExecutor: d.executeChannelSurfaceAction,
 	})
 
-	handlers := router.InboundHandlers()
-	handlers.OnStatus = func(channelID string, note channelv1.ChannelStatusNotification) {
-		d.publishChannelStatusEvent(channelID, note.State, firstNonEmptyStr(note.Error, note.Details), note.LatencyMs)
-	}
-	host.SetInboundHandlers(handlers)
-
 	rt := &channelsRuntime{
 		host:            host,
 		secrets:         secrets,
@@ -1083,9 +741,22 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 		router:          router,
 		botBridge:       botBridge,
 		pushedApprovals: make(map[string]struct{}),
+		activeStreamers: make(map[string]*channelReplyStreamer),
+		pendingReplies:  make(map[string]pendingChannelReply),
+		reconciling:     make(map[string]bool),
+		isProcessAlive:  procutil.IsProcessAlive,
 		lifeCtx:         lifeCtx,
 		lifeCancel:      lifeCancel,
 	}
+
+	handlers := router.InboundHandlers()
+	handlers.OnStatus = func(channelID string, note channelv1.ChannelStatusNotification) {
+		d.publishChannelStatusEvent(channelID, note.State, firstNonEmptyStr(note.Error, note.Details), note.LatencyMs)
+		if note.State == channelv1.StateConnected {
+			go d.onChannelConnected(rt, channelID)
+		}
+	}
+	host.SetInboundHandlers(handlers)
 
 	d.svcMu.Lock()
 	if d.svcDraining || d.draining.Load() {
@@ -1101,6 +772,8 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 	}
 	d.channelsRT = rt
 	d.svcMu.Unlock()
+
+	go d.runPendingReplyRetryLoop(rt)
 
 	if pol := d.policyEngine(); pol != nil {
 		pol.SetOnPendingApproval(d.onPolicyPendingApproval)
@@ -1363,6 +1036,9 @@ func (d *Daemon) shutdownChannels(ctx context.Context) {
 	d.channelsRT = nil
 	d.svcMu.Unlock()
 	if rt != nil {
+		if !d.handoffDraining.Load() {
+			rt.abortAllActiveStreamers("")
+		}
 		_ = rt.Shutdown(ctx)
 	}
 }
@@ -1456,7 +1132,12 @@ func (d *Daemon) handleChannelReplyForward(ctx context.Context, raw json.RawMess
 	if err != nil {
 		return nil, err
 	}
-	return rt.host.ReplyChat(ctx, cid, params.Reply)
+	res, err := rt.host.ReplyChat(ctx, cid, params.Reply)
+	if err == nil && rt.store != nil &&
+		(params.Reply.Phase == channelv1.ChatReplyFinish || params.Reply.Phase == channelv1.ChatReplyError) {
+		_ = rt.store.ClearActiveReplyIfMatch(ctx, cid, params.Reply.ExternalThreadID, params.Reply.ReplyID)
+	}
+	return res, err
 }
 
 func (d *Daemon) handleChannelList(ctx context.Context, _ json.RawMessage) (any, error) {

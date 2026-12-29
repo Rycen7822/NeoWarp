@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
@@ -58,10 +59,39 @@ type ChatBinding struct {
 	UpdatedAt        time.Time
 }
 
+// ActiveReplyMeta tracks an in-flight streaming chat reply card for crash recovery.
+type ActiveReplyMeta struct {
+	ReplyID     string          `json:"reply_id"`
+	SessionID   string          `json:"session_id,omitempty"`
+	ExternalRef json.RawMessage `json:"external_ref,omitempty"`
+	OwnerPID    int             `json:"owner_pid,omitempty"`
+	StartedAt   string          `json:"started_at,omitempty"`
+}
+
+// ParseActiveReplyMeta extracts active_reply metadata from channel_chat_bindings.metadata_json.
+func ParseActiveReplyMeta(raw json.RawMessage) *ActiveReplyMeta {
+	if len(raw) == 0 {
+		return nil
+	}
+	var env struct {
+		ActiveReply *ActiveReplyMeta `json:"active_reply,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || env.ActiveReply == nil {
+		return nil
+	}
+	env.ActiveReply.ReplyID = strings.TrimSpace(env.ActiveReply.ReplyID)
+	env.ActiveReply.SessionID = strings.TrimSpace(env.ActiveReply.SessionID)
+	if env.ActiveReply.ReplyID == "" {
+		return nil
+	}
+	return env.ActiveReply
+}
+
 // Store persists platform-agnostic channel surfaces, chat bindings, and event dedup records.
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db     *sql.DB
+	now    func() time.Time
+	metaMu sync.Mutex
 }
 
 // NewStore creates a channel SQLite Store backed by an externally managed *sql.DB.
@@ -243,6 +273,20 @@ func (s *Store) UpsertChatBinding(ctx context.Context, b ChatBinding) error {
 	if cid == "" || tid == "" {
 		return errors.New("channels: channel_id and external_thread_id are required")
 	}
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+
+	metaRaw := b.Metadata
+	if ParseActiveReplyMeta(metaRaw) == nil {
+		if prev, err := s.GetChatBinding(ctx, cid, tid); err == nil {
+			if active := ParseActiveReplyMeta(prev.Metadata); active != nil {
+				metaRaw = mergeChatBindingMeta(metaRaw, func(m map[string]any) {
+					m["active_reply"] = active
+				})
+			}
+		}
+	}
+
 	now := s.now().UTC()
 	if b.CreatedAt.IsZero() {
 		b.CreatedAt = now
@@ -259,7 +303,93 @@ func (s *Store) UpsertChatBinding(ctx context.Context, b ChatBinding) error {
 			metadata_json = excluded.metadata_json,
 			updated_at = excluded.updated_at`,
 		cid, tid, b.ChatSessionID, b.WorkspaceID, b.SenderID,
-		normalizeJSONObject(b.Metadata), formatTime(b.CreatedAt), formatTime(b.UpdatedAt),
+		normalizeJSONObject(metaRaw), formatTime(b.CreatedAt), formatTime(b.UpdatedAt),
+	)
+	return err
+}
+
+// SaveActiveReply records an in-flight reply card reference in channel_chat_bindings.metadata_json.
+func (s *Store) SaveActiveReply(ctx context.Context, channelID, externalThreadID string, active *ActiveReplyMeta) error {
+	if s == nil || s.db == nil {
+		return errStoreDBNil
+	}
+	cid := strings.ToLower(strings.TrimSpace(channelID))
+	tid := strings.TrimSpace(externalThreadID)
+	if cid == "" || tid == "" {
+		return nil
+	}
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	prev, err := s.GetChatBinding(ctx, cid, tid)
+	if errors.Is(err, ErrNotFound) {
+		if active == nil {
+			return nil
+		}
+		now := s.now().UTC()
+		meta := mergeChatBindingMeta(nil, func(m map[string]any) {
+			m["active_reply"] = active
+		})
+		_, ierr := s.db.ExecContext(ctx, `
+			INSERT INTO channel_chat_bindings (
+				`+chatBindingSelectCols+`
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			cid, tid, strings.TrimSpace(active.SessionID), "", "",
+			normalizeJSONObject(meta), formatTime(now), formatTime(now),
+		)
+		return ierr
+	}
+	if err != nil {
+		return err
+	}
+	nextMeta := mergeChatBindingMeta(prev.Metadata, func(m map[string]any) {
+		if active == nil {
+			delete(m, "active_reply")
+			return
+		}
+		m["active_reply"] = active
+	})
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE channel_chat_bindings SET metadata_json = ?, updated_at = ?
+		WHERE channel_id = ? AND external_thread_id = ?`,
+		normalizeJSONObject(nextMeta), formatTime(s.now().UTC()), cid, tid,
+	)
+	return err
+}
+
+// ClearActiveReplyIfMatch removes active_reply when replyID is empty or matches the stored reply_id.
+func (s *Store) ClearActiveReplyIfMatch(ctx context.Context, channelID, externalThreadID, replyID string) error {
+	if s == nil || s.db == nil {
+		return errStoreDBNil
+	}
+	cid := strings.ToLower(strings.TrimSpace(channelID))
+	tid := strings.TrimSpace(externalThreadID)
+	if cid == "" || tid == "" {
+		return nil
+	}
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	prev, err := s.GetChatBinding(ctx, cid, tid)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	cur := ParseActiveReplyMeta(prev.Metadata)
+	if cur == nil {
+		return nil
+	}
+	want := strings.TrimSpace(replyID)
+	if want != "" && cur.ReplyID != want {
+		return nil
+	}
+	nextMeta := mergeChatBindingMeta(prev.Metadata, func(m map[string]any) {
+		delete(m, "active_reply")
+	})
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE channel_chat_bindings SET metadata_json = ?, updated_at = ?
+		WHERE channel_id = ? AND external_thread_id = ?`,
+		normalizeJSONObject(nextMeta), formatTime(s.now().UTC()), cid, tid,
 	)
 	return err
 }

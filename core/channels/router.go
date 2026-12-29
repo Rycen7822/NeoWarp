@@ -212,6 +212,25 @@ type ChatBridge interface {
 	ResolveApproval(ctx context.Context, req ApprovalDecisionRequest) error
 }
 
+// SessionRunStatus describes live execution status for a bound chat session.
+type SessionRunStatus struct {
+	SessionID      string
+	Running        bool
+	ActiveStep     string
+	ElapsedSec     int64
+	QueueCount     int
+	PendingPrompts int
+	LastActivityAt time.Time
+	Stalled        bool
+	StalledSec     int64
+}
+
+// ChatSessionInspector is an optional ChatBridge extension for /status and /stop commands.
+type ChatSessionInspector interface {
+	SessionStatus(ctx context.Context, sessionID string) (SessionRunStatus, error)
+	StopSession(ctx context.Context, sessionID string) (stopped bool, err error)
+}
+
 // ActionExecutor handles custom or confirmed surface action callbacks.
 type ActionExecutor func(ctx context.Context, channelID string, params channelv1.InboundActionParams) (channelv1.InboundActionResult, error)
 
@@ -499,7 +518,8 @@ func (r *Router) handleCommand(
 				"/boards - list available boards and widgets\n" +
 				"/watch <source_id> [board|widget] - start syncing a surface\n" +
 				"/unwatch <surface_id> - stop syncing a surface\n" +
-				"/status - show channel, bound Bot, and active surface status\n" +
+				"/status - show channel, bound Bot, session run state, and active surface status\n" +
+				"/stop - stop the currently running task in this chat window\n" +
 				"/sessions [use <session_id>] - list or bind chat sessions\n" +
 				"/help - show this help",
 		}, nil
@@ -576,6 +596,9 @@ func (r *Router) handleCommand(
 
 	case "/status":
 		return r.handleStatusCommand(ctx, channelID, params)
+
+	case "/stop":
+		return r.handleStopCommand(ctx, channelID, params)
 
 	case "/sessions":
 		return r.handleSessionsCommand(ctx, channelID, params, args)
@@ -815,6 +838,16 @@ func (r *Router) handleStatusCommand(
 		}
 	} else {
 		fmt.Fprintf(&b, "Bot binding: none (mode=%s)\n", mode)
+		if binding.ChatSessionID != "" {
+			fmt.Fprintf(&b, "Active session: %s\n", binding.ChatSessionID)
+		}
+	}
+	if strings.TrimSpace(binding.ChatSessionID) != "" {
+		if inspector, ok := r.chat.(ChatSessionInspector); ok {
+			if st, serr := inspector.SessionStatus(ctx, binding.ChatSessionID); serr == nil {
+				fmt.Fprintf(&b, "Session status: %s\n", formatSessionRunStatus(st, r.now()))
+			}
+		}
 	}
 	if r.watch != nil {
 		watches, err := r.watch.ListWatches(ctx, channelID)
@@ -831,6 +864,85 @@ func (r *Router) handleStatusCommand(
 		reply = "Status unavailable."
 	}
 	return channelv1.InboundMessageResult{Accepted: true, ReplyText: reply}, nil
+}
+
+func (r *Router) handleStopCommand(
+	ctx context.Context,
+	channelID string,
+	params channelv1.InboundMessageParams,
+) (channelv1.InboundMessageResult, error) {
+	inspector, ok := r.chat.(ChatSessionInspector)
+	if !ok {
+		return channelv1.InboundMessageResult{Accepted: true, ReplyText: "Stop command unavailable."}, nil
+	}
+	binding, _, _, _, _ := r.resolveEffectiveBot(ctx, channelID, params.ThreadID)
+	sessionID := strings.TrimSpace(binding.ChatSessionID)
+	if sessionID == "" {
+		return channelv1.InboundMessageResult{
+			Accepted:  true,
+			ReplyText: "No chat session is bound to this window yet.",
+		}, nil
+	}
+	stopped, err := inspector.StopSession(ctx, sessionID)
+	if err != nil {
+		return channelv1.InboundMessageResult{
+			Accepted:  true,
+			ReplyText: "Failed to stop session: " + err.Error(),
+		}, nil
+	}
+	if !stopped {
+		return channelv1.InboundMessageResult{
+			Accepted:  true,
+			ReplyText: fmt.Sprintf("Session %s is already idle (nothing running).", sessionID),
+		}, nil
+	}
+	return channelv1.InboundMessageResult{
+		Accepted:  true,
+		ReplyText: fmt.Sprintf("Stopped running task in session %s.", sessionID),
+	}, nil
+}
+
+func formatSessionRunStatus(st SessionRunStatus, now time.Time) string {
+	state := "idle"
+	if st.Running {
+		state = "running"
+		if st.Stalled && st.StalledSec > 0 {
+			state = fmt.Sprintf("running [STALLED %s]", formatCompactSeconds(st.StalledSec))
+		}
+	}
+	var parts []string
+	if st.Running && st.ElapsedSec > 0 {
+		parts = append(parts, "elapsed "+formatCompactSeconds(st.ElapsedSec))
+	}
+	if step := strings.TrimSpace(st.ActiveStep); step != "" {
+		parts = append(parts, "step="+step)
+	}
+	if st.PendingPrompts > 0 {
+		parts = append(parts, fmt.Sprintf("pending_approvals=%d", st.PendingPrompts))
+	}
+	parts = append(parts, fmt.Sprintf("queue=%d", max(st.QueueCount, 0)))
+	if !st.LastActivityAt.IsZero() {
+		ago := int64(now.Sub(st.LastActivityAt).Seconds())
+		if ago < 0 {
+			ago = 0
+		}
+		parts = append(parts, "last_activity="+formatCompactSeconds(ago)+" ago")
+	}
+	return fmt.Sprintf("%s (%s)", state, strings.Join(parts, ", "))
+}
+
+func formatCompactSeconds(sec int64) string {
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	m := sec / 60
+	s := sec % 60
+	if m < 60 {
+		return fmt.Sprintf("%dm%02ds", m, s)
+	}
+	h := m / 60
+	m = m % 60
+	return fmt.Sprintf("%dh%02dm", h, m)
 }
 
 func (r *Router) handleSessionsCommand(

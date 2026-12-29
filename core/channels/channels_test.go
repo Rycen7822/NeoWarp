@@ -1215,3 +1215,130 @@ func TestRouterBotBindingCommandsPerThreadAndFailClosed(t *testing.T) {
 		t.Fatalf("/bot clear = (%+v, %v)", clearRes, err)
 	}
 }
+
+type fakeInspectableChatBridge struct {
+	fakeChatBridge
+	status     SessionRunStatus
+	stopBusy   bool
+	stoppedIDs []string
+}
+
+func (b *fakeInspectableChatBridge) SessionStatus(_ context.Context, _ string) (SessionRunStatus, error) {
+	return b.status, nil
+}
+
+func (b *fakeInspectableChatBridge) StopSession(_ context.Context, sessionID string) (bool, error) {
+	b.stoppedIDs = append(b.stoppedIDs, sessionID)
+	was := b.stopBusy
+	b.stopBusy = false
+	return was, nil
+}
+
+func TestActiveReplyMetaStorePreservationAndStatusStopCommands(t *testing.T) {
+	ctx := context.Background()
+	store := openChannelTestStore(t)
+
+	if err := store.UpsertChatBinding(ctx, ChatBinding{
+		ChannelID:        "feishu",
+		ExternalThreadID: "th-status-1",
+		ChatSessionID:    "sess-live-1",
+		SenderID:         "u1",
+		Metadata:         json.RawMessage(`{"bot_id":"bot-1","bot_name":"Monitor"}`),
+	}); err != nil {
+		t.Fatalf("UpsertChatBinding initial: %v", err)
+	}
+
+	wantActive := &ActiveReplyMeta{
+		ReplyID:     "reply-1",
+		SessionID:   "sess-live-1",
+		ExternalRef: json.RawMessage(`{"card_id":"c-9","sequence":2}`),
+		OwnerPID:    12345,
+		StartedAt:   "2026-12-30T00:00:00Z",
+	}
+	if err := store.SaveActiveReply(ctx, "feishu", "th-status-1", wantActive); err != nil {
+		t.Fatalf("SaveActiveReply: %v", err)
+	}
+
+	if err := store.UpsertChatBinding(ctx, ChatBinding{
+		ChannelID:        "feishu",
+		ExternalThreadID: "th-status-1",
+		ChatSessionID:    "sess-live-1",
+		SenderID:         "u1",
+		Metadata:         json.RawMessage(`{"bot_id":"bot-1","bot_name":"Monitor"}`),
+	}); err != nil {
+		t.Fatalf("UpsertChatBinding preserve: %v", err)
+	}
+	gotBind, err := store.GetChatBinding(ctx, "feishu", "th-status-1")
+	if err != nil {
+		t.Fatalf("GetChatBinding: %v", err)
+	}
+	gotActive := ParseActiveReplyMeta(gotBind.Metadata)
+	if gotActive == nil || gotActive.ReplyID != "reply-1" || gotActive.OwnerPID != 12345 {
+		t.Fatalf("active_reply lost across UpsertChatBinding: %+v (meta=%s)", gotActive, string(gotBind.Metadata))
+	}
+
+	if err := store.ClearActiveReplyIfMatch(ctx, "feishu", "th-status-1", "reply-other"); err != nil {
+		t.Fatalf("ClearActiveReplyIfMatch mismatch: %v", err)
+	}
+	gotBind, _ = store.GetChatBinding(ctx, "feishu", "th-status-1")
+	if ParseActiveReplyMeta(gotBind.Metadata) == nil {
+		t.Fatal("mismatched ClearActiveReplyIfMatch must not remove active_reply")
+	}
+	if err := store.ClearActiveReplyIfMatch(ctx, "feishu", "th-status-1", "reply-1"); err != nil {
+		t.Fatalf("ClearActiveReplyIfMatch exact: %v", err)
+	}
+	gotBind, _ = store.GetChatBinding(ctx, "feishu", "th-status-1")
+	if ParseActiveReplyMeta(gotBind.Metadata) != nil {
+		t.Fatalf("expected active_reply cleared, got %s", string(gotBind.Metadata))
+	}
+
+	now := time.Date(2026, 12, 30, 5, 50, 0, 0, time.UTC)
+	chatB := &fakeInspectableChatBridge{
+		status: SessionRunStatus{
+			SessionID:      "sess-live-1",
+			Running:        true,
+			ActiveStep:     "Bash",
+			ElapsedSec:     75,
+			QueueCount:     1,
+			PendingPrompts: 1,
+			LastActivityAt: now.Add(-65 * time.Second),
+			Stalled:        true,
+			StalledSec:     65,
+		},
+		stopBusy: true,
+	}
+	router := NewRouter(RouterOptions{
+		Store:     store,
+		Allowlist: NewMemoryAllowlist(map[string][]string{"feishu": {"u1"}}),
+		Chat:      chatB,
+		Clock:     func() time.Time { return now },
+	})
+
+	statusRes, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-st-1", ThreadID: "th-status-1", SenderID: "u1", Text: "/status",
+	})
+	if err != nil || !statusRes.Accepted {
+		t.Fatalf("/status = (%+v, %v)", statusRes, err)
+	}
+	for _, want := range []string{"STALLED 1m05s", "elapsed 1m15s", "step=Bash", "pending_approvals=1", "queue=1"} {
+		if !strings.Contains(statusRes.ReplyText, want) {
+			t.Fatalf("/status reply missing %q: %s", want, statusRes.ReplyText)
+		}
+	}
+
+	stop1, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-stop-1", ThreadID: "th-status-1", SenderID: "u1", Text: "/stop",
+	})
+	if err != nil || !stop1.Accepted || !strings.Contains(stop1.ReplyText, "Stopped running task") {
+		t.Fatalf("/stop busy = (%+v, %v)", stop1, err)
+	}
+	if len(chatB.stoppedIDs) != 1 || chatB.stoppedIDs[0] != "sess-live-1" {
+		t.Fatalf("stoppedIDs = %v, want [sess-live-1]", chatB.stoppedIDs)
+	}
+	stop2, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID: "ev-stop-2", ThreadID: "th-status-1", SenderID: "u1", Text: "/stop",
+	})
+	if err != nil || !stop2.Accepted || !strings.Contains(stop2.ReplyText, "already idle") {
+		t.Fatalf("/stop idle = (%+v, %v)", stop2, err)
+	}
+}

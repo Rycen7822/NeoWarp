@@ -235,8 +235,19 @@ func runDaemonMockChannelHelper() {
 				}
 				return channelv1.ApprovalPromptResult{ExternalRef: json.RawMessage(`{"card_id":"appr-card-1"}`)}, nil
 			case channelv1.MethodChatReply:
+				if failMarker := os.Getenv("NEOWARP_CHAT_REPLY_FAIL_MARKER"); failMarker != "" {
+					if _, err := os.Stat(failMarker); err == nil {
+						return nil, &jsonlrpc.RPCError{Code: -32002, Message: "simulated network down"}
+					}
+				}
 				if repFile := os.Getenv("NEOWARP_CHAT_REPLY_FILE"); repFile != "" {
 					_ = os.WriteFile(repFile, rawParams, 0o600)
+				}
+				if logFile := os.Getenv("NEOWARP_CHAT_REPLY_LOG"); logFile != "" {
+					if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+						_, _ = f.Write(append(rawParams, '\n'))
+						_ = f.Close()
+					}
 				}
 				return channelv1.ChatReplyResult{ExternalRef: json.RawMessage(`{"card_id":"reply-card-1","sequence":1}`)}, nil
 			case channelv1.MethodChannelShutdown:
@@ -609,4 +620,315 @@ func TestChannelReplyRelaysToNewPrimaryDuringHandoffDrain(t *testing.T) {
 	if d1.handoffInflight != 0 {
 		t.Fatalf("d1.handoffInflight = %d after reply delivery, want 0", d1.handoffInflight)
 	}
+}
+
+func readNDJSONChatReplies(path string) []channelv1.ChatReplyParams {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []channelv1.ChatReplyParams
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var item channelv1.ChatReplyParams
+		if json.Unmarshal([]byte(line), &item) == nil {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func waitChatReplyMatch(
+	t *testing.T,
+	logPath string,
+	timeout time.Duration,
+	desc string,
+	pred func(channelv1.ChatReplyParams) bool,
+) channelv1.ChatReplyParams {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		for _, item := range readNDJSONChatReplies(logPath) {
+			if pred(item) {
+				return item
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s; got replies=%+v", desc, readNDJSONChatReplies(logPath))
+	return channelv1.ChatReplyParams{}
+}
+
+func TestChannelReplyHeartbeatStallErrorsAndCrashRecovery(t *testing.T) {
+	if os.Getenv("NEOWARP_DAEMON_MOCK_CHANNEL") == "1" {
+		runDaemonMockChannelHelper()
+		return
+	}
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	replyLog := filepath.Join(t.TempDir(), "replies.ndjson")
+	failMarker := filepath.Join(t.TempDir(), "fail-network.marker")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	chDir := channels.PluginDir(dataDir)
+	if err := os.MkdirAll(chDir, 0o755); err != nil {
+		t.Fatalf("mkdir channels.d: %v", err)
+	}
+	manifest := channelv1.Manifest{
+		ProtocolVersion: 1,
+		ID:              "mockbot",
+		DisplayName:     "Mock Channel Bot",
+		Command:         exe,
+		Args:            []string{"-test.run=TestChannelReplyHeartbeatStallErrorsAndCrashRecovery"},
+		Env: map[string]string{
+			"NEOWARP_DAEMON_MOCK_CHANNEL":    "1",
+			"NEOWARP_CHAT_REPLY_LOG":         replyLog,
+			"NEOWARP_CHAT_REPLY_FAIL_MARKER": failMarker,
+		},
+		Capabilities: channelv1.Capabilities{StreamingChat: true},
+	}
+	rawM, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(chDir, "mockbot.json"), rawM, 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	t.Cleanup(d.Close)
+
+	cfgParams, _ := json.Marshal(rpcv1.ChannelConfigureParams{
+		ChannelID:      "mockbot",
+		Enabled:        true,
+		AllowedSenders: []string{"owner-1"},
+	})
+	if _, err := d.handleChannelConfigure(ctx, cfgParams); err != nil {
+		t.Fatalf("channel.configure: %v", err)
+	}
+	rt := d.currentChannelsRuntime()
+	chatSvc, err := d.ensureChatService(ctx)
+	if err != nil {
+		t.Fatalf("ensureChatService: %v", err)
+	}
+	if _, err := chatSvc.CreateSession(ctx, chat.CreateSessionRequest{
+		ID:           "s-obs-1",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	st1 := newChannelReplyStreamerWithOptions(
+		d, rt.host, chatSvc, "s-obs-1", "sub-obs-1", "reply-obs-1", "mockbot", "th-obs-1", "",
+		channelReplyStreamerOptions{
+			interactive:       true,
+			heartbeatInterval: 45 * time.Millisecond,
+			stallThreshold:    110 * time.Millisecond,
+			flushInterval:     30 * time.Millisecond,
+		},
+	)
+	st1.Start()
+	st1.SetSubmission("u-1", false, 0)
+
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "immediate start card", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-1" && r.Phase == channelv1.ChatReplyStart && strings.Contains(r.Text, "已收到消息")
+	})
+
+	st1.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: true,
+		Items: []chatjournal.WireItem{{
+			ItemID:         "tc-1",
+			Kind:           chatjournal.ItemKindToolCall,
+			LifecycleState: "running",
+			ToolName:       "Bash",
+			FilePath:       "/tmp/run.sh",
+		}},
+	})
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "tool activity delta", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-1" && r.Phase == channelv1.ChatReplyDelta &&
+			strings.Contains(r.Text, "正在执行：Bash (run.sh)")
+	})
+
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "stall warning heartbeat", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-1" && r.Phase == channelv1.ChatReplyDelta &&
+			strings.Contains(r.Text, "无新进展") && strings.Contains(r.Text, "/stop")
+	})
+
+	if err := rt.store.UpsertChatBinding(ctx, channels.ChatBinding{
+		ChannelID:        "mockbot",
+		ExternalThreadID: "th-obs-1",
+		ChatSessionID:    "s-obs-1",
+		SenderID:         "owner-1",
+	}); err != nil {
+		t.Fatalf("UpsertChatBinding: %v", err)
+	}
+	statusRes, err := rt.router.HandleInboundMessage(ctx, "mockbot", channelv1.InboundMessageParams{
+		EventID: "ev-obs-status", ThreadID: "th-obs-1", SenderID: "owner-1", Text: "/status",
+	})
+	if err != nil || !strings.Contains(statusRes.ReplyText, "running") || !strings.Contains(statusRes.ReplyText, "Bash (run.sh)") {
+		t.Fatalf("live /status = (%+v, %v)", statusRes, err)
+	}
+
+	st1.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: false,
+		Items: []chatjournal.WireItem{
+			{ItemID: "a-1", Kind: chatjournal.ItemKindMessage, Role: "assistant", LifecycleState: "completed", Text: "all done"},
+			{ItemID: "t-1", Kind: chatjournal.ItemKindTurn, LifecycleState: "completed"},
+		},
+	})
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "clean finish reply", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-1" && r.Phase == channelv1.ChatReplyFinish && r.Text == "all done"
+	})
+	bindAfter, err := rt.store.GetChatBinding(ctx, "mockbot", "th-obs-1")
+	if err != nil || channels.ParseActiveReplyMeta(bindAfter.Metadata) != nil {
+		t.Fatalf("active_reply should be cleared after finish, got %s err=%v", string(bindAfter.Metadata), err)
+	}
+
+	stErr := newChannelReplyStreamerWithOptions(
+		d, rt.host, chatSvc, "s-obs-1", "sub-obs-err", "reply-obs-err", "mockbot", "th-obs-1", "",
+		channelReplyStreamerOptions{interactive: true, flushInterval: 30 * time.Millisecond},
+	)
+	stErr.Start()
+	stErr.SetSubmission("u-2", false, 0)
+	stErr.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: false,
+		Items: []chatjournal.WireItem{
+			{ItemID: "st-fail", Kind: chatjournal.ItemKindStatus, Role: "system", LifecycleState: "failed", Text: "upstream 503"},
+			{ItemID: "t-fail", Kind: chatjournal.ItemKindTurn, LifecycleState: "failed"},
+		},
+	})
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "zero-text failure error", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-err" && r.Phase == channelv1.ChatReplyError && strings.Contains(r.Error, "upstream 503")
+	})
+
+	stTimeout := newChannelReplyStreamerWithOptions(
+		d, rt.host, chatSvc, "s-obs-1", "sub-obs-to", "reply-obs-to", "mockbot", "th-obs-1", "",
+		channelReplyStreamerOptions{
+			interactive:       true,
+			streamTimeout:     90 * time.Millisecond,
+			heartbeatInterval: 200 * time.Millisecond,
+			flushInterval:     30 * time.Millisecond,
+		},
+	)
+	stTimeout.Start()
+	stTimeout.SetSubmission("u-3", false, 0)
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "timeout error", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-to" && r.Phase == channelv1.ChatReplyError && strings.Contains(r.Error, "执行超时")
+	})
+
+	stQueued := newChannelReplyStreamerWithOptions(
+		d, rt.host, chatSvc, "s-obs-1", "sub-obs-q", "reply-obs-q", "mockbot", "th-obs-1", "",
+		channelReplyStreamerOptions{interactive: true, flushInterval: 30 * time.Millisecond},
+	)
+	stQueued.Start()
+	stQueued.SetSubmission("u-q-2", true, 1)
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "queued status card", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-q" && r.Phase == channelv1.ChatReplyStart && strings.Contains(r.Text, "已排入队列（第 1 位）")
+	})
+	stQueued.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: false,
+		Items: []chatjournal.WireItem{
+			{ItemID: "prev-a", Kind: chatjournal.ItemKindMessage, Role: "assistant", Text: "old turn output"},
+			{ItemID: "prev-t", Kind: chatjournal.ItemKindTurn, LifecycleState: "completed"},
+		},
+	})
+	stQueued.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: true,
+		Items: []chatjournal.WireItem{
+			{ItemID: "u-q-2", Kind: chatjournal.ItemKindMessage, Role: "user", Text: "queued prompt"},
+		},
+	})
+	stQueued.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: false,
+		Items: []chatjournal.WireItem{
+			{ItemID: "a-q-2", Kind: chatjournal.ItemKindMessage, Role: "assistant", Text: "second turn output"},
+			{ItemID: "t-q-2", Kind: chatjournal.ItemKindTurn, LifecycleState: "completed"},
+		},
+	})
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "queued turn finish", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-q" && r.Phase == channelv1.ChatReplyFinish && r.Text == "second turn output"
+	})
+
+	if err := os.WriteFile(failMarker, []byte("down"), 0o600); err != nil {
+		t.Fatalf("write failMarker: %v", err)
+	}
+	rt.enqueuePendingReply("mockbot", channelv1.ChatReplyParams{
+		ReplyID:          "reply-pend-1",
+		ExternalThreadID: "th-obs-1",
+		Phase:            channelv1.ChatReplyFinish,
+		Text:             "recovered after reconnect",
+	})
+	d.flushPendingChannelReplies(rt, "mockbot")
+	for _, r := range readNDJSONChatReplies(replyLog) {
+		if r.ReplyID == "reply-pend-1" {
+			t.Fatal("pending reply must remain queued while network is down")
+		}
+	}
+	_ = os.Remove(failMarker)
+
+	rt.isProcessAlive = func(pid int) bool { return pid == 88881 }
+	if err := rt.store.SaveActiveReply(ctx, "mockbot", "th-live-handoff", &channels.ActiveReplyMeta{
+		ReplyID:     "reply-live-v1",
+		SessionID:   "s-live-v1",
+		ExternalRef: json.RawMessage(`{"card_id":"c-live","sequence":1}`),
+		OwnerPID:    88881,
+	}); err != nil {
+		t.Fatalf("SaveActiveReply live: %v", err)
+	}
+	if err := rt.store.SaveActiveReply(ctx, "mockbot", "th-crashed-orphan", &channels.ActiveReplyMeta{
+		ReplyID:     "reply-dead-v1",
+		SessionID:   "s-dead-v1",
+		ExternalRef: json.RawMessage(`{"card_id":"c-dead","sequence":2}`),
+		OwnerPID:    88882,
+	}); err != nil {
+		t.Fatalf("SaveActiveReply dead: %v", err)
+	}
+
+	d.onChannelConnected(rt, "mockbot")
+
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "flushed pending terminal reply", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-pend-1" && r.Phase == channelv1.ChatReplyFinish && r.Text == "recovered after reconnect"
+	})
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "reconciled orphan error", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-dead-v1" && r.Phase == channelv1.ChatReplyError && strings.Contains(r.Error, "服务已重启或异常中断")
+	})
+
+	liveBind, err := rt.store.GetChatBinding(ctx, "mockbot", "th-live-handoff")
+	if err != nil || channels.ParseActiveReplyMeta(liveBind.Metadata) == nil {
+		t.Fatalf("live foreign PID active_reply must be preserved during hot-reload, got %s err=%v", string(liveBind.Metadata), err)
+	}
+	deadBind, err := rt.store.GetChatBinding(ctx, "mockbot", "th-crashed-orphan")
+	if err != nil || channels.ParseActiveReplyMeta(deadBind.Metadata) != nil {
+		t.Fatalf("dead PID active_reply must be cleared after reconcile, got %s err=%v", string(deadBind.Metadata), err)
+	}
+
+	stStop := newChannelReplyStreamerWithOptions(
+		d, rt.host, chatSvc, "s-obs-1", "sub-obs-stop", "reply-obs-stop", "mockbot", "th-obs-1", "",
+		channelReplyStreamerOptions{interactive: true, flushInterval: 30 * time.Millisecond},
+	)
+	stStop.Start()
+	stStop.SetSubmission("u-stop-1", true, 1)
+	stopRes, err := rt.router.HandleInboundMessage(ctx, "mockbot", channelv1.InboundMessageParams{
+		EventID: "ev-obs-stop", ThreadID: "th-obs-1", SenderID: "owner-1", Text: "/stop",
+	})
+	if err != nil || !stopRes.Accepted || !strings.Contains(stopRes.ReplyText, "Stopped running task") {
+		t.Fatalf("/stop = (%+v, %v)", stopRes, err)
+	}
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "stopped queued streamer error", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-stop" && r.Phase == channelv1.ChatReplyError && strings.Contains(r.Error, "/stop")
+	})
 }
