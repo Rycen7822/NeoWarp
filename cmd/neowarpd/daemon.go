@@ -196,6 +196,7 @@ type Daemon struct {
 	handoffDone           chan struct{}
 	handoffSessions       map[string]struct{}
 	handoffInflight       int
+	channelRelayEP        ipc.Endpoint
 	releasePrimaryLock    func()
 	closePrimaryListener  func()
 	releasePrimaryHandoff func(string)

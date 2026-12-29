@@ -15,8 +15,10 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/channels"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -232,6 +234,11 @@ func runDaemonMockChannelHelper() {
 					_ = os.WriteFile(apFile, rawParams, 0o600)
 				}
 				return channelv1.ApprovalPromptResult{ExternalRef: json.RawMessage(`{"card_id":"appr-card-1"}`)}, nil
+			case channelv1.MethodChatReply:
+				if repFile := os.Getenv("NEOWARP_CHAT_REPLY_FILE"); repFile != "" {
+					_ = os.WriteFile(repFile, rawParams, 0o600)
+				}
+				return channelv1.ChatReplyResult{ExternalRef: json.RawMessage(`{"card_id":"reply-card-1","sequence":1}`)}, nil
 			case channelv1.MethodChannelShutdown:
 				if marker != "" {
 					_ = os.WriteFile(marker, []byte("shutdown\n"), 0o600)
@@ -450,5 +457,156 @@ func TestChannelBotBindingAndProactiveApprovalPush(t *testing.T) {
 	}
 	if got, ok := d.policyEngine().GetApproval("appr-bot-push-1"); !ok || got.Status != policy.ApprovalApproved {
 		t.Fatalf("policy approval status = (%+v, %v), want approved", got, ok)
+	}
+}
+
+func TestChannelReplyRelaysToNewPrimaryDuringHandoffDrain(t *testing.T) {
+	if os.Getenv("NEOWARP_DAEMON_MOCK_CHANNEL") == "1" {
+		runDaemonMockChannelHelper()
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	setupDaemonWithMockChannel := func(replyFile string) (*Daemon, string) {
+		dir := t.TempDir()
+		chDir := channels.PluginDir(dir)
+		if err := os.MkdirAll(chDir, 0o755); err != nil {
+			t.Fatalf("mkdir channels.d: %v", err)
+		}
+		manifest := channelv1.Manifest{
+			ProtocolVersion: 1,
+			ID:              "mockbot",
+			DisplayName:     "Mock Channel Bot",
+			Command:         exe,
+			Args:            []string{"-test.run=TestChannelReplyRelaysToNewPrimaryDuringHandoffDrain"},
+			Env: map[string]string{
+				"NEOWARP_DAEMON_MOCK_CHANNEL": "1",
+				"NEOWARP_CHAT_REPLY_FILE":     replyFile,
+			},
+			Capabilities: channelv1.Capabilities{StreamingChat: true},
+		}
+		raw, _ := json.Marshal(manifest)
+		if err := os.WriteFile(filepath.Join(chDir, "mockbot.json"), raw, 0o600); err != nil {
+			t.Fatalf("write manifest: %v", err)
+		}
+		d, err := newDaemonWithOptions(ctx, Config{DataDir: dir}, nil, nil, daemonOptions{})
+		if err != nil {
+			t.Fatalf("newDaemonWithOptions: %v", err)
+		}
+		t.Cleanup(d.Close)
+		cfgParams, _ := json.Marshal(rpcv1.ChannelConfigureParams{
+			ChannelID:      "mockbot",
+			Enabled:        true,
+			AllowedSenders: []string{"owner-1"},
+		})
+		if _, err := d.handleChannelConfigure(ctx, cfgParams); err != nil {
+			t.Fatalf("channel.configure: %v", err)
+		}
+		return d, dir
+	}
+
+	v1ReplyFile := filepath.Join(t.TempDir(), "v1-reply.json")
+	v2ReplyFile := filepath.Join(t.TempDir(), "v2-reply.json")
+	d1, _ := setupDaemonWithMockChannel(v1ReplyFile)
+	d2, d2Dir := setupDaemonWithMockChannel(v2ReplyFile)
+
+	v2EP, err := ipc.DefaultEndpoint(d2Dir)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint d2: %v", err)
+	}
+	v2Ln, err := ipc.Listen(v2EP)
+	if err != nil {
+		t.Fatalf("Listen d2: %v", err)
+	}
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		_ = d2.server.Serve(serveCtx, v2Ln)
+	}()
+	t.Cleanup(func() {
+		serveCancel()
+		_ = v2Ln.Close()
+		<-serveDone
+	})
+
+	d1.channelRelayEP = v2EP
+	chatSvc, err := d1.ensureChatService(ctx)
+	if err != nil {
+		t.Fatalf("ensureChatService d1: %v", err)
+	}
+	if _, err := chatSvc.CreateSession(ctx, chat.CreateSessionRequest{
+		ID:           "s-handoff-reply",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "codex",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	rt1 := d1.currentChannelsRuntime()
+	st := newChannelReplyStreamer(d1, rt1.host, chatSvc, "s-handoff-reply", "sub-hr-1", "reply-hr-1", "mockbot", "th-feishu-1", "")
+	st.Start()
+
+	d1.handoffDraining.Store(true)
+	d1.shutdownChannels(ctx)
+
+	st.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: true,
+		Items: []chatjournal.WireItem{{
+			ItemID:         "asst-1",
+			Kind:           chatjournal.ItemKindMessage,
+			Role:           "assistant",
+			LifecycleState: "completed",
+			Text:           "completed answer after hot reload",
+		}},
+	})
+	st.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: false,
+	})
+
+	deadline := time.Now().Add(6 * time.Second)
+	var rawReply []byte
+	for time.Now().Before(deadline) {
+		if data, rerr := os.ReadFile(v2ReplyFile); rerr == nil && len(data) > 0 {
+			rawReply = data
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(rawReply) == 0 {
+		t.Fatal("timed out waiting for v2 primary daemon to receive relayed chat.reply after v1 handoff drain")
+	}
+	var got channelv1.ChatReplyParams
+	if err := json.Unmarshal(rawReply, &got); err != nil {
+		t.Fatalf("unmarshal relayed chat.reply: %v", err)
+	}
+	if got.Phase != channelv1.ChatReplyFinish || got.ExternalThreadID != "th-feishu-1" ||
+		got.Text != "completed answer after hot reload" {
+		t.Fatalf("unexpected relayed chat.reply: %+v", got)
+	}
+	if _, statErr := os.Stat(v1ReplyFile); statErr == nil {
+		t.Fatal("closed v1 channel plugin must not receive reply during handoff drain")
+	}
+	inflightDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(inflightDeadline) {
+		d1.handoffMu.Lock()
+		in := d1.handoffInflight
+		d1.handoffMu.Unlock()
+		if in == 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	d1.handoffMu.Lock()
+	defer d1.handoffMu.Unlock()
+	if d1.handoffInflight != 0 {
+		t.Fatalf("d1.handoffInflight = %d after reply delivery, want 0", d1.handoffInflight)
 	}
 }
