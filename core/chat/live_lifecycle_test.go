@@ -5690,3 +5690,417 @@ func TestSendEmitsImmediateUserWireEventForLiveSubscribers(t *testing.T) {
 		t.Fatal("timed out waiting for immediate user WireItem from Service.Send")
 	}
 }
+
+func TestExternalTranscriptCatchUpOnHistoryPageAndSend(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	rootDir := t.TempDir()
+	provSID := "conv-ext-sync-1"
+	logsDir := filepath.Join(rootDir, "antigravity-cli", "brain", provSID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+	trPath := filepath.Join(logsDir, "transcript.jsonl")
+	fullPath := filepath.Join(logsDir, "transcript_full.jsonl")
+
+	writeLines := func(path string, lines []string) {
+		t.Helper()
+		content := strings.Join(lines, "\n") + "\n"
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	t0 := time.Date(2026, 12, 29, 22, 50, 0, 0, time.UTC)
+	initialShort := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T22:40:00Z","content":"<USER_REQUEST>prior compacted summary</USER_REQUEST>"}`,
+		`{"step_index":10,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T22:50:00Z","content":"<USER_REQUEST>继续</USER_REQUEST>"}`,
+		`{"step_index":11,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T22:50:10Z","content":"第一次回复完成"}`,
+		`{"step_index":12,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T22:55:00Z","content":"<USER_REQUEST>继续</USER_REQUEST>"}`,
+		`{"step_index":13,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T22:55:02Z","thinking":"check status",` +
+			`"tool_calls":[{"name":"run_command","args":{"CommandLine":"\"git status\""}}]}`,
+		`{"step_index":14,"source":"MODEL","type":"GENERIC","status":"DONE",` +
+			`"created_at":"2026-12-29T22:55:05Z",` +
+			`"content":"Created At: 2026-12-29T22:55:05Z\nOn branch main\nnothing to commit"}`,
+		`{"step_index":15,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T22:55:08Z","content":"truncated...","truncated_fields":["content"]}`,
+		`{not valid json line`,
+	}
+	fullLines := []string{
+		`{"step_index":15,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T22:55:08Z","content":"来自外部 agy --hub 的完整回复内容"}`,
+	}
+	writeLines(trPath, initialShort)
+	writeLines(fullPath, fullLines)
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		RevertProvider: func(context.Context, checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error) {
+			return checkpoints.RewindProviderOutcome{OK: true}, nil
+		},
+		ResolveExternalTranscript: func(_ context.Context, sess chatjournal.Session) (string, error) {
+			if sess.ProviderSessionID == provSID {
+				return trPath, nil
+			}
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	snap, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:                "s-ext-sync",
+		WorkspaceDir:      t.TempDir(),
+		ProviderKind:      "antigravity",
+		ProviderSessionID: provSID,
+		AccountHome:       rootDir,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	epoch := snap.State.Epoch
+	seedItems := []chatjournal.Item{
+		{
+			SessionID: "s-ext-sync", Epoch: epoch, ItemID: "u-1", Ordinal: 1, Sequence: 1,
+			TurnItemID: "turn-u-1", Kind: chatjournal.ItemKindMessage, Role: "user",
+			LifecycleState: "completed", PayloadJSON: `{"text":"继续"}`, CreatedAt: t0, UpdatedAt: t0,
+		},
+		{
+			SessionID: "s-ext-sync", Epoch: epoch, ItemID: "asst-1", Ordinal: 2, Sequence: 2,
+			TurnItemID: "turn-u-1", Kind: chatjournal.ItemKindMessage, Role: "assistant",
+			LifecycleState: "completed", PayloadJSON: `{"text":"第一次回复完成"}`,
+			CreatedAt: t0.Add(10 * time.Second), UpdatedAt: t0.Add(10 * time.Second),
+		},
+	}
+	if err := svc.journal.UpsertItems(ctx, seedItems); err != nil {
+		t.Fatalf("seed UpsertItems: %v", err)
+	}
+
+	page1, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-ext-sync"})
+	if err != nil {
+		t.Fatalf("HistoryPage 1: %v", err)
+	}
+	var userTexts, asstTexts, thinkTexts []string
+	var toolOutputs []string
+	var toolNames []string
+	for _, it := range page1.Items {
+		switch {
+		case it.Kind == chatjournal.ItemKindMessage && it.Role == "user":
+			userTexts = append(userTexts, extractJSONPayloadText(it.PayloadJSON))
+		case it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant":
+			asstTexts = append(asstTexts, extractJSONPayloadText(it.PayloadJSON))
+		case it.Kind == chatjournal.ItemKindMessage && it.Role == "reasoning":
+			thinkTexts = append(thinkTexts, extractJSONPayloadText(it.PayloadJSON))
+		case it.Kind == chatjournal.ItemKindToolCall:
+			var tp struct {
+				ToolName string `json:"tool_name"`
+				Output   string `json:"output"`
+			}
+			_ = json.Unmarshal([]byte(it.PayloadJSON), &tp)
+			toolNames = append(toolNames, tp.ToolName)
+			toolOutputs = append(toolOutputs, tp.Output)
+		}
+	}
+	if len(userTexts) != 2 || userTexts[0] != "继续" || userTexts[1] != "继续" {
+		t.Fatalf("userTexts = %v, want [继续, 继续] (second external turn with identical prompt must be caught up)", userTexts)
+	}
+	if len(asstTexts) != 2 || asstTexts[0] != "第一次回复完成" || asstTexts[1] != "来自外部 agy --hub 的完整回复内容" {
+		t.Fatalf("asstTexts = %v, want full enriched external assistant reply without duplicate", asstTexts)
+	}
+	if len(thinkTexts) != 1 || thinkTexts[0] != "check status" {
+		t.Fatalf("thinkTexts = %v, want [check status]", thinkTexts)
+	}
+	if len(toolNames) != 1 || toolNames[0] != "run_command" || !strings.Contains(toolOutputs[0], "nothing to commit") {
+		t.Fatalf("tools = names:%v outputs:%v, want paired run_command output", toolNames, toolOutputs)
+	}
+
+	page2, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-ext-sync"})
+	if err != nil {
+		t.Fatalf("HistoryPage 2: %v", err)
+	}
+	if len(page2.Items) != len(page1.Items) || page2.HeadCursor.Sequence != page1.HeadCursor.Sequence {
+		t.Fatalf("second HistoryPage was not idempotent: items %d->%d seq %d->%d",
+			len(page1.Items), len(page2.Items), page1.HeadCursor.Sequence, page2.HeadCursor.Sequence)
+	}
+
+	extTurn2 := append(initialShort,
+		`{"step_index":16,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",`+
+			`"created_at":"2026-12-29T22:56:00Z","content":"<USER_REQUEST>外部补充问题</USER_REQUEST>"}`,
+		`{"step_index":17,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",`+
+			`"created_at":"2026-12-29T22:56:05Z","content":"外部补充回答"}`,
+	)
+	writeLines(trPath, extTurn2)
+
+	if _, err := svc.Send(ctx, SendRequest{
+		SessionID: "s-ext-sync",
+		MessageID: "u-neowarp-next",
+		Text:      "回到 NeoWarp 继续问",
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	page3, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-ext-sync"})
+	if err != nil {
+		t.Fatalf("HistoryPage 3: %v", err)
+	}
+	var orderedUsers []string
+	for _, it := range page3.Items {
+		if it.Kind == chatjournal.ItemKindMessage && it.Role == "user" {
+			orderedUsers = append(orderedUsers, extractJSONPayloadText(it.PayloadJSON))
+		}
+	}
+	wantUsers := []string{"继续", "继续", "外部补充问题", "回到 NeoWarp 继续问"}
+	if !slices.Equal(orderedUsers, wantUsers) {
+		t.Fatalf("orderedUsers = %v, want %v", orderedUsers, wantUsers)
+	}
+}
+
+func TestExternalTranscriptLiveSubscriberPollAndToolUpgrade(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	trPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	provSID := "conv-ext-poll-1"
+
+	writeLines := func(lines []string) {
+		t.Helper()
+		if err := os.WriteFile(trPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatalf("write transcript: %v", err)
+		}
+	}
+	baseLines := []string{
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T23:00:00Z","content":"<USER_REQUEST>hello</USER_REQUEST>"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T23:00:02Z","content":"world"}`,
+	}
+	writeLines(baseLines)
+
+	svc, err := NewService(ServiceOptions{
+		DB:                       db,
+		AttachmentsDir:           filepath.Join(t.TempDir(), "att"),
+		ExternalSyncPollInterval: 25 * time.Millisecond,
+		ResolveExternalTranscript: func(_ context.Context, sess chatjournal.Session) (string, error) {
+			if sess.ProviderSessionID == provSID {
+				return trPath, nil
+			}
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	snap, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:                "s-ext-poll",
+		WorkspaceDir:      t.TempDir(),
+		ProviderKind:      "antigravity",
+		ProviderSessionID: provSID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := svc.journal.UpsertItems(ctx, []chatjournal.Item{
+		{
+			SessionID: "s-ext-poll", Epoch: snap.State.Epoch, ItemID: "u-0", Ordinal: 1, Sequence: 1,
+			TurnItemID: "turn-0", Kind: chatjournal.ItemKindMessage, Role: "user",
+			LifecycleState: "completed", PayloadJSON: `{"text":"hello"}`,
+		},
+		{
+			SessionID: "s-ext-poll", Epoch: snap.State.Epoch, ItemID: "a-0", Ordinal: 2, Sequence: 2,
+			TurnItemID: "turn-0", Kind: chatjournal.ItemKindMessage, Role: "assistant",
+			LifecycleState: "completed", PayloadJSON: `{"text":"world"}`,
+		},
+	}); err != nil {
+		t.Fatalf("seed UpsertItems: %v", err)
+	}
+
+	wireCh := make(chan chatjournal.WireEvent, 32)
+	unsub, _ := svc.SubscribeWireWithSnapshot("s-ext-poll", "sub-1", func(ev chatjournal.WireEvent) {
+		wireCh <- ev
+	})
+	defer unsub()
+
+	midTurn := append(slices.Clone(baseLines),
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",`+
+			`"created_at":"2026-12-29T23:01:00Z","content":"<USER_REQUEST>external live turn</USER_REQUEST>"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",`+
+			`"created_at":"2026-12-29T23:01:01Z","tool_calls":[{"name":"read_file","args":{"Path":"\"README.md\""}}]}`,
+	)
+	writeLines(midTurn)
+
+	wireDec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{
+		TextAppend:       true,
+		ToolOutputAppend: true,
+	})
+	var runningToolID string
+	deadline := time.After(3 * time.Second)
+	for runningToolID == "" {
+		select {
+		case ev := <-wireCh:
+			ev, _ = wireDec.Decode(ev)
+			for _, it := range ev.Items {
+				if it.Kind == chatjournal.ItemKindToolCall && it.ToolName == "read_file" && it.LifecycleState == "running" {
+					runningToolID = it.ItemID
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for live external running tool call")
+		}
+	}
+
+	doneTurn := append(slices.Clone(midTurn),
+		`{"step_index":5,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-29T23:01:03Z","content":"README contents ok"}`,
+		`{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-29T23:01:05Z","content":"done reading"}`,
+	)
+	writeLines(doneTurn)
+
+	gotCompletedTool := false
+	gotFinalAsst := false
+	deadline2 := time.After(3 * time.Second)
+	for !gotCompletedTool || !gotFinalAsst {
+		select {
+		case ev := <-wireCh:
+			ev, _ = wireDec.Decode(ev)
+			for _, it := range ev.Items {
+				if it.ItemID == runningToolID && it.LifecycleState == "completed" && strings.Contains(it.OutputHead, "README contents ok") {
+					gotCompletedTool = true
+				}
+				if it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant" && it.Text == "done reading" {
+					gotFinalAsst = true
+				}
+			}
+		case <-deadline2:
+			t.Fatalf("timed out waiting for live tool upgrade / final reply (tool=%v asst=%v)", gotCompletedTool, gotFinalAsst)
+		}
+	}
+}
+
+func TestExternalTranscriptRewindBaselineSkipsRewoundTurns(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	trPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	provSID := "conv-ext-rewind-1"
+
+	writeLines := func(lines []string) {
+		t.Helper()
+		if err := os.WriteFile(trPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatalf("write transcript: %v", err)
+		}
+	}
+	beforeRewind := []string{
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T23:10:00Z","content":"<USER_REQUEST>turn one</USER_REQUEST>"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T23:10:02Z","content":"reply one"}`,
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",` +
+			`"created_at":"2026-12-29T23:11:00Z","content":"<USER_REQUEST>turn two rewound</USER_REQUEST>"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",` +
+			`"created_at":"2026-12-29T23:11:02Z","content":"reply two rewound"}`,
+	}
+	writeLines(beforeRewind)
+
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+		RevertProvider: func(context.Context, checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error) {
+			return checkpoints.RewindProviderOutcome{OK: true}, nil
+		},
+		ResolveExternalTranscript: func(_ context.Context, sess chatjournal.Session) (string, error) {
+			if sess.ProviderSessionID == provSID {
+				return trPath, nil
+			}
+			return "", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	snap, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:                "s-ext-rewind",
+		WorkspaceDir:      t.TempDir(),
+		ProviderKind:      "antigravity",
+		ProviderSessionID: provSID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	ep := snap.State.Epoch
+	if err := svc.journal.UpsertItems(ctx, []chatjournal.Item{
+		{
+			SessionID: "s-ext-rewind", Epoch: ep, ItemID: "u-1", Ordinal: 1, Sequence: 1,
+			TurnItemID: "t-1", Kind: chatjournal.ItemKindMessage, Role: "user",
+			LifecycleState: "completed", PayloadJSON: `{"text":"turn one"}`,
+		},
+		{
+			SessionID: "s-ext-rewind", Epoch: ep, ItemID: "a-1", Ordinal: 2, Sequence: 2,
+			TurnItemID: "t-1", Kind: chatjournal.ItemKindMessage, Role: "assistant",
+			LifecycleState: "completed", PayloadJSON: `{"text":"reply one"}`,
+		},
+		{
+			SessionID: "s-ext-rewind", Epoch: ep, ItemID: "u-2", Ordinal: 3, Sequence: 3,
+			TurnItemID: "t-2", Kind: chatjournal.ItemKindMessage, Role: "user",
+			LifecycleState: "completed", PayloadJSON: `{"text":"turn two rewound"}`,
+		},
+		{
+			SessionID: "s-ext-rewind", Epoch: ep, ItemID: "a-2", Ordinal: 4, Sequence: 4,
+			TurnItemID: "t-2", Kind: chatjournal.ItemKindMessage, Role: "assistant",
+			LifecycleState: "completed", PayloadJSON: `{"text":"reply two rewound"}`,
+		},
+	}); err != nil {
+		t.Fatalf("seed UpsertItems: %v", err)
+	}
+
+	if _, err := svc.RewindSession(ctx, RewindRequest{
+		SessionID: "s-ext-rewind",
+		ItemID:    "u-2",
+	}); err != nil {
+		t.Fatalf("RewindSession: %v", err)
+	}
+
+	pageAfterRewind, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-ext-rewind"})
+	if err != nil {
+		t.Fatalf("HistoryPage after rewind: %v", err)
+	}
+	for _, it := range pageAfterRewind.Items {
+		if strings.Contains(it.PayloadJSON, "rewound") {
+			t.Fatalf("rewound item unexpectedly re-imported: %+v", it)
+		}
+	}
+
+	afterRewind := append(slices.Clone(beforeRewind),
+		`{"step_index":5,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",`+
+			`"created_at":"2026-12-29T23:12:00Z","content":"<USER_REQUEST>turn after rewind</USER_REQUEST>"}`,
+		`{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",`+
+			`"created_at":"2026-12-29T23:12:02Z","content":"reply after rewind"}`,
+	)
+	writeLines(afterRewind)
+
+	pagePostExt, err := svc.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-ext-rewind"})
+	if err != nil {
+		t.Fatalf("HistoryPage post external: %v", err)
+	}
+	foundNew := false
+	for _, it := range pagePostExt.Items {
+		if strings.Contains(it.PayloadJSON, "rewound") {
+			t.Fatalf("rewound item leaked after post-rewind sync: %+v", it)
+		}
+		if it.Kind == chatjournal.ItemKindMessage && it.Role == "assistant" &&
+			extractJSONPayloadText(it.PayloadJSON) == "reply after rewind" {
+			foundNew = true
+		}
+	}
+	if !foundNew {
+		t.Fatal("expected post-rewind external reply to be synced")
+	}
+}

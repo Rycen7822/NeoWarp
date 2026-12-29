@@ -1,0 +1,1754 @@
+package chat
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/termback"
+	"github.com/Rycen7822/NeoWarp/core/workspace"
+	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
+)
+
+const (
+	defaultExternalSyncPollInterval = 2 * time.Second
+	maxExternalSyncReadBytes        = 8 << 20
+	externalSyncAnchorUserWindow    = 12
+)
+
+type externalTranscriptSyncState struct {
+	providerKind      string
+	providerSessionID string
+	envID             string
+	accountHome       string
+	epoch             string
+	transcriptPath    string
+	fileVersion       *sessions.FileVersion
+	lastJournalSeq    int64
+	baselineOffset    int64
+	baselineBoundary  []byte
+	hasBaseline       bool
+	lastTurnStartOff  int64
+	lastTurnBoundary  []byte
+	hasLastTurnStart  bool
+	hasPendingTool    bool
+	lastCheckedAt     time.Time
+}
+
+type externalDecodedMsg struct {
+	msg        sessions.ChatMessage
+	lineOffset int64
+}
+
+type dbUserAnchor struct {
+	itemID    string
+	text      string
+	norm      string
+	createdAt time.Time
+}
+
+type dbTranscriptAnchor struct {
+	totalContentItems      int
+	dbUsers                []dbUserAnchor
+	lastAsstText           string
+	lastAsstNorm           string
+	hasNonUserAfterLastUsr bool
+	lastItemAt             time.Time
+	lastContentIsExternal  bool
+	lastExternalRecordID   string
+	existingExtItems       map[string]existingExtItemInfo
+}
+
+type existingExtItemInfo struct {
+	payloadJSON string
+	lifecycle   string
+	blobLen     int
+}
+
+func (s *Service) externalSyncLockFor(sessionID string) *sync.Mutex {
+	s.extSyncMu.Lock()
+	defer s.extSyncMu.Unlock()
+	if s.extSyncLocks == nil {
+		s.extSyncLocks = make(map[string]*sync.Mutex)
+	}
+	mu := s.extSyncLocks[sessionID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		s.extSyncLocks[sessionID] = mu
+	}
+	return mu
+}
+
+func (s *Service) resetExternalSyncState(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" {
+		return
+	}
+	s.extSyncMu.Lock()
+	delete(s.extSyncStates, sid)
+	s.extSyncMu.Unlock()
+}
+
+func (s *Service) effectiveExternalSyncPollInterval() time.Duration {
+	if s != nil && s.opts.ExternalSyncPollInterval > 0 {
+		return s.opts.ExternalSyncPollInterval
+	}
+	return defaultExternalSyncPollInterval
+}
+
+func (s *Service) ensureExternalSyncPoller(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" || s.liveCtx == nil || s.isSessionClosed(sid) {
+		return
+	}
+	s.extSyncMu.Lock()
+	if s.extSyncPollers == nil {
+		s.extSyncPollers = make(map[string]context.CancelFunc)
+	}
+	if _, exists := s.extSyncPollers[sid]; exists {
+		s.extSyncMu.Unlock()
+		return
+	}
+	pctx, cancel := context.WithCancel(s.liveCtx)
+	s.extSyncPollers[sid] = cancel
+	s.extSyncMu.Unlock()
+
+	s.liveWG.Add(1)
+	go func() {
+		defer s.liveWG.Done()
+		defer func() {
+			s.extSyncMu.Lock()
+			if cur, ok := s.extSyncPollers[sid]; ok {
+				delete(s.extSyncPollers, sid)
+				cur()
+			}
+			s.extSyncMu.Unlock()
+		}()
+		ticker := time.NewTicker(s.effectiveExternalSyncPollInterval())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pctx.Done():
+				return
+			case <-ticker.C:
+				if !s.hasWireSubscribers(sid) || s.isSessionClosed(sid) {
+					return
+				}
+				if s.isTurnRunning(sid) || s.hasActiveDispatch(sid) {
+					continue
+				}
+				syncCtx, syncCancel := context.WithTimeout(pctx, 2*time.Second)
+				_, _ = s.syncExternalTranscript(syncCtx, sid, true, true)
+				syncCancel()
+			}
+		}
+	}()
+}
+
+func (s *Service) stopExternalSyncPoller(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" {
+		return
+	}
+	s.extSyncMu.Lock()
+	cancel := s.extSyncPollers[sid]
+	delete(s.extSyncPollers, sid)
+	s.extSyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Service) stopAllExternalSyncPollers() {
+	if s == nil {
+		return
+	}
+	s.extSyncMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.extSyncPollers))
+	for _, cancel := range s.extSyncPollers {
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+	}
+	clear(s.extSyncPollers)
+	s.extSyncMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Service) hasWireSubscribers(sessionID string) bool {
+	if s == nil {
+		return false
+	}
+	s.streamMu.Lock()
+	st := s.streams[sessionID]
+	s.streamMu.Unlock()
+	if st == nil {
+		return false
+	}
+	st.emitMu.Lock()
+	n := len(st.subscribers)
+	st.emitMu.Unlock()
+	return n > 0
+}
+
+// markExternalTranscriptBaseline pins the current transcript EOF for the active epoch
+// after a rewind so rewound turns remaining on disk are never re-imported.
+func (s *Service) markExternalTranscriptBaseline(ctx context.Context, sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" || ctx.Err() != nil {
+		return
+	}
+	mu := s.externalSyncLockFor(sid)
+	mu.Lock()
+	defer mu.Unlock()
+
+	sess, state, err := s.journal.GetSessionAndState(ctx, sid)
+	if err != nil || isSessionRecordClosed(sess) || strings.TrimSpace(sess.ProviderSessionID) == "" {
+		s.resetExternalSyncState(sid)
+		return
+	}
+	transcriptPath, err := s.resolveExternalTranscriptPath(ctx, sess)
+	if err != nil || transcriptPath == "" {
+		s.resetExternalSyncState(sid)
+		return
+	}
+	ver, err := sessions.ReadFileVersion(transcriptPath)
+	if err != nil {
+		s.resetExternalSyncState(sid)
+		return
+	}
+	boundary, _ := readBoundaryRaw(transcriptPath, ver.Size)
+	st := &externalTranscriptSyncState{
+		providerKind:      CanonicalProvider(sess.ProviderKind),
+		providerSessionID: strings.TrimSpace(sess.ProviderSessionID),
+		envID:             strings.TrimSpace(sess.EnvID),
+		accountHome:       strings.TrimSpace(sess.AccountHome),
+		epoch:             state.Epoch,
+		transcriptPath:    transcriptPath,
+		fileVersion:       &ver,
+		lastJournalSeq:    state.LastSequence,
+		baselineOffset:    ver.Size,
+		baselineBoundary:  boundary,
+		hasBaseline:       true,
+		lastCheckedAt:     time.Now().UTC(),
+	}
+	s.extSyncMu.Lock()
+	if s.extSyncStates == nil {
+		s.extSyncStates = make(map[string]*externalTranscriptSyncState)
+	}
+	s.extSyncStates[sid] = st
+	s.extSyncMu.Unlock()
+}
+
+// syncExternalTranscript catches up external provider turns into chat_items.
+func (s *Service) syncExternalTranscript(
+	ctx context.Context,
+	sessionID string,
+	emitWire bool,
+	skipWSL bool,
+) (int, error) {
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || sid == "" || s.journal == nil || s.db == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil || s.isSessionClosed(sid) || s.isTurnRunning(sid) || s.hasActiveDispatch(sid) {
+		return 0, nil
+	}
+
+	mu := s.externalSyncLockFor(sid)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if ctx.Err() != nil || s.isSessionClosed(sid) || s.isTurnRunning(sid) || s.hasActiveDispatch(sid) {
+		return 0, nil
+	}
+
+	sess, state, err := s.journal.GetSessionAndState(ctx, sid)
+	if err != nil || isSessionRecordClosed(sess) {
+		return 0, nil
+	}
+	if strings.TrimSpace(state.ActiveTurnItemID) != "" || s.isOwnedByAnotherLiveProcess(ctx, sid) {
+		return 0, nil
+	}
+	provSID := strings.TrimSpace(sess.ProviderSessionID)
+	if provSID == "" {
+		return 0, nil
+	}
+	family := termback.NormalizeAgent(sess.ProviderKind)
+	if family == "" {
+		return 0, nil
+	}
+	if skipWSL && s.isWSLSession(ctx, sess) {
+		return 0, nil
+	}
+
+	startClearGen := s.sessionClearGen(sid)
+	canonProv := CanonicalProvider(sess.ProviderKind)
+
+	s.extSyncMu.Lock()
+	prev := s.extSyncStates[sid]
+	var prevCopy externalTranscriptSyncState
+	hasPrev := prev != nil &&
+		prev.providerKind == canonProv &&
+		prev.providerSessionID == provSID &&
+		prev.envID == strings.TrimSpace(sess.EnvID) &&
+		prev.accountHome == strings.TrimSpace(sess.AccountHome) &&
+		prev.epoch == state.Epoch
+	if hasPrev {
+		prevCopy = *prev
+	}
+	s.extSyncMu.Unlock()
+
+	transcriptPath := ""
+	if hasPrev && prevCopy.transcriptPath != "" {
+		if !skipWSL || !wspath.IsWSLUNC(prevCopy.transcriptPath) {
+			if _, statErr := os.Stat(prevCopy.transcriptPath); statErr == nil {
+				transcriptPath = prevCopy.transcriptPath
+			}
+		}
+	}
+	if transcriptPath == "" {
+		resolved, rerr := s.resolveExternalTranscriptPath(ctx, sess)
+		if rerr != nil || resolved == "" {
+			return 0, nil
+		}
+		if skipWSL && wspath.IsWSLUNC(resolved) {
+			return 0, nil
+		}
+		transcriptPath = resolved
+	}
+	if wspath.IsWSLUNC(transcriptPath) {
+		if err := termback.GuardWSLPath(ctx, transcriptPath, s.opts.WSLRunningChecker); err != nil {
+			return 0, nil
+		}
+	}
+
+	curVer, err := sessions.ReadFileVersion(transcriptPath)
+	if err != nil {
+		return 0, nil
+	}
+	if hasPrev && prevCopy.fileVersion != nil &&
+		!sessions.FileVersionChanged(curVer, *prevCopy.fileVersion) &&
+		prevCopy.lastJournalSeq == state.LastSequence &&
+		!prevCopy.hasPendingTool {
+		return 0, nil
+	}
+
+	useBaselineOnly := false
+	readStartOffset := int64(0)
+	if hasPrev && prevCopy.hasBaseline && prevCopy.baselineOffset > 0 {
+		curBound, berr := sessions.BoundaryFingerprint(transcriptPath, prevCopy.baselineOffset)
+		if berr == nil {
+			_, replaced := sessions.DetectFileReplacement(
+				curVer, prevCopy.fileVersion, prevCopy.baselineOffset, prevCopy.baselineBoundary, curBound,
+			)
+			if !replaced {
+				useBaselineOnly = true
+				readStartOffset = prevCopy.baselineOffset
+			}
+		}
+	}
+	useTurnFastPath := false
+	if !useBaselineOnly && hasPrev && prevCopy.hasLastTurnStart &&
+		prevCopy.lastJournalSeq == state.LastSequence &&
+		prevCopy.lastTurnStartOff > 0 && curVer.Size >= prevCopy.lastTurnStartOff {
+		curBound, berr := sessions.BoundaryFingerprint(transcriptPath, prevCopy.lastTurnStartOff)
+		if berr == nil {
+			_, replaced := sessions.DetectFileReplacement(
+				curVer, prevCopy.fileVersion, prevCopy.lastTurnStartOff, prevCopy.lastTurnBoundary, curBound,
+			)
+			if !replaced {
+				useTurnFastPath = true
+				readStartOffset = prevCopy.lastTurnStartOff
+			}
+		}
+	}
+
+	decoded, err := readExternalTranscriptMessages(transcriptPath, family, readStartOffset)
+	if err != nil {
+		return 0, nil
+	}
+
+	anchor, err := s.loadDBTranscriptAnchor(ctx, sid, state.Epoch, state.ContextBoundary)
+	if err != nil {
+		return 0, nil
+	}
+
+	startIdx := 0
+	if (!useBaselineOnly && !useTurnFastPath) || prevCopy.lastJournalSeq != state.LastSequence {
+		startIdx = alignExternalTranscriptStart(anchor, decoded, state.ContextBoundary)
+	}
+
+	var toBuild []externalDecodedMsg
+	if startIdx >= 0 && startIdx < len(decoded) {
+		toBuild = decoded[startIdx:]
+	}
+
+	candidates, pendingTools := buildExternalJournalItems(sid, state.Epoch, provSID, toBuild)
+	var changed []externalBuiltItem
+	for _, cand := range candidates {
+		if prevInfo, exists := anchor.existingExtItems[cand.item.ItemID]; exists {
+			if prevInfo.payloadJSON == cand.item.PayloadJSON &&
+				prevInfo.lifecycle == cand.item.LifecycleState &&
+				prevInfo.blobLen == len(cand.item.OutputBlob) {
+				continue
+			}
+		}
+		changed = append(changed, cand)
+	}
+
+	finalJournalSeq := state.LastSequence
+	var wires []chatjournal.WireItem
+	if len(changed) > 0 {
+		persisted, newSeq, builtWires := s.commitExternalItems(
+			ctx, sid, state.Epoch, provSID, startClearGen, changed,
+		)
+		if !persisted {
+			return 0, nil
+		}
+		finalJournalSeq = newSeq
+		wires = builtWires
+	}
+
+	nextState := &externalTranscriptSyncState{
+		providerKind:      canonProv,
+		providerSessionID: provSID,
+		envID:             strings.TrimSpace(sess.EnvID),
+		accountHome:       strings.TrimSpace(sess.AccountHome),
+		epoch:             state.Epoch,
+		transcriptPath:    transcriptPath,
+		fileVersion:       &curVer,
+		lastJournalSeq:    finalJournalSeq,
+		hasPendingTool:    pendingTools > 0,
+		lastCheckedAt:     time.Now().UTC(),
+	}
+	if useBaselineOnly {
+		nextState.hasBaseline = true
+		nextState.baselineOffset = prevCopy.baselineOffset
+		nextState.baselineBoundary = prevCopy.baselineBoundary
+	}
+	if off, ok := findLastUserTurnOffset(decoded); ok && off > 0 {
+		if b, berr := readBoundaryRaw(transcriptPath, off); berr == nil {
+			nextState.lastTurnStartOff = off
+			nextState.lastTurnBoundary = b
+			nextState.hasLastTurnStart = true
+		}
+	} else if useTurnFastPath {
+		nextState.lastTurnStartOff = prevCopy.lastTurnStartOff
+		nextState.lastTurnBoundary = prevCopy.lastTurnBoundary
+		nextState.hasLastTurnStart = true
+	}
+
+	s.extSyncMu.Lock()
+	if s.extSyncStates == nil {
+		s.extSyncStates = make(map[string]*externalTranscriptSyncState)
+	}
+	s.extSyncStates[sid] = nextState
+	s.extSyncMu.Unlock()
+
+	if emitWire && len(wires) > 0 && !s.isSessionClosed(sid) && s.sessionClearGen(sid) == startClearGen {
+		s.emitWireBatchAtClearGen(sid, state.Epoch, startClearGen, wires, false)
+	}
+	return len(wires), nil
+}
+
+func (s *Service) isWSLSession(ctx context.Context, sess chatjournal.Session) bool {
+	if resolveWSLDistro(sess.EnvID, "") != "" {
+		return true
+	}
+	if strings.TrimSpace(sess.EnvID) == "" && strings.TrimSpace(sess.WorkspaceID) != "" {
+		if wsEnv := s.lookupWorkspaceEnvID(ctx, sess.WorkspaceID); resolveWSLDistro(wsEnv, "") != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) resolveExternalTranscriptPath(ctx context.Context, sess chatjournal.Session) (string, error) {
+	if s.opts.ResolveExternalTranscript != nil {
+		return s.opts.ResolveExternalTranscript(ctx, sess)
+	}
+	pid := strings.TrimSpace(sess.ProviderSessionID)
+	if pid == "" {
+		return "", nil
+	}
+	family := termback.NormalizeAgent(sess.ProviderKind)
+	if family == "" {
+		return "", nil
+	}
+
+	envID := strings.TrimSpace(sess.EnvID)
+	if envID == "" && strings.TrimSpace(sess.WorkspaceID) != "" {
+		envID = s.lookupWorkspaceEnvID(ctx, sess.WorkspaceID)
+	}
+	wslDistro := resolveWSLDistro(envID, "")
+	cwd := strings.TrimSpace(sess.WorkspaceDir)
+	accountHome := strings.TrimSpace(sess.AccountHome)
+	var envMap map[string]string
+
+	if s.opts.ResolveSessionLaunch != nil && (strings.HasPrefix(sess.ID, "bot-") || (accountHome == "" && wslDistro == "")) {
+		ov := s.opts.ResolveSessionLaunch(ctx, sess, sess.ProviderKind)
+		if wslDistro == "" && strings.TrimSpace(ov.WSLDistro) != "" {
+			wslDistro = strings.TrimSpace(ov.WSLDistro)
+		}
+		if accountHome == "" && strings.TrimSpace(ov.AccountHome) != "" {
+			accountHome = strings.TrimSpace(ov.AccountHome)
+		}
+		if cwd == "" && strings.TrimSpace(ov.CWD) != "" {
+			cwd = strings.TrimSpace(ov.CWD)
+		}
+		if len(ov.Env) > 0 {
+			envMap = ov.Env
+		}
+	}
+
+	if family == "antigravity" {
+		return s.resolveExternalAntigravityPath(ctx, pid, wslDistro, cwd, accountHome, envMap)
+	}
+
+	home := ""
+	var mapper workspace.PathMapper
+	if wslDistro != "" {
+		if s.opts.WSLRunningChecker == nil {
+			return "", nil
+		}
+		running, err := s.opts.WSLRunningChecker.IsDistroRunning(ctx, wslDistro)
+		if err != nil || !running {
+			return "", nil
+		}
+		mapper = wspath.DefaultPathMapper(workspace.Host{
+			Kind:   workspace.HostWSL,
+			ID:     workspace.HostID(wslDistro),
+			Distro: wslDistro,
+		})
+		if u, ok := wspath.ParseWSLUNC(cwd); ok && strings.EqualFold(u.Distro, wslDistro) {
+			cwd = u.LinuxPath
+		}
+		home = inferExternalWSLHome(cwd, accountHome, envMap)
+	} else {
+		home, _ = os.UserHomeDir()
+	}
+
+	return termback.ResolveTranscriptPath(ctx, termback.ResolveOptions{
+		Agent:       family,
+		SessionID:   pid,
+		CWD:         cwd,
+		Home:        home,
+		Environment: envMap,
+		WSLDistro:   wslDistro,
+		HostOnly:    wslDistro == "",
+		WSLChecker:  s.opts.WSLRunningChecker,
+		PathMapper:  mapper,
+	})
+}
+
+func (s *Service) resolveExternalAntigravityPath(
+	ctx context.Context,
+	providerSessionID, wslDistro, cwd, accountHome string,
+	envMap map[string]string,
+) (string, error) {
+	if wslDistro != "" {
+		if s.opts.WSLRunningChecker == nil {
+			return "", nil
+		}
+		running, err := s.opts.WSLRunningChecker.IsDistroRunning(ctx, wslDistro)
+		if err != nil || !running {
+			return "", nil
+		}
+		if runtime.GOOS != "windows" {
+			return "", nil
+		}
+		mapper := wspath.DefaultPathMapper(workspace.Host{
+			Kind:   workspace.HostWSL,
+			ID:     workspace.HostID(wslDistro),
+			Distro: wslDistro,
+		})
+		roots := candidateWSLAntigravityRoots(wslDistro, cwd, accountHome, envMap, mapper)
+		for _, root := range roots {
+			if p, ok := sessions.DiscoverAntigravityTranscript(root, providerSessionID); ok {
+				return p, nil
+			}
+		}
+		return "", nil
+	}
+
+	roots := candidateLocalAntigravityRoots(accountHome, envMap)
+	for _, root := range roots {
+		if p, ok := sessions.DiscoverAntigravityTranscript(root, providerSessionID); ok {
+			return p, nil
+		}
+	}
+	return "", nil
+}
+
+func candidateLocalAntigravityRoots(accountHome string, envMap map[string]string) []string {
+	var roots []string
+	seen := make(map[string]struct{})
+	add := func(p string) {
+		clean := filepath.Clean(strings.TrimSpace(p))
+		if clean == "" || clean == "." {
+			return
+		}
+		key := strings.ToLower(clean)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, clean)
+	}
+	addGemini := func(base string) {
+		clean := filepath.Clean(strings.TrimSpace(base))
+		if clean == "" || clean == "." {
+			return
+		}
+		lowBase := strings.ToLower(filepath.Base(clean))
+		if lowBase == "antigravity-cli" || lowBase == "antigravity" {
+			add(clean)
+		}
+		add(filepath.Join(clean, "antigravity-cli"))
+		add(filepath.Join(clean, "antigravity"))
+	}
+	if strings.TrimSpace(accountHome) != "" {
+		addGemini(accountHome)
+	}
+	if envDir := lookupEnvFold(envMap, "GEMINI_DIR"); envDir != "" {
+		addGemini(envDir)
+	}
+	if envDir := strings.TrimSpace(os.Getenv("GEMINI_DIR")); envDir != "" {
+		addGemini(envDir)
+	}
+	if envHome := lookupEnvFold(envMap, "USERPROFILE", "HOME"); envHome != "" {
+		addGemini(filepath.Join(envHome, ".gemini"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		addGemini(filepath.Join(home, ".gemini"))
+	}
+	return roots
+}
+
+func candidateWSLAntigravityRoots(
+	distro, cwd, accountHome string,
+	envMap map[string]string,
+	mapper workspace.PathMapper,
+) []string {
+	var roots []string
+	seen := make(map[string]struct{})
+	addNative := func(p string) {
+		clean := filepath.Clean(strings.TrimSpace(p))
+		if clean == "" || clean == "." {
+			return
+		}
+		key := strings.ToLower(clean)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, clean)
+	}
+	addPosixGemini := func(base string) {
+		clean := strings.TrimRight(strings.TrimSpace(base), "/")
+		if clean == "" || !strings.HasPrefix(clean, "/") {
+			return
+		}
+		low := strings.ToLower(path.Base(clean))
+		var cands []string
+		if low == "antigravity-cli" || low == "antigravity" {
+			cands = append(cands, clean)
+		}
+		cands = append(cands, clean+"/antigravity-cli", clean+"/antigravity")
+		for _, c := range cands {
+			if native, err := mapper.ToNative(c); err == nil && native != "" {
+				addNative(native)
+			}
+		}
+	}
+	toPosix := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if u, ok := wspath.ParseWSLUNC(trimmed); ok && strings.EqualFold(u.Distro, distro) {
+			return u.LinuxPath
+		}
+		if strings.HasPrefix(trimmed, "/") {
+			return path.Clean(trimmed)
+		}
+		return ""
+	}
+	if p := toPosix(accountHome); p != "" {
+		addPosixGemini(p)
+	}
+	if p := toPosix(lookupEnvFold(envMap, "GEMINI_DIR")); p != "" {
+		addPosixGemini(p)
+	}
+	if home := inferExternalWSLHome(cwd, accountHome, envMap); home != "" {
+		addPosixGemini(strings.TrimRight(home, "/") + "/.gemini")
+	}
+	return roots
+}
+
+func inferExternalWSLHome(cwd, accountHome string, envMap map[string]string) string {
+	if h := strings.TrimSpace(lookupEnvFold(envMap, "HOME")); strings.HasPrefix(h, "/") && h != "/" {
+		return path.Clean(h)
+	}
+	for _, cand := range []string{cwd, accountHome} {
+		p := strings.TrimSpace(cand)
+		if u, ok := wspath.ParseWSLUNC(p); ok {
+			p = u.LinuxPath
+		}
+		if strings.HasPrefix(p, "/home/") {
+			rest := strings.TrimPrefix(p, "/home/")
+			if user, _, _ := strings.Cut(rest, "/"); user != "" && user != "." && user != ".." {
+				return "/home/" + user
+			}
+		}
+		if p == "/root" || strings.HasPrefix(p, "/root/") {
+			return "/root"
+		}
+	}
+	return ""
+}
+
+func lookupEnvFold(env map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if v, ok := env[key]; ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		for k, v := range env {
+			if strings.EqualFold(k, key) && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
+}
+
+func readBoundaryRaw(filePath string, offset int64) ([]byte, error) {
+	if offset <= 0 {
+		return nil, nil
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	start := max(offset-sessions.BoundaryFingerprintBytes, 0)
+	buf := make([]byte, offset-start)
+	n, err := f.ReadAt(buf, start)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+func readExternalTranscriptMessages(filePath, family string, startOffset int64) ([]externalDecodedMsg, error) {
+	if family == "pi" {
+		return readExternalPiTranscript(filePath)
+	}
+	var decode sessions.LineDecoder
+	if family == "antigravity" {
+		decode = sessions.NewAntigravityLineDecoderForFile(filePath)
+	} else {
+		decode = sessions.ChatDecoderForAgent(family)
+	}
+	if decode == nil {
+		return nil, fmt.Errorf("unsupported transcript family %q", family)
+	}
+
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	if startOffset > 0 {
+		if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+
+	reader := bufio.NewReaderSize(f, 64<<10)
+	offset := startOffset
+	var out []externalDecodedMsg
+	lineNum := 0
+
+	for {
+		lineStart := offset
+		raw, nRead, oversized, rerr := readExactLineBytes(reader, maxExternalSyncReadBytes)
+		if nRead > 0 {
+			offset += nRead
+			lineNum++
+			if !oversized && len(raw) > 0 {
+				line := strings.TrimSpace(string(raw))
+				if line != "" {
+					fallbackID := fmt.Sprintf("line:%d:%d", lineStart, lineNum)
+					if msg := decode(line, fallbackID); msg != nil {
+						out = append(out, externalDecodedMsg{msg: *msg, lineOffset: lineStart})
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return nil, rerr
+		}
+	}
+	return out, nil
+}
+
+func readExactLineBytes(r *bufio.Reader, maxBytes int) ([]byte, int64, bool, error) {
+	var buf []byte
+	var total int64
+	oversized := false
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(frag) > 0 {
+			total += int64(len(frag))
+			if !oversized {
+				if len(buf)+len(frag) > maxBytes {
+					buf = nil
+					oversized = true
+				} else {
+					buf = append(buf, frag...)
+				}
+			}
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return buf, total, oversized, err
+		}
+	}
+}
+
+func readExternalPiTranscript(filePath string) ([]externalDecodedMsg, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	collector := sessions.NewPiActiveBranchCollector()
+	reader := bufio.NewReaderSize(f, 64<<10)
+	var offset int64
+	var pending []byte
+	pendingStart := int64(0)
+	dropping := false
+	lineNum := 0
+	for {
+		part, isPrefix, rerr := reader.ReadLine()
+		if len(part) > 0 || isPrefix || rerr == nil {
+			if !dropping {
+				if len(pending) == 0 {
+					pendingStart = offset
+				}
+				if len(pending)+len(part) > maxExternalSyncReadBytes {
+					pending = pending[:0]
+					dropping = true
+				} else {
+					pending = append(pending, part...)
+				}
+			}
+			offset += int64(len(part))
+			if !isPrefix && rerr == nil {
+				offset++
+				lineNum++
+				if !dropping && len(pending) > 0 {
+					line := strings.TrimSpace(string(pending))
+					if line != "" {
+						_ = collector.Record(line, fmt.Sprintf("pi:%d", lineNum), pendingStart)
+					}
+				}
+				pending = pending[:0]
+				dropping = false
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			return nil, rerr
+		}
+	}
+	msgs, err := collector.ActiveMessages()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]externalDecodedMsg, len(msgs))
+	for i, m := range msgs {
+		out[i] = externalDecodedMsg{msg: m}
+	}
+	return out, nil
+}
+
+func (s *Service) loadDBTranscriptAnchor(
+	ctx context.Context,
+	sessionID, epoch string,
+	contextBoundary int64,
+) (dbTranscriptAnchor, error) {
+	anchor := dbTranscriptAnchor{
+		existingExtItems: make(map[string]existingExtItemInfo),
+	}
+	rows, err := s.readDB().QueryContext(ctx, `
+		SELECT item_id, kind, role, lifecycle_state, payload_json, LENGTH(output_blob), created_at
+		FROM chat_items
+		WHERE session_id = ? AND epoch = ? AND sequence > ?
+		ORDER BY sequence ASC, ordinal ASC`,
+		sessionID, epoch, contextBoundary,
+	)
+	if err != nil {
+		return anchor, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var itemID, kind, role, lifecycle, payloadJSON, createdRaw string
+		var blobLen sql.NullInt64
+		if err := rows.Scan(&itemID, &kind, &role, &lifecycle, &payloadJSON, &blobLen, &createdRaw); err != nil {
+			return anchor, err
+		}
+		if strings.HasPrefix(itemID, "ext-") {
+			anchor.existingExtItems[itemID] = existingExtItemInfo{
+				payloadJSON: payloadJSON,
+				lifecycle:   lifecycle,
+				blobLen:     int(blobLen.Int64),
+			}
+		}
+		if kind == string(chatjournal.ItemKindTurn) ||
+			kind == string(chatjournal.ItemKindStatus) ||
+			kind == string(chatjournal.ItemKindApproval) ||
+			kind == string(chatjournal.ItemKindQuestion) {
+			continue
+		}
+		createdAt := chatjournal.ParseTime(createdRaw)
+		anchor.totalContentItems++
+		if !createdAt.IsZero() && createdAt.After(anchor.lastItemAt) {
+			anchor.lastItemAt = createdAt
+		}
+		extRecID := extractExternalRecordID(payloadJSON)
+		anchor.lastContentIsExternal = strings.HasPrefix(itemID, "ext-") && extRecID != ""
+		if anchor.lastContentIsExternal {
+			anchor.lastExternalRecordID = extRecID
+		} else {
+			anchor.lastExternalRecordID = ""
+		}
+
+		if kind == string(chatjournal.ItemKindMessage) && role == "user" {
+			txt := extractJSONPayloadText(payloadJSON)
+			anchor.dbUsers = append(anchor.dbUsers, dbUserAnchor{
+				itemID:    itemID,
+				text:      txt,
+				norm:      normalizeSyncCompareText(txt),
+				createdAt: createdAt,
+			})
+			anchor.lastAsstText = ""
+			anchor.lastAsstNorm = ""
+			anchor.hasNonUserAfterLastUsr = false
+			continue
+		}
+		anchor.hasNonUserAfterLastUsr = true
+		if kind == string(chatjournal.ItemKindMessage) && role == "assistant" {
+			if txt := extractJSONPayloadText(payloadJSON); strings.TrimSpace(txt) != "" {
+				anchor.lastAsstText = txt
+				anchor.lastAsstNorm = normalizeSyncCompareText(txt)
+			}
+		}
+	}
+	return anchor, rows.Err()
+}
+
+func alignExternalTranscriptStart(
+	anchor dbTranscriptAnchor,
+	decoded []externalDecodedMsg,
+	contextBoundary int64,
+) int {
+	if len(decoded) == 0 {
+		return 0
+	}
+	if anchor.totalContentItems == 0 {
+		if contextBoundary > 0 {
+			return len(decoded)
+		}
+		return 0
+	}
+
+	if anchor.lastContentIsExternal && anchor.lastExternalRecordID != "" {
+		for i := len(decoded) - 1; i >= 0; i-- {
+			if decoded[i].msg.ID == anchor.lastExternalRecordID {
+				return findTurnStartAtOrBefore(decoded, i)
+			}
+		}
+	}
+
+	var trUsers []int
+	for i, d := range decoded {
+		if d.msg.Role == sessions.ChatRoleUser {
+			trUsers = append(trUsers, i)
+		}
+	}
+
+	if len(anchor.dbUsers) > 0 && len(trUsers) > 0 {
+		suffixStart := max(len(anchor.dbUsers)-externalSyncAnchorUserWindow, 0)
+		suffix := anchor.dbUsers[suffixStart:]
+		lastUser := suffix[len(suffix)-1]
+
+		bestJ := -1
+		bestMatches := -1
+		bestAsstMatch := false
+		bestTimeDelta := int64(1<<62 - 1)
+
+		for j := 0; j < len(trUsers); j++ {
+			uIdx := trUsers[j]
+			if !syncTextMatches(lastUser.norm, normalizeSyncCompareText(extractChatMsgText(decoded[uIdx].msg))) {
+				continue
+			}
+			matches := 1
+			tj := j - 1
+			for si := len(suffix) - 2; si >= 0 && tj >= 0; si-- {
+				want := suffix[si].norm
+				matched := false
+				for look := 0; look < 3 && tj-look >= 0; look++ {
+					candText := normalizeSyncCompareText(extractChatMsgText(decoded[trUsers[tj-look]].msg))
+					if syncTextMatches(want, candText) {
+						matches++
+						tj = tj - look - 1
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					break
+				}
+			}
+			nextUIdx := len(decoded)
+			if j+1 < len(trUsers) {
+				nextUIdx = trUsers[j+1]
+			}
+			asstMatched := anchor.lastAsstNorm != "" &&
+				findLastMatchingAssistantIdx(decoded, uIdx+1, nextUIdx, anchor.lastAsstNorm) >= 0
+
+			timeDelta := int64(1<<62 - 1)
+			if decoded[uIdx].msg.HasTimestamp && !lastUser.createdAt.IsZero() {
+				d := decoded[uIdx].msg.TimestampMs - lastUser.createdAt.UnixMilli()
+				if d < 0 {
+					d = -d
+				}
+				timeDelta = d
+			}
+
+			better := false
+			if bestJ == -1 {
+				better = true
+			} else if matches != bestMatches {
+				better = matches > bestMatches
+			} else if asstMatched != bestAsstMatch {
+				better = asstMatched
+			} else if timeDelta < bestTimeDelta && bestTimeDelta-timeDelta > 5000 {
+				better = true
+			}
+			if better {
+				bestJ = j
+				bestMatches = matches
+				bestAsstMatch = asstMatched
+				bestTimeDelta = timeDelta
+			}
+		}
+
+		if bestJ >= 0 {
+			uIdx := trUsers[bestJ]
+			nextUIdx := len(decoded)
+			if bestJ+1 < len(trUsers) {
+				nextUIdx = trUsers[bestJ+1]
+			}
+			if anchor.lastAsstNorm != "" {
+				if aIdx := findLastMatchingAssistantIdx(decoded, uIdx+1, nextUIdx, anchor.lastAsstNorm); aIdx >= 0 {
+					return aIdx + 1
+				}
+			}
+			if !anchor.hasNonUserAfterLastUsr {
+				return uIdx + 1
+			}
+			return nextUIdx
+		}
+	}
+
+	if len(anchor.lastAsstNorm) >= 24 {
+		if aIdx := findLastMatchingAssistantIdx(decoded, 0, len(decoded), anchor.lastAsstNorm); aIdx >= 0 {
+			return aIdx + 1
+		}
+	}
+
+	if !anchor.lastItemAt.IsZero() {
+		cutoffMs := anchor.lastItemAt.UnixMilli() + 2000
+		for _, uIdx := range trUsers {
+			if decoded[uIdx].msg.HasTimestamp && decoded[uIdx].msg.TimestampMs > cutoffMs {
+				return uIdx
+			}
+		}
+	}
+
+	return len(decoded)
+}
+
+func findTurnStartAtOrBefore(decoded []externalDecodedMsg, idx int) int {
+	for i := idx; i >= 0; i-- {
+		if decoded[i].msg.Role == sessions.ChatRoleUser {
+			return i
+		}
+	}
+	return idx
+}
+
+func findLastUserTurnOffset(decoded []externalDecodedMsg) (int64, bool) {
+	for i := len(decoded) - 1; i >= 0; i-- {
+		if decoded[i].msg.Role == sessions.ChatRoleUser && decoded[i].lineOffset > 0 {
+			return decoded[i].lineOffset, true
+		}
+	}
+	return 0, false
+}
+
+func findLastMatchingAssistantIdx(decoded []externalDecodedMsg, start, end int, wantNorm string) int {
+	if wantNorm == "" {
+		return -1
+	}
+	for i := end - 1; i >= start; i-- {
+		m := decoded[i].msg
+		if m.Role != sessions.ChatRoleAssistant {
+			continue
+		}
+		cand := normalizeSyncCompareText(extractChatMsgText(m))
+		if syncTextMatches(wantNorm, cand) {
+			return i
+		}
+	}
+	return -1
+}
+
+type externalBuiltItem struct {
+	item chatjournal.Item
+	wire chatjournal.WireItem
+}
+
+type externalPendingTool struct {
+	itemIdx    int
+	itemID     string
+	turnID     string
+	recordID   string
+	callID     string
+	toolName   string
+	rawInput   json.RawMessage
+	startedAt  time.Time
+	completed  bool
+	isError    bool
+	filePath   string
+	diffPatch  string
+	added      int
+	removed    int
+	output     string
+	durationMs int64
+}
+
+type externalTurnBuilder struct {
+	turnID       string
+	userItemID   string
+	startedAt    time.Time
+	completedAt  time.Time
+	toolCount    int
+	errorCount   int
+	added        int
+	removed      int
+	files        []string
+	fileSet      map[string]struct{}
+	hasContent   bool
+	toolByCallID map[string]*externalPendingTool
+	pendingFIFO  []*externalPendingTool
+}
+
+func buildExternalJournalItems(
+	sessionID, epoch, providerSessionID string,
+	decoded []externalDecodedMsg,
+) ([]externalBuiltItem, int) {
+	if len(decoded) == 0 {
+		return nil, 0
+	}
+	var built []externalBuiltItem
+	var curTurn *externalTurnBuilder
+
+	finalizeTurn := func(forceComplete bool) {
+		if curTurn == nil || !curTurn.hasContent {
+			return
+		}
+		if !forceComplete && len(curTurn.pendingFIFO) > 0 {
+			return
+		}
+		for _, pt := range curTurn.pendingFIFO {
+			if !pt.completed {
+				updateBuiltToolItem(&built[pt.itemIdx], pt, "completed")
+			}
+		}
+		completedAt := curTurn.completedAt
+		if completedAt.IsZero() {
+			completedAt = curTurn.startedAt
+		}
+		turnPayload := encodeTurnPayload(
+			curTurn.turnID, curTurn.userItemID, curTurn.startedAt, completedAt,
+			"completed", curTurn.toolCount, curTurn.errorCount, curTurn.added, curTurn.removed, curTurn.files,
+		)
+		built = append(built, externalBuiltItem{
+			item: chatjournal.Item{
+				SessionID:      sessionID,
+				Epoch:          epoch,
+				ItemID:         curTurn.turnID,
+				Revision:       1,
+				TurnItemID:     curTurn.turnID,
+				Kind:           chatjournal.ItemKindTurn,
+				LifecycleState: "completed",
+				PayloadJSON:    turnPayload,
+				CreatedAt:      curTurn.startedAt,
+				UpdatedAt:      completedAt,
+			},
+			wire: chatjournal.WireItem{
+				ItemID:         curTurn.turnID,
+				Kind:           chatjournal.ItemKindTurn,
+				TurnItemID:     curTurn.turnID,
+				LifecycleState: "completed",
+				PayloadJSON:    turnPayload,
+				CreatedAt:      chatjournal.FormatTime(curTurn.startedAt),
+				UpdatedAt:      chatjournal.FormatTime(completedAt),
+			},
+		})
+	}
+
+	ensureTurn := func(recID string, ts time.Time) {
+		if curTurn != nil {
+			return
+		}
+		tid := externalItemID("ext-turn", providerSessionID, recID, 0)
+		curTurn = &externalTurnBuilder{
+			turnID:       tid,
+			startedAt:    ts,
+			completedAt:  ts,
+			fileSet:      make(map[string]struct{}),
+			toolByCallID: make(map[string]*externalPendingTool),
+		}
+	}
+
+	now := time.Now().UTC()
+	for i, dm := range decoded {
+		msg := dm.msg
+		recID := strings.TrimSpace(msg.ID)
+		if recID == "" {
+			recID = fmt.Sprintf("idx:%d", i)
+		}
+		ts := now
+		if msg.HasTimestamp && msg.TimestampMs > 0 {
+			ts = time.UnixMilli(msg.TimestampMs).UTC()
+		}
+
+		if msg.Role == sessions.ChatRoleUser {
+			text := extractChatMsgText(msg)
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			finalizeTurn(true)
+			tid := externalItemID("ext-turn", providerSessionID, recID, 0)
+			uid := externalItemID("ext-u", providerSessionID, recID, 0)
+			curTurn = &externalTurnBuilder{
+				turnID:       tid,
+				userItemID:   uid,
+				startedAt:    ts,
+				completedAt:  ts,
+				fileSet:      make(map[string]struct{}),
+				toolByCallID: make(map[string]*externalPendingTool),
+			}
+			payload := encodeExternalTextPayload(text, recID, ts, ts, 0)
+			built = append(built, externalBuiltItem{
+				item: chatjournal.Item{
+					SessionID:      sessionID,
+					Epoch:          epoch,
+					ItemID:         uid,
+					Revision:       1,
+					TurnItemID:     tid,
+					Kind:           chatjournal.ItemKindMessage,
+					Role:           "user",
+					LifecycleState: "completed",
+					PayloadJSON:    payload,
+					CreatedAt:      ts,
+					UpdatedAt:      ts,
+				},
+				wire: chatjournal.WireItem{
+					ItemID:         uid,
+					Kind:           chatjournal.ItemKindMessage,
+					Role:           "user",
+					TurnItemID:     tid,
+					LifecycleState: "completed",
+					Text:           text,
+					PayloadJSON:    payload,
+					CreatedAt:      chatjournal.FormatTime(ts),
+					UpdatedAt:      chatjournal.FormatTime(ts),
+				},
+			})
+			continue
+		}
+
+		ensureTurn(recID, ts)
+		if ts.After(curTurn.completedAt) {
+			curTurn.completedAt = ts
+		}
+
+		var thinkingBlocks []sessions.ChatBlock
+		var textBlocks []sessions.ChatBlock
+		var toolCalls []sessions.ChatBlock
+		var toolResults []sessions.ChatBlock
+		for _, blk := range msg.Blocks {
+			switch blk.Type {
+			case sessions.ChatBlockText:
+				if strings.TrimSpace(blk.Text) == "" {
+					continue
+				}
+				if blk.Presentation == "thinking" || msg.Role == sessions.ChatRoleReasoning {
+					thinkingBlocks = append(thinkingBlocks, blk)
+				} else {
+					textBlocks = append(textBlocks, blk)
+				}
+			case sessions.ChatBlockToolCall:
+				toolCalls = append(toolCalls, blk)
+			case sessions.ChatBlockToolResult:
+				toolResults = append(toolResults, blk)
+			}
+		}
+
+		for idx, blk := range thinkingBlocks {
+			id := externalItemID("ext-think", providerSessionID, recID, idx)
+			payload := encodeExternalTextPayload(blk.Text, recID, ts, ts, 0)
+			curTurn.hasContent = true
+			built = append(built, externalBuiltItem{
+				item: chatjournal.Item{
+					SessionID:      sessionID,
+					Epoch:          epoch,
+					ItemID:         id,
+					Revision:       1,
+					TurnItemID:     curTurn.turnID,
+					Kind:           chatjournal.ItemKindMessage,
+					Role:           "reasoning",
+					LifecycleState: "completed",
+					PayloadJSON:    payload,
+					CreatedAt:      ts,
+					UpdatedAt:      ts,
+				},
+				wire: chatjournal.WireItem{
+					ItemID:         id,
+					Kind:           chatjournal.ItemKindMessage,
+					Role:           "reasoning",
+					TurnItemID:     curTurn.turnID,
+					LifecycleState: "completed",
+					Text:           blk.Text,
+					PayloadJSON:    payload,
+					CreatedAt:      chatjournal.FormatTime(ts),
+					UpdatedAt:      chatjournal.FormatTime(ts),
+				},
+			})
+		}
+
+		for idx, blk := range textBlocks {
+			id := externalItemID("ext-asst", providerSessionID, recID, idx)
+			payload := encodeExternalTextPayload(blk.Text, recID, ts, ts, 0)
+			curTurn.hasContent = true
+			built = append(built, externalBuiltItem{
+				item: chatjournal.Item{
+					SessionID:      sessionID,
+					Epoch:          epoch,
+					ItemID:         id,
+					Revision:       1,
+					TurnItemID:     curTurn.turnID,
+					Kind:           chatjournal.ItemKindMessage,
+					Role:           "assistant",
+					LifecycleState: "completed",
+					PayloadJSON:    payload,
+					CreatedAt:      ts,
+					UpdatedAt:      ts,
+				},
+				wire: chatjournal.WireItem{
+					ItemID:         id,
+					Kind:           chatjournal.ItemKindMessage,
+					Role:           "assistant",
+					TurnItemID:     curTurn.turnID,
+					LifecycleState: "completed",
+					Text:           blk.Text,
+					PayloadJSON:    payload,
+					CreatedAt:      chatjournal.FormatTime(ts),
+					UpdatedAt:      chatjournal.FormatTime(ts),
+				},
+			})
+		}
+
+		for idx, blk := range toolCalls {
+			id := externalItemID("ext-tool", providerSessionID, recID, idx)
+			var rawIn json.RawMessage
+			if blk.Input != nil {
+				if b, err := json.Marshal(blk.Input); err == nil {
+					rawIn = b
+				}
+			}
+			pt := &externalPendingTool{
+				itemIdx:   len(built),
+				itemID:    id,
+				turnID:    curTurn.turnID,
+				recordID:  recID,
+				callID:    strings.TrimSpace(blk.CallID),
+				toolName:  strings.TrimSpace(blk.Name),
+				rawInput:  rawIn,
+				startedAt: ts,
+			}
+			curTurn.hasContent = true
+			curTurn.toolCount++
+			if pt.callID != "" {
+				curTurn.toolByCallID[pt.callID] = pt
+			}
+			curTurn.pendingFIFO = append(curTurn.pendingFIFO, pt)
+			built = append(built, makeBuiltToolItem(sessionID, epoch, pt, "running"))
+		}
+
+		for idx, blk := range toolResults {
+			var matched *externalPendingTool
+			cid := strings.TrimSpace(blk.CallID)
+			if cid != "" {
+				if pt, ok := curTurn.toolByCallID[cid]; ok && !pt.completed {
+					matched = pt
+					delete(curTurn.toolByCallID, cid)
+				}
+			}
+			if matched == nil && len(curTurn.pendingFIFO) > 0 {
+				matched = curTurn.pendingFIFO[0]
+				curTurn.pendingFIFO = curTurn.pendingFIFO[1:]
+				if matched.callID != "" {
+					delete(curTurn.toolByCallID, matched.callID)
+				}
+			} else if matched != nil {
+				curTurn.pendingFIFO = removePendingTool(curTurn.pendingFIFO, matched)
+			}
+
+			filePath, diffPatch, added, removed := formatExternalEditPatch(blk.EditPatch)
+			if matched != nil {
+				matched.completed = true
+				matched.output = blk.Output
+				matched.isError = blk.IsError
+				matched.filePath = filePath
+				matched.diffPatch = diffPatch
+				matched.added = added
+				matched.removed = removed
+				matched.durationMs = durationMillis(matched.startedAt, ts)
+				lifecycle := "completed"
+				if blk.IsError {
+					lifecycle = "failed"
+					curTurn.errorCount++
+				}
+				if filePath != "" {
+					if _, seen := curTurn.fileSet[filePath]; !seen {
+						curTurn.fileSet[filePath] = struct{}{}
+						curTurn.files = append(curTurn.files, filePath)
+					}
+				}
+				curTurn.added += added
+				curTurn.removed += removed
+				updateBuiltToolItem(&built[matched.itemIdx], matched, lifecycle)
+				built[matched.itemIdx].item.UpdatedAt = ts
+				built[matched.itemIdx].wire.UpdatedAt = chatjournal.FormatTime(ts)
+			} else {
+				id := externalItemID("ext-tres", providerSessionID, recID, idx)
+				pt := &externalPendingTool{
+					itemID:    id,
+					turnID:    curTurn.turnID,
+					recordID:  recID,
+					toolName:  "tool",
+					startedAt: ts,
+					completed: true,
+					isError:   blk.IsError,
+					filePath:  filePath,
+					diffPatch: diffPatch,
+					added:     added,
+					removed:   removed,
+					output:    blk.Output,
+				}
+				lifecycle := "completed"
+				if blk.IsError {
+					lifecycle = "failed"
+					curTurn.errorCount++
+				}
+				curTurn.hasContent = true
+				curTurn.toolCount++
+				built = append(built, makeBuiltToolItem(sessionID, epoch, pt, lifecycle))
+			}
+		}
+	}
+
+	pendingCount := 0
+	if curTurn != nil {
+		pendingCount = len(curTurn.pendingFIFO)
+		finalizeTurn(false)
+	}
+	return built, pendingCount
+}
+
+func removePendingTool(list []*externalPendingTool, target *externalPendingTool) []*externalPendingTool {
+	for i, pt := range list {
+		if pt == target {
+			return append(list[:i], list[i+1:]...)
+		}
+	}
+	return list
+}
+
+func makeBuiltToolItem(sessionID, epoch string, pt *externalPendingTool, lifecycle string) externalBuiltItem {
+	enc := encodeExternalToolPayload(pt, lifecycle)
+	return externalBuiltItem{
+		item: chatjournal.Item{
+			SessionID:      sessionID,
+			Epoch:          epoch,
+			ItemID:         pt.itemID,
+			Revision:       1,
+			TurnItemID:     pt.turnID,
+			Kind:           chatjournal.ItemKindToolCall,
+			Role:           "tool",
+			LifecycleState: lifecycle,
+			PayloadJSON:    enc.payloadJSON,
+			OutputBlob:     enc.outputBlob,
+			CreatedAt:      pt.startedAt,
+			UpdatedAt:      pt.startedAt,
+		},
+		wire: chatjournal.WireItem{
+			ItemID:          pt.itemID,
+			Kind:            chatjournal.ItemKindToolCall,
+			Role:            "tool",
+			TurnItemID:      pt.turnID,
+			LifecycleState:  lifecycle,
+			OutputTruncated: enc.outputTruncated,
+			Text:            pt.toolName,
+			OutputHead:      enc.previewOutput,
+			ToolName:        pt.toolName,
+			RawInput:        enc.rawInput,
+			FilePath:        pt.filePath,
+			DiffPatch:       enc.diffPatch,
+			Added:           pt.added,
+			Removed:         pt.removed,
+			IsError:         pt.isError,
+			DurationMs:      pt.durationMs,
+			PayloadJSON:     enc.payloadJSON,
+			CreatedAt:       chatjournal.FormatTime(pt.startedAt),
+			UpdatedAt:       chatjournal.FormatTime(pt.startedAt),
+		},
+	}
+}
+
+func updateBuiltToolItem(dst *externalBuiltItem, pt *externalPendingTool, lifecycle string) {
+	enc := encodeExternalToolPayload(pt, lifecycle)
+	dst.item.LifecycleState = lifecycle
+	dst.item.PayloadJSON = enc.payloadJSON
+	dst.item.OutputBlob = enc.outputBlob
+	dst.wire.LifecycleState = lifecycle
+	dst.wire.OutputTruncated = enc.outputTruncated
+	dst.wire.OutputHead = enc.previewOutput
+	dst.wire.RawInput = enc.rawInput
+	dst.wire.FilePath = pt.filePath
+	dst.wire.DiffPatch = enc.diffPatch
+	dst.wire.Added = pt.added
+	dst.wire.Removed = pt.removed
+	dst.wire.IsError = pt.isError
+	dst.wire.DurationMs = pt.durationMs
+	dst.wire.PayloadJSON = enc.payloadJSON
+}
+
+func encodeExternalToolPayload(pt *externalPendingTool, lifecycle string) encodedToolPayload {
+	enc := encodeToolPayloadForStorage(toolPayloadInput{
+		toolName:   pt.toolName,
+		rawInput:   pt.rawInput,
+		output:     pt.output,
+		filePath:   pt.filePath,
+		diffPatch:  pt.diffPatch,
+		added:      pt.added,
+		removed:    pt.removed,
+		isError:    pt.isError,
+		lifecycle:  lifecycle,
+		durationMs: pt.durationMs,
+	})
+	if pt.recordID != "" {
+		var m map[string]any
+		if json.Unmarshal([]byte(enc.payloadJSON), &m) == nil && m != nil {
+			m["ext_record_id"] = pt.recordID
+			if b, err := json.Marshal(m); err == nil {
+				enc.payloadJSON = string(b)
+			}
+		}
+	}
+	return enc
+}
+
+func formatExternalEditPatch(ep *sessions.ChatEditPatch) (filePath, patch string, added, removed int) {
+	if ep == nil || len(ep.Hunks) == 0 {
+		return "", "", 0, 0
+	}
+	var b strings.Builder
+	for _, h := range ep.Hunks {
+		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", h.OldStart, h.OldLines, h.NewStart, h.NewLines)
+		for _, line := range h.Lines {
+			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+				added++
+			} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+				removed++
+			}
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	return strings.TrimSpace(ep.FilePath), b.String(), added, removed
+}
+
+func (s *Service) commitExternalItems(
+	ctx context.Context,
+	sessionID, epoch, providerSessionID string,
+	expectedClearGen uint64,
+	built []externalBuiltItem,
+) (bool, int64, []chatjournal.WireItem) {
+	if len(built) == 0 || ctx.Err() != nil {
+		return false, 0, nil
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+
+	if ctx.Err() != nil || s.isSessionClosed(sessionID) ||
+		s.isTurnRunning(sessionID) || s.hasActiveDispatch(sessionID) ||
+		s.sessionClearGen(sessionID) != expectedClearGen {
+		return false, 0, nil
+	}
+	sess, state, err := s.journal.GetSessionAndState(ctx, sessionID)
+	if err != nil || isSessionRecordClosed(sess) ||
+		state.Epoch != epoch ||
+		strings.TrimSpace(sess.ProviderSessionID) != providerSessionID ||
+		strings.TrimSpace(state.ActiveTurnItemID) != "" {
+		return false, 0, nil
+	}
+
+	nextSeq := state.LastSequence
+	items := make([]chatjournal.Item, 0, len(built))
+	wires := make([]chatjournal.WireItem, 0, len(built))
+	for _, b := range built {
+		it := b.item
+		nextSeq++
+		it.Ordinal = nextSeq
+		it.Sequence = nextSeq
+		items = append(items, it)
+		wires = append(wires, b.wire)
+	}
+	if err := s.journal.UpsertItems(ctx, items); err != nil {
+		return false, 0, nil
+	}
+	_, _ = s.db.ExecContext(
+		ctx,
+		`UPDATE chat_sessions SET updated_at = ? WHERE id = ? AND closed_at IS NULL`,
+		chatjournal.FormatTime(time.Now().UTC()), sessionID,
+	)
+	return true, nextSeq, wires
+}
+
+func externalItemID(prefix, providerSessionID, recordID string, subIdx int) string {
+	sum := sha256.Sum256([]byte(providerSessionID + "\x00" + recordID + "\x00" + fmt.Sprintf("%d", subIdx)))
+	return prefix + "-" + hex.EncodeToString(sum[:8])
+}
+
+func encodeExternalTextPayload(text, recordID string, startedAt, completedAt time.Time, durationMs int64) string {
+	payload := struct {
+		Text        string `json:"text"`
+		StartedAt   string `json:"startedAt,omitempty"`
+		CompletedAt string `json:"completedAt,omitempty"`
+		DurationMs  int64  `json:"durationMs,omitempty"`
+		ExtRecordID string `json:"ext_record_id,omitempty"`
+	}{
+		Text:        text,
+		StartedAt:   chatjournal.FormatTime(startedAt),
+		CompletedAt: chatjournal.FormatTime(completedAt),
+		DurationMs:  durationMs,
+		ExtRecordID: recordID,
+	}
+	b, _ := json.Marshal(payload)
+	return string(b)
+}
+
+func extractJSONPayloadText(payloadJSON string) string {
+	var p struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal([]byte(payloadJSON), &p) == nil {
+		return p.Text
+	}
+	return ""
+}
+
+func extractExternalRecordID(payloadJSON string) string {
+	var p struct {
+		ExtRecordID string `json:"ext_record_id"`
+	}
+	if json.Unmarshal([]byte(payloadJSON), &p) == nil {
+		return strings.TrimSpace(p.ExtRecordID)
+	}
+	return ""
+}
+
+func extractChatMsgText(msg sessions.ChatMessage) string {
+	var parts []string
+	for _, blk := range msg.Blocks {
+		if blk.Type == sessions.ChatBlockText && blk.Presentation != "thinking" && strings.TrimSpace(blk.Text) != "" {
+			parts = append(parts, blk.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func normalizeSyncCompareText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \t")
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func syncTextMatches(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ra, rb := []rune(a), []rune(b)
+	minLen := min(len(ra), len(rb))
+	if minLen >= 160 && string(ra[:160]) == string(rb[:160]) {
+		return true
+	}
+	if utf8.RuneCountInString(a) >= 40 && strings.HasPrefix(b, a) {
+		return true
+	}
+	if utf8.RuneCountInString(b) >= 40 && strings.HasPrefix(a, b) {
+		return true
+	}
+	return false
+}

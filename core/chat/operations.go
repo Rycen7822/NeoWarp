@@ -772,6 +772,8 @@ func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 	if len(settled) > 0 {
 		s.emitSettledPromptWires(settled)
 	}
+	s.stopExternalSyncPoller(sessionID)
+	s.resetExternalSyncState(sessionID)
 	s.closeStream(sessionID)
 	if detachedLive != nil {
 		_ = detachedLive.Close(ctx)
@@ -785,6 +787,11 @@ func (s *Service) CloseSession(ctx context.Context, sessionID string) error {
 func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error) {
 	if strings.TrimSpace(req.SessionID) == "" {
 		return SendResult{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
+	}
+	if !s.isTurnRunning(req.SessionID) && !s.hasActiveDispatch(req.SessionID) {
+		syncCtx, syncCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		_, _ = s.syncExternalTranscript(syncCtx, req.SessionID, true, false)
+		syncCancel()
 	}
 	var out SendResult
 	var dispatch *liveDispatchInput
@@ -1098,6 +1105,9 @@ func (s *Service) RewindSession(ctx context.Context, req RewindRequest) (checkpo
 	if len(settled) > 0 {
 		s.emitSettledPromptWires(settled)
 	}
+	if err == nil && res.Phase == checkpoints.PhaseCompleted {
+		s.markExternalTranscriptBaseline(ctx, req.SessionID)
+	}
 	return res, err
 }
 
@@ -1242,6 +1252,7 @@ func (s *Service) HandoffSession(ctx context.Context, req HandoffRequest) (Hando
 		_ = detachedLive.Close(ctx)
 	}
 	if err == nil {
+		s.resetExternalSyncState(req.SessionID)
 		s.maybeReleaseSessionOwnership(ctx, req.SessionID)
 	}
 	return out, err
@@ -1436,6 +1447,7 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 	if err != nil {
 		return ClearSessionResult{}, err
 	}
+	s.resetExternalSyncState(sessID)
 	s.maybeReleaseSessionOwnership(ctx, sessID)
 	return out, nil
 }
@@ -1443,6 +1455,11 @@ func (s *Service) ClearSession(ctx context.Context, sessionID string) (ClearSess
 func (s *Service) HistoryPage(ctx context.Context, req HistoryPageRequest) (chatjournal.HistoryPage, error) {
 	if strings.TrimSpace(req.SessionID) == "" {
 		return chatjournal.HistoryPage{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
+	}
+	if req.BeforeSequence == 0 && strings.TrimSpace(req.Epoch) == "" {
+		syncCtx, syncCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		_, _ = s.syncExternalTranscript(syncCtx, req.SessionID, false, false)
+		syncCancel()
 	}
 	return s.journal.ReadHistoryPage(ctx, req.SessionID, chatjournal.HistoryPageRequest{
 		Epoch:          req.Epoch,

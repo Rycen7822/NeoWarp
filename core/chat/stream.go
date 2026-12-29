@@ -187,6 +187,7 @@ func (s *Service) SubscribeWire(
 		emit:    emit,
 	}
 	st.emitMu.Unlock()
+	s.ensureExternalSyncPoller(sessionID)
 }
 
 func (s *Service) SubscribeWireWithSnapshot(
@@ -271,6 +272,7 @@ func (s *Service) SubscribeWireWithSnapshot(
 		st.emitMu.Unlock()
 		break
 	}
+	s.ensureExternalSyncPoller(cleanSess)
 	return func() {
 		s.UnsubscribeWire(cleanSess, cleanSub)
 	}, snap
@@ -288,7 +290,11 @@ func (s *Service) UnsubscribeWire(sessionID, subscriberID string) {
 	}
 	st.emitMu.Lock()
 	delete(st.subscribers, subscriberID)
+	empty := len(st.subscribers) == 0
 	st.emitMu.Unlock()
+	if empty {
+		s.stopExternalSyncPoller(sessionID)
+	}
 }
 
 // PublishDelta appends streaming text for a chat item into the session's
@@ -518,6 +524,7 @@ func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
 }
 
 func (s *Service) closeStream(sessionID string) {
+	s.stopExternalSyncPoller(sessionID)
 	s.streamMu.Lock()
 	st, hasStream := s.streams[sessionID]
 	delete(s.streams, sessionID)
@@ -528,6 +535,7 @@ func (s *Service) closeStream(sessionID string) {
 }
 
 func (s *Service) closeAllStreams() {
+	s.stopAllExternalSyncPollers()
 	s.streamMu.Lock()
 	streams := make([]*sessionStream, 0, len(s.streams))
 	for _, st := range s.streams {

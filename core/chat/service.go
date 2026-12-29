@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/delivery"
 	"github.com/Rycen7822/NeoWarp/core/chat/handoff"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
+	"github.com/Rycen7822/NeoWarp/core/chat/termback"
 	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
@@ -52,28 +53,31 @@ type ModelProbeOverrides struct {
 }
 
 type ServiceOptions struct {
-	DB                     *sql.DB
-	ReaderDB               *sql.DB
-	AttachmentsDir         string
-	RepoRoot               string
-	EnableLiveAdapters     bool
-	AdapterFactory         func(providerKind string) (adapters.Adapter, error)
-	AgentHost              *agenthost.Manager
-	HandoffDataDir         string
-	CatalogProbe           catalog.Probe
-	RevertProvider         func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
-	ResolveSessionLaunch   func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
-	ResolveModelProbe      func(ctx context.Context, req ListModelsRequest) ModelProbeOverrides
-	ResolveMCPServers      func(ctx context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec
-	OnSessionClosed        func(sessionID string)
-	OnSwarmToolObserved    func(sessionID string)
-	OnProviderSessionBound func(sessionID, providerSessionID string)
-	OnSessionTitleChanged  func(sessionID, title, source string)
-	OnTurnFinalized        func()
-	EmitWireEvent          func(sessionID string, event chatjournal.WireEvent)
-	OwnerPID               int
-	IsProcessAlive         func(int) bool
-	AllowQueueAutoDrain    func() bool
+	DB                        *sql.DB
+	ReaderDB                  *sql.DB
+	AttachmentsDir            string
+	RepoRoot                  string
+	EnableLiveAdapters        bool
+	AdapterFactory            func(providerKind string) (adapters.Adapter, error)
+	AgentHost                 *agenthost.Manager
+	HandoffDataDir            string
+	CatalogProbe              catalog.Probe
+	RevertProvider            func(ctx context.Context, rec checkpoints.RewindRecord) (checkpoints.RewindProviderOutcome, error)
+	ResolveSessionLaunch      func(ctx context.Context, sess chatjournal.Session, providerKind string) SessionLaunchOverrides
+	ResolveModelProbe         func(ctx context.Context, req ListModelsRequest) ModelProbeOverrides
+	ResolveMCPServers         func(ctx context.Context, sess chatjournal.Session, provider string) []adapters.MCPServerSpec
+	OnSessionClosed           func(sessionID string)
+	OnSwarmToolObserved       func(sessionID string)
+	OnProviderSessionBound    func(sessionID, providerSessionID string)
+	OnSessionTitleChanged     func(sessionID, title, source string)
+	OnTurnFinalized           func()
+	EmitWireEvent             func(sessionID string, event chatjournal.WireEvent)
+	OwnerPID                  int
+	IsProcessAlive            func(int) bool
+	AllowQueueAutoDrain       func() bool
+	WSLRunningChecker         termback.WSLRunningChecker
+	ResolveExternalTranscript func(ctx context.Context, sess chatjournal.Session) (string, error)
+	ExternalSyncPollInterval  time.Duration
 }
 
 // Service owns headless chat session state, streaming coalescers, attachment
@@ -121,6 +125,10 @@ type Service struct {
 	liveWG               sync.WaitGroup
 	sendMu               sync.Mutex
 	detachingForHotSwap  atomic.Bool
+	extSyncMu            sync.Mutex
+	extSyncLocks         map[string]*sync.Mutex
+	extSyncStates        map[string]*externalTranscriptSyncState
+	extSyncPollers       map[string]context.CancelFunc
 }
 
 // NewService constructs a chat Service over opts.DB and launches an initial
@@ -202,6 +210,9 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		foreignQueueWatchers: make(map[string]struct{}),
 		cmdCache:             make(map[string]*cmdCacheEntry),
 		cmdInFlight:          make(map[string]*cmdInFlightCall),
+		extSyncLocks:         make(map[string]*sync.Mutex),
+		extSyncStates:        make(map[string]*externalTranscriptSyncState),
+		extSyncPollers:       make(map[string]context.CancelFunc),
 		liveCtx:              liveCtx,
 		liveCancel:           liveCancel,
 	}
@@ -230,6 +241,7 @@ func (s *Service) Close() {
 	if s.prompts != nil {
 		s.prompts.Close("service closed")
 	}
+	s.stopAllExternalSyncPollers()
 	s.closeAllLiveSessions()
 	s.closeAllStreams()
 }

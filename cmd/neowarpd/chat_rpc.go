@@ -26,6 +26,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
 	"github.com/Rycen7822/NeoWarp/core/controlspec"
 	"github.com/Rycen7822/NeoWarp/core/mcpserver"
+	"github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
@@ -111,6 +112,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		AllowQueueAutoDrain: func() bool {
 			return !d.isHandoffDraining() && !d.draining.Load()
 		},
+		WSLRunningChecker: daemonWSLChecker{probe: projects.NewWSLProbe("", nil)},
 	})
 	if err != nil {
 		return nil, err
