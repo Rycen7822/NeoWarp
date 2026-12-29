@@ -99,11 +99,14 @@ type UpdateRequest struct {
 // Manager coordinates Bot CRUD, home directory reservation/ownership, skill sync,
 // and per-bot serialized mutation locks over SQLite and the local filesystem.
 type Manager struct {
-	db       *sql.DB
-	readerDB *sql.DB
-	botsRoot string
-	nowFn    func() time.Time
-	memory   *home.MemoryRecord
+	db               *sql.DB
+	readerDB         *sql.DB
+	botsRoot         string
+	nowFn            func() time.Time
+	memory           *home.MemoryRecord
+	extraSkillDirsFn func(context.Context) []string
+	wslRunningFn     func(context.Context, string) (bool, error)
+	wslOpts          RuntimeEnvDiscoveryOptions
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -112,6 +115,42 @@ type Manager struct {
 // SetReaderDB configures an optional read-only SQLite pool for Get and List queries.
 func (m *Manager) SetReaderDB(rdb *sql.DB) {
 	m.readerDB = rdb
+}
+
+func (m *Manager) SetExtraSkillDirsProvider(fn func(context.Context) []string) {
+	m.mu.Lock()
+	m.extraSkillDirsFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetWSLRunningChecker(fn func(context.Context, string) (bool, error)) {
+	m.mu.Lock()
+	m.wslRunningFn = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) resolveExtraSkillDirs(ctx context.Context) []string {
+	m.mu.Lock()
+	fn := m.extraSkillDirsFn
+	m.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx)
+}
+
+func (m *Manager) isWSLDistroRunning(ctx context.Context, distro string) bool {
+	if strings.TrimSpace(m.wslOpts.WSLRoot) != "" {
+		return true
+	}
+	m.mu.Lock()
+	fn := m.wslRunningFn
+	m.mu.Unlock()
+	if fn == nil {
+		return true
+	}
+	running, err := fn(ctx, distro)
+	return err == nil && running
 }
 
 func (m *Manager) readDB() *sql.DB {
@@ -422,11 +461,39 @@ func (m *Manager) SyncSkills(ctx context.Context, botID, platform string) (home.
 			sysDir = globalSys
 		}
 	}
-	return home.SyncOwnSkills(bot.Folder, home.SkillSyncOptions{
+	extraDirs := m.resolveExtraSkillDirs(ctx)
+	res, err := home.SyncOwnSkills(bot.Folder, home.SkillSyncOptions{
 		Agent:           bot.Agent,
 		Platform:        platform,
 		SystemSkillsDir: sysDir,
+		ExtraSkillDirs:  extraDirs,
 	})
+	if err != nil {
+		return res, err
+	}
+	if distro, isWSL := ParseWSLDistro(bot.EnvID); isWSL && strings.TrimSpace(bot.WorkingDir) == "" {
+		if m.isWSLDistroRunning(ctx, distro) {
+			if hostDir := DefaultWSLBotWorkingHostDir(bot.EnvID, bot.ID, m.wslOpts); hostDir != "" {
+				if info, serr := os.Stat(hostDir); serr == nil && info.IsDir() {
+					_, _ = home.SyncTargetSkills(hostDir, res.PiSkillDirs)
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+func (m *Manager) SyncAllSkills(ctx context.Context) {
+	list, err := m.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, bot := range list {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		_, _ = m.SyncSkills(ctx, bot.ID, "")
+	}
 }
 
 // Delete verifies home ownership before deleting the SQLite record (cascading child

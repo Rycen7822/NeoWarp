@@ -311,8 +311,17 @@ func (s *Service) CreateBot(ctx context.Context, params rpcv1.BotCreateParams) (
 			_ = s.manager.Delete(ctx, bot.ID, true)
 			return bots.Bot{}, err
 		}
+	} else {
+		_, _ = s.manager.SyncSkills(ctx, bot.ID, "")
 	}
 	return bot, nil
+}
+
+func (s *Service) SyncAllSkills(ctx context.Context) {
+	if s == nil || s.manager == nil {
+		return
+	}
+	s.manager.SyncAllSkills(ctx)
 }
 
 func (s *Service) ListBots(ctx context.Context) ([]bots.Bot, error) {

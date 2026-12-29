@@ -1254,3 +1254,94 @@ func TestHomeOverlaysWarehouseOpenUIGuideSkillsReloadAndConcurrency(t *testing.T
 		t.Fatal("clearing overlay dir must restore exact embedded OpenUI guide and fingerprint")
 	}
 }
+
+func TestSyncOwnSkillsExtraPluginSkillsOverrideAndPrune(t *testing.T) {
+	homeDir := t.TempDir()
+	pluginRoot := t.TempDir()
+	pluginSkillDir := filepath.Join(pluginRoot, "demo-bridge")
+	if err := os.MkdirAll(pluginSkillDir, 0o755); err != nil {
+		t.Fatalf("mkdir plugin skill: %v", err)
+	}
+	pluginBody := "---\nname: demo-bridge\ndescription: \"Bridge skill\"\n---\n# Demo Bridge\n"
+	if err := os.WriteFile(filepath.Join(pluginSkillDir, "SKILL.md"), []byte(pluginBody), 0o600); err != nil {
+		t.Fatalf("write plugin SKILL.md: %v", err)
+	}
+
+	res, err := SyncOwnSkills(homeDir, SkillSyncOptions{
+		Agent:          "antigravity",
+		Platform:       "windows",
+		ExtraSkillDirs: []string{pluginSkillDir},
+	})
+	if err != nil {
+		t.Fatalf("SyncOwnSkills(enable): %v", err)
+	}
+	if len(res.CopiedSkills) != 1 || res.CopiedSkills[0] != "demo-bridge" {
+		t.Fatalf("CopiedSkills = %v, want [demo-bridge]", res.CopiedSkills)
+	}
+	for _, sub := range []string{filepath.Join(".agents", "skills"), filepath.Join(".claude", "skills")} {
+		got, rerr := os.ReadFile(filepath.Join(homeDir, sub, "demo-bridge", "SKILL.md"))
+		if rerr != nil || string(got) != pluginBody {
+			t.Fatalf("%s/demo-bridge/SKILL.md = (%q, %v)", sub, string(got), rerr)
+		}
+	}
+
+	ownOverrideDir := filepath.Join(homeDir, "skills", "demo-bridge")
+	if err := os.MkdirAll(ownOverrideDir, 0o755); err != nil {
+		t.Fatalf("mkdir own override: %v", err)
+	}
+	ownBody := "---\nname: demo-bridge\n---\n# Bot Own Override\n"
+	if err := os.WriteFile(filepath.Join(ownOverrideDir, "SKILL.md"), []byte(ownBody), 0o600); err != nil {
+		t.Fatalf("write own override: %v", err)
+	}
+	if _, err := SyncOwnSkills(homeDir, SkillSyncOptions{
+		Agent:          "antigravity",
+		Platform:       "windows",
+		ExtraSkillDirs: []string{pluginSkillDir},
+	}); err != nil {
+		t.Fatalf("SyncOwnSkills(override): %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(homeDir, ".agents", "skills", "demo-bridge", "SKILL.md"))
+	if err != nil || string(got) != ownBody {
+		t.Fatalf("own skill must override extra plugin skill, got (%q, %v)", string(got), err)
+	}
+
+	if err := os.RemoveAll(ownOverrideDir); err != nil {
+		t.Fatalf("remove own override: %v", err)
+	}
+	if _, err := SyncOwnSkills(homeDir, SkillSyncOptions{
+		Agent:          "antigravity",
+		Platform:       "windows",
+		ExtraSkillDirs: []string{pluginSkillDir},
+	}); err != nil {
+		t.Fatalf("SyncOwnSkills(re-enable): %v", err)
+	}
+	pruneRes, err := SyncOwnSkills(homeDir, SkillSyncOptions{
+		Agent:    "antigravity",
+		Platform: "windows",
+	})
+	if err != nil {
+		t.Fatalf("SyncOwnSkills(disable): %v", err)
+	}
+	if len(pruneRes.PrunedSkills) != 1 || pruneRes.PrunedSkills[0] != "demo-bridge" {
+		t.Fatalf("PrunedSkills = %v, want [demo-bridge]", pruneRes.PrunedSkills)
+	}
+	for _, sub := range []string{filepath.Join(".agents", "skills"), filepath.Join(".claude", "skills")} {
+		if _, serr := os.Stat(filepath.Join(homeDir, sub, "demo-bridge")); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("expected %s/demo-bridge pruned, stat err=%v", sub, serr)
+		}
+	}
+
+	isoTarget := t.TempDir()
+	if _, err := SyncTargetSkills(isoTarget, []string{pluginSkillDir}); err != nil {
+		t.Fatalf("SyncTargetSkills(copy): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(isoTarget, ".agents", "skills", "demo-bridge", "SKILL.md")); err != nil {
+		t.Fatalf("expected SyncTargetSkills copy: %v", err)
+	}
+	if _, err := SyncTargetSkills(isoTarget, nil); err != nil {
+		t.Fatalf("SyncTargetSkills(prune): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(isoTarget, ".agents", "skills", "demo-bridge")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected SyncTargetSkills prune, stat err=%v", err)
+	}
+}

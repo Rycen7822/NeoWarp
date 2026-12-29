@@ -59,15 +59,17 @@ type BotTurnResult struct {
 type BotTurnRunner func(ctx context.Context, req BotTurnRequest) (BotTurnResult, error)
 
 type Options struct {
-	DB            *sql.DB
-	ReaderDB      *sql.DB
-	DataDir       string
-	Policy        *policy.Engine
-	UIExecutor    control.UIActionExecutor
-	AutoApproveUI func() bool
-	RelayConfig   *relay.RelayConfig
-	IsSuspended   func() bool
-	TurnRunner    BotTurnRunner
+	DB              *sql.DB
+	ReaderDB        *sql.DB
+	DataDir         string
+	Policy          *policy.Engine
+	UIExecutor      control.UIActionExecutor
+	AutoApproveUI   func() bool
+	RelayConfig     *relay.RelayConfig
+	IsSuspended     func() bool
+	TurnRunner      BotTurnRunner
+	ExtraSkillDirs  func(context.Context) []string
+	WSLRunningCheck func(context.Context, string) (bool, error)
 }
 
 // Service coordinates all headless bots domain subsystems over a caller-owned SQLite DB.
@@ -137,6 +139,12 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	}
 	mgr := bots.NewManager(opts.DB, filepath.Join(opts.DataDir, "bots"), nil)
 	mgr.SetReaderDB(opts.ReaderDB)
+	if opts.ExtraSkillDirs != nil {
+		mgr.SetExtraSkillDirsProvider(opts.ExtraSkillDirs)
+	}
+	if opts.WSLRunningCheck != nil {
+		mgr.SetWSLRunningChecker(opts.WSLRunningCheck)
+	}
 	itemStore := items.NewStore(opts.DB, nil)
 	orch := control.NewOrchestrator(
 		opts.DB,

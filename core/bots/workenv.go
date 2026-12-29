@@ -171,6 +171,18 @@ func EnsureWSLBotWorkingDir(envID, guestDir string, opts RuntimeEnvDiscoveryOpti
 	}
 }
 
+func DefaultWSLBotWorkingHostDir(envID, botID string, opts RuntimeEnvDiscoveryOptions) string {
+	distro, isWSL := ParseWSLDistro(envID)
+	if !isWSL {
+		return ""
+	}
+	guestDir := DefaultWSLBotWorkingDir(envID, botID, opts)
+	if !strings.HasPrefix(strings.TrimSpace(guestDir), "/") {
+		return ""
+	}
+	return wslGuestToHostPath(distro, guestDir, opts.WSLRoot)
+}
+
 func SanitizeSessionDirToken(sessionID string) string {
 	clean := strings.TrimSpace(sessionID)
 	if clean == "" {

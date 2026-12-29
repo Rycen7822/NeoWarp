@@ -2530,6 +2530,16 @@ func (sh *Shell) deleteSlashIndexForSession(sessID string) {
 	idx.mu.Unlock()
 }
 
+func (sh *Shell) invalidateLocalSkillsCache() {
+	if sh == nil {
+		return
+	}
+	idx := &sh.slashIndex
+	idx.mu.Lock()
+	idx.localSkills = nil
+	idx.mu.Unlock()
+}
+
 func scanLocalSkillsDisk(
 	canonAgent, wslDistro, wsRoot string,
 	isBot, fromAgent bool,

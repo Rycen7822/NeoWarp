@@ -489,3 +489,84 @@ func TestManagerUpdatePartialAndReplaceCLIHomeOverrides(t *testing.T) {
 			cleared.CLIHomeOverrides, readBotJSONOverrides(created.Folder))
 	}
 }
+
+func TestManagerSyncSkillsIsolatesPluginSkillsToBotOwnedDirs(t *testing.T) {
+	ctx := context.Background()
+	db := openBotsManagerTestDB(t)
+	now := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	dataDir := t.TempDir()
+	wslRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wslRoot, "home", "xu"), 0o755); err != nil {
+		t.Fatalf("mkdir wsl home: %v", err)
+	}
+	projectDir := t.TempDir()
+	pluginSkillDir := filepath.Join(dataDir, "plugins", "bots", "demo", "skills", "demo-bridge")
+	if err := os.MkdirAll(pluginSkillDir, 0o755); err != nil {
+		t.Fatalf("mkdir plugin skill: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(pluginSkillDir, "SKILL.md"),
+		[]byte("---\nname: demo-bridge\ndescription: \"Demo\"\n---\n# Demo\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write plugin SKILL.md: %v", err)
+	}
+
+	mgr := NewManager(db, filepath.Join(dataDir, "bots"), func() time.Time { return now })
+	mgr.wslOpts = RuntimeEnvDiscoveryOptions{WSLRoot: wslRoot}
+
+	enabled := true
+	mgr.SetExtraSkillDirsProvider(func(context.Context) []string {
+		if !enabled {
+			return nil
+		}
+		return []string{pluginSkillDir}
+	})
+
+	localBot, err := mgr.Create(ctx, CreateRequest{Slug: "local-bot", Agent: "agy"})
+	if err != nil {
+		t.Fatalf("Create(local): %v", err)
+	}
+	projectBot, err := mgr.Create(ctx, CreateRequest{Slug: "proj-bot", Agent: "agy", WorkingDir: projectDir})
+	if err != nil {
+		t.Fatalf("Create(project): %v", err)
+	}
+	wslBot, err := mgr.Create(ctx, CreateRequest{Slug: "wsl-bot", Agent: "agy", EnvID: "wsl:Ubuntu-24.04"})
+	if err != nil {
+		t.Fatalf("Create(wsl): %v", err)
+	}
+	wslHostDir := DefaultWSLBotWorkingHostDir(wslBot.EnvID, wslBot.ID, mgr.wslOpts)
+	if wslHostDir == "" {
+		t.Fatal("expected non-empty DefaultWSLBotWorkingHostDir")
+	}
+	if err := os.MkdirAll(wslHostDir, 0o755); err != nil {
+		t.Fatalf("mkdir wslHostDir: %v", err)
+	}
+
+	mgr.SyncAllSkills(ctx)
+
+	for _, dir := range []string{localBot.Folder, projectBot.Folder, wslBot.Folder, wslHostDir} {
+		p := filepath.Join(dir, ".agents", "skills", "demo-bridge", "SKILL.md")
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected plugin skill synced at %s: %v", p, err)
+		}
+	}
+	for _, forbidden := range []string{
+		filepath.Join(projectDir, ".agents"),
+		filepath.Join(projectDir, ".claude"),
+	} {
+		if _, err := os.Stat(forbidden); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("must never write bot plugin skills into user project working_dir %s, err=%v", forbidden, err)
+		}
+	}
+
+	enabled = false
+	mgr.SyncAllSkills(ctx)
+
+	for _, dir := range []string{localBot.Folder, projectBot.Folder, wslBot.Folder, wslHostDir} {
+		p := filepath.Join(dir, ".agents", "skills", "demo-bridge")
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected plugin skill pruned at %s after disable, err=%v", p, err)
+		}
+	}
+}

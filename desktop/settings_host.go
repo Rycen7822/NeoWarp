@@ -938,6 +938,7 @@ func (sh *Shell) applyBotPluginAsync(req settingsui.BotPluginApplyRequest) {
 			}
 			sh.settingsState.BotPluginsError.Set("")
 			sh.settingsState.UpdateBotPlugin(toSettingsBotPluginSummary(res.Plugin))
+			sh.invalidateLocalSkillsCache()
 		})
 	}()
 }

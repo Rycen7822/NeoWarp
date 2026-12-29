@@ -1058,10 +1058,13 @@ func (d *Daemon) resolveBotSessionLaunch(
 		bot.envID, cwd, sessID, bots.RuntimeEnvDiscoveryOptions{},
 	)
 	dataDir, _ := d.surfaceDataDir()
+	sysSkillsDir := ""
 	if dataDir != "" {
-		_, _ = bothome.InstallSystemSkills(dataDir)
+		sysSkillsDir, _ = bothome.InstallSystemSkills(dataDir)
 	}
-	skillDirs, openUISkillDir := resolveBotSkillDirs(dataDir, folder, wslDistro, isWSL, d.resolveEnabledBotPluginSkillDirs(ctx))
+	pluginSkillDirs := d.resolveEnabledBotPluginSkillDirs(ctx)
+	syncBotLaunchSkills(folder, agent, sysSkillsDir, bot.envID, bot.id, isDefaultWSLDir, pluginSkillDirs)
+	skillDirs, openUISkillDir := resolveBotSkillDirs(dataDir, folder, wslDistro, isWSL, pluginSkillDirs)
 	instructions := bothome.BuildPreamble(bothome.PreambleInput{
 		BotID:             bot.id,
 		Name:              bot.name,
@@ -1183,6 +1186,34 @@ func resolveBotSkillDirs(dataDir, botFolder, wslDistro string, isWSL bool, extra
 		}
 	}
 	return out, openUISkillDir
+}
+
+func syncBotLaunchSkills(
+	folder, agent, sysSkillsDir, envID, botID string,
+	isDefaultWSLDir bool,
+	pluginSkillDirs []string,
+) {
+	var merged []string
+	if folder != "" {
+		if res, err := bothome.SyncOwnSkills(folder, bothome.SkillSyncOptions{
+			Agent:           agent,
+			SystemSkillsDir: sysSkillsDir,
+			ExtraSkillDirs:  pluginSkillDirs,
+		}); err == nil {
+			merged = res.PiSkillDirs
+		}
+	}
+	if !isDefaultWSLDir {
+		return
+	}
+	hostDir := bots.DefaultWSLBotWorkingHostDir(envID, botID, bots.RuntimeEnvDiscoveryOptions{})
+	if hostDir == "" {
+		return
+	}
+	if len(merged) == 0 {
+		merged = pluginSkillDirs
+	}
+	_, _ = bothome.SyncTargetSkills(hostDir, merged)
 }
 
 func (d *Daemon) resolveBotAGUICredentials(ctx context.Context, bot botLaunchRow) (endpoint, authHeader, authToken string) {

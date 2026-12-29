@@ -77,6 +77,38 @@ func (d *Daemon) resolveEnabledBotPluginSkillDirs(ctx context.Context) []string 
 	return h.ResolveSkillDirs(cfgs)
 }
 
+func (d *Daemon) hasPersistedBots(ctx context.Context) bool {
+	if d == nil || d.db == nil {
+		return false
+	}
+	rdb, err := d.db.ReaderDB()
+	if err != nil || rdb == nil {
+		return false
+	}
+	var one int
+	return rdb.QueryRowContext(ctx, `SELECT 1 FROM bots LIMIT 1`).Scan(&one) == nil && one == 1
+}
+
+func (d *Daemon) syncAllBotSkills(ctx context.Context) {
+	if d == nil || d.draining.Load() || d.botsSuspended.Load() || d.cfg.Role == RoleTools {
+		return
+	}
+	d.svcMu.Lock()
+	svc := d.botsSvc
+	d.svcMu.Unlock()
+	if svc == nil {
+		if !d.hasPersistedBots(ctx) {
+			return
+		}
+		var err error
+		svc, err = d.ensureBotsService(ctx)
+		if err != nil || svc == nil {
+			return
+		}
+	}
+	svc.SyncAllSkills(ctx)
+}
+
 func (d *Daemon) reconcileBotPluginsOnStartup(ctx context.Context) {
 	if d == nil || d.draining.Load() || d.cfg.Role == RoleTools {
 		return
@@ -87,10 +119,14 @@ func (d *Daemon) reconcileBotPluginsOnStartup(ctx context.Context) {
 	}
 	h := d.ensureBotPluginsHost()
 	_, _ = h.Reload()
+	hasSkillPlugin := false
 	for _, m := range h.Manifests() {
 		cfg := cfgs[m.ID]
 		if !cfg.Enabled || d.draining.Load() {
 			continue
+		}
+		if m.SkillDir != "" {
+			hasSkillPlugin = true
 		}
 		st, err := h.Status(ctx, m, cfg)
 		if err == nil && strings.EqualFold(strings.TrimSpace(st.State), "drifted") {
@@ -98,6 +134,9 @@ func (d *Daemon) reconcileBotPluginsOnStartup(ctx context.Context) {
 				d.logger.Warn("bot-plugin startup reconcile failed", "plugin", m.ID, "err", aerr)
 			}
 		}
+	}
+	if hasSkillPlugin && !d.draining.Load() {
+		d.syncAllBotSkills(ctx)
 	}
 }
 
@@ -218,6 +257,7 @@ func (d *Daemon) handleBotPluginApply(ctx context.Context, raw json.RawMessage) 
 	if serr := fs.Save(ctx, settings); serr != nil {
 		return nil, serr
 	}
+	d.syncAllBotSkills(ctx)
 
 	st := botpluginv1.StatusResult{
 		State:   applyRes.State,

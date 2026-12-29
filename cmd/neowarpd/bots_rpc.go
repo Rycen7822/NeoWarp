@@ -50,15 +50,17 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsservice.Service, e
 		readerDB, _ = d.db.ReaderDB()
 	}
 	svc, err := botsservice.New(ctx, botsservice.Options{
-		DB:            db,
-		ReaderDB:      readerDB,
-		DataDir:       d.cfg.DataDir,
-		Policy:        d.policyEngine(),
-		UIExecutor:    d.effectiveUIExecutor(),
-		AutoApproveUI: d.effectiveAutoApproveUI(),
-		RelayConfig:   d.opts.RelayConfig,
-		IsSuspended:   d.botsSuspended.Load,
-		TurnRunner:    d.runBotBackgroundTurn,
+		DB:              db,
+		ReaderDB:        readerDB,
+		DataDir:         d.cfg.DataDir,
+		Policy:          d.policyEngine(),
+		UIExecutor:      d.effectiveUIExecutor(),
+		AutoApproveUI:   d.effectiveAutoApproveUI(),
+		RelayConfig:     d.opts.RelayConfig,
+		IsSuspended:     d.botsSuspended.Load,
+		TurnRunner:      d.runBotBackgroundTurn,
+		ExtraSkillDirs:  d.resolveEnabledBotPluginSkillDirs,
+		WSLRunningCheck: daemonWSLChecker{}.IsDistroRunning,
 	})
 	if err != nil {
 		return nil, err

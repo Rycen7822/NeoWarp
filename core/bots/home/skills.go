@@ -23,6 +23,7 @@ type SkillSyncOptions struct {
 	Agent           string
 	Platform        string
 	SystemSkillsDir string
+	ExtraSkillDirs  []string
 }
 
 type SkillSyncResult struct {
@@ -100,16 +101,55 @@ func scanSkillDirEntries(skillsRoot string) ([]string, error) {
 	return folders, nil
 }
 
-func mergeScopedSkillFolders(systemFolders, ownFolders []string) []string {
-	if len(systemFolders) == 0 {
-		return ownFolders
+func normalizeExtraSkillFolders(dirs []string) []string {
+	if len(dirs) == 0 {
+		return nil
 	}
-	byName := make(map[string]string, len(systemFolders)+len(ownFolders))
-	for _, dir := range systemFolders {
-		byName[filepath.Base(dir)] = dir
+	var out []string
+	for _, raw := range dirs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		name := filepath.Base(clean)
+		if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
+			continue
+		}
+		linfo, err := os.Lstat(clean)
+		if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+			continue
+		}
+		skillMD := filepath.Join(clean, "SKILL.md")
+		if fi, serr := os.Lstat(skillMD); serr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			continue
+		}
+		if realDir, rerr := filepath.EvalSymlinks(clean); rerr == nil && realDir != "" {
+			out = append(out, realDir)
+		} else {
+			out = append(out, clean)
+		}
 	}
-	for _, dir := range ownFolders {
-		byName[filepath.Base(dir)] = dir
+	sort.Strings(out)
+	return out
+}
+
+func mergeScopedSkillFolders(layers ...[]string) []string {
+	total := 0
+	for _, layer := range layers {
+		total += len(layer)
+	}
+	if total == 0 {
+		return nil
+	}
+	byName := make(map[string]string, total)
+	for _, layer := range layers {
+		for _, dir := range layer {
+			name := filepath.Base(dir)
+			if name == "" || name == "." || name == ".." {
+				continue
+			}
+			byName[name] = dir
+		}
 	}
 	names := make([]string, 0, len(byName))
 	for name := range byName {
@@ -123,8 +163,8 @@ func mergeScopedSkillFolders(systemFolders, ownFolders []string) []string {
 	return out
 }
 
-// SyncOwnSkills exposes skills/<name>/SKILL.md (and system skills from skills/.system/)
-// to .claude/skills and .agents/skills, with own skills overriding system skills.
+// SyncOwnSkills exposes skills/<name>/SKILL.md (plus system and extra skills)
+// to .claude/skills and .agents/skills, with own skills taking highest priority.
 func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, error) {
 	unlock := pathguard.LockPath(homeDir)
 	defer unlock()
@@ -145,7 +185,8 @@ func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, erro
 	} else {
 		sysSkills, _ = SystemSkillFolders(homeDir)
 	}
-	skills := mergeScopedSkillFolders(sysSkills, ownSkills)
+	extraSkills := normalizeExtraSkillFolders(opts.ExtraSkillDirs)
+	skills := mergeScopedSkillFolders(sysSkills, extraSkills, ownSkills)
 
 	res := SkillSyncResult{PiSkillDirs: skills}
 	useCopyMode := platform == "windows" &&
@@ -155,6 +196,7 @@ func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, erro
 	agentsTarget := filepath.Join(homeDir, ".agents", "skills")
 	claudeTarget := filepath.Join(homeDir, ".claude", "skills")
 	skillsSrc := filepath.Join(homeDir, "skills")
+	forceManaged := len(sysSkills) > 0 || len(extraSkills) > 0
 
 	if useCopyMode {
 		copied, pruned, err := syncManagedCopies(skillsSrc, agentsTarget, skills)
@@ -163,17 +205,47 @@ func SyncOwnSkills(homeDir string, opts SkillSyncOptions) (SkillSyncResult, erro
 		}
 		res.CopiedSkills = copied
 		res.PrunedSkills = pruned
-		if err := ensureDirLinkOrCopy(skillsSrc, claudeTarget, skills, len(sysSkills) > 0); err == nil {
+		if err := ensureDirLinkOrCopy(skillsSrc, claudeTarget, skills, forceManaged); err == nil {
 			res.LinkedDirs = append(res.LinkedDirs, claudeTarget)
 		}
 		return res, nil
 	}
 
 	for _, target := range []string{claudeTarget, agentsTarget} {
-		if err := ensureDirLinkOrCopy(skillsSrc, target, skills, len(sysSkills) > 0); err != nil {
+		if err := ensureDirLinkOrCopy(skillsSrc, target, skills, forceManaged); err != nil {
 			return res, err
 		}
 		res.LinkedDirs = append(res.LinkedDirs, target)
+	}
+	return res, nil
+}
+
+// SyncTargetSkills copies managed skillFolders into targetDir's .agents/skills and
+// .claude/skills directories using manifest-tracked copies with automatic pruning.
+func SyncTargetSkills(targetDir string, skillFolders []string) (SkillSyncResult, error) {
+	cleanTarget := strings.TrimSpace(targetDir)
+	if cleanTarget == "" {
+		return SkillSyncResult{}, nil
+	}
+	unlock := pathguard.LockPath(cleanTarget)
+	defer unlock()
+
+	valid := normalizeExtraSkillFolders(skillFolders)
+	agentsTarget := filepath.Join(cleanTarget, ".agents", "skills")
+	claudeTarget := filepath.Join(cleanTarget, ".claude", "skills")
+
+	copied, pruned, err := syncManagedCopies("", agentsTarget, valid)
+	if err != nil {
+		return SkillSyncResult{UsedCopyMode: true}, err
+	}
+	res := SkillSyncResult{
+		UsedCopyMode: true,
+		CopiedSkills: copied,
+		PrunedSkills: pruned,
+		PiSkillDirs:  valid,
+	}
+	if _, _, cerr := syncManagedCopies("", claudeTarget, valid); cerr == nil {
+		res.LinkedDirs = append(res.LinkedDirs, claudeTarget)
 	}
 	return res, nil
 }
