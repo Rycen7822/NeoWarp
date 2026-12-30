@@ -115,6 +115,7 @@ type liveSessionEntry struct {
 	session                adapters.LiveSession
 	remote                 *agenthost.RemoteSession
 	staleAgentHost         bool
+	mcpDirty               bool
 	providerKind           string
 	wslDistro              string
 	perm                   adapters.PermissionMode
@@ -1248,7 +1249,7 @@ func (s *Service) openOrGetLiveSession(
 	s.liveMu.Unlock()
 	if existing != nil && existing.session != nil {
 		if existing.providerKind == wantProvider {
-			shouldRollover := !in.Steer && s.isHostedEntryStale(existing) &&
+			shouldRollover := !in.Steer && (s.isHostedEntryStale(existing) || s.isEntryMCPDirty(existing)) &&
 				!s.isLiveTurnOrCompacting(sessID) && s.pendingPromptCount(sessID) == 0
 			if !shouldRollover {
 				return existing.session, existing, false, nil
@@ -4847,6 +4848,41 @@ func (s *Service) hasHostedLiveSession(sessionID string) bool {
 	return ok
 }
 
+func (s *Service) isEntryMCPDirty(entry *liveSessionEntry) bool {
+	if s == nil || entry == nil {
+		return false
+	}
+	s.liveMu.Lock()
+	dirty := entry.mcpDirty
+	s.liveMu.Unlock()
+	return dirty
+}
+
+// MarkBotSessionsMCPDirty flags matching live bot sessions so they roll over once idle
+// and pick up newly added, updated, or removed MCP servers.
+func (s *Service) MarkBotSessionsMCPDirty(botID string) {
+	if s == nil {
+		return
+	}
+	prefix := "bot-"
+	if clean := strings.TrimSpace(botID); clean != "" {
+		prefix = "bot-" + clean + "-"
+	}
+	var targets []string
+	s.liveMu.Lock()
+	for sid, entry := range s.liveSessions {
+		if entry == nil || !strings.HasPrefix(sid, prefix) {
+			continue
+		}
+		entry.mcpDirty = true
+		targets = append(targets, sid)
+	}
+	s.liveMu.Unlock()
+	for _, sid := range targets {
+		s.maybeRolloverStaleHostedSession(sid)
+	}
+}
+
 func (s *Service) isHostedEntryStale(entry *liveSessionEntry) bool {
 	if s == nil || s.opts.AgentHost == nil || entry == nil {
 		return false
@@ -4879,22 +4915,28 @@ func (s *Service) isLiveTurnOrCompacting(sessionID string) bool {
 
 func (s *Service) maybeRolloverStaleHostedSession(sessionID string) {
 	sid := strings.TrimSpace(sessionID)
-	if s == nil || s.opts.AgentHost == nil || sid == "" || s.pendingPromptCount(sid) > 0 {
+	if s == nil || sid == "" || s.pendingPromptCount(sid) > 0 {
 		return
 	}
 	s.liveMu.Lock()
 	entry := s.liveSessions[sid]
+	var sess adapters.LiveSession
 	var remote *agenthost.RemoteSession
 	var markedStale bool
+	var mcpDirty bool
 	if entry != nil {
+		sess = entry.session
 		remote = entry.remote
 		markedStale = entry.staleAgentHost
+		mcpDirty = entry.mcpDirty
 	}
 	s.liveMu.Unlock()
-	if entry == nil || remote == nil {
+	if entry == nil || sess == nil {
 		return
 	}
-	if !markedStale && !s.opts.AgentHost.IsHostHashStale(remote.HostRef().BinaryHash) {
+	staleHost := remote != nil && s.opts.AgentHost != nil &&
+		(markedStale || s.opts.AgentHost.IsHostHashStale(remote.HostRef().BinaryHash))
+	if !staleHost && !mcpDirty {
 		return
 	}
 	if s.isLiveTurnOrCompacting(sid) || s.hasActiveDispatch(sid) || s.pendingPromptCount(sid) > 0 {
@@ -4920,9 +4962,9 @@ func (s *Service) maybeRolloverStaleHostedSession(sessionID string) {
 		}
 	}
 	turnBusy := turn != nil && ((turn.active && !turn.finished) || turn.compacting)
-	if cur == entry && cur.remote == remote && turnUnchanged && !turnBusy && !dispatchActive {
+	if cur == entry && cur.session == sess && turnUnchanged && !turnBusy && !dispatchActive {
 		delete(s.liveSessions, sid)
-		toClose = remote
+		toClose = sess
 	}
 	s.liveMu.Unlock()
 	if toClose == nil {

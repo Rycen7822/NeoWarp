@@ -589,6 +589,7 @@ func (m *Manager) OpenOrReattach(
 	if strings.TrimSpace(p.Provider) != "" {
 		wantProvider = canonicalProvider(p.Provider)
 	}
+	wantMCPFP := adapters.MCPServersFingerprint(p.Config.MCPServers)
 	if !p.ForceNew && key != "" {
 		if live, err := m.ListAllLiveSessions(ctx); err == nil {
 			for _, item := range live {
@@ -598,7 +599,9 @@ func (m *Manager) OpenOrReattach(
 				if wantProvider != "" && canonicalProvider(item.Summary.Provider) != wantProvider {
 					continue
 				}
-				if m.IsHostHashStale(item.Ref.BinaryHash) &&
+				staleHost := m.IsHostHashStale(item.Ref.BinaryHash)
+				mcpChanged := item.Summary.MCPFingerprint != wantMCPFP
+				if (staleHost || mcpChanged) &&
 					!item.Summary.Busy && item.Summary.PendingInbound == 0 {
 					_ = m.CloseHostedSession(ctx, item.Ref)
 					continue

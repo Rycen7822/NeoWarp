@@ -59,39 +59,42 @@ type BotTurnResult struct {
 type BotTurnRunner func(ctx context.Context, req BotTurnRequest) (BotTurnResult, error)
 
 type Options struct {
-	DB              *sql.DB
-	ReaderDB        *sql.DB
-	DataDir         string
-	Policy          *policy.Engine
-	UIExecutor      control.UIActionExecutor
-	AutoApproveUI   func() bool
-	RelayConfig     *relay.RelayConfig
-	IsSuspended     func() bool
-	TurnRunner      BotTurnRunner
-	ExtraSkillDirs  func(context.Context) []string
-	WSLRunningCheck func(context.Context, string) (bool, error)
+	DB                  *sql.DB
+	ReaderDB            *sql.DB
+	DataDir             string
+	Policy              *policy.Engine
+	UIExecutor          control.UIActionExecutor
+	AutoApproveUI       func() bool
+	RelayConfig         *relay.RelayConfig
+	RelayOriginResolver func(ctx context.Context, localOrigin string) string
+	RelayProcessHandler relay.ProcessHandler
+	IsSuspended         func() bool
+	TurnRunner          BotTurnRunner
+	ExtraSkillDirs      func(context.Context) []string
+	WSLRunningCheck     func(context.Context, string) (bool, error)
 }
 
 // Service coordinates all headless bots domain subsystems over a caller-owned SQLite DB.
 type Service struct {
-	db          *sql.DB
-	dataDir     string
-	isSuspended func() bool
-	turnRunner  BotTurnRunner
-	manager     *bots.Manager
-	items       *items.Store
-	orch        *control.Orchestrator
-	uiCtrl      *control.UIActionController
-	credStore   *relay.CredentialStore
-	oauthMgr    *relay.OAuthManager
-	relay       *relay.BotToolRelay
-	groupsStore *groups.Store
-	groupsRT    *groups.Runtime
-	proposals   *maintenance.SkillProposalStore
-	dispatcher  *triggers.Dispatcher
-	chief       *maintenance.ChiefOfStaff
-	power       *maintenance.BackgroundRunPower
-	orchWaitSem chan struct{}
+	db                  *sql.DB
+	dataDir             string
+	isSuspended         func() bool
+	turnRunner          BotTurnRunner
+	relayOriginResolver func(ctx context.Context, localOrigin string) string
+	manager             *bots.Manager
+	items               *items.Store
+	orch                *control.Orchestrator
+	uiCtrl              *control.UIActionController
+	credStore           *relay.CredentialStore
+	oauthMgr            *relay.OAuthManager
+	relay               *relay.BotToolRelay
+	groupsStore         *groups.Store
+	groupsRT            *groups.Runtime
+	proposals           *maintenance.SkillProposalStore
+	dispatcher          *triggers.Dispatcher
+	chief               *maintenance.ChiefOfStaff
+	power               *maintenance.BackgroundRunPower
+	orchWaitSem         chan struct{}
 
 	relayMu        sync.Mutex
 	relayOwners    map[string]struct{}
@@ -175,6 +178,12 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	if rcfg.ToolURLResolver == nil {
 		rcfg.ToolURLResolver = relay.ToolsFileURL
 	}
+	if rcfg.ProcessHandler == nil && opts.RelayProcessHandler != nil {
+		rcfg.ProcessHandler = opts.RelayProcessHandler
+	}
+	if rcfg.GrantStorePath == "" && opts.RelayConfig == nil {
+		rcfg.GrantStorePath = filepath.Join(opts.DataDir, "run", "bot-relay-grants.json")
+	}
 	grpStore := groups.NewStore(opts.DB, filepath.Join(opts.DataDir, "bot-groups"), nil)
 	grpRT := groups.NewRuntime(grpStore, func(ctx context.Context, botIDs []string) ([]groups.BotRef, error) {
 		out := make([]groups.BotRef, 0, len(botIDs))
@@ -192,21 +201,22 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		return out, nil
 	}, nil)
 	svc := &Service{
-		db:          opts.DB,
-		dataDir:     opts.DataDir,
-		isSuspended: isSuspended,
-		turnRunner:  opts.TurnRunner,
-		manager:     mgr,
-		items:       itemStore,
-		orch:        orch,
-		uiCtrl:      uiCtrl,
-		credStore:   credStore,
-		oauthMgr:    oauthMgr,
-		relay:       relay.NewBotToolRelay(rcfg),
-		groupsStore: grpStore,
-		groupsRT:    grpRT,
-		proposals:   maintenance.NewSkillProposalStore(opts.DB, nil),
-		chief:       maintenance.NewChiefOfStaff(opts.DB, opts.Policy, nil),
+		db:                  opts.DB,
+		dataDir:             opts.DataDir,
+		isSuspended:         isSuspended,
+		turnRunner:          opts.TurnRunner,
+		relayOriginResolver: opts.RelayOriginResolver,
+		manager:             mgr,
+		items:               itemStore,
+		orch:                orch,
+		uiCtrl:              uiCtrl,
+		credStore:           credStore,
+		oauthMgr:            oauthMgr,
+		relay:               relay.NewBotToolRelay(rcfg),
+		groupsStore:         grpStore,
+		groupsRT:            grpRT,
+		proposals:           maintenance.NewSkillProposalStore(opts.DB, nil),
+		chief:               maintenance.NewChiefOfStaff(opts.DB, opts.Policy, nil),
 		power: &maintenance.BackgroundRunPower{
 			Clock:        maintenance.NewAwakeClock(maintenance.AwakeClockSources{}),
 			ReadFullWake: maintenance.ReadPlatformFullWake,
@@ -287,6 +297,11 @@ func (s *Service) GrantRelay(
 	res, err := s.relay.Grant(owner, folders, opts)
 	if err != nil {
 		return relay.GrantResult{}, err
+	}
+	if s.relayOriginResolver != nil {
+		if pub := strings.TrimSpace(s.relayOriginResolver(context.Background(), res.Origin)); pub != "" {
+			res.Origin = pub
+		}
 	}
 	s.relayMu.Lock()
 	s.relayOwners[owner] = struct{}{}

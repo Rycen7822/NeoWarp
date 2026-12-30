@@ -1836,3 +1836,74 @@ func TestAgentHostTitleSetterAndEventTitlePassthrough(t *testing.T) {
 		t.Fatalf("minimal SetTitle err = %v, want ErrTitleSyncUnsupported", err)
 	}
 }
+
+func TestOpenOrReattachRollsOverIdleSessionOnMCPFingerprintChange(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var opens atomic.Int32
+	_, ep, cleanup := startInProcessHost(t, "agent-mcp-fp", ServerConfig{
+		GraceTimeout: 5 * time.Second,
+		AdapterFactory: func(provider string) (adapters.Adapter, error) {
+			return &funcAdapter{
+				provider: provider,
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					n := opens.Add(1)
+					return &fakeLiveSession{
+						id:  fmt.Sprintf("agy-mcp-%d", n),
+						cfg: cfg,
+					}, nil
+				},
+			}, nil
+		},
+	})
+	defer cleanup()
+
+	mgr := NewManager(ManagerConfig{DefaultEndpoint: &ep})
+	defer mgr.Close()
+
+	mcpV1 := []adapters.MCPServerSpec{{
+		Name:    "neowarp",
+		URL:     "http://127.0.0.1:56112/ade/mcp",
+		Headers: map[string]string{"Authorization": "Bearer tok-1"},
+	}}
+	rs1, _, reused1, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "bot-b1-default",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: t.TempDir(), MCPServers: mcpV1},
+	})
+	if err != nil || reused1 || opens.Load() != 1 {
+		t.Fatalf("first OpenOrReattach = (reused=%v opens=%d err=%v)", reused1, opens.Load(), err)
+	}
+
+	mcpV1RotatedToken := []adapters.MCPServerSpec{{
+		Name:    "neowarp",
+		URL:     "http://127.0.0.1:56112/ade/mcp",
+		Headers: map[string]string{"Authorization": "Bearer tok-2"},
+	}}
+	rs2, _, reused2, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "bot-b1-default",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: t.TempDir(), MCPServers: mcpV1RotatedToken},
+	})
+	if err != nil || !reused2 || opens.Load() != 1 {
+		t.Fatalf("rotated bearer token alone must reuse hosted session: reused=%v opens=%d err=%v", reused2, opens.Load(), err)
+	}
+	_ = rs1.Detach()
+	_ = rs2.Detach()
+
+	mcpV2 := append(append([]adapters.MCPServerSpec(nil), mcpV1RotatedToken...), adapters.MCPServerSpec{
+		Name:    "agy-app-bridge",
+		URL:     "http://127.0.0.1:56112/mcp-processes/botplug_agy-app-bridge/mcp?normalize=array-items",
+		Headers: map[string]string{"Authorization": "Bearer tok-plug", "X-NeoWarp-Bot-Id": "b1"},
+	})
+	rs3, _, reused3, err := mgr.OpenOrReattach(ctx, OpenOrReattachParams{
+		SessionKey: "bot-b1-default",
+		Provider:   "antigravity",
+		Config:     adapters.SessionConfig{CWD: t.TempDir(), MCPServers: mcpV2},
+	})
+	if err != nil || reused3 || opens.Load() != 2 {
+		t.Fatalf("added MCP server must roll over idle hosted session: reused=%v opens=%d err=%v", reused3, opens.Load(), err)
+	}
+	_ = rs3.Close(ctx)
+}

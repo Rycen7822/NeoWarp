@@ -201,15 +201,16 @@ func (p *pendingInboundItem) resolve(res inboundResult) bool {
 }
 
 type hostedSession struct {
-	id           string
-	quotedID     []byte
-	sessionKey   string
-	provider     string
-	createdAt    string
-	session      adapters.LiveSession
-	capabilities SessionCapabilities
-	sessionCtx   context.Context
-	sessionStop  context.CancelFunc
+	id             string
+	quotedID       []byte
+	sessionKey     string
+	provider       string
+	mcpFingerprint string
+	createdAt      string
+	session        adapters.LiveSession
+	capabilities   SessionCapabilities
+	sessionCtx     context.Context
+	sessionStop    context.CancelFunc
 
 	mu                sync.Mutex
 	providerSessionID string
@@ -307,6 +308,7 @@ func (hs *hostedSession) summaryLocked(ep ipc.Endpoint) SessionSummary {
 		Busy:              hs.isBusyLocked(),
 		AttachedClients:   len(hs.attached),
 		PendingInbound:    len(hs.pendingInbound),
+		MCPFingerprint:    hs.mcpFingerprint,
 		Capabilities:      hs.capabilities,
 		Endpoint:          ep,
 		CreatedAt:         hs.createdAt,
@@ -569,6 +571,7 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 		defer unlock()
 	}
 
+	wantMCPFP := adapters.MCPServersFingerprint(p.Config.MCPServers)
 	if key != "" && !p.ForceNew {
 		s.mu.Lock()
 		existingID := s.byKey[key]
@@ -577,15 +580,18 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 		if existing != nil {
 			existing.mu.Lock()
 			usable := !existing.closed && !existing.lost && existing.provider == provider
-			if usable {
+			busy := existing.isBusyLocked()
+			mcpChanged := existing.mcpFingerprint != wantMCPFP
+			if usable && (busy || !mcpChanged) {
 				res := OpenResult{
 					HostedID:          existing.id,
 					SessionKey:        existing.sessionKey,
 					Provider:          existing.provider,
 					ProviderSessionID: existing.providerSessionID,
 					LastSeq:           existing.nextSeq,
-					Busy:              existing.isBusyLocked(),
+					Busy:              busy,
 					Reused:            true,
+					MCPFingerprint:    existing.mcpFingerprint,
 					Capabilities:      existing.capabilities,
 					ProtocolVersion:   ProtocolVersion,
 					BinaryHash:        s.cfg.BinaryHash,
@@ -598,6 +604,9 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 				return res, nil
 			}
 			existing.mu.Unlock()
+			if usable && !busy && mcpChanged {
+				s.removeAndCloseSession(existing.id, "mcp_changed")
+			}
 		}
 	}
 
@@ -614,6 +623,7 @@ func (s *Server) handleOpen(ctx context.Context, raw json.RawMessage) (any, erro
 		quotedID:          quotedID,
 		sessionKey:        key,
 		provider:          provider,
+		mcpFingerprint:    wantMCPFP,
 		createdAt:         time.Now().UTC().Format(time.RFC3339Nano),
 		sessionCtx:        sessCtx,
 		sessionStop:       sessStop,

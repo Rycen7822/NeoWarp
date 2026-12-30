@@ -2,12 +2,15 @@ package adapters
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,6 +243,73 @@ type SessionConfig struct {
 	MCPServers       []MCPServerSpec
 	OnEvent          func(SessionEvent)
 	OnInboundRequest func(context.Context, InboundRequest) (InboundDecision, error)
+}
+
+// MCPServersFingerprint computes a deterministic digest of servers' names, endpoints/commands,
+// args, env, and non-Authorization headers so idle sessions detect MCP config changes.
+func MCPServersFingerprint(servers []MCPServerSpec) string {
+	if len(servers) == 0 {
+		return ""
+	}
+	type normSpec struct {
+		Name    string      `json:"name"`
+		URL     string      `json:"url,omitempty"`
+		Command string      `json:"command,omitempty"`
+		Args    []string    `json:"args,omitempty"`
+		Headers [][2]string `json:"headers,omitempty"`
+		Env     [][2]string `json:"env,omitempty"`
+	}
+	items := make([]normSpec, 0, len(servers))
+	for _, srv := range servers {
+		name := strings.TrimSpace(srv.Name)
+		if name == "" {
+			continue
+		}
+		ns := normSpec{
+			Name:    name,
+			URL:     strings.TrimSpace(srv.URL),
+			Command: strings.TrimSpace(srv.Command),
+			Args:    append([]string(nil), srv.Args...),
+		}
+		for k, v := range srv.Headers {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "" || lk == "authorization" {
+				continue
+			}
+			ns.Headers = append(ns.Headers, [2]string{lk, v})
+		}
+		sort.Slice(ns.Headers, func(i, j int) bool {
+			if ns.Headers[i][0] != ns.Headers[j][0] {
+				return ns.Headers[i][0] < ns.Headers[j][0]
+			}
+			return ns.Headers[i][1] < ns.Headers[j][1]
+		})
+		for k, v := range srv.Env {
+			ns.Env = append(ns.Env, [2]string{k, v})
+		}
+		sort.Slice(ns.Env, func(i, j int) bool {
+			if ns.Env[i][0] != ns.Env[j][0] {
+				return ns.Env[i][0] < ns.Env[j][0]
+			}
+			return ns.Env[i][1] < ns.Env[j][1]
+		})
+		items = append(items, ns)
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Name != items[j].Name {
+			return items[i].Name < items[j].Name
+		}
+		if items[i].URL != items[j].URL {
+			return items[i].URL < items[j].URL
+		}
+		return items[i].Command < items[j].Command
+	})
+	raw, _ := json.Marshal(items)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
 }
 
 type LiveSession interface {

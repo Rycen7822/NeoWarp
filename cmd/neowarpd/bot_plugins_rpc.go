@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/botplugins"
+	"github.com/Rycen7822/NeoWarp/core/bots/relay"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/protocol/botpluginv1"
@@ -44,9 +46,50 @@ func (d *Daemon) loadBotPluginConfigs(ctx context.Context) map[string]config.Bot
 	return config.NormalizeBotPlugins(s.BotPlugins)
 }
 
+func (d *Daemon) ensureBotPluginBridge() *botplugins.StdioHTTPBridge {
+	h := d.ensureBotPluginsHost()
+	d.botPluginsMu.Lock()
+	defer d.botPluginsMu.Unlock()
+	if d.botPluginBridge == nil {
+		d.botPluginBridge = botplugins.NewStdioHTTPBridge(h, d.loadBotPluginConfigs)
+	}
+	return d.botPluginBridge
+}
+
+func (d *Daemon) closeBotPluginBridge() {
+	d.botPluginsMu.Lock()
+	bridge := d.botPluginBridge
+	d.botPluginBridge = nil
+	d.botPluginsMu.Unlock()
+	if bridge != nil {
+		bridge.Close()
+	}
+}
+
+func (d *Daemon) invalidateBotPluginBridge(pluginID string) {
+	d.botPluginsMu.Lock()
+	bridge := d.botPluginBridge
+	d.botPluginsMu.Unlock()
+	if bridge != nil {
+		bridge.InvalidatePlugin(pluginID)
+	}
+}
+
+func (d *Daemon) markBotSessionsMCPDirty(botID string) {
+	if d == nil {
+		return
+	}
+	d.svcMu.Lock()
+	chatSvc := d.chatSvc
+	d.svcMu.Unlock()
+	if chatSvc != nil {
+		chatSvc.MarkBotSessionsMCPDirty(botID)
+	}
+}
+
 func (d *Daemon) resolveEnabledBotPluginMCPServers(
 	ctx context.Context,
-	botID, botName, sessionID string,
+	botID, botName, sessionID, provider string,
 ) []adapters.MCPServerSpec {
 	if d == nil || d.botsSuspended.Load() {
 		return nil
@@ -57,6 +100,55 @@ func (d *Daemon) resolveEnabledBotPluginMCPServers(
 	}
 	h := d.ensureBotPluginsHost()
 	_, _ = h.Reload()
+	manifests := h.Manifests()
+	var enabled []botpluginv1.Manifest
+	for _, m := range manifests {
+		if m.MCP == nil || !cfgs[m.ID].Enabled {
+			continue
+		}
+		if cmdPath, err := botplugins.ResolvePluginPath(d.cfg.DataDir, m.Command); err == nil {
+			if info, serr := os.Stat(cmdPath); serr == nil && !info.IsDir() {
+				enabled = append(enabled, m)
+			}
+		}
+	}
+	if len(enabled) == 0 {
+		return nil
+	}
+
+	if botSvc, err := d.ensureBotsService(ctx); err == nil && botSvc != nil {
+		owner := "bot-plugin:" + strings.TrimSpace(botID)
+		if owner == "bot-plugin:" {
+			owner = "bot-plugin:global"
+		}
+		if grant, gerr := botSvc.GrantRelay(owner, relay.RelayFolders{Host: d.cfg.DataDir}, relay.GrantOptions{}); gerr == nil &&
+			grant.Origin != "" && grant.Token != "" {
+			isAgy := strings.EqualFold(strings.TrimSpace(provider), "agy") ||
+				strings.EqualFold(strings.TrimSpace(provider), "antigravity")
+			out := make([]adapters.MCPServerSpec, 0, len(enabled))
+			for _, m := range enabled {
+				headers := map[string]string{
+					"Authorization": "Bearer " + grant.Token,
+				}
+				if bid := strings.TrimSpace(botID); bid != "" {
+					headers[botplugins.HeaderBotID] = bid
+				}
+				if bname := strings.TrimSpace(botName); bname != "" {
+					headers[botplugins.HeaderBotName] = bname
+				}
+				if sid := strings.TrimSpace(sessionID); sid != "" {
+					headers[botplugins.HeaderSessionID] = sid
+				}
+				out = append(out, adapters.MCPServerSpec{
+					Name:    m.MCP.Name,
+					URL:     relay.RelayProcessURL(grant.Origin, botplugins.ProcessIDForPlugin(m.ID), isAgy),
+					Headers: headers,
+				})
+			}
+			return out
+		}
+	}
+
 	return h.ResolveMCPServers(cfgs, botplugins.CallerContext{
 		BotID:     botID,
 		BotName:   botName,
@@ -109,34 +201,56 @@ func (d *Daemon) syncAllBotSkills(ctx context.Context) {
 	svc.SyncAllSkills(ctx)
 }
 
+func (d *Daemon) hasPersistedRelayGrants() bool {
+	if d == nil || strings.TrimSpace(d.cfg.DataDir) == "" {
+		return false
+	}
+	p := filepath.Join(d.cfg.DataDir, "run", "bot-relay-grants.json")
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir() && info.Size() > 24
+}
+
 func (d *Daemon) reconcileBotPluginsOnStartup(ctx context.Context) {
 	if d == nil || d.draining.Load() || d.cfg.Role == RoleTools {
 		return
 	}
+	hasRelayGrants := d.hasPersistedRelayGrants()
 	cfgs := d.loadBotPluginConfigs(ctx)
-	if len(cfgs) == 0 {
-		return
-	}
-	h := d.ensureBotPluginsHost()
-	_, _ = h.Reload()
 	hasSkillPlugin := false
-	for _, m := range h.Manifests() {
-		cfg := cfgs[m.ID]
-		if !cfg.Enabled || d.draining.Load() {
-			continue
-		}
-		if m.SkillDir != "" {
-			hasSkillPlugin = true
-		}
-		st, err := h.Status(ctx, m, cfg)
-		if err == nil && strings.EqualFold(strings.TrimSpace(st.State), "drifted") {
-			if _, aerr := h.Apply(ctx, m, cfg, true); aerr != nil && d.logger != nil {
-				d.logger.Warn("bot-plugin startup reconcile failed", "plugin", m.ID, "err", aerr)
+	hasMCPPlugin := false
+	if len(cfgs) > 0 {
+		h := d.ensureBotPluginsHost()
+		_, _ = h.Reload()
+		for _, m := range h.Manifests() {
+			cfg := cfgs[m.ID]
+			if !cfg.Enabled || d.draining.Load() {
+				continue
+			}
+			if m.SkillDir != "" {
+				hasSkillPlugin = true
+			}
+			if m.MCP != nil {
+				hasMCPPlugin = true
+			}
+			st, err := h.Status(ctx, m, cfg)
+			if err == nil && strings.EqualFold(strings.TrimSpace(st.State), "drifted") {
+				if _, aerr := h.Apply(ctx, m, cfg, true); aerr != nil && d.logger != nil {
+					d.logger.Warn("bot-plugin startup reconcile failed", "plugin", m.ID, "err", aerr)
+				}
 			}
 		}
 	}
 	if hasSkillPlugin && !d.draining.Load() {
 		d.syncAllBotSkills(ctx)
+	}
+	if (hasMCPPlugin || hasRelayGrants) && !d.draining.Load() && !d.botsSuspended.Load() {
+		if svc, err := d.ensureBotsService(ctx); err == nil && svc != nil {
+			if hasMCPPlugin || svc.Relay().HasActiveGrants() {
+				if localOrigin, lerr := svc.Relay().EnsureListening(); lerr == nil && localOrigin != "" {
+					_ = d.resolveBotToolsRelayOrigin(ctx, localOrigin)
+				}
+			}
+		}
 	}
 }
 
@@ -257,7 +371,9 @@ func (d *Daemon) handleBotPluginApply(ctx context.Context, raw json.RawMessage) 
 	if serr := fs.Save(ctx, settings); serr != nil {
 		return nil, serr
 	}
+	d.invalidateBotPluginBridge(m.ID)
 	d.syncAllBotSkills(ctx)
+	d.markBotSessionsMCPDirty("")
 
 	st := botpluginv1.StatusResult{
 		State:   applyRes.State,

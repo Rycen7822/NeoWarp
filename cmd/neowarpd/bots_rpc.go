@@ -50,17 +50,19 @@ func (d *Daemon) ensureBotsService(ctx context.Context) (*botsservice.Service, e
 		readerDB, _ = d.db.ReaderDB()
 	}
 	svc, err := botsservice.New(ctx, botsservice.Options{
-		DB:              db,
-		ReaderDB:        readerDB,
-		DataDir:         d.cfg.DataDir,
-		Policy:          d.policyEngine(),
-		UIExecutor:      d.effectiveUIExecutor(),
-		AutoApproveUI:   d.effectiveAutoApproveUI(),
-		RelayConfig:     d.opts.RelayConfig,
-		IsSuspended:     d.botsSuspended.Load,
-		TurnRunner:      d.runBotBackgroundTurn,
-		ExtraSkillDirs:  d.resolveEnabledBotPluginSkillDirs,
-		WSLRunningCheck: daemonWSLChecker{}.IsDistroRunning,
+		DB:                  db,
+		ReaderDB:            readerDB,
+		DataDir:             d.cfg.DataDir,
+		Policy:              d.policyEngine(),
+		UIExecutor:          d.effectiveUIExecutor(),
+		AutoApproveUI:       d.effectiveAutoApproveUI(),
+		RelayConfig:         d.opts.RelayConfig,
+		RelayOriginResolver: d.resolveBotToolsRelayOrigin,
+		RelayProcessHandler: d.ensureBotPluginBridge().ServeProcessHTTP,
+		IsSuspended:         d.botsSuspended.Load,
+		TurnRunner:          d.runBotBackgroundTurn,
+		ExtraSkillDirs:      d.resolveEnabledBotPluginSkillDirs,
+		WSLRunningCheck:     daemonWSLChecker{}.IsDistroRunning,
 	})
 	if err != nil {
 		return nil, err
@@ -206,7 +208,7 @@ func (d *Daemon) registerBotsMethods() {
 	d.registerActiveBotNewWork(rpcv1.MethodBotSuggestStart, rpcHandler(withBots, (*botsservice.Service).StartSuggestion))
 	d.registerActiveBotNewWork(rpcv1.MethodBotSuggestDismiss, d.handleBotSuggestDismiss)
 	d.server.Register(rpcv1.MethodBotToolsList, d.handleBotToolsList)
-	d.registerActiveBotNewWork(rpcv1.MethodBotToolsUpsert, rpcHandler(withBots, (*botsservice.Service).UpsertTool))
+	d.registerActiveBotNewWork(rpcv1.MethodBotToolsUpsert, d.handleBotToolsUpsert)
 	d.registerActiveBotNewWork(rpcv1.MethodBotToolsDelete, d.handleBotToolsDelete)
 	d.registerActiveBotNewWork(rpcv1.MethodBotToolsOAuthStart, rpcHandler(withBots, (*botsservice.Service).StartToolOAuth))
 	d.server.Register(rpcv1.MethodBotSkillsList, d.handleBotSkillsList)
@@ -742,6 +744,21 @@ func (d *Daemon) handleBotToolsList(ctx context.Context, raw json.RawMessage) (a
 	})
 }
 
+func (d *Daemon) handleBotToolsUpsert(ctx context.Context, raw json.RawMessage) (any, error) {
+	params, err := decodeParams[rpcv1.BotToolUpsertParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.withBotsService(ctx, func(svc *botsservice.Service) (any, error) {
+		res, err := svc.UpsertTool(ctx, params)
+		if err != nil {
+			return nil, err
+		}
+		d.markBotSessionsMCPDirty(params.BotID)
+		return res, nil
+	})
+}
+
 func (d *Daemon) handleBotToolsDelete(ctx context.Context, raw json.RawMessage) (any, error) {
 	params, err := decodeParams[rpcv1.BotToolDeleteParams](raw)
 	if err != nil {
@@ -751,6 +768,9 @@ func (d *Daemon) handleBotToolsDelete(ctx context.Context, raw json.RawMessage) 
 		ok, err := svc.DeleteTool(ctx, params)
 		if err != nil {
 			return nil, err
+		}
+		if ok {
+			d.markBotSessionsMCPDirty(params.BotID)
 		}
 		return map[string]any{"ok": ok}, nil
 	})

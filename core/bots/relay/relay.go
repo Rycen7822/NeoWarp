@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/relay/edgeproxy"
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
 
 const (
@@ -111,6 +113,15 @@ func RelayToolURL(origin string, scope RelayScope, credentialID string, normaliz
 	return strings.TrimRight(origin, "/") + "/" + seg + "/" + credentialID + "/mcp" + suffix
 }
 
+// RelayProcessURL formats a hosted stdio-process MCP relay endpoint URL.
+func RelayProcessURL(origin, processID string, normalizeForAgy bool) string {
+	suffix := ""
+	if normalizeForAgy {
+		suffix = "?normalize=array-items"
+	}
+	return strings.TrimRight(origin, "/") + "/mcp-processes/" + processID + "/mcp" + suffix
+}
+
 // ParseRelayPath validates and parses a BotToolRelay request path and query string.
 func ParseRelayPath(rawURL string) (RelayPath, bool) {
 	parsed, err := url.ParseRequestURI(rawURL)
@@ -189,6 +200,7 @@ type RelayConfig struct {
 	BodyDeadline    time.Duration
 	PreferredPort   int
 	BotToolsProxy   http.Handler
+	GrantStorePath  string
 }
 
 // GrantOptions guards asynchronous Grant calls against concurrent revocations.
@@ -222,20 +234,35 @@ type BotToolRelay struct {
 	sessions  *boundedLRU
 	problems  *boundedLRU
 
-	mu            sync.Mutex
-	server        *http.Server
-	ln            net.Listener
-	port          int
-	preferredPort int
-	adeHandler    http.Handler
-	botToolsProxy http.Handler
-	grants        map[string]*tokenGrant
-	tokens        map[string]string
-	hashesOf      map[string]map[string]struct{}
-	botRev        map[string]revocationState
-	hostRev       map[string]revocationState
-	closed        bool
-	serveDone     chan struct{}
+	mu             sync.Mutex
+	persistMu      sync.Mutex
+	server         *http.Server
+	ln             net.Listener
+	port           int
+	preferredPort  int
+	adeHandler     http.Handler
+	botToolsProxy  http.Handler
+	processHandler ProcessHandler
+	grantStorePath string
+	grants         map[string]*tokenGrant
+	tokens         map[string]string
+	hashesOf       map[string]map[string]struct{}
+	botRev         map[string]revocationState
+	hostRev        map[string]revocationState
+	closed         bool
+	serveDone      chan struct{}
+}
+
+type persistedGrantRecord struct {
+	Owner      string `json:"owner"`
+	TokenHash  string `json:"token_hash"`
+	BotFolder  string `json:"bot_folder,omitempty"`
+	HostFolder string `json:"host_folder,omitempty"`
+}
+
+type persistedGrantDoc struct {
+	Version int                    `json:"version"`
+	Grants  []persistedGrantRecord `json:"grants,omitempty"`
 }
 
 // NewBotToolRelay constructs an idle BotToolRelay; the loopback listener is not
@@ -264,20 +291,23 @@ func NewBotToolRelay(cfg RelayConfig) *BotToolRelay {
 		cfg.BodyDeadline = RequestBodyDeadline
 	}
 	r := &BotToolRelay{
-		cfg:           cfg,
-		client:        client,
-		admission:     admission,
-		budget:        budget,
-		sessions:      newBoundedLRU(1000),
-		problems:      newBoundedLRU(1000),
-		preferredPort: cfg.PreferredPort,
-		botToolsProxy: cfg.BotToolsProxy,
-		grants:        make(map[string]*tokenGrant),
-		tokens:        make(map[string]string),
-		hashesOf:      make(map[string]map[string]struct{}),
-		botRev:        make(map[string]revocationState),
-		hostRev:       make(map[string]revocationState),
+		cfg:            cfg,
+		client:         client,
+		admission:      admission,
+		budget:         budget,
+		sessions:       newBoundedLRU(1000),
+		problems:       newBoundedLRU(1000),
+		preferredPort:  cfg.PreferredPort,
+		botToolsProxy:  cfg.BotToolsProxy,
+		processHandler: cfg.ProcessHandler,
+		grantStorePath: strings.TrimSpace(cfg.GrantStorePath),
+		grants:         make(map[string]*tokenGrant),
+		tokens:         make(map[string]string),
+		hashesOf:       make(map[string]map[string]struct{}),
+		botRev:         make(map[string]revocationState),
+		hostRev:        make(map[string]revocationState),
 	}
+	r.loadPersistedGrants()
 	if cfg.Resolver != nil {
 		r.resolver = cfg.Resolver
 	} else if cfg.Store != nil {
@@ -319,6 +349,96 @@ func (r *BotToolRelay) SetBotToolsProxy(h http.Handler) {
 	r.mu.Lock()
 	r.botToolsProxy = h
 	r.mu.Unlock()
+}
+
+// SetProcessHandler configures the handler invoked for /mcp-processes/<id>/mcp calls.
+func (r *BotToolRelay) SetProcessHandler(h ProcessHandler) {
+	r.mu.Lock()
+	r.processHandler = h
+	r.mu.Unlock()
+}
+
+// HasActiveGrants reports whether at least one bearer grant hash is currently registered.
+func (r *BotToolRelay) HasActiveGrants() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.grants) > 0
+}
+
+func (r *BotToolRelay) loadPersistedGrants() {
+	if r.grantStorePath == "" {
+		return
+	}
+	raw, err := os.ReadFile(r.grantStorePath)
+	if err != nil {
+		return
+	}
+	var doc persistedGrantDoc
+	if json.Unmarshal(raw, &doc) != nil {
+		return
+	}
+	for _, rec := range doc.Grants {
+		owner := strings.TrimSpace(rec.Owner)
+		h := strings.TrimSpace(rec.TokenHash)
+		if owner == "" || h == "" {
+			continue
+		}
+		if rec.BotFolder == "" && rec.HostFolder == "" {
+			continue
+		}
+		r.grants[h] = &tokenGrant{
+			owner: owner,
+			folders: RelayFolders{
+				Bot:  rec.BotFolder,
+				Host: rec.HostFolder,
+			},
+		}
+		if r.hashesOf[owner] == nil {
+			r.hashesOf[owner] = make(map[string]struct{})
+		}
+		r.hashesOf[owner][h] = struct{}{}
+	}
+}
+
+func (r *BotToolRelay) snapshotPersistedGrantsLocked() []persistedGrantRecord {
+	if r.grantStorePath == "" {
+		return nil
+	}
+	recs := make([]persistedGrantRecord, 0, len(r.grants))
+	for h, g := range r.grants {
+		if g == nil || strings.TrimSpace(g.owner) == "" {
+			continue
+		}
+		recs = append(recs, persistedGrantRecord{
+			Owner:      g.owner,
+			TokenHash:  h,
+			BotFolder:  g.folders.Bot,
+			HostFolder: g.folders.Host,
+		})
+	}
+	sort.Slice(recs, func(i, j int) bool {
+		if recs[i].Owner != recs[j].Owner {
+			return recs[i].Owner < recs[j].Owner
+		}
+		return recs[i].TokenHash < recs[j].TokenHash
+	})
+	return recs
+}
+
+func (r *BotToolRelay) savePersistedGrants(recs []persistedGrantRecord) {
+	if r.grantStorePath == "" {
+		return
+	}
+	doc := persistedGrantDoc{Version: 1, Grants: recs}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return
+	}
+	raw = append(raw, '\n')
+	r.persistMu.Lock()
+	_ = os.MkdirAll(filepath.Dir(r.grantStorePath), 0o700)
+	_ = pathguard.WriteFileAtomic(r.grantStorePath, raw, 0o600)
+	r.persistMu.Unlock()
 }
 
 // Port returns the currently bound loopback TCP port, or 0 when idle.
@@ -386,13 +506,14 @@ func (r *BotToolRelay) Grant(owner string, folders RelayFolders, opts GrantOptio
 	}
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	if opts.ExpectedBotRevocationGen != nil && *opts.ExpectedBotRevocationGen != r.botRev[owner].gen {
+		r.mu.Unlock()
 		return GrantResult{}, errors.New("bots/relay: stale bot revocation generation")
 	}
 	origin, err := r.ensureListeningLocked()
 	if err != nil {
+		r.mu.Unlock()
 		return GrantResult{}, err
 	}
 	staleHost := resolved.Host != "" &&
@@ -415,6 +536,7 @@ func (r *BotToolRelay) Grant(owner string, folders RelayFolders, opts GrantOptio
 	if tok == "" {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
+			r.mu.Unlock()
 			return GrantResult{}, err
 		}
 		tok = base64.RawURLEncoding.EncodeToString(raw[:])
@@ -431,6 +553,25 @@ func (r *BotToolRelay) Grant(owner string, folders RelayFolders, opts GrantOptio
 		r.hashesOf[owner] = make(map[string]struct{})
 	}
 	r.hashesOf[owner][h] = struct{}{}
+	const maxHashesPerOwner = 8
+	if len(r.hashesOf[owner]) > maxHashesPerOwner {
+		var extras []string
+		for existingHash := range r.hashesOf[owner] {
+			if existingHash != h {
+				extras = append(extras, existingHash)
+			}
+		}
+		sort.Strings(extras)
+		for len(r.hashesOf[owner]) > maxHashesPerOwner && len(extras) > 0 {
+			drop := extras[0]
+			extras = extras[1:]
+			delete(r.hashesOf[owner], drop)
+			delete(r.grants, drop)
+		}
+	}
+	snap := r.snapshotPersistedGrantsLocked()
+	r.mu.Unlock()
+	r.savePersistedGrants(snap)
 	return GrantResult{Origin: origin, Token: tok}, nil
 }
 
@@ -456,7 +597,9 @@ func (r *BotToolRelay) Revoke(owner string) {
 	}
 	delete(r.hashesOf, owner)
 	delete(r.tokens, owner)
+	snap := r.snapshotPersistedGrantsLocked()
 	r.mu.Unlock()
+	r.savePersistedGrants(snap)
 
 	r.admission.AbortWhere(func(c *RelayCall) bool {
 		return c.BotID == owner
@@ -473,7 +616,9 @@ func (r *BotToolRelay) RevokeHostMCP(owner string) {
 			g.folders.Host = ""
 		}
 	}
+	snap := r.snapshotPersistedGrantsLocked()
 	r.mu.Unlock()
+	r.savePersistedGrants(snap)
 
 	r.admission.AbortWhere(func(c *RelayCall) bool {
 		return c.BotID == owner && c.Scope == ScopeHost
@@ -718,11 +863,14 @@ func (r *BotToolRelay) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if isProcess {
-		if r.cfg.ProcessHandler == nil {
+		r.mu.Lock()
+		procHandler := r.processHandler
+		r.mu.Unlock()
+		if procHandler == nil {
 			writeJSONError(w, http.StatusNotFound, "This token has no such tool.")
 			return
 		}
-		if err := r.cfg.ProcessHandler(call.Ctx, w, req, folder, route.ProcessID, body, route.NormalizeForAntigravity); err != nil {
+		if err := procHandler(call.Ctx, w, req, folder, route.ProcessID, body, route.NormalizeForAntigravity); err != nil {
 			r.writeCallFailure(w, call.Ctx, err)
 		}
 		return

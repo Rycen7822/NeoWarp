@@ -282,6 +282,7 @@ type OpenResult struct {
 	LastSeq           uint64              `json:"last_seq"`
 	Busy              bool                `json:"busy"`
 	Reused            bool                `json:"reused"`
+	MCPFingerprint    string              `json:"mcp_fingerprint,omitempty"`
 	Capabilities      SessionCapabilities `json:"capabilities"`
 	ProtocolVersion   int                 `json:"protocol_version"`
 	BinaryHash        string              `json:"binary_hash,omitempty"`
@@ -399,6 +400,7 @@ type SessionSummary struct {
 	Busy              bool                `json:"busy"`
 	AttachedClients   int                 `json:"attached_clients"`
 	PendingInbound    int                 `json:"pending_inbound,omitempty"`
+	MCPFingerprint    string              `json:"mcp_fingerprint,omitempty"`
 	Capabilities      SessionCapabilities `json:"capabilities"`
 	Endpoint          ipc.Endpoint        `json:"endpoint"`
 	CreatedAt         string              `json:"created_at,omitempty"`

@@ -1539,3 +1539,61 @@ func TestBotToolRelayMountADEHandler(t *testing.T) {
 		t.Fatalf("non-loopback Host must be rejected 403 before ADE handler, got status=%d calls=%d", hostResp.StatusCode, calls)
 	}
 }
+
+func TestBotToolRelayPersistsGrantHashesAcrossRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	storePath := filepath.Join(dataDir, "run", "bot-relay-grants.json")
+
+	r1 := NewBotToolRelay(RelayConfig{GrantStorePath: storePath})
+	grant, err := r1.Grant("bot-plugin:bot-1", RelayFolders{Host: dataDir}, GrantOptions{})
+	if err != nil {
+		t.Fatalf("r1.Grant: %v", err)
+	}
+	if err := r1.Close(); err != nil {
+		t.Fatalf("r1.Close: %v", err)
+	}
+
+	var gotProcID, gotFolder string
+	r2 := NewBotToolRelay(RelayConfig{
+		GrantStorePath: storePath,
+		ProcessHandler: func(_ context.Context, w http.ResponseWriter, _ *http.Request, folder, processID string, _ []byte, _ bool) error {
+			gotFolder = folder
+			gotProcID = processID
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
+			return nil
+		},
+	})
+	defer func() { _ = r2.Close() }()
+	if !r2.HasActiveGrants() {
+		t.Fatal("expected r2 to hydrate persisted grant hashes on startup")
+	}
+	origin2, err := r2.EnsureListening()
+	if err != nil {
+		t.Fatalf("r2.EnsureListening: %v", err)
+	}
+
+	reqURL := RelayProcessURL(origin2, "botplug_demo", false)
+	req, _ := http.NewRequest(http.MethodPost, reqURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer "+grant.Token)
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatalf("POST after restart: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || gotProcID != "botplug_demo" || gotFolder == "" {
+		t.Fatalf("post-restart process call = (status=%d proc=%q folder=%q)", resp.StatusCode, gotProcID, gotFolder)
+	}
+
+	r2.Revoke("bot-plugin:bot-1")
+	req2, _ := http.NewRequest(http.MethodPost, reqURL, strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	req2.Header.Set("Authorization", "Bearer "+grant.Token)
+	resp2, err := (&http.Client{}).Do(req2)
+	if err != nil {
+		t.Fatalf("POST after revoke: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked token status = %d, want 401", resp2.StatusCode)
+	}
+}

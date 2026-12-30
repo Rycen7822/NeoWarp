@@ -804,7 +804,7 @@ func (d *Daemon) resolveSessionMCPServers(
 		if botSvc, err := d.ensureBotsService(ctx); err == nil && botSvc != nil {
 			specs = append(specs, botSvc.ResolveBotMCPServers(ctx, botID, provider)...)
 		}
-		specs = append(specs, d.resolveEnabledBotPluginMCPServers(ctx, botID, botName, sess.ID)...)
+		specs = append(specs, d.resolveEnabledBotPluginMCPServers(ctx, botID, botName, sess.ID, provider)...)
 	}
 	if len(specs) > 0 && (strings.EqualFold(strings.TrimSpace(provider), "antigravity") ||
 		strings.EqualFold(strings.TrimSpace(provider), "agy")) {
@@ -832,16 +832,15 @@ func (d *Daemon) resolveExternalEdgeMCPSpec(
 			Origin  string `json:"origin"`
 		}
 		err := d.callExternalIPC(cctx, cfg.Endpoint, "edge.mcp.mint_token", map[string]any{
-			"preset":               string(identity.Preset),
-			"initiator":            identity.Initiator,
-			"session_id":           identity.SessionID,
-			"bot_id":               identity.BotID,
-			"worker_id":            identity.WorkerID,
-			"project_id":           identity.ProjectID,
-			"workspace_id":         identity.WorkspaceID,
-			"tab_id":               identity.TabID,
-			"pane_id":              identity.PaneID,
-			"revoke_prior_session": true,
+			"preset":       string(identity.Preset),
+			"initiator":    identity.Initiator,
+			"session_id":   identity.SessionID,
+			"bot_id":       identity.BotID,
+			"worker_id":    identity.WorkerID,
+			"project_id":   identity.ProjectID,
+			"workspace_id": identity.WorkspaceID,
+			"tab_id":       identity.TabID,
+			"pane_id":      identity.PaneID,
 		}, &mintRes)
 		if err == nil && strings.TrimSpace(mintRes.Token) != "" {
 			rawURL := firstNonEmptyStr(mintRes.MCPURL, mintRes.URL, cfg.MCPURL)

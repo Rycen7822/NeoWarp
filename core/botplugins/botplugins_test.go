@@ -1,7 +1,12 @@
 package botplugins
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -116,5 +121,145 @@ func TestDiscoverLifecycleMCPAndSkillResolution(t *testing.T) {
 
 	if _, err := ResolvePluginPath(dataDir, "../../escape.exe"); err == nil {
 		t.Fatal("ResolvePluginPath must reject traversal escaping plugins directory")
+	}
+}
+
+func TestHelperBotPluginStdioMCP(t *testing.T) {
+	if os.Getenv("NEOWARP_TEST_BOTPLUGIN_MCP_HELPER") != "1" {
+		return
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	inited := false
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal([]byte(line), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			inited = true
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"protocolVersion": "2025-03-26"},
+			})
+		case "notifications/initialized":
+		case "tools/call":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"initialized": inited,
+					"bot_id":      os.Getenv("NEOWARP_BOT_ID"),
+					"session_id":  os.Getenv("NEOWARP_SESSION_ID"),
+					"settings":    os.Getenv("NEOWARP_PLUGIN_SETTINGS"),
+				},
+			})
+		}
+	}
+	os.Exit(0)
+}
+
+func TestStdioHTTPBridgeAutoInitializeToolCallAndDisable(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	botsBinDir := filepath.Join(dataDir, "plugins", "bots")
+	botsDDir := filepath.Join(dataDir, "plugins", "bots.d")
+	for _, d := range []string{botsBinDir, botsDDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	helperName := "helper-mcp"
+	if runtime.GOOS == "windows" {
+		helperName += ".exe"
+	}
+	helperPath := filepath.Join(botsBinDir, helperName)
+	in, err := os.Open(exe)
+	if err != nil {
+		t.Fatalf("open test binary: %v", err)
+	}
+	out, err := os.OpenFile(helperPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		_ = in.Close()
+		t.Fatalf("create helper binary: %v", err)
+	}
+	_, copyErr := io.Copy(out, in)
+	_ = in.Close()
+	_ = out.Close()
+	if copyErr != nil {
+		t.Fatalf("copy test binary: %v", copyErr)
+	}
+
+	manifestJSON := `{
+  "protocol_version": 1,
+  "id": "demo-bridge",
+  "display_name": "Demo Bridge",
+  "command": "./bots/` + helperName + `",
+  "args": ["-test.run=^TestHelperBotPluginStdioMCP$"],
+  "env": {"NEOWARP_TEST_BOTPLUGIN_MCP_HELPER": "1"},
+  "mcp": {"name": "demo-bridge", "transport": "stdio"}
+}`
+	if err := os.WriteFile(filepath.Join(botsDDir, "demo-bridge.json"), []byte(manifestJSON), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	h := NewHost(dataDir)
+	enabled := true
+	bridge := NewStdioHTTPBridge(h, func(context.Context) map[string]config.BotPluginConfig {
+		return map[string]config.BotPluginConfig{
+			"demo-bridge": {Enabled: enabled, Settings: map[string]any{"mode": "as_user"}},
+		}
+	})
+	defer bridge.Close()
+
+	body := []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"demo"}}`)
+	req := httptest.NewRequest(http.MethodPost, "/mcp-processes/"+ProcessIDForPlugin("demo-bridge")+"/mcp", strings.NewReader(string(body)))
+	req.Header.Set(HeaderBotID, "bot-42")
+	req.Header.Set(HeaderSessionID, "bot-bot-42-default")
+	rec := httptest.NewRecorder()
+	if err := bridge.ServeProcessHTTP(ctx, rec, req, dataDir, ProcessIDForPlugin("demo-bridge"), body, false); err != nil {
+		t.Fatalf("ServeProcessHTTP(tools/call): %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var rpcResp struct {
+		ID     int `json:"id"`
+		Result struct {
+			Initialized bool   `json:"initialized"`
+			BotID       string `json:"bot_id"`
+			SessionID   string `json:"session_id"`
+			Settings    string `json:"settings"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rpcResp); err != nil {
+		t.Fatalf("unmarshal response %q: %v", rec.Body.String(), err)
+	}
+	if rpcResp.ID != 7 || !rpcResp.Result.Initialized || rpcResp.Result.BotID != "bot-42" ||
+		rpcResp.Result.SessionID != "bot-bot-42-default" || !strings.Contains(rpcResp.Result.Settings, `"mode":"as_user"`) {
+		t.Fatalf("unexpected auto-initialized response: %+v", rpcResp)
+	}
+
+	enabled = false
+	bridge.InvalidatePlugin("demo-bridge")
+	rec2 := httptest.NewRecorder()
+	if err := bridge.ServeProcessHTTP(ctx, rec2, req, dataDir, ProcessIDForPlugin("demo-bridge"), body, false); err != nil {
+		t.Fatalf("ServeProcessHTTP(disabled): %v", err)
+	}
+	if rec2.Code != http.StatusNotFound {
+		t.Fatalf("disabled plugin status = %d, want 404", rec2.Code)
 	}
 }

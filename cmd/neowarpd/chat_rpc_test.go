@@ -3713,7 +3713,7 @@ func TestResolveSessionMCPServersExternalEdgeGatewayPrecedence(t *testing.T) {
 			specs1[0].Headers["Authorization"] != "Bearer edge-bot-tok-bot-b1-default" {
 			t.Fatalf("expected lazy-started edge MCP spec for bot session, got %+v", specs1)
 		}
-		if dialCalls.Load() != 1 || configureCalls.Load() != 1 || mintCalls.Load() != 1 || !revokePriorSeen.Load() {
+		if dialCalls.Load() != 1 || configureCalls.Load() != 1 || mintCalls.Load() != 1 || revokePriorSeen.Load() {
 			t.Fatalf("unexpected lazy edge counts: dials=%d cfg=%d mint=%d revokePrior=%v",
 				dialCalls.Load(), configureCalls.Load(), mintCalls.Load(), revokePriorSeen.Load())
 		}

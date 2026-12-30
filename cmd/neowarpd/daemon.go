@@ -239,6 +239,7 @@ type Daemon struct {
 	botPluginsMu          sync.Mutex
 	botPluginsApplyMu     sync.Mutex
 	botPlugins            *botplugins.Host
+	botPluginBridge       *botplugins.StdioHTTPBridge
 	mcpSrv                *mcpserver.Server
 	receipts              *controlspec.MemoryReceiptStore
 	controlMu             sync.Mutex
@@ -735,6 +736,7 @@ func (d *Daemon) closeLazyServices() {
 	if botsSvc != nil {
 		botsSvc.Close()
 	}
+	d.closeBotPluginBridge()
 	if roDB != nil {
 		_ = roDB.Close()
 	}
@@ -1659,6 +1661,29 @@ func (d *Daemon) ensureExternalEdgeConfig(ctx context.Context) resolvedEdgeConfi
 		Endpoint:       ep,
 		ProxyAuthToken: strings.TrimSpace(os.Getenv("NEOWARP_EDGE_PROXY_TOKEN")),
 	}
+}
+
+func (d *Daemon) resolveBotToolsRelayOrigin(ctx context.Context, localOrigin string) string {
+	cleanLocal := strings.TrimRight(strings.TrimSpace(localOrigin), "/")
+	if d == nil || cleanLocal == "" {
+		return cleanLocal
+	}
+	cfg := d.ensureExternalEdgeConfig(ctx)
+	if !cfg.Enabled || !cfg.HasEndpoint {
+		return cleanLocal
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var res rpcv1.EdgeMCPConfigureResult
+	if err := d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodEdgeMCPConfigure, map[string]any{
+		"bot_tools_upstream": cleanLocal,
+		"ensure_listening":   true,
+	}, &res); err == nil {
+		if edgeOrigin := strings.TrimRight(strings.TrimSpace(res.Origin), "/"); edgeOrigin != "" {
+			return edgeOrigin
+		}
+	}
+	return cleanLocal
 }
 
 func (d *Daemon) resolveToolsOrEdgeEndpoint() (ipc.Endpoint, string, bool) {
