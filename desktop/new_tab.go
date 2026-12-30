@@ -1458,6 +1458,11 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 	sh.renderMenuItem(tokens, icons.Plus, sh.T(i18n.KeyShellNewBlankTab), "", func() {
 		sh.OpenBlankTab()
 	})
+	if sh.winMgr != nil {
+		sh.renderMenuItem(tokens, icons.ExternalLink, sh.T(i18n.KeyShellNewWindow), "", func() {
+			sh.OpenNewWindow()
+		})
+	}
 	sh.renderMenuItem(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
 		sh.LaunchChatForScope(sh.NewTabScope(), sh.ActiveBlankTabID())
 	})

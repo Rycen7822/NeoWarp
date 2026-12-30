@@ -2198,3 +2198,102 @@ func TestStatusPillStoreDedupeBoundsAndRender(t *testing.T) {
 		t.Fatalf("store.Len() = %d, want capped %d", store.Len(), MaxStatusPillEntries)
 	}
 }
+
+func TestTitleTabBarTearOutSingleTabDragAndExternalDrop(t *testing.T) {
+	toks := sampleCampbellTokens()
+	tabs := ui.NewSignalFunc([]TabItem{
+		{ID: "t1", Title: "Shell One", Closable: true},
+		{ID: "t2", Title: "Shell Two", Closable: true},
+		{ID: "settings", Title: "Settings", Closable: true},
+	}, slices.Equal)
+	active := ui.NewSignal("t1")
+	dropCtl := NewTabBarDropController()
+
+	var tornOut []string
+	var singleDrags []string
+	var moves []string
+	var selects []string
+
+	tt := ui.NewTester(func() {
+		TitleTabBar(TitleTabBarProps{
+			Tokens:         toks,
+			Tabs:           tabs.Get,
+			ActiveID:       active.Get,
+			DropController: dropCtl,
+			OnSelect:       func(id string) { selects = append(selects, id) },
+			OnMoveTab:      func(id string, _ int, _ string) { moves = append(moves, id) },
+			CanTearOutTab:  func(id string) bool { return id != "settings" },
+			OnTearOutTab: func(id string, _ float32, _ ui.Point) {
+				tornOut = append(tornOut, id)
+			},
+			OnDragSingleTab: func(id string, _ float32, _ ui.Point) {
+				singleDrags = append(singleDrags, id)
+			},
+		})
+	}, 900, 160)
+	defer tt.Close()
+	tt.Frame()
+
+	rT2, ok := tt.Find("Shell Two")
+	if !ok {
+		t.Fatal("Shell Two tab not found")
+	}
+	start := ui.Point{X: rT2.X + 40, Y: rT2.Center().Y}
+	tt.Press(start, 0)
+	tt.MoveTo(ui.Point{X: start.X + 4, Y: start.Y + 48})
+	tt.Release(ui.Point{X: start.X + 4, Y: start.Y + 48})
+	tt.Frame()
+	if len(tornOut) != 1 || tornOut[0] != "t2" {
+		t.Fatalf("vertical drag tornOut=%v, want [t2]", tornOut)
+	}
+	if len(moves) != 0 || len(selects) != 0 {
+		t.Fatalf("tear-out must not fire moves=%v or selects=%v", moves, selects)
+	}
+
+	tornOut = nil
+	rSet, ok := tt.Find("Settings")
+	if !ok {
+		t.Fatal("Settings tab not found")
+	}
+	setStart := ui.Point{X: rSet.X + 30, Y: rSet.Center().Y}
+	tt.Press(setStart, 0)
+	tt.MoveTo(ui.Point{X: setStart.X, Y: setStart.Y + 50})
+	tt.Release(ui.Point{X: setStart.X, Y: setStart.Y + 50})
+	tt.Frame()
+	if len(tornOut) != 0 {
+		t.Fatalf("non-detachable tab fired OnTearOutTab: %v", tornOut)
+	}
+
+	tabs.Set([]TabItem{{ID: "t1", Title: "Shell One", Closable: true}})
+	tt.Frame()
+	rT1, ok := tt.Find("Shell One")
+	if !ok {
+		t.Fatal("Shell One tab not found")
+	}
+	sStart := ui.Point{X: rT1.X + 30, Y: rT1.Center().Y}
+	tt.Press(sStart, 0)
+	tt.MoveTo(ui.Point{X: sStart.X + 12, Y: sStart.Y + 10})
+	tt.Release(ui.Point{X: sStart.X + 12, Y: sStart.Y + 10})
+	tt.Frame()
+	if len(singleDrags) != 1 || singleDrags[0] != "t1" {
+		t.Fatalf("single-tab drag=%v, want [t1]", singleDrags)
+	}
+	if len(selects) != 0 {
+		t.Fatalf("single-tab drag unexpectedly fired OnSelect: %v", selects)
+	}
+
+	res := dropCtl.SetExternalHover(rT1.X + rT1.W*0.75)
+	tt.Frame()
+	if !res.Valid || res.TargetIndex != 1 {
+		t.Fatalf("SetExternalHover right half = %+v, want Valid TargetIndex=1", res)
+	}
+	if _, visible := tt.Find("Tab drop indicator"); !visible {
+		t.Fatal("expected external Tab drop indicator visible")
+	}
+	dropCtl.ClearExternalHover()
+	tt.Frame()
+	if _, visible := tt.Find("Tab drop indicator"); visible {
+		t.Fatal("expected external Tab drop indicator hidden after ClearExternalHover")
+	}
+	assertReactiveClean(t, tt)
+}

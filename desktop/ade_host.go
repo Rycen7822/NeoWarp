@@ -379,6 +379,52 @@ func (h *ADEHost) ChatSession(id string) *chatui.SessionState {
 	return h.chatSessions[strings.TrimSpace(id)]
 }
 
+// ExtractChatSession detaches id from h without closing the session or stopping neowarpd.
+func (h *ADEHost) ExtractChatSession(id string) *chatui.SessionState {
+	cleanID := strings.TrimSpace(id)
+	if h == nil || cleanID == "" {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.chatSessions == nil {
+		return nil
+	}
+	st, ok := h.chatSessions[cleanID]
+	if !ok || st == nil {
+		return nil
+	}
+	delete(h.chatSessions, cleanID)
+	delete(h.chatDecoders, cleanID)
+	delete(h.chatResyncInFlight, cleanID)
+	delete(h.chatEarly, cleanID)
+	delete(h.chatResync, cleanID)
+	delete(h.chatQueueSync, cleanID)
+	delete(h.chatPendingEvents, cleanID)
+	return st
+}
+
+// AdoptChatSession registers a detached live SessionState in h for cross-window tab transfer.
+func (h *ADEHost) AdoptChatSession(st *chatui.SessionState) bool {
+	if h == nil || st == nil {
+		return false
+	}
+	cleanID := strings.TrimSpace(st.SessionID)
+	if cleanID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	if h.chatSessions == nil {
+		h.chatSessions = make(map[string]*chatui.SessionState)
+	}
+	h.chatSessions[cleanID] = st
+	return true
+}
+
 func (h *ADEHost) ChatSessionIDs() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

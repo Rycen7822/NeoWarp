@@ -1388,6 +1388,9 @@ func (w *Window) SetMovable(v bool) { w.do(func(n platform.Window) { n.SetMovabl
 // IsMovable reports whether the user can move the window.
 func (w *Window) IsMovable() bool { return get(w, platform.Window.IsMovable) }
 
+// StartDrag starts an interactive system window move under the pointer.
+func (w *Window) StartDrag() { w.do(platform.Window.StartDrag) }
+
 // SetMinimizable sets whether the window can be minimized.
 func (w *Window) SetMinimizable(v bool) { w.do(func(n platform.Window) { n.SetMinimizable(v) }) }
 

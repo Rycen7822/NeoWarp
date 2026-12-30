@@ -54,6 +54,8 @@ const (
 	KeyShellNewBlankTab                     Key = "shell.new_blank_tab"
 	KeyShellNewTab                          Key = "shell.new_tab"
 	KeyShellNewTabScope                     Key = "shell.new_tab_scope"
+	KeyShellNewWindow                       Key = "shell.new_window"
+	KeyShellMoveTabToNewWindow              Key = "shell.move_tab_to_new_window"
 	KeyShellNewWorkspace                    Key = "shell.new_workspace"
 	KeyShellNoModelsReturnedByS             Key = "shell.no_models_returned_by_s"
 	KeyShellOpenFileFailed                  Key = "shell.open_file_failed"
@@ -152,6 +154,8 @@ func init() {
 		KeyShellCloseDialog:             {en: "Close dialog", zh: "关闭对话框"},
 		KeyShellCloseNeowarp:            {en: "Close NeoWarp?", zh: "确认关闭 NeoWarp？"},
 		KeyShellCloseWindow:             {en: "Close Window", zh: "确认关闭"},
+		KeyShellNewWindow:               {en: "New Window", zh: "新建窗口"},
+		KeyShellMoveTabToNewWindow:      {en: "Move Tab to New Window", zh: "将标签页移至新窗口"},
 		KeyShellConfirmClose:            {en: "Confirm close", zh: "确认关闭"},
 		KeyShellCouldNotCopyImage:       {en: "Could not copy image: ", zh: "无法复制图片："},
 		KeyShellCouldNotReadImage:       {en: "Could not read image: ", zh: "无法读取图片："},

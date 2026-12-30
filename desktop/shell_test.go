@@ -3554,3 +3554,114 @@ func TestSubagentSidebarMemoAvoidsRemountOnLiveSwarmTicks(t *testing.T) {
 		t.Fatal("expected terminal pane HasSwarm true -> false to restore Subagent panel")
 	}
 }
+
+func TestWindowManagerTearOutAndMergePreservesLiveTabs(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	cfg := ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	}
+	shA, err := NewShell(cfg)
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	wm := NewWindowManager(cfg)
+	wm.openWindowFn = func(*Shell, *mygo.Point, *mygo.Size) (*mygo.Window, error) { return nil, nil }
+	wm.RegisterPrimary(shA)
+	defer func() {
+		for _, s := range wm.Shells() {
+			_ = s.Close()
+			wm.Unregister(s)
+		}
+	}()
+
+	tab1ID := shA.Workspace().ActiveTabID()
+	tab2, err := shA.NewTab(context.Background())
+	if err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	origSess := shA.Workspace().SessionForPane(tab2.ActivePaneID)
+	if origSess == nil || origSess.Closed() {
+		t.Fatal("expected live terminal session for tab2 before tear-out")
+	}
+	if !shA.CanTearOutTab(tab2.ID) {
+		t.Fatal("expected tab2 detachable when window has 2 tabs")
+	}
+
+	shB, err := wm.TearOutTab(shA, tab2.ID, 40, false)
+	if err != nil {
+		t.Fatalf("TearOutTab(terminal): %v", err)
+	}
+	if len(shA.Workspace().Tabs()) != 1 || shA.Workspace().ActiveTabID() != tab1ID {
+		t.Fatalf("source window tabs=%d active=%q, want 1/%q", len(shA.Workspace().Tabs()), shA.Workspace().ActiveTabID(), tab1ID)
+	}
+	if len(shB.Workspace().Tabs()) != 1 {
+		t.Fatalf("detached window terminal tabs=%d, want 1", len(shB.Workspace().Tabs()))
+	}
+	movedTab := shB.Workspace().Tabs()[0]
+	movedSess := shB.Workspace().SessionForPane(movedTab.ActivePaneID)
+	if movedSess != origSess || movedSess.Closed() {
+		t.Fatalf(
+			"expected identical live TerminalSession after tear-out, got %p vs %p closed=%v",
+			movedSess, origSess, movedSess == nil || movedSess.Closed(),
+		)
+	}
+	if shB.Workspace().CreatedTerminalCount() != 0 {
+		t.Fatalf("detached window should adopt existing terminal without spawning a new one, created=%d", shB.Workspace().CreatedTerminalCount())
+	}
+	if shB.Workspace().Budget() != shA.Workspace().Budget() {
+		t.Fatal("detached window must share scrollback BudgetManager")
+	}
+
+	if err := wm.MergeTabIntoWindow(shB, shA, movedTab.ID, 0, ""); err != nil {
+		t.Fatalf("MergeTabIntoWindow: %v", err)
+	}
+	if len(shA.Workspace().Tabs()) != 2 {
+		t.Fatalf("merged window terminal tabs=%d, want 2", len(shA.Workspace().Tabs()))
+	}
+	if !shB.closed.Load() {
+		t.Fatal("expected empty source window to close automatically after merging its sole tab")
+	}
+	if len(wm.Shells()) != 1 {
+		t.Fatalf("live windows after merge=%d, want 1", len(wm.Shells()))
+	}
+	if origSess.Closed() {
+		t.Fatal("live TerminalSession must remain open after round-trip tear-out and merge")
+	}
+
+	chatTabID := shA.OpenChatTab("Detached Chat")
+	origChat := shA.ChatSessionForTab(chatTabID)
+	if origChat == nil {
+		t.Fatal("expected live ChatSession")
+	}
+	origChat.Draft.Set("keep draft across window")
+
+	shChat, err := wm.TearOutTab(shA, chatTabID, 20, false)
+	if err != nil {
+		t.Fatalf("TearOutTab(chat): %v", err)
+	}
+	if got := shChat.ChatSessionForTab(chatTabID); got != origChat || got.Draft.String() != "keep draft across window" {
+		t.Fatalf("expected live ChatSession + draft preserved across tear-out, got %p draft=%q", got, func() string {
+			if got == nil {
+				return ""
+			}
+			return got.Draft.String()
+		}())
+	}
+	if err := wm.MergeTabIntoWindow(shChat, shA, chatTabID, 1, ""); err != nil {
+		t.Fatalf("MergeTabIntoWindow(chat): %v", err)
+	}
+	if shA.ChatSessionForTab(chatTabID) != origChat || !shChat.closed.Load() {
+		t.Fatal("expected chat tab merged back into shA and shChat closed")
+	}
+
+	shNew, err := wm.OpenNewWindow(shA, nil)
+	if err != nil {
+		t.Fatalf("OpenNewWindow: %v", err)
+	}
+	if len(shNew.Workspace().Tabs()) != 1 || len(wm.Shells()) != 2 {
+		t.Fatalf("OpenNewWindow tabs=%d liveWindows=%d, want 1/2", len(shNew.Workspace().Tabs()), len(wm.Shells()))
+	}
+}

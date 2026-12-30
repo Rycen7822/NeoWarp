@@ -893,6 +893,143 @@ func (m *TabManager) CloseTab(tabID string) error {
 	return closeErr
 }
 
+// ExtractedTab holds a live tab detached from one TabManager for adoption by another.
+type ExtractedTab struct {
+	tab *tabRecord
+}
+
+// TabID returns the extracted tab's identifier.
+func (e *ExtractedTab) TabID() string {
+	if e == nil || e.tab == nil {
+		return ""
+	}
+	return e.tab.id
+}
+
+// ExtractTab detaches tabID without closing sessions or releasing scrollback budgets.
+func (m *TabManager) ExtractTab(tabID string) (*ExtractedTab, error) {
+	var toDetach []paneHandlePair
+	var nextActiveID string
+	var nextIdx int
+	var extracted *tabRecord
+
+	m.visMu.Lock()
+	m.mu.Lock()
+	tab, ok := m.tabIndex[tabID]
+	if !ok {
+		m.mu.Unlock()
+		m.visMu.Unlock()
+		return nil, fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+	}
+	idx := -1
+	for i, cur := range m.tabs {
+		if cur.id == tabID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.mu.Unlock()
+		m.visMu.Unlock()
+		return nil, fmt.Errorf("%w: %q", ErrTabNotFound, tabID)
+	}
+
+	toDetach = collectPaneHandlesLocked(tab)
+	tab.visible = false
+	m.setTabProtectedLocked(tab, false)
+	delete(m.tabIndex, tabID)
+	m.unindexTabLocked(tab)
+	m.tabs = append(m.tabs[:idx], m.tabs[idx+1:]...)
+	extracted = tab
+
+	wasActive := m.activeID == tabID
+	nextIdx = idx
+	if wasActive {
+		m.activeID = ""
+		if len(m.tabs) > 0 {
+			if nextIdx >= len(m.tabs) {
+				nextIdx = len(m.tabs) - 1
+			}
+			nextActiveID = m.tabs[nextIdx].id
+		}
+	}
+	m.mu.Unlock()
+	m.visMu.Unlock()
+
+	for _, pair := range toDetach {
+		if pair.handle != nil {
+			pair.handle.SetFocused(false)
+			pair.handle.SetVisible(false)
+		}
+	}
+
+	if wasActive {
+		for nextActiveID != "" {
+			err := m.SelectTab(nextActiveID)
+			if err == nil {
+				return &ExtractedTab{tab: extracted}, nil
+			}
+			if !errors.Is(err, ErrTabNotFound) {
+				break
+			}
+			m.mu.RLock()
+			if m.activeID != "" || len(m.tabs) == 0 {
+				m.mu.RUnlock()
+				break
+			}
+			pick := nextIdx
+			if pick >= len(m.tabs) {
+				pick = len(m.tabs) - 1
+			}
+			nextActiveID = m.tabs[pick].id
+			m.mu.RUnlock()
+		}
+		m.syncViewState()
+	}
+
+	m.notify(ChangeStructure)
+	return &ExtractedTab{tab: extracted}, nil
+}
+
+// AdoptTab inserts an extracted live tab into m and optionally activates it.
+func (m *TabManager) AdoptTab(ext *ExtractedTab, activate bool) (terminal.TabState, error) {
+	if ext == nil || ext.tab == nil {
+		return terminal.TabState{}, ErrTabNotFound
+	}
+	tab := ext.tab
+	ext.tab = nil
+
+	var toTouch []paneHandlePair
+	var activePaneID string
+
+	m.visMu.Lock()
+	m.mu.Lock()
+	for _, exists := m.tabIndex[tab.id]; exists; _, exists = m.tabIndex[tab.id] {
+		tab.id = m.nextID("tab")
+	}
+	m.tabs = append(m.tabs, tab)
+	m.tabIndex[tab.id] = tab
+	m.indexTabLocked(tab)
+
+	shouldActivate := activate || m.activeID == ""
+	if shouldActivate {
+		_, activePaneID, toTouch = m.activateTabLocked(tab)
+	} else {
+		tab.visible = false
+		m.setTabProtectedLocked(tab, false)
+	}
+	snap := snapshotTabLocked(tab)
+	m.mu.Unlock()
+	m.visMu.Unlock()
+
+	if len(toTouch) > 0 {
+		m.touchHandles(toTouch, activePaneID)
+	}
+	m.syncViewState()
+	m.notify(ChangeStructure)
+	return snap, nil
+}
+
 // UndoCloseTab pops and reopens the most recently closed tab in its prior host and CWD.
 // If reopening fails (e.g. budget exceeded), the record is restored to the stack.
 func (m *TabManager) UndoCloseTab(ctx context.Context) (terminal.TabState, error) {

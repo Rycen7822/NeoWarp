@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mygoterm "github.com/egoist/mygo/plugins/terminal"
@@ -28,6 +29,10 @@ type hostedPTYConn interface {
 	Alive() bool
 }
 
+type sessionOwnerRef struct {
+	ptr atomic.Pointer[Workspace]
+}
+
 // TerminalSession wraps a native MyGo Terminal and optional foreground procutil.Job.
 // Hiding calls DetachView synchronously; closing releases FFI handles and reaps the job.
 type TerminalSession struct {
@@ -36,6 +41,7 @@ type TerminalSession struct {
 	term   *mygoterm.Terminal
 	job    *procutil.Job
 	hosted hostedPTYConn
+	owner  *sessionOwnerRef
 
 	mu            sync.Mutex
 	scrollbackMu  sync.Mutex
@@ -77,6 +83,13 @@ func NewHostedTerminalSession(
 }
 
 func (s *TerminalSession) ID() string { return s.id }
+
+func (s *TerminalSession) setOwner(w *Workspace) {
+	if s == nil || s.owner == nil {
+		return
+	}
+	s.owner.ptr.Store(w)
+}
 
 func (s *TerminalSession) Spec() terminal.SessionLaunchSpec { return s.spec }
 

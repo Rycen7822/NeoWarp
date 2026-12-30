@@ -110,6 +110,7 @@ type ShellConfig struct {
 	EdgeBinaryPath       string
 	EdgeEndpoint         *ipc.Endpoint
 	BotsActions          botsui.BotActions
+	SecondaryWindow      bool
 
 	incomingSwap *incomingHotSwap
 }
@@ -246,6 +247,8 @@ type Shell struct {
 	pendingSurfaceFns        []func()
 
 	win                 *mygo.Window
+	winMgr              *WindowManager
+	tabBarDrop          *kit.TabBarDropController
 	lifeCtx             context.Context
 	lifeCancel          context.CancelFunc
 	wakeMu              sync.Mutex
@@ -485,6 +488,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		warehouseDialogSessionID: ui.NewSignal(""),
 		saveWarehouseOpen:        ui.NewSignal(false),
 		saveWarehouseDraft:       ui.NewSignalFunc(boards.SaveWarehouseDraft{}, nil),
+		tabBarDrop:               kit.NewTabBarDropController(),
 	}
 	sh.toasts.SetPostUI(sh.uiCtx.Post)
 	sh.statusPills.SetPostUI(sh.uiCtx.Post)
@@ -496,7 +500,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	}
 	sh.syncSanitizerSettings()
 	sh.hotUpdate = newHotUpdateController(sh)
-	if sh.incomingSwap == nil {
+	if !cfg.SecondaryWindow && sh.incomingSwap == nil {
 		sh.startUIWakeListener()
 		sh.hotUpdate.Start()
 	}
@@ -612,6 +616,12 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	restored := false
 	if sh.incomingSwap != nil {
 		sh.applyHotSwapManifest(ctx, sh.incomingSwap.manifest)
+		sh.startConfigWatcher()
+		return sh, nil
+	}
+	if cfg.SecondaryWindow {
+		sh.bumpTabs()
+		sh.syncActiveTabMetadata()
 		sh.startConfigWatcher()
 		return sh, nil
 	}
@@ -1173,6 +1183,10 @@ func (sh *Shell) CloseForHotSwap() error {
 	return sh.Close()
 }
 
+func (sh *Shell) keepSharedHostsOnClose() bool {
+	return sh.closingForHotSwap.Load() || (sh.winMgr != nil && sh.winMgr.HasOtherWindows(sh))
+}
+
 // Close persists workspace layout and releases tabs, FFI handles, Job Objects, and budgets.
 func (sh *Shell) Close() error {
 	if sh == nil {
@@ -1180,6 +1194,10 @@ func (sh *Shell) Close() error {
 	}
 	sh.closed.Store(true)
 	sh.closeOnce.Do(func() {
+		keepShared := sh.keepSharedHostsOnClose()
+		if keepShared && sh.wb != nil && sh.wb.ade != nil {
+			sh.wb.ade.PrepareForHotSwap()
+		}
 		if sh.hotUpdate != nil {
 			sh.hotUpdate.Stop()
 		}
@@ -1193,7 +1211,7 @@ func (sh *Shell) Close() error {
 			sh.toasts.Close()
 		}
 		if sh.bridge != nil {
-			if sh.closingForHotSwap.Load() {
+			if keepShared {
 				sh.bridge.CloseForHotSwap()
 			} else {
 				sh.bridge.Close()
@@ -1218,7 +1236,7 @@ func (sh *Shell) Close() error {
 				off()
 			}
 		}
-		if sh.store != nil && sh.workspace != nil && !sh.closingForHotSwap.Load() {
+		if sh.store != nil && sh.workspace != nil && !keepShared {
 			sh.saveLayoutSnapshot(context.Background())
 		}
 		sh.clearAllTerminalChatCovers()
@@ -1234,7 +1252,7 @@ func (sh *Shell) Close() error {
 				sh.closeErr = sh.workspace.Close()
 			}
 		}
-		if sh.ownsPTYHost && sh.ptyHost != nil {
+		if sh.ownsPTYHost && sh.ptyHost != nil && !keepShared {
 			sh.ptyHost.Close()
 		}
 	})
@@ -2325,6 +2343,8 @@ func Run(cfg ShellConfig) error {
 		}
 		return err
 	}
+	winMgr := NewWindowManager(cfg)
+	winMgr.RegisterPrimary(sh)
 	applyGraphicsBackendRuntime(sh.Settings())
 	winOpts, err := MainWindowOptions(sh)
 	if err != nil {
@@ -2332,6 +2352,7 @@ func Run(cfg ShellConfig) error {
 			_ = cfg.incomingSwap.SendReadyAck(false, err.Error())
 		}
 		_ = sh.Close()
+		winMgr.Unregister(sh)
 		return err
 	}
 
@@ -2356,10 +2377,12 @@ func Run(cfg ShellConfig) error {
 		}
 		win.OnClosed(func() {
 			_ = sh.Close()
+			winMgr.Unregister(sh)
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
 		_ = sh.Close()
+		winMgr.Unregister(sh)
 		return err
 	}
 	return nil

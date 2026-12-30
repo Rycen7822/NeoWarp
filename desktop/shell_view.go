@@ -424,6 +424,26 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			sh.OpenBlankTab()
 		},
 		OnMoveTab: sh.MoveTab,
+		CanTearOutTab: func(tabID string) bool {
+			return sh.CanTearOutTab(tabID)
+		},
+		OnTearOutTab: func(tabID string, grabOffsetX float32, _ ui.Point) {
+			if sh.winMgr == nil {
+				return
+			}
+			sh.postUI(func() {
+				_, _ = sh.winMgr.TearOutTab(sh, tabID, grabOffsetX, true)
+			})
+		},
+		OnDragSingleTab: func(_ string, _ float32, _ ui.Point) {
+			if sh.winMgr == nil {
+				return
+			}
+			sh.postUI(func() {
+				sh.winMgr.DragSingleTab(sh)
+			})
+		},
+		DropController: sh.tabBarDrop,
 		Trailing: func() {
 			sh.renderTitleHotUpdateActions(tokens)
 			if sh.wb != nil {
@@ -1239,6 +1259,20 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Keywords: "chat native agent conversation 对话 聊天",
 		},
 		{
+			ID:       "window.new",
+			Title:    sh.T(i18n.KeyShellNewWindow),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTabs),
+			Keywords: "window new separate multi 新建 窗口 独立",
+			Disabled: sh.winMgr == nil,
+		},
+		{
+			ID:       "window.move_tab_to_new",
+			Title:    sh.T(i18n.KeyShellMoveTabToNewWindow),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTabs),
+			Keywords: "window tear detach move tab pop out 拖出 标签 独立 窗口",
+			Disabled: !sh.CanTearOutTab(sh.activeDetachableTabID()),
+		},
+		{
 			ID:       "chat.split",
 			Title:    sh.tr.T(i18n.KeyChatSplitRight),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
@@ -1441,6 +1475,10 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		sh.ToggleGitReview()
 	case "chat.new":
 		sh.LaunchChatForScope(newTabScopeGroup, "")
+	case "window.new":
+		sh.OpenNewWindow()
+	case "window.move_tab_to_new":
+		sh.MoveActiveTabToNewWindow()
 	case "chat.split":
 		sh.OpenSplitChat("")
 	case "chat.toggle_terminal_cover":

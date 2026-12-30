@@ -800,6 +800,61 @@ func (w *Workspace) CloseTab(tabID string) error {
 	return err
 }
 
+type transferredPaneInput struct {
+	draft   string
+	history []string
+}
+
+// ExtractedWorkspaceTab bundles a live terminal tab and its per-pane input state for cross-window transfer.
+type ExtractedWorkspaceTab struct {
+	mgrTab *session.ExtractedTab
+	inputs map[string]transferredPaneInput
+}
+
+// ExtractTab detaches tabID from w without closing its PTY or scrollback for adoption by another Workspace.
+func (w *Workspace) ExtractTab(tabID string) (*ExtractedWorkspaceTab, error) {
+	if w == nil || w.mgr == nil {
+		return nil, session.ErrTabNotFound
+	}
+	candidates := w.tabPaneIDs(tabID)
+	inputs := make(map[string]transferredPaneInput, len(candidates))
+	for _, pid := range candidates {
+		draft, history := w.exportPaneInput(pid)
+		if draft != "" || len(history) > 0 {
+			inputs[pid] = transferredPaneInput{draft: draft, history: history}
+		}
+	}
+	ext, err := w.mgr.ExtractTab(tabID)
+	if err != nil {
+		return nil, err
+	}
+	keep := w.collectLivePaneIDs()
+	w.prunePaneCovers(keep)
+	w.prunePaneInputs(keep)
+	return &ExtractedWorkspaceTab{mgrTab: ext, inputs: inputs}, nil
+}
+
+// AdoptTab attaches an extracted live tab into w and rebinds session callbacks to w.
+func (w *Workspace) AdoptTab(ext *ExtractedWorkspaceTab, activate bool) (terminal.TabState, error) {
+	if w == nil || w.mgr == nil || ext == nil || ext.mgrTab == nil {
+		return terminal.TabState{}, session.ErrTabNotFound
+	}
+	tab, err := w.mgr.AdoptTab(ext.mgrTab, activate)
+	if err != nil {
+		return terminal.TabState{}, err
+	}
+	visitLeaves(tab.Root, func(leaf *terminal.PaneNode) {
+		if sess := w.SessionForPane(leaf.ID); sess != nil {
+			sess.setOwner(w)
+		}
+		if saved, ok := ext.inputs[leaf.ID]; ok {
+			w.restorePaneInput(leaf.ID, saved.draft, saved.history)
+		}
+	})
+	w.bumpTree()
+	return tab, nil
+}
+
 func (w *Workspace) UndoCloseTab(ctx context.Context) (terminal.TabState, error) {
 	return w.mgr.UndoCloseTab(ctx)
 }
@@ -1540,23 +1595,35 @@ func (w *Workspace) createSession(
 	spec terminal.SessionLaunchSpec,
 ) (terminal.SessionHandle, error) {
 	sid := spec.SessionID
+	ownerRef := &sessionOwnerRef{}
+	ownerRef.ptr.Store(w)
 	hooks := terminal.ShellIntegrationHooks{
 		OnOSC7: func(ev terminal.OSC7Event) {
 			ev.SessionID = sid
-			w.mgr.HandleOSC7(sid, ev)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				cur.mgr.HandleOSC7(sid, ev)
+			}
 		},
 		OnOSC133: func(ev terminal.OSC133Event) {
 			ev.SessionID = sid
-			w.mgr.HandleOSC133(sid, ev)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				cur.mgr.HandleOSC133(sid, ev)
+			}
 		},
 		OnTitle: func(title string) {
-			w.mgr.HandleTitle(sid, title)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				cur.mgr.HandleTitle(sid, title)
+			}
 		},
 		OnEnv: func(env map[string]string) {
-			w.mgr.HandleEnv(sid, env)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				cur.mgr.HandleEnv(sid, env)
+			}
 		},
 		OnComp: func(resp terminal.NativeCompletionResponse) {
-			w.HandleNativeCompletion(sid, resp)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				cur.HandleNativeCompletion(sid, resp)
+			}
 		},
 	}
 
@@ -1717,13 +1784,20 @@ func (w *Workspace) createSession(
 		InputQueueLimit:  inputLimit,
 		QueryQueueLimit:  queryLimit,
 		OnTitle: func(title string) {
-			w.mgr.HandleTitle(sid, title)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				cur.mgr.HandleTitle(sid, title)
+			}
 		},
 		OnExit: func(code int) {
-			w.mgr.HandleProcessExit(sid, code)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				cur.mgr.HandleProcessExit(sid, code)
+			}
 		},
 		OnPaste: func(d transfer.Data) bool {
-			return w.handleTerminalPaste(sid, d)
+			if cur := ownerRef.ptr.Load(); cur != nil {
+				return cur.handleTerminalPaste(sid, d)
+			}
+			return false
 		},
 	}
 	if hosted != nil {
@@ -1745,15 +1819,18 @@ func (w *Workspace) createSession(
 		}
 	}
 	if w.cfg.OnKey != nil {
-		onKey := w.cfg.OnKey
 		opts.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
-			return onKey(sid, mods, key)
+			if cur := ownerRef.ptr.Load(); cur != nil && cur.cfg.OnKey != nil {
+				return cur.cfg.OnKey(sid, mods, key)
+			}
+			return false
 		}
 	}
 	if w.cfg.OnSearch != nil {
-		onSearch := w.cfg.OnSearch
 		opts.OnSearch = func(status mygoterm.SearchStatus) {
-			onSearch(sid, status)
+			if cur := ownerRef.ptr.Load(); cur != nil && cur.cfg.OnSearch != nil {
+				cur.cfg.OnSearch(sid, status)
+			}
 		}
 	}
 
@@ -1774,10 +1851,14 @@ func (w *Workspace) createSession(
 		go func() { _ = mirrorConn.SetTheme(coreTh) }()
 	}
 	w.createdCount.Add(1)
+	var sess *TerminalSession
 	if hosted != nil {
-		return NewHostedTerminalSession(sid, spec, term, hosted), nil
+		sess = NewHostedTerminalSession(sid, spec, term, hosted)
+	} else {
+		sess = NewTerminalSession(sid, spec, term, job)
 	}
-	return NewTerminalSession(sid, spec, term, job), nil
+	sess.owner = ownerRef
+	return sess, nil
 }
 
 func (w *Workspace) onManagerChange(kind session.ChangeKind) {

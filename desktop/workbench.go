@@ -753,7 +753,7 @@ func (sh *Shell) closeWorkbench() {
 		_ = sh.wb.filesModel.Close()
 	}
 	if sh.wb.lspMgr != nil {
-		if !sh.IsClosingForHotSwap() &&
+		if !sh.keepSharedHostsOnClose() &&
 			sh.wb.ade != nil && sh.wb.ade.EdgeManager() != nil && sh.wb.ade.EdgeManager().Connected() {
 			shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_, _ = sh.wb.lspMgr.Shutdown(shutCtx, rpcv1.LSPShutdownParams{All: true})
