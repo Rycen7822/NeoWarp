@@ -69,7 +69,6 @@ func boardListEntriesEqual(a, b []boardListEntry) bool {
 
 func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 	p := t.Palette
-	sep := max(float32(1), float32(t.Ruler.PanelSeparatorWidth))
 	mdOpts := buildSwarmMarkdownOptions(t, actions)
 
 	entriesMemo := ui.NewMemoFunc(func() []boardListEntry {
@@ -130,7 +129,7 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 		s.Height(s.Fill),
 		s.MinHeight(0),
 	).Children(func() {
-		renderBoardToolbar(t, st, sep, onFollowToggle)
+		renderBoardToolbar(t, st, onFollowToggle)
 
 		ui.Show(isEmpty, func() {
 			ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Padding(24, 12), s.Align(s.Center)).Children(func() {
@@ -219,8 +218,7 @@ func bindBoardAutoScroll(st *PanelState, list *ui.ListElement[boardListEntry, st
 	})
 }
 
-func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32, onFollowToggle func()) {
-	_ = sep
+func renderBoardToolbar(t kit.Tokens, st *PanelState, onFollowToggle func()) {
 	p := t.Palette
 	ui.Row().Style(
 		s.Width(s.Fill),

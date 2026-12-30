@@ -398,6 +398,22 @@ func (p DerivedPalette) UIElevatedSurface() RGBA {
 	return p.Surface2
 }
 
+func (p DerivedPalette) chatDarkFG() RGBA {
+	fg := p.Raw.Foreground.Solid()
+	if fg.R == 0 && fg.G == 0 && fg.B == 0 {
+		return RGB(0xF0, 0xF0, 0xF0)
+	}
+	return fg
+}
+
+func (p DerivedPalette) liftChatCanvas(lightPct, darkPct uint8) RGBA {
+	canvas := p.UIChatCanvas().Solid()
+	if p.Raw.IsLight {
+		return Blend(canvas, WithOpacity(colorBlack, lightPct))
+	}
+	return Blend(canvas, WithOpacity(p.chatDarkFG(), darkPct))
+}
+
 // UIChatCanvas returns the shared canvas surface used by Chat and the right sidebar.
 func (p DerivedPalette) UIChatCanvas() RGBA {
 	if p.Raw.IsLight {
@@ -405,41 +421,20 @@ func (p DerivedPalette) UIChatCanvas() RGBA {
 	}
 	bg := p.Raw.Background.Solid()
 	isNeutralDark := bg.R == bg.G && bg.G == bg.B && bg.R <= 0x1C
-	isDefaultDark := p.Raw.ID == "" || p.Raw.ID == CampbellThemeID || p.Raw.ID == DarkThemeID || isNeutralDark
-	if isDefaultDark {
+	if p.Raw.ID == "" || p.Raw.ID == CampbellThemeID || p.Raw.ID == DarkThemeID || isNeutralDark {
 		return RGB(0x1C, 0x1C, 0x1C)
 	}
-	fg := p.Raw.Foreground.Solid()
-	if fg.R == 0 && fg.G == 0 && fg.B == 0 {
-		fg = RGB(0xF0, 0xF0, 0xF0)
-	}
-	return Blend(bg, WithOpacity(fg, 5))
+	return Blend(bg, WithOpacity(p.chatDarkFG(), 5))
 }
 
 // UIChatSurface returns a subtle raised card/input surface over UIChatCanvas.
 func (p DerivedPalette) UIChatSurface() RGBA {
-	canvas := p.UIChatCanvas().Solid()
-	if p.Raw.IsLight {
-		return Blend(canvas, WithOpacity(colorBlack, 4))
-	}
-	fg := p.Raw.Foreground.Solid()
-	if fg.R == 0 && fg.G == 0 && fg.B == 0 {
-		fg = RGB(0xF0, 0xF0, 0xF0)
-	}
-	return Blend(canvas, WithOpacity(fg, 4))
+	return p.liftChatCanvas(4, 4)
 }
 
 // UIChatSurfaceHover returns the hover/selection surface fill over UIChatCanvas.
 func (p DerivedPalette) UIChatSurfaceHover() RGBA {
-	canvas := p.UIChatCanvas().Solid()
-	if p.Raw.IsLight {
-		return Blend(canvas, WithOpacity(colorBlack, 6))
-	}
-	fg := p.Raw.Foreground.Solid()
-	if fg.R == 0 && fg.G == 0 && fg.B == 0 {
-		fg = RGB(0xF0, 0xF0, 0xF0)
-	}
-	return Blend(canvas, WithOpacity(fg, 7))
+	return p.liftChatCanvas(6, 7)
 }
 
 func (p DerivedPalette) UIPopoverBorder() RGBA {

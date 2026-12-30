@@ -33,6 +33,13 @@ type renderedCardKey struct {
 	mode ViewMode
 }
 
+func reviewPanelBG(p theme.DerivedPalette, embedded bool) s.Color {
+	if embedded {
+		return kit.ChatCanvas(p)
+	}
+	return kit.Color(p.Raw.Background)
+}
+
 func Panel(props PanelProps) ui.Element {
 	state := props.State
 	if state == nil {
@@ -48,16 +55,12 @@ func Panel(props PanelProps) ui.Element {
 	root := ui.Column().Label(label).Style(s.Dynamic(func() s.Attr {
 		_ = state.revision.Get()
 		p := state.tokens.Palette
-		bg := kit.Color(p.Raw.Background)
-		if props.Embedded {
-			bg = kit.ChatCanvas(p)
-		}
 		return s.Of(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.MinWidth(0),
 			s.MinHeight(0),
-			s.Background(bg),
+			s.Background(reviewPanelBG(p, props.Embedded)),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Overflow(s.Clip),
 		)
@@ -639,13 +642,9 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 			labelKey = card.id
 		}
 
-		cardBG := kit.Color(p.Raw.Background)
-		if props.Embedded {
-			cardBG = kit.ChatCanvas(p)
-		}
 		cardEl := ui.Column().Label("Diff card "+labelKey).Style(
 			s.Width(s.Fill),
-			s.Background(cardBG),
+			s.Background(reviewPanelBG(p, props.Embedded)),
 			s.BorderWidth(0, 0, sepW, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.Overflow(s.Clip),

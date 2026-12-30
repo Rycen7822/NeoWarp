@@ -120,10 +120,8 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 				if !matchesWorkerPage(page, workerName) && (m.ConversationID == "" || !strings.EqualFold(page.WorkerID, m.ConversationID)) {
 					page = swarmcore.WorkerTranscriptPage{}
 				}
-				renderAvatarBoxWithState(
-					t, firstNonEmptyStr(m.Name, workerName), m.Group,
-					isMemberActive(m), isMemberSleeping(m), 24, true,
-				)
+				m.Name = firstNonEmptyStr(m.Name, workerName)
+				renderMemberAvatarBox(t, m, 24, true)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 						ui.Text("@"+firstNonEmptyStr(m.Name, workerName)).Style(

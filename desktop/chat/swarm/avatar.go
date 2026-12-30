@@ -31,10 +31,14 @@ func isMemberSleeping(m swarmcore.Member) bool {
 	return m.Group == swarmcore.GroupCoordinator && !isMemberActive(m)
 }
 
-func beePhaseOffsetMS(name string) int64 {
+func hashMemberName(name string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
-	return int64(h.Sum32()) % beeWingFlapPeriodMS
+	return h.Sum32()
+}
+
+func beePhaseOffsetMS(name string) int64 {
+	return int64(hashMemberName(name)) % beeWingFlapPeriodMS
 }
 
 func beeWingFlapOffset(nowMS int64, name string, active, reduceMotion bool) float32 {
@@ -62,9 +66,7 @@ func memberAccentRGBA(pal theme.DerivedPalette, name string, group swarmcore.Mem
 		pal.Raw.ANSI.Bright.Yellow.Solid(),
 		pal.UIAccentFill().Solid(),
 	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
-	base := swatches[int(h.Sum32())%len(swatches)]
+	base := swatches[int(hashMemberName(name))%len(swatches)]
 	if group == swarmcore.GroupRetired {
 		return theme.Blend(pal.UIChatSurface().Solid(), theme.WithOpacity(base, 36))
 	}
