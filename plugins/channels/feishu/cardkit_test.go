@@ -258,8 +258,12 @@ func TestChatReplyStreamingMode9MinDowngradeAndMandatoryClose(t *testing.T) {
 	}
 
 	calls := api.snapshotCalls()
-	var sawStreamContent, sawCloseSettings, sawElementPatch bool
+	var sawStreamConfig, sawStreamContent, sawCloseSettings, sawElementPatch bool
 	for _, c := range calls {
+		if c.Method == http.MethodPost && strings.HasSuffix(c.Path, "/open-apis/cardkit/v1/cards") &&
+			strings.Contains(c.Body, `\"streaming_config\"`) && strings.Contains(c.Body, `\"print_strategy\":\"fast\"`) {
+			sawStreamConfig = true
+		}
 		if c.Method == http.MethodPut && strings.HasSuffix(c.Path, "/elements/chat_body/content") {
 			sawStreamContent = true
 		}
@@ -270,8 +274,9 @@ func TestChatReplyStreamingMode9MinDowngradeAndMandatoryClose(t *testing.T) {
 			sawElementPatch = true
 		}
 	}
-	if !sawStreamContent || !sawCloseSettings || !sawElementPatch {
-		t.Fatalf("missing expected calls: content=%v settingsClose=%v patch=%v", sawStreamContent, sawCloseSettings, sawElementPatch)
+	if !sawStreamConfig || !sawStreamContent || !sawCloseSettings || !sawElementPatch {
+		t.Fatalf("missing expected calls: config=%v content=%v settingsClose=%v patch=%v",
+			sawStreamConfig, sawStreamContent, sawCloseSettings, sawElementPatch)
 	}
 
 	errStart, err := svc.HandleChatReply(context.Background(), ChatReplyParams{

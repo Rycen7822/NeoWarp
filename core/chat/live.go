@@ -2223,6 +2223,9 @@ func (s *Service) handleLiveUsageEvent(
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
+	if !running {
+		running = s.hasActiveDispatch(sessionID)
+	}
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
@@ -2848,6 +2851,9 @@ func (s *Service) handleLivePlanEvent(
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
+	if !running {
+		running = s.hasActiveDispatch(sessionID)
+	}
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
@@ -2873,6 +2879,9 @@ func (s *Service) handleLiveCompactionStartEvent(
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
+	if !running {
+		running = s.hasActiveDispatch(sessionID)
+	}
 	s.claimSessionOwnership(ctx, sessionID, "")
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
@@ -3042,6 +3051,9 @@ func (s *Service) handleLiveNoticeEvent(
 		running := turn.active && !turn.finished
 		turnClearGen := turn.clearGen
 		turn.mu.Unlock()
+		if !running {
+			running = s.hasActiveDispatch(sessionID)
+		}
 		if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 			return
 		}
@@ -3065,6 +3077,9 @@ func (s *Service) handleLiveNoticeEvent(
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
 	turn.mu.Unlock()
+	if !running {
+		running = s.hasActiveDispatch(sessionID)
+	}
 
 	now := time.Now().UTC()
 	itemID := newChatID("ntc")
@@ -3111,6 +3126,9 @@ func (s *Service) handleLiveTitleEvent(
 		running = turn.active && !turn.finished
 		turnClearGen = turn.clearGen
 		turn.mu.Unlock()
+	}
+	if !running {
+		running = s.hasActiveDispatch(sessionID)
 	}
 	if s.sessionClearGen(sessionID) != turnClearGen {
 		return

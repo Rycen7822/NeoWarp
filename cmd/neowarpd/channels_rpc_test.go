@@ -931,4 +931,52 @@ func TestChannelReplyHeartbeatStallErrorsAndCrashRecovery(t *testing.T) {
 	waitChatReplyMatch(t, replyLog, 3*time.Second, "stopped queued streamer error", func(r channelv1.ChatReplyParams) bool {
 		return r.ReplyID == "reply-obs-stop" && r.Phase == channelv1.ChatReplyError && strings.Contains(r.Error, "/stop")
 	})
+
+	stGrace := newChannelReplyStreamerWithOptions(
+		d, rt.host, chatSvc, "s-obs-1", "sub-obs-grace", "reply-obs-grace", "mockbot", "th-obs-1", "",
+		channelReplyStreamerOptions{
+			interactive:       true,
+			heartbeatInterval: 40 * time.Millisecond,
+			minLiveInterval:   20 * time.Millisecond,
+			endGrace:          200 * time.Millisecond,
+			flushInterval:     20 * time.Millisecond,
+		},
+	)
+	stGrace.Start()
+	stGrace.SetSubmission("u-grace-1", false, 0)
+	stGrace.onWireEvent(chatjournal.WireEvent{Type: chatjournal.WireEventBatch, TurnRunning: true})
+	stGrace.onWireEvent(chatjournal.WireEvent{Type: chatjournal.WireEventBatch, TurnRunning: false, ContextUsageJSON: `{"total_tokens":100}`})
+	stGrace.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: true,
+		Items: []chatjournal.WireItem{{
+			ItemID:         "tc-mcp-1",
+			Kind:           chatjournal.ItemKindToolCall,
+			LifecycleState: "running",
+			ToolName:       "call_mcp_tool",
+			RawInput:       json.RawMessage(`{"ServerName":"agy-app-bridge_74292f30","ToolName":"agy_bridge","Arguments":{"action":"status"}}`),
+		}},
+	})
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "MCP tool label after grace cancel", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-grace" && r.Phase == channelv1.ChatReplyDelta &&
+			strings.Contains(r.Text, "MCP agy-app-bridge/agy_bridge")
+	})
+	stGrace.onWireEvent(chatjournal.WireEvent{
+		Type:        chatjournal.WireEventBatch,
+		TurnRunning: false,
+		Items: []chatjournal.WireItem{
+			{ItemID: "a-quiet", Kind: chatjournal.ItemKindMessage, Role: "assistant", LifecycleState: "completed", Text: "NO_REPLY"},
+			{ItemID: "a-real", Kind: chatjournal.ItemKindMessage, Role: "assistant", LifecycleState: "completed", Text: "最终监控已上线"},
+			{ItemID: "t-grace", Kind: chatjournal.ItemKindTurn, LifecycleState: "completed"},
+		},
+	})
+	waitChatReplyMatch(t, replyLog, 3*time.Second, "grace recovered finish without NO_REPLY", func(r channelv1.ChatReplyParams) bool {
+		return r.ReplyID == "reply-obs-grace" && r.Phase == channelv1.ChatReplyFinish &&
+			r.Text == "最终监控已上线" && !strings.Contains(r.Text, "NO_REPLY")
+	})
+	for _, r := range readNDJSONChatReplies(replyLog) {
+		if r.ReplyID == "reply-obs-grace" && r.Phase == channelv1.ChatReplyError {
+			t.Fatalf("unexpected error during transient TurnRunning=false blip: %+v", r)
+		}
+	}
 }

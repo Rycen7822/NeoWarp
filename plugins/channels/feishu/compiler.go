@@ -822,7 +822,15 @@ func CompileChatStreamCard(text string, streaming bool) (string, error) {
 		text = "Thinking..."
 	}
 	card := buildCard20(nil, []map[string]any{markdownElem(defaultChatElementID, text)})
-	card["config"].(map[string]any)["streaming_mode"] = streaming
+	cfg := card["config"].(map[string]any)
+	cfg["streaming_mode"] = streaming
+	if streaming {
+		cfg["streaming_config"] = map[string]any{
+			"print_frequency_ms": map[string]int{"default": 30, "android": 30, "ios": 30, "pc": 30},
+			"print_step":         map[string]int{"default": 5, "android": 5, "ios": 5, "pc": 5},
+			"print_strategy":     "fast",
+		}
+	}
 	return marshalCardString(card)
 }
 

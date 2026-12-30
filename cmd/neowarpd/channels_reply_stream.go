@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/bots/maintenance"
 	"github.com/Rycen7822/NeoWarp/core/channels"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
@@ -21,8 +22,11 @@ import (
 
 const (
 	channelChatStreamTimeout        = 15 * time.Minute
-	channelChatFlushInterval        = 500 * time.Millisecond
-	defaultChannelHeartbeatInterval = 8 * time.Second
+	channelChatFlushInterval        = 250 * time.Millisecond
+	defaultChannelHeartbeatInterval = 1 * time.Second
+	defaultChannelMinLiveInterval   = 600 * time.Millisecond
+	defaultChannelEndGrace          = 5 * time.Second
+	channelLiveDeliverTimeout       = 4 * time.Second
 	defaultChannelStallThreshold    = 60 * time.Second
 	channelPendingReplyRetryPeriod  = 15 * time.Second
 	channelPendingReplyTTL          = 10 * time.Minute
@@ -36,16 +40,19 @@ type channelReplyForwardParams struct {
 }
 
 type channelReplyUpdate struct {
-	text    string
-	done    bool
-	isError bool
-	err     string
-	force   bool
+	text       string
+	done       bool
+	pendingEnd bool
+	isError    bool
+	err        string
+	force      bool
 }
 
 type channelReplyStreamerOptions struct {
 	interactive       bool
 	heartbeatInterval time.Duration
+	minLiveInterval   time.Duration
+	endGrace          time.Duration
 	stallThreshold    time.Duration
 	streamTimeout     time.Duration
 	flushInterval     time.Duration
@@ -83,32 +90,35 @@ type channelReplyStreamer struct {
 	prefix            string
 	interactive       bool
 	heartbeatInterval time.Duration
+	minLiveInterval   time.Duration
+	endGrace          time.Duration
 	stallThreshold    time.Duration
 	streamTimeout     time.Duration
 	flushInterval     time.Duration
 	now               func() time.Time
 
-	mu             sync.Mutex
-	itemOrder      []string
-	itemTexts      map[string]string
-	seenUserMsgIDs map[string]struct{}
-	accepted       bool
-	queued         bool
-	queuePos       int
-	waitUserMsgID  string
-	seenRun        bool
-	activeTool     string
-	compacting     bool
-	pendingPrompts int
-	turnOutcome    string
-	failureReason  string
-	startedAt      time.Time
-	lastEventAt    time.Time
-	closed         bool
-	releaseHold    func()
-	updates        chan channelReplyUpdate
-	abortCh        chan string
-	abortOnce      sync.Once
+	mu                  sync.Mutex
+	itemOrder           []string
+	itemTexts           map[string]string
+	seenUserMsgIDs      map[string]struct{}
+	accepted            bool
+	queued              bool
+	queuePos            int
+	waitUserMsgID       string
+	seenRun             bool
+	activeTool          string
+	compacting          bool
+	pendingPrompts      int
+	turnOutcome         string
+	failureReason       string
+	ambiguousEndPending bool
+	startedAt           time.Time
+	lastEventAt         time.Time
+	closed              bool
+	releaseHold         func()
+	updates             chan channelReplyUpdate
+	abortCh             chan string
+	abortOnce           sync.Once
 }
 
 func (d *Daemon) channelReplyParentCtx() context.Context {
@@ -169,6 +179,14 @@ func newChannelReplyStreamerWithOptions(
 	if hb <= 0 {
 		hb = defaultChannelHeartbeatInterval
 	}
+	minLive := opts.minLiveInterval
+	if minLive <= 0 {
+		minLive = min(defaultChannelMinLiveInterval, hb)
+	}
+	endGrace := opts.endGrace
+	if endGrace <= 0 {
+		endGrace = defaultChannelEndGrace
+	}
 	stall := opts.stallThreshold
 	if stall <= 0 {
 		stall = defaultChannelStallThreshold
@@ -200,6 +218,8 @@ func newChannelReplyStreamerWithOptions(
 		prefix:            prefix,
 		interactive:       opts.interactive,
 		heartbeatInterval: hb,
+		minLiveInterval:   minLive,
+		endGrace:          endGrace,
 		stallThreshold:    stall,
 		streamTimeout:     timeout,
 		flushInterval:     flush,
@@ -240,7 +260,7 @@ func (s *channelReplyStreamer) SetSubmission(userMsgID string, queued bool, queu
 			s.waitUserMsgID = cleanID
 		}
 	}
-	upd := channelReplyUpdate{text: s.buildCombinedTextLocked(), force: s.interactive}
+	upd := channelReplyUpdate{text: s.buildCombinedTextLocked(false), force: s.interactive}
 	s.mu.Unlock()
 	s.pushUpdate(upd)
 }
@@ -372,7 +392,7 @@ func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 		s.seenRun = true
 		s.startedAt = now
 		s.lastEventAt = now
-		s.pushUpdate(channelReplyUpdate{text: s.buildCombinedTextLocked(), force: s.interactive})
+		s.pushUpdate(channelReplyUpdate{text: s.buildCombinedTextLocked(false), force: s.interactive})
 		return true
 	}
 
@@ -463,18 +483,28 @@ func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 		}
 	}
 
-	done := ev.Type == chatjournal.WireEventEnd || s.turnOutcome != "" || (s.seenRun && !ev.TurnRunning)
-	if !textChanged && !statusChanged && !done {
+	body := s.buildCombinedTextLocked(ev.Type == chatjournal.WireEventEnd || s.turnOutcome != "" || (s.seenRun && !ev.TurnRunning))
+	explicitDone := ev.Type == chatjournal.WireEventEnd || s.turnOutcome != "" ||
+		(s.seenRun && !ev.TurnRunning && (body != "" || !s.interactive || s.hadQuietReplyLocked()))
+	ambiguousEnd := !explicitDone && s.seenRun && !ev.TurnRunning
+	resumedFromGrace := false
+	if ambiguousEnd {
+		s.ambiguousEndPending = true
+	} else if !explicitDone && s.ambiguousEndPending && (ev.TurnRunning || textChanged || statusChanged) {
+		s.ambiguousEndPending = false
+		resumedFromGrace = true
+	}
+	if !textChanged && !statusChanged && !explicitDone && !ambiguousEnd && !resumedFromGrace {
 		return true
 	}
 
-	body := s.buildCombinedTextLocked()
 	upd := channelReplyUpdate{
-		text:  body,
-		done:  done,
-		force: statusChanged && s.interactive,
+		text:       body,
+		done:       explicitDone,
+		pendingEnd: ambiguousEnd,
+		force:      statusChanged && s.interactive,
 	}
-	if done {
+	if explicitDone {
 		s.closed = true
 		isErr, errMsg := s.classifyTerminalLocked(ev.Type == chatjournal.WireEventEnd, body)
 		upd.isError = isErr
@@ -484,7 +514,7 @@ func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 		}
 	}
 	s.pushUpdate(upd)
-	return !done
+	return !explicitDone
 }
 
 func (s *channelReplyStreamer) classifyTerminalLocked(wireEnded bool, body string) (bool, string) {
@@ -504,16 +534,33 @@ func (s *channelReplyStreamer) classifyTerminalLocked(wireEnded bool, body strin
 	if wireEnded && body == "" && s.interactive {
 		return true, "会话连接已结束，未收到完整回复"
 	}
-	if s.seenRun && body == "" && s.interactive {
+	if s.seenRun && body == "" && s.interactive && !s.hadQuietReplyLocked() {
 		return true, "执行已中断（未生成回复内容）"
 	}
 	return false, ""
 }
 
-func (s *channelReplyStreamer) buildCombinedTextLocked() string {
+func (s *channelReplyStreamer) hadQuietReplyLocked() bool {
+	for _, id := range s.itemOrder {
+		if maintenance.IsQuietBotResult(strings.TrimSpace(s.itemTexts[id])) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *channelReplyStreamer) buildCombinedTextLocked(final bool) string {
 	var parts []string
 	for _, id := range s.itemOrder {
-		if txt := strings.TrimSpace(s.itemTexts[id]); txt != "" {
+		txt := strings.TrimSpace(s.itemTexts[id])
+		if txt == "" || maintenance.IsQuietBotResult(txt) {
+			continue
+		}
+		if !final && maintenance.IsGrowingQuietMarker(txt) {
+			continue
+		}
+		txt = strings.TrimSpace(maintenance.StripQuietBotMarker(txt))
+		if txt != "" {
 			parts = append(parts, txt)
 		}
 	}
@@ -597,12 +644,40 @@ func (s *channelReplyStreamer) run() {
 	defer hbTicker.Stop()
 
 	var (
-		extRef   json.RawMessage
-		started  bool
-		lastSent string
-		latest   string
-		dirty    bool
+		extRef         json.RawMessage
+		started        bool
+		lastSent       string
+		latest         string
+		dirty          bool
+		lastLiveSentAt time.Time
+		consecLiveErr  int
+		nextRetryAt    time.Time
+		lastErrLogAt   time.Time
+		graceTimer     *time.Timer
+		graceC         <-chan time.Time
 	)
+	stopGrace := func() {
+		if graceTimer == nil {
+			return
+		}
+		if !graceTimer.Stop() {
+			select {
+			case <-graceTimer.C:
+			default:
+			}
+		}
+		graceTimer = nil
+		graceC = nil
+	}
+	defer stopGrace()
+
+	armGrace := func() {
+		if graceTimer != nil {
+			return
+		}
+		graceTimer = time.NewTimer(s.endGrace)
+		graceC = graceTimer.C
+	}
 
 	persistActiveRef := func(ref json.RawMessage) {
 		if !s.interactive || len(ref) == 0 || s.rt == nil || s.rt.store == nil {
@@ -638,7 +713,11 @@ func (s *channelReplyStreamer) run() {
 			err error
 		)
 		if localAllowed {
-			callCtx, callCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			timeout := channelLiveDeliverTimeout
+			if reply.Phase == channelv1.ChatReplyFinish || reply.Phase == channelv1.ChatReplyError {
+				timeout = 10 * time.Second
+			}
+			callCtx, callCancel := context.WithTimeout(context.Background(), timeout)
 			res, err = s.host.ReplyChat(callCtx, s.channelID, reply)
 			callCancel()
 		}
@@ -697,8 +776,18 @@ func (s *channelReplyStreamer) run() {
 		if !s.interactive && latest == "" {
 			return
 		}
-		rendered := s.renderLiveCardText(latest, s.now())
+		now := s.now()
+		if !nextRetryAt.IsZero() && now.Before(nextRetryAt) {
+			dirty = true
+			return
+		}
+		if started && !lastLiveSentAt.IsZero() && s.minLiveInterval > 0 && now.Sub(lastLiveSentAt) < s.minLiveInterval {
+			dirty = true
+			return
+		}
+		rendered := s.renderLiveCardText(latest, now)
 		if rendered == "" || (!force && rendered == lastSent) {
+			dirty = false
 			return
 		}
 		phase := channelv1.ChatReplyDelta
@@ -709,12 +798,41 @@ func (s *channelReplyStreamer) run() {
 			started = true
 			lastSent = rendered
 			dirty = false
+			lastLiveSentAt = s.now()
+			consecLiveErr = 0
+			nextRetryAt = time.Time{}
+		} else {
+			dirty = true
+			consecLiveErr++
+			shift := min(consecLiveErr-1, 2)
+			backoff := min(time.Second<<shift, 4*time.Second)
+			nextRetryAt = s.now().Add(backoff)
+			if s.d != nil && s.d.logger != nil && (lastErrLogAt.IsZero() || now.Sub(lastErrLogAt) >= 15*time.Second) {
+				lastErrLogAt = now
+				s.d.logger.Warn("channel live reply update failed; will retry",
+					"channel", s.channelID, "reply_id", s.replyID, "phase", phase, "err", err)
+			}
+		}
+	}
+
+	deliverTerminal := func(text string, isErr bool, errMsg string) {
+		if isErr {
+			if started || s.interactive || text != "" {
+				_ = sendReply(channelv1.ChatReplyError, text, errMsg)
+			}
+			return
+		}
+		if text != "" {
+			_ = sendReply(channelv1.ChatReplyFinish, text, "")
+		} else if started {
+			_ = sendReply(channelv1.ChatReplyFinish, "（执行已完成，无文本输出）", "")
 		}
 	}
 
 	for {
 		select {
 		case errMsg := <-s.abortCh:
+			stopGrace()
 			if errMsg != "" {
 				_ = sendReply(channelv1.ChatReplyError, latest, errMsg)
 			} else if started {
@@ -723,6 +841,7 @@ func (s *channelReplyStreamer) run() {
 			return
 
 		case <-ctx.Done():
+			stopGrace()
 			if s.parentCtx.Err() != nil {
 				if started {
 					_ = sendReply(channelv1.ChatReplyError, latest, "NeoWarp 服务正在关闭，本次执行已中断")
@@ -735,23 +854,40 @@ func (s *channelReplyStreamer) run() {
 			}
 			return
 
+		case <-graceC:
+			stopGrace()
+			if s.svc != nil && s.svc.IsSessionLiveRunning(s.sessionID) {
+				armGrace()
+				continue
+			}
+			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return
+			}
+			s.closed = true
+			finalText := s.buildCombinedTextLocked(true)
+			isErr, errMsg := s.classifyTerminalLocked(false, finalText)
+			if finalText != "" || isErr || s.interactive {
+				s.acquireFinalDeliveryHoldLocked()
+			}
+			s.mu.Unlock()
+			deliverTerminal(finalText, isErr, errMsg)
+			return
+
 		case upd := <-s.updates:
 			latest = upd.text
 			dirty = true
 			if upd.done {
-				if upd.isError {
-					if started || s.interactive || latest != "" {
-						_ = sendReply(channelv1.ChatReplyError, latest, upd.err)
-					}
-					return
-				}
-				if latest != "" {
-					_ = sendReply(channelv1.ChatReplyFinish, latest, "")
-				} else if started {
-					_ = sendReply(channelv1.ChatReplyFinish, "（执行已完成，无文本输出）", "")
-				}
+				stopGrace()
+				deliverTerminal(latest, upd.isError, upd.err)
 				return
 			}
+			if upd.pendingEnd {
+				armGrace()
+				continue
+			}
+			stopGrace()
 			if upd.force || (!started && latest != "") {
 				pushLive(upd.force)
 			}
@@ -1183,10 +1319,13 @@ func (b *daemonChannelChatBridge) StopSession(ctx context.Context, sessionID str
 
 func formatChannelToolLabel(it chatjournal.WireItem) string {
 	name := strings.TrimSpace(it.ToolName)
+	if mcpLabel := extractChannelMCPToolLabel(name, it.RawInput, it.PayloadJSON); mcpLabel != "" {
+		name = mcpLabel
+	}
 	if name == "" {
 		name = "工具调用"
 	}
-	if fp := strings.TrimSpace(it.FilePath); fp != "" {
+	if fp := strings.TrimSpace(it.FilePath); fp != "" && !strings.HasPrefix(name, "MCP ") {
 		base := filepath.Base(fp)
 		if base != "" && base != "." && base != string(filepath.Separator) {
 			name = name + " (" + base + ")"
@@ -1197,6 +1336,94 @@ func formatChannelToolLabel(it chatjournal.WireItem) string {
 		return string(runes[:47]) + "…"
 	}
 	return name
+}
+
+func extractChannelMCPToolLabel(toolName string, rawInput json.RawMessage, payloadJSON string) string {
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	if idx := strings.LastIndexByte(low, ':'); idx >= 0 && !strings.HasPrefix(low, "mcp:") {
+		low = strings.TrimSpace(low[idx+1:])
+	}
+	cleanSrv := func(s string) string {
+		s = strings.TrimSpace(s)
+		if len(s) > 9 && s[len(s)-9] == '_' {
+			hexOK := true
+			for i := len(s) - 8; i < len(s); i++ {
+				c := s[i]
+				if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+					hexOK = false
+					break
+				}
+			}
+			if hexOK {
+				return s[:len(s)-9]
+			}
+		}
+		return s
+	}
+	formatPair := func(srv, tl string) string {
+		srv = cleanSrv(srv)
+		tl = strings.TrimSpace(tl)
+		if srv != "" && tl != "" && !strings.EqualFold(srv, tl) {
+			return "MCP " + srv + "/" + tl
+		}
+		if tl != "" {
+			return "MCP " + tl
+		}
+		if srv != "" {
+			return "MCP " + srv
+		}
+		return "MCP"
+	}
+	if strings.HasPrefix(low, "mcp__") {
+		rest := strings.TrimSpace(toolName[len("mcp__"):])
+		if idx := strings.Index(rest, "__"); idx > 0 && idx+2 < len(rest) {
+			return formatPair(rest[:idx], rest[idx+2:])
+		}
+		return formatPair("", rest)
+	}
+	if strings.HasPrefix(low, "mcp:") {
+		rest := strings.TrimSpace(toolName[len("mcp:"):])
+		if idx := strings.IndexByte(rest, ':'); idx > 0 && idx+1 < len(rest) {
+			return formatPair(rest[:idx], rest[idx+1:])
+		}
+		return formatPair("", rest)
+	}
+	switch low {
+	case "call_mcp_tool", "use_mcp_tool", "mcp_call", "mcp_tool":
+		var inMap map[string]any
+		if len(rawInput) > 0 {
+			_ = json.Unmarshal(rawInput, &inMap)
+		}
+		if inMap == nil && strings.TrimSpace(payloadJSON) != "" {
+			var p struct {
+				RawInput   map[string]any `json:"raw_input"`
+				RawInputCC map[string]any `json:"rawInput"`
+			}
+			if json.Unmarshal([]byte(payloadJSON), &p) == nil {
+				if p.RawInput != nil {
+					inMap = p.RawInput
+				} else {
+					inMap = p.RawInputCC
+				}
+			}
+		}
+		var srv, tl string
+		for _, k := range []string{"ServerName", "server_name", "serverName", "server"} {
+			if v, ok := inMap[k].(string); ok && strings.TrimSpace(v) != "" {
+				srv = v
+				break
+			}
+		}
+		for _, k := range []string{"ToolName", "tool_name", "toolName", "tool"} {
+			if v, ok := inMap[k].(string); ok && strings.TrimSpace(v) != "" {
+				tl = v
+				break
+			}
+		}
+		return formatPair(srv, tl)
+	default:
+		return ""
+	}
 }
 
 func formatDurationCompact(sec int64) string {

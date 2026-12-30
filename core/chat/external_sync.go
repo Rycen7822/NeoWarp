@@ -2200,7 +2200,7 @@ func (s *Service) applyLiveHistoryReplay(
 			Epoch:            epoch,
 			RemovedItemIDs:   removedIDs,
 			Items:            wires,
-			TurnRunning:      s.isTurnRunning(sid),
+			TurnRunning:      s.isTurnRunning(sid) || s.hasActiveDispatch(sid),
 			ContextUsageJSON: usageJSON,
 		})
 	}
