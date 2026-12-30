@@ -23,6 +23,7 @@ import (
 	"time"
 	"weak"
 
+	corebots "github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/control"
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
@@ -2174,7 +2175,16 @@ func (sh *Shell) chatSessionWorkspaceDir(sess *chatui.SessionState) string {
 			if !ok {
 				botID = sh.botIDForSession(sess)
 			}
+			if botID == "" {
+				botID = sh.cachedBotIDForSession(sess.SessionID)
+			}
 			if botID != "" {
+				if rec, ok := sh.cachedBotRecord(botID); ok {
+					wd := corebots.EffectiveBotWorkingDir(rec.EnvID, rec.WorkingDir, rec.ID, rec.Folder)
+					if strings.TrimSpace(wd) != "" {
+						return strings.TrimSpace(wd)
+					}
+				}
 				if folder := strings.TrimSpace(sh.botFolderForID(botID)); folder != "" {
 					return folder
 				}
@@ -2773,12 +2783,36 @@ func (sh *Shell) chatSessionWSLDistro(sess *chatui.SessionState) string {
 		return ""
 	}
 	if binding, ok := sh.chatSessionBinding(sess.SessionID); ok {
+		if d, ok := coreprojects.ParseWSLEnvID(binding.EnvID); ok {
+			return d
+		}
 		if _, env, envOK := sh.lookupWorkspaceEnv(binding.WorkspaceID); envOK {
 			if env.Kind == coreprojects.EnvKindWSL {
 				if d := strings.TrimSpace(env.WSLDistro); d != "" {
 					return d
 				}
 				if d, ok := coreprojects.ParseWSLEnvID(env.ID); ok {
+					return d
+				}
+			}
+		}
+	}
+	if sess.EnvID != nil {
+		if d, ok := coreprojects.ParseWSLEnvID(sess.EnvID.Peek()); ok {
+			return d
+		}
+	}
+	if sess.IsBotSession || isBotChatSessionID(sess.SessionID) {
+		botID, _, ok := sh.botForSessionID(sess.SessionID)
+		if !ok {
+			botID = sh.botIDForSession(sess)
+		}
+		if botID == "" {
+			botID = sh.cachedBotIDForSession(sess.SessionID)
+		}
+		if botID != "" {
+			if rec, ok := sh.cachedBotRecord(botID); ok {
+				if d, ok := coreprojects.ParseWSLEnvID(rec.EnvID); ok {
 					return d
 				}
 			}

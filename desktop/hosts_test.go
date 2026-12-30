@@ -4880,6 +4880,36 @@ func TestPiSlashPickerHidesPlanUsesSkillPrefixAndAppliesLiveCommands(t *testing.
 			sawClaudeSkill, sawClaudePlan, sawClaudeCompact)
 	}
 
+	wslBotSess := chatui.NewSessionState("bot-bot-wsl123-default", "WSL Bot")
+	wslBotSess.IsBotSession = true
+	sh.setChatSessionBinding(wslBotSess.SessionID, tabWorkspaceBinding{
+		EnvID:        "wsl:Ubuntu-24.04-F",
+		WorkspaceDir: "/home/xu/neowarp/bot/bot-wsl123",
+	})
+	if got := sh.chatSessionWSLDistro(wslBotSess); got != "Ubuntu-24.04-F" {
+		t.Fatalf("chatSessionWSLDistro(binding.EnvID) = %q, want Ubuntu-24.04-F", got)
+	}
+	wslBotSess2 := chatui.NewSessionState("bot-bot-wsl456-default", "WSL Bot 2")
+	wslBotSess2.IsBotSession = true
+	wslBotSess2.EnvID.Set("wsl:Ubuntu-24.04-F")
+	if got := sh.chatSessionWSLDistro(wslBotSess2); got != "Ubuntu-24.04-F" {
+		t.Fatalf("chatSessionWSLDistro(sess.EnvID) = %q, want Ubuntu-24.04-F", got)
+	}
+	sh.cacheBotRecord(rpcv1.BotRecord{
+		ID:         "bot-wsl789",
+		EnvID:      "wsl:Ubuntu-24.04-F",
+		WorkingDir: "/home/xu/neowarp/bot/bot-wsl789",
+		Folder:     filepath.Join(wsDir, "bot-wsl789"),
+	})
+	wslBotSess3 := chatui.NewSessionState("bot-bot-wsl789-default", "WSL Bot 3")
+	wslBotSess3.IsBotSession = true
+	if got := sh.chatSessionWSLDistro(wslBotSess3); got != "Ubuntu-24.04-F" {
+		t.Fatalf("chatSessionWSLDistro(cachedBotRecord) = %q, want Ubuntu-24.04-F", got)
+	}
+	if got := sh.chatSessionWorkspaceDir(wslBotSess3); got != "/home/xu/neowarp/bot/bot-wsl789" {
+		t.Fatalf("chatSessionWorkspaceDir(cachedBotRecord) = %q, want /home/xu/neowarp/bot/bot-wsl789", got)
+	}
+
 	kind, body, _, meta := mapWireStatusPresentation(journal.WireItem{
 		Kind:        journal.ItemKindStatus,
 		Role:        "system",
