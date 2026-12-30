@@ -119,24 +119,14 @@ func DiscoverManifests(dataDir string) ([]botpluginv1.Manifest, error) {
 		return nil, nil
 	}
 	pluginsRoot := filepath.Join(trimmed, "plugins")
-	if info, err := os.Lstat(pluginsRoot); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return nil, fmt.Errorf("%w: plugins root is not a regular directory", ErrInvalidManifest)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("botplugins: stat plugins root: %w", err)
+	if _, err := checkRegularDir(pluginsRoot, "plugins root", true); err != nil {
+		return nil, err
 	}
 
 	dir := filepath.Join(pluginsRoot, "bots.d")
-	dirInfo, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("botplugins: stat bots.d: %w", err)
-	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-		return nil, fmt.Errorf("%w: bots.d is not a regular directory", ErrInvalidManifest)
+	exists, err := checkRegularDir(dir, "bots.d", true)
+	if err != nil || !exists {
+		return nil, err
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -186,17 +176,33 @@ func DiscoverManifests(dataDir string) ([]botpluginv1.Manifest, error) {
 	return out, errors.Join(errs...)
 }
 
+func checkRegularDir(path, label string, allowMissing bool) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) && allowMissing {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("botplugins: stat %s: %w", label, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false, fmt.Errorf("%w: %s is not a regular directory", ErrInvalidManifest, label)
+	}
+	return true, nil
+}
+
+func isPluginIDChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+}
+
 func normalizePluginID(raw string) (string, error) {
 	id := strings.ToLower(strings.TrimSpace(raw))
 	if id == "" || len(id) > maxIDLength {
 		return "", fmt.Errorf("%w: id must be 1..%d chars", ErrInvalidManifest, maxIDLength)
 	}
 	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			continue
+		if !isPluginIDChar(id[i]) {
+			return "", fmt.Errorf("%w: invalid id character %q", ErrInvalidManifest, id[i])
 		}
-		return "", fmt.Errorf("%w: invalid id character %q", ErrInvalidManifest, c)
 	}
 	return id, nil
 }

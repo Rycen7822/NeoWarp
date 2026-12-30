@@ -76,60 +76,44 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 }
 
-func runStatusCLI(ctx context.Context, args []string, stdout, stderr io.Writer, override *discoverOptions) int {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+func parsePluginCLIFlags(
+	name string,
+	args []string,
+	stderr io.Writer,
+	withReinstall bool,
+) (dataDir string, enabled, reinstall bool, st pluginSettings, ok bool) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var dataDir, settingsRaw string
-	var enabled bool
+	var settingsRaw string
 	fs.StringVar(&dataDir, "data-dir", "", "NeoWarp data directory")
 	fs.BoolVar(&enabled, "enabled", false, "plugin enabled flag")
+	if withReinstall {
+		fs.BoolVar(&reinstall, "reinstall", false, "force reinstall")
+	}
 	fs.StringVar(&settingsRaw, "settings", "{}", "plugin settings JSON")
 	if err := fs.Parse(args); err != nil {
+		return "", false, false, pluginSettings{}, false
+	}
+	_ = json.Unmarshal([]byte(settingsRaw), &st)
+	return dataDir, enabled, reinstall, st, true
+}
+
+func runStatusCLI(ctx context.Context, args []string, stdout, stderr io.Writer, override *discoverOptions) int {
+	dataDir, enabled, _, st, ok := parsePluginCLIFlags("status", args, stderr, false)
+	if !ok {
 		return 2
 	}
-	var st pluginSettings
-	_ = json.Unmarshal([]byte(settingsRaw), &st)
-	out := evaluateStatus(ctx, dataDir, enabled, st, override)
-	_ = json.NewEncoder(stdout).Encode(out)
+	_ = json.NewEncoder(stdout).Encode(evaluateStatus(ctx, dataDir, enabled, st, override))
 	return 0
 }
 
 func runApplyCLI(ctx context.Context, args []string, stdout, stderr io.Writer, override *discoverOptions) int {
-	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	var dataDir, settingsRaw string
-	var enabled, reinstall bool
-	fs.StringVar(&dataDir, "data-dir", "", "NeoWarp data directory")
-	fs.BoolVar(&enabled, "enabled", false, "target enabled state")
-	fs.BoolVar(&reinstall, "reinstall", false, "force reinstall")
-	fs.StringVar(&settingsRaw, "settings", "{}", "plugin settings JSON")
-	if err := fs.Parse(args); err != nil {
+	dataDir, enabled, reinstall, st, ok := parsePluginCLIFlags("apply", args, stderr, true)
+	if !ok {
 		return 2
 	}
-	var st pluginSettings
-	_ = json.Unmarshal([]byte(settingsRaw), &st)
-	out := executeApply(ctx, dataDir, enabled, reinstall, st, override)
-	_ = json.NewEncoder(stdout).Encode(out)
+	_ = json.NewEncoder(stdout).Encode(executeApply(ctx, dataDir, enabled, reinstall, st, override))
 	return 0
-}
-
-func buildCLIOpts(dataDir string, st pluginSettings, installed []string, override *discoverOptions) discoverOptions {
-	if override != nil {
-		cp := *override
-		if cp.DataDir == "" {
-			cp.DataDir = dataDir
-		}
-		cp.TargetMode = normalizeTargetMode(st.TargetMode)
-		cp.InstalledTargets = installed
-		return cp
-	}
-	exe, _ := os.Executable()
-	return discoverOptions{
-		DataDir:          dataDir,
-		TargetMode:       normalizeTargetMode(st.TargetMode),
-		InstalledTargets: installed,
-		SidecarBinary:    exe,
-	}
 }
 
 func evaluateStatus(
@@ -140,7 +124,7 @@ func evaluateStatus(
 	override *discoverOptions,
 ) statusOutput {
 	persisted := loadPersistedState(dataDir)
-	targets := discoverTargets(ctx, buildCLIOpts(dataDir, st, persisted.InstalledTargets, override))
+	targets := discoverTargets(ctx, buildDiscoverOptions(dataDir, st.TargetMode, persisted.InstalledTargets, override))
 	now := time.Now().UTC()
 	items := make([]targetStatus, 0, len(targets))
 	for _, t := range targets {
@@ -162,19 +146,25 @@ func executeApply(
 	var opErrs []string
 
 	if enabled {
-		desired := discoverTargets(ctx, buildCLIOpts(dataDir, st, persisted.InstalledTargets, override))
+		desired := discoverTargets(ctx, buildDiscoverOptions(dataDir, st.TargetMode, persisted.InstalledTargets, override))
 		desiredMap := make(map[string]targetEnv, len(desired))
 		for _, t := range desired {
 			desiredMap[strings.ToLower(t.ID)] = t
 		}
-		var installed []string
+		var staleIDs []string
+		staleSet := make(map[string]struct{})
 		for _, prevID := range persisted.InstalledTargets {
-			if _, keep := desiredMap[strings.ToLower(prevID)]; keep {
-				continue
+			low := strings.ToLower(prevID)
+			if _, keep := desiredMap[low]; !keep {
+				staleIDs = append(staleIDs, prevID)
+				staleSet[low] = struct{}{}
 			}
-			prevOpts := buildCLIOpts(dataDir, pluginSettings{TargetMode: targetModeAuto}, []string{prevID}, override)
-			for _, pt := range discoverTargets(ctx, prevOpts) {
-				if !strings.EqualFold(pt.ID, prevID) {
+		}
+		var installed []string
+		if len(staleIDs) > 0 {
+			staleOpts := buildDiscoverOptions(dataDir, targetModeAuto, staleIDs, override)
+			for _, pt := range discoverTargets(ctx, staleOpts) {
+				if _, isStale := staleSet[strings.ToLower(pt.ID)]; !isStale {
 					continue
 				}
 				if uerr := uninstallTarget(ctx, dataDir, pt); uerr != nil {
@@ -195,10 +185,9 @@ func executeApply(
 		}
 		persisted.InstalledTargets = installed
 	} else {
-		allOpts := buildCLIOpts(dataDir, pluginSettings{TargetMode: targetModeAuto}, persisted.InstalledTargets, override)
-		allTargets := discoverTargets(ctx, allOpts)
+		allOpts := buildDiscoverOptions(dataDir, targetModeAuto, persisted.InstalledTargets, override)
 		var remaining []string
-		for _, t := range allTargets {
+		for _, t := range discoverTargets(ctx, allOpts) {
 			if uerr := uninstallTarget(ctx, dataDir, t); uerr != nil {
 				opErrs = append(opErrs, fmt.Sprintf("%s: %v", t.ID, uerr))
 				remaining = append(remaining, t.ID)

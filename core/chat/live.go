@@ -2205,6 +2205,23 @@ func (s *Service) handleLiveTextDelta(
 	}
 }
 
+func (s *Service) turnWireSnapshot(sessionID string, turn *liveTurnState) (epoch, turnID string, running bool, clearGen uint64) {
+	if turn != nil {
+		turn.mu.Lock()
+		epoch = turn.epoch
+		turnID = turn.turnID
+		running = turn.active && !turn.finished
+		clearGen = turn.clearGen
+		turn.mu.Unlock()
+	} else {
+		clearGen = s.sessionClearGen(sessionID)
+	}
+	if !running {
+		running = s.hasActiveDispatch(sessionID)
+	}
+	return epoch, turnID, running, clearGen
+}
+
 func (s *Service) handleLiveUsageEvent(
 	ctx context.Context,
 	sessionID string,
@@ -2218,14 +2235,7 @@ func (s *Service) handleLiveUsageEvent(
 	if usageJSON == "" || !changed {
 		return
 	}
-	turn.mu.Lock()
-	epoch := turn.epoch
-	running := turn.active && !turn.finished
-	turnClearGen := turn.clearGen
-	turn.mu.Unlock()
-	if !running {
-		running = s.hasActiveDispatch(sessionID)
-	}
+	epoch, _, running, turnClearGen := s.turnWireSnapshot(sessionID, turn)
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
@@ -2846,14 +2856,7 @@ func (s *Service) handleLivePlanEvent(
 	planJSON := string(raw)
 	_ = s.saveSessionPlanSteps(ctx, sessionID, planJSON)
 
-	turn.mu.Lock()
-	epoch := turn.epoch
-	running := turn.active && !turn.finished
-	turnClearGen := turn.clearGen
-	turn.mu.Unlock()
-	if !running {
-		running = s.hasActiveDispatch(sessionID)
-	}
+	epoch, _, running, turnClearGen := s.turnWireSnapshot(sessionID, turn)
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
@@ -3046,14 +3049,7 @@ func (s *Service) handleLiveNoticeEvent(
 		}
 	}
 	if transient {
-		turn.mu.Lock()
-		epoch := turn.epoch
-		running := turn.active && !turn.finished
-		turnClearGen := turn.clearGen
-		turn.mu.Unlock()
-		if !running {
-			running = s.hasActiveDispatch(sessionID)
-		}
+		epoch, _, running, turnClearGen := s.turnWireSnapshot(sessionID, turn)
 		if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 			return
 		}
@@ -3071,15 +3067,7 @@ func (s *Service) handleLiveNoticeEvent(
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
-	turn.mu.Lock()
-	tid := turn.turnID
-	epoch := turn.epoch
-	running := turn.active && !turn.finished
-	turnClearGen := turn.clearGen
-	turn.mu.Unlock()
-	if !running {
-		running = s.hasActiveDispatch(sessionID)
-	}
+	epoch, tid, running, turnClearGen := s.turnWireSnapshot(sessionID, turn)
 
 	now := time.Now().UTC()
 	itemID := newChatID("ntc")
@@ -3117,19 +3105,7 @@ func (s *Service) handleLiveTitleEvent(
 	if title == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
-	var epoch string
-	var running bool
-	turnClearGen := s.sessionClearGen(sessionID)
-	if turn != nil {
-		turn.mu.Lock()
-		epoch = turn.epoch
-		running = turn.active && !turn.finished
-		turnClearGen = turn.clearGen
-		turn.mu.Unlock()
-	}
-	if !running {
-		running = s.hasActiveDispatch(sessionID)
-	}
+	epoch, _, running, turnClearGen := s.turnWireSnapshot(sessionID, turn)
 	if s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}

@@ -575,6 +575,30 @@ func newSubagentTranscriptState(parent *chatui.SessionState, workerID, name stri
 	return tr
 }
 
+func updateWorkerDockDismissed(w *chatui.WorkerEntry, isNew, fromHistory, dockDismissed bool) {
+	if fromHistory {
+		if dockDismissed {
+			w.DockDismissed = true
+		} else if isNew {
+			w.DockDismissed = false
+		}
+		return
+	}
+	if isNew || w.Status == "running" || w.NeedsAttention {
+		w.DockDismissed = false
+	}
+}
+
+func syncWorkerTranscriptState(w *chatui.WorkerEntry) {
+	if w == nil || w.Transcript == nil {
+		return
+	}
+	w.Transcript.Busy.Set(w.Status == "running")
+	if w.Status != "running" {
+		settleChatSessionStreamingRows(w.Transcript, w.Status == "stopped")
+	}
+}
+
 func syncSubagentFromInvocation(sess *chatui.SessionState, inv subagentInvocation) {
 	syncSubagentFromInvocationWithDock(sess, inv, false, false)
 }
@@ -604,17 +628,8 @@ func syncSubagentFromInvocationWithDock(
 	if fromHistory && dockDismissed && w.Status == "running" {
 		w.Status = "done"
 	}
-	if fromHistory {
-		if dockDismissed {
-			w.DockDismissed = true
-		} else if isNew {
-			w.DockDismissed = false
-		}
-	} else if isNew || w.Status == "running" || w.NeedsAttention {
-		w.DockDismissed = false
-	}
-	tr := w.Transcript
-	if tr != nil {
+	updateWorkerDockDismissed(w, isNew, fromHistory, dockDismissed)
+	if tr := w.Transcript; tr != nil {
 		tr.Busy.Set(w.Status == "running")
 		if inv.prompt != "" {
 			promptID := "sub-prompt-" + w.ID
@@ -679,21 +694,8 @@ func applySubagentWireItemWithDock(
 			if subStatus != "" {
 				w.Status = subStatus
 			}
-			if w.Transcript != nil {
-				w.Transcript.Busy.Set(w.Status == "running")
-				if w.Status != "running" {
-					settleChatSessionStreamingRows(w.Transcript, w.Status == "stopped")
-				}
-			}
-			if fromHistory {
-				if dockDismissed {
-					w.DockDismissed = true
-				} else if isNew {
-					w.DockDismissed = false
-				}
-			} else if isNew || w.Status == "running" || w.NeedsAttention {
-				w.DockDismissed = false
-			}
+			syncWorkerTranscriptState(w)
+			updateWorkerDockDismissed(w, isNew, fromHistory, dockDismissed)
 			sess.Workers.Set(workers)
 			return
 		}
@@ -733,15 +735,7 @@ func applySubagentWireItemWithDock(
 	if tr != nil {
 		tr.Busy.Set(w.Status == "running")
 	}
-	if fromHistory {
-		if dockDismissed {
-			w.DockDismissed = true
-		} else if isNew {
-			w.DockDismissed = false
-		}
-	} else if isNew || w.Status == "running" || w.NeedsAttention {
-		w.DockDismissed = false
-	}
+	updateWorkerDockDismissed(w, isNew, fromHistory, dockDismissed)
 	sess.Workers.Set(workers)
 }
 
@@ -758,6 +752,16 @@ func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow)
 		return
 	}
 	var updatedWorkers []chatui.WorkerEntry
+	stopWorker := func(wi int) {
+		if workers[wi].Status != "running" {
+			return
+		}
+		if updatedWorkers == nil {
+			updatedWorkers = slices.Clone(workers)
+		}
+		updatedWorkers[wi].Status = "stopped"
+		syncWorkerTranscriptState(&updatedWorkers[wi])
+	}
 	toolsChanged := false
 	nextTools := slices.Clone(tools)
 
@@ -773,16 +777,7 @@ func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow)
 		if strings.EqualFold(summary, "all") {
 			if blk.Status == chatui.ToolStatusDone {
 				for wi := range workers {
-					if workers[wi].Status == "running" {
-						if updatedWorkers == nil {
-							updatedWorkers = slices.Clone(workers)
-						}
-						updatedWorkers[wi].Status = "stopped"
-						if tr := updatedWorkers[wi].Transcript; tr != nil {
-							tr.Busy.Set(false)
-							settleChatSessionStreamingRows(tr, true)
-						}
-					}
+					stopWorker(wi)
 				}
 			}
 			continue
@@ -797,15 +792,8 @@ func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow)
 			for wi := range workers {
 				w := workers[wi]
 				if strings.EqualFold(tok, w.ID) || (w.Name != "" && strings.EqualFold(tok, w.Name)) {
-					if blk.Status == chatui.ToolStatusDone && w.Status == "running" {
-						if updatedWorkers == nil {
-							updatedWorkers = slices.Clone(workers)
-						}
-						updatedWorkers[wi].Status = "stopped"
-						if tr := updatedWorkers[wi].Transcript; tr != nil {
-							tr.Busy.Set(false)
-							settleChatSessionStreamingRows(tr, true)
-						}
+					if blk.Status == chatui.ToolStatusDone {
+						stopWorker(wi)
 					}
 					if strings.EqualFold(tok, w.ID) && w.Name != "" && !strings.EqualFold(w.Name, w.ID) &&
 						!strings.EqualFold(w.Name, "subagent") {
@@ -913,12 +901,7 @@ func reconcileSubagentLifecycleRow(sess *chatui.SessionState, row *chatui.Messag
 			updated = slices.Clone(workers)
 		}
 		updated[wi].Status = status
-		if updated[wi].Transcript != nil {
-			updated[wi].Transcript.Busy.Set(status == "running")
-			if status != "running" {
-				settleChatSessionStreamingRows(updated[wi].Transcript, status == "stopped")
-			}
-		}
+		syncWorkerTranscriptState(&updated[wi])
 	}
 
 	if txt := strings.TrimSpace(row.Text.Peek()); txt != "" && strings.Contains(txt, "sender=") {

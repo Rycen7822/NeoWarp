@@ -152,6 +152,13 @@ func (t *acpSubagentTailer) startChildTail(agentID, logPath, checkRoot string) {
 	})
 }
 
+func (t *acpSubagentTailer) sessionID() string {
+	if t != nil && t.sessionIDFn != nil {
+		return t.sessionIDFn()
+	}
+	return ""
+}
+
 func (t *acpSubagentTailer) emitSubagentRunning(agentID, aliasID, name string) {
 	if t == nil || t.emit == nil || strings.TrimSpace(agentID) == "" {
 		return
@@ -160,13 +167,9 @@ func (t *acpSubagentTailer) emitSubagentRunning(agentID, aliasID, name string) {
 	delete(t.completedAgents, agentID)
 	t.trackedAgents[agentID] = true
 	t.mu.Unlock()
-	sessID := ""
-	if t.sessionIDFn != nil {
-		sessID = t.sessionIDFn()
-	}
 	t.emit(adapters.SessionEvent{
 		Kind:            adapters.EventTurnStarted,
-		SessionID:       sessID,
+		SessionID:       t.sessionID(),
 		ItemID:          strings.TrimSpace(aliasID),
 		ProducerAgentID: strings.TrimSpace(agentID),
 		Detail:          strings.TrimSpace(name),
@@ -185,16 +188,12 @@ func (t *acpSubagentTailer) emitSubagentCompleted(agentID, stopReason string) {
 	}
 	t.completedAgents[cleanID] = true
 	t.mu.Unlock()
-	sessID := ""
-	if t.sessionIDFn != nil {
-		sessID = t.sessionIDFn()
-	}
 	if strings.TrimSpace(stopReason) == "" {
 		stopReason = "done"
 	}
 	t.emit(adapters.SessionEvent{
 		Kind:            adapters.EventTurnCompleted,
-		SessionID:       sessID,
+		SessionID:       t.sessionID(),
 		ProducerAgentID: cleanID,
 		StopReason:      stopReason,
 	})
@@ -465,10 +464,7 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, check
 			idleTicks++
 			return idleTicks < 20
 		}
-		if pathguard.IsSymlinkOrReparsePoint(info) || !info.Mode().IsRegular() {
-			return false
-		}
-		if checkRoot != "" && ensureNoSymlinkPath(checkRoot, logPath) != nil {
+		if !isSafeRegularLogFile(info, checkRoot, logPath) {
 			return false
 		}
 		progressed, err := tailer.ReadNewLines(logPath, func(idx int, trimmed []byte) {
@@ -564,14 +560,10 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 	if json.Unmarshal(line, &rec) != nil {
 		return
 	}
-	sessID := ""
-	if t.sessionIDFn != nil {
-		sessID = t.sessionIDFn()
-	}
+	sessID := t.sessionID()
 	typ := strings.ToLower(strings.TrimSpace(adapters.FirstStringField(rec, "type", "kind", "event")))
 	role := strings.ToLower(strings.TrimSpace(adapters.FirstStringField(rec, "role")))
 	status := strings.ToLower(strings.TrimSpace(adapters.FirstStringField(rec, "status")))
-	text := adapters.FirstStringField(rec, "text", "content", "delta", "thinking", "thought")
 	itemID := adapters.FirstStringField(rec, "id", "item_id", "tool_call_id", "call_id")
 	if itemID == "" {
 		if stepIdx, ok := rec["step_index"].(float64); ok && stepIdx >= 0 {
@@ -580,116 +572,15 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 			itemID = agentID + ":l:" + strconv.Itoa(idx)
 		}
 	}
-	if typ == "planner_response" {
-		if st != nil && st.emittedDone {
-			st.emittedDone = false
-			st.sentToParent = false
-			t.clearCompleted(agentID)
-		}
-		if thinking := adapters.FirstStringField(rec, "thinking", "thought"); thinking != "" {
-			t.emit(adapters.SessionEvent{
-				Kind:            adapters.EventThinkingDelta,
-				SessionID:       sessID,
-				ItemID:          agentID + ":think:" + itemID,
-				ProducerAgentID: agentID,
-				Delta:           thinking,
-			})
-		}
-		rawCalls, _ := rec["tool_calls"].([]any)
-		for ci, rawTC := range rawCalls {
-			tc, _ := rawTC.(map[string]any)
-			if tc == nil {
-				continue
-			}
-			name := strings.TrimSpace(adapters.FirstStringField(tc, "name", "tool_name", "tool"))
-			if name == "" {
-				continue
-			}
-			args := decodeAgyTranscriptArgs(tc["args"])
-			rawIn, _ := json.Marshal(args)
-			fp := adapters.FirstStringField(args, "file_path", "path", "Path", "directory")
-			callID := agentID + ":tc:" + itemID + ":" + strconv.Itoa(ci)
-			t.emit(adapters.SessionEvent{
-				Kind:            adapters.EventToolStart,
-				SessionID:       sessID,
-				ItemID:          callID,
-				ProducerAgentID: agentID,
-				ToolName:        name,
-				RawInput:        rawIn,
-				FilePath:        fp,
-			})
-			if st != nil {
-				st.pendingCalls = append(st.pendingCalls, acpPendingSubTool{
-					callID:   callID,
-					toolName: name,
-					filePath: fp,
-				})
-			}
-		}
-		content := adapters.FirstStringField(rec, "content", "text")
-		if content != "" {
-			t.emit(adapters.SessionEvent{
-				Kind:            adapters.EventTextDelta,
-				SessionID:       sessID,
-				ItemID:          agentID + ":text:" + itemID,
-				ProducerAgentID: agentID,
-				Delta:           content,
-			})
-		}
-		if status == "done" && len(rawCalls) == 0 && (content != "" || (st != nil && st.sentToParent)) &&
-			(st == nil || len(st.pendingCalls) == 0) {
-			if st != nil {
-				st.emittedDone = true
-			}
-			t.emitSubagentCompleted(agentID, "done")
-		}
+	switch typ {
+	case "planner_response":
+		t.parsePlannerResponseLine(agentID, sessID, itemID, status, rec, st)
+		return
+	case "generic":
+		t.parseGenericTranscriptLine(agentID, sessID, status, rec, st)
 		return
 	}
-	if typ == "generic" {
-		rawContent := adapters.FirstStringField(rec, "content", "text")
-		cleanContent := stripAgyGenericTimestampHeader(rawContent)
-		var exitCode *int
-		isErr := false
-		if ec, ok := rec["exit_code"].(float64); ok {
-			v := int(ec)
-			exitCode = &v
-			if v != 0 {
-				isErr = true
-			}
-		}
-		if status == "error" || status == "failed" {
-			isErr = true
-		}
-		var popped acpPendingSubTool
-		if st != nil && len(st.pendingCalls) > 0 {
-			popped = st.pendingCalls[0]
-			st.pendingCalls = st.pendingCalls[1:]
-			outPayload := map[string]any{"output": cleanContent}
-			if exitCode != nil {
-				outPayload["exit_code"] = *exitCode
-			}
-			rawOut, _ := json.Marshal(outPayload)
-			t.emit(adapters.SessionEvent{
-				Kind:            adapters.EventToolEnd,
-				SessionID:       sessID,
-				ItemID:          popped.callID,
-				ProducerAgentID: agentID,
-				ToolName:        popped.toolName,
-				RawOutput:       rawOut,
-				FilePath:        popped.filePath,
-				IsError:         isErr,
-				ExitCode:        exitCode,
-			})
-		}
-		if strings.Contains(rawContent, "Message sent to \"") || strings.EqualFold(popped.toolName, "send_message") {
-			if st != nil {
-				st.sentToParent = true
-				st.emittedDone = true
-			}
-			t.emitSubagentCompleted(agentID, "done")
-		}
-		return
-	}
+	text := adapters.FirstStringField(rec, "text", "content", "delta", "thinking", "thought")
 	switch {
 	case strings.Contains(typ, "think") || strings.Contains(typ, "reason") || role == "reasoning":
 		if text != "" {
@@ -738,6 +629,128 @@ func (t *acpSubagentTailer) parseTranscriptLine(agentID string, idx int, line []
 	}
 }
 
+func (t *acpSubagentTailer) parsePlannerResponseLine(
+	agentID, sessID, itemID, status string,
+	rec map[string]any,
+	st *acpSubagentTailState,
+) {
+	if st != nil && st.emittedDone {
+		st.emittedDone = false
+		st.sentToParent = false
+		t.clearCompleted(agentID)
+	}
+	if thinking := adapters.FirstStringField(rec, "thinking", "thought"); thinking != "" {
+		t.emit(adapters.SessionEvent{
+			Kind:            adapters.EventThinkingDelta,
+			SessionID:       sessID,
+			ItemID:          agentID + ":think:" + itemID,
+			ProducerAgentID: agentID,
+			Delta:           thinking,
+		})
+	}
+	rawCalls, _ := rec["tool_calls"].([]any)
+	for ci, rawTC := range rawCalls {
+		tc, _ := rawTC.(map[string]any)
+		if tc == nil {
+			continue
+		}
+		name := strings.TrimSpace(adapters.FirstStringField(tc, "name", "tool_name", "tool"))
+		if name == "" {
+			continue
+		}
+		args := decodeAgyTranscriptArgs(tc["args"])
+		rawIn, _ := json.Marshal(args)
+		fp := adapters.FirstStringField(args, "file_path", "path", "Path", "directory")
+		callID := agentID + ":tc:" + itemID + ":" + strconv.Itoa(ci)
+		t.emit(adapters.SessionEvent{
+			Kind:            adapters.EventToolStart,
+			SessionID:       sessID,
+			ItemID:          callID,
+			ProducerAgentID: agentID,
+			ToolName:        name,
+			RawInput:        rawIn,
+			FilePath:        fp,
+		})
+		if st != nil {
+			st.pendingCalls = append(st.pendingCalls, acpPendingSubTool{
+				callID:   callID,
+				toolName: name,
+				filePath: fp,
+			})
+		}
+	}
+	content := adapters.FirstStringField(rec, "content", "text")
+	if content != "" {
+		t.emit(adapters.SessionEvent{
+			Kind:            adapters.EventTextDelta,
+			SessionID:       sessID,
+			ItemID:          agentID + ":text:" + itemID,
+			ProducerAgentID: agentID,
+			Delta:           content,
+		})
+	}
+	if status == "done" && len(rawCalls) == 0 && (content != "" || (st != nil && st.sentToParent)) &&
+		(st == nil || len(st.pendingCalls) == 0) {
+		if st != nil {
+			st.emittedDone = true
+		}
+		t.emitSubagentCompleted(agentID, "done")
+	}
+}
+
+func (t *acpSubagentTailer) parseGenericTranscriptLine(
+	agentID, sessID, status string,
+	rec map[string]any,
+	st *acpSubagentTailState,
+) {
+	rawContent := adapters.FirstStringField(rec, "content", "text")
+	cleanContent := stripAgyGenericTimestampHeader(rawContent)
+	var exitCode *int
+	isErr := status == "error" || status == "failed"
+	if ec, ok := rec["exit_code"].(float64); ok {
+		v := int(ec)
+		exitCode = &v
+		if v != 0 {
+			isErr = true
+		}
+	}
+	var popped acpPendingSubTool
+	if st != nil && len(st.pendingCalls) > 0 {
+		popped = st.pendingCalls[0]
+		st.pendingCalls = st.pendingCalls[1:]
+		outPayload := map[string]any{"output": cleanContent}
+		if exitCode != nil {
+			outPayload["exit_code"] = *exitCode
+		}
+		rawOut, _ := json.Marshal(outPayload)
+		t.emit(adapters.SessionEvent{
+			Kind:            adapters.EventToolEnd,
+			SessionID:       sessID,
+			ItemID:          popped.callID,
+			ProducerAgentID: agentID,
+			ToolName:        popped.toolName,
+			RawOutput:       rawOut,
+			FilePath:        popped.filePath,
+			IsError:         isErr,
+			ExitCode:        exitCode,
+		})
+	}
+	if strings.Contains(rawContent, "Message sent to \"") || strings.EqualFold(popped.toolName, "send_message") {
+		if st != nil {
+			st.sentToParent = true
+			st.emittedDone = true
+		}
+		t.emitSubagentCompleted(agentID, "done")
+	}
+}
+
+func isSafeRegularLogFile(info os.FileInfo, checkRoot, filePath string) bool {
+	if pathguard.IsSymlinkOrReparsePoint(info) || !info.Mode().IsRegular() {
+		return false
+	}
+	return checkRoot == "" || ensureNoSymlinkPath(checkRoot, filePath) == nil
+}
+
 func extractACPLogFilePath(raw json.RawMessage, wslDistro string) string {
 	p, _ := extractACPLogFilePathWithRoot(raw, wslDistro)
 	return p
@@ -763,10 +776,7 @@ func resolveVerifiedACPLogPath(rawURI, wslDistro string) (string, string) {
 	}
 	info, err := os.Lstat(local)
 	if err == nil {
-		if pathguard.IsSymlinkOrReparsePoint(info) || !info.Mode().IsRegular() {
-			return "", ""
-		}
-		if checkRoot != "" && ensureNoSymlinkPath(checkRoot, local) != nil {
+		if !isSafeRegularLogFile(info, checkRoot, local) {
 			return "", ""
 		}
 		return local, checkRoot

@@ -74,10 +74,7 @@ func (rt *channelsRuntime) Shutdown(ctx context.Context) error {
 		}
 		if rt.onReleaseFeeds != nil {
 			rt.watchFeedsMu.Lock()
-			var ids []string
-			for id := range rt.watchFeeds {
-				ids = append(ids, id)
-			}
+			ids := slices.Collect(maps.Keys(rt.watchFeeds))
 			clear(rt.watchFeeds)
 			rt.watchFeedsMu.Unlock()
 			if len(ids) > 0 {
@@ -100,8 +97,8 @@ func (rt *channelsRuntime) Shutdown(ctx context.Context) error {
 	return err
 }
 
-func (d *Daemon) loadSettingsForDaemon(ctx context.Context) config.Settings {
-	fs, err := config.NewFileStore(d.cfg.DataDir)
+func loadSettingsFromDataDir(ctx context.Context, dataDir string) config.Settings {
+	fs, err := config.NewFileStore(dataDir)
 	if err != nil {
 		return config.DefaultSettings()
 	}
@@ -110,6 +107,10 @@ func (d *Daemon) loadSettingsForDaemon(ctx context.Context) config.Settings {
 		return config.DefaultSettings()
 	}
 	return st
+}
+
+func (d *Daemon) loadSettingsForDaemon(ctx context.Context) config.Settings {
+	return loadSettingsFromDataDir(ctx, d.cfg.DataDir)
 }
 
 func daemonLivestreamPolicy(st config.Settings) livestream.Policy {
@@ -206,6 +207,17 @@ func (d *Daemon) trackChannelWatchFeed(feedID string) {
 	}
 }
 
+const channelWatchLeaseOwner = "channel-watch"
+
+func channelWatchLeaseParams(feedID string) map[string]any {
+	return map[string]any{
+		"id":         feedID,
+		"client_id":  channelWatchLeaseOwner,
+		"lease_kind": feeds.LeaseConsumer,
+		"owner_id":   channelWatchLeaseOwner,
+	}
+}
+
 func (d *Daemon) releaseChannelWatchFeeds(feedIDs []string) {
 	if len(feedIDs) == 0 {
 		return
@@ -215,16 +227,11 @@ func (d *Daemon) releaseChannelWatchFeeds(feedIDs []string) {
 	for _, feedID := range feedIDs {
 		if cfg.Enabled && cfg.HasEndpoint {
 			rctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			_ = d.callExternalIPC(rctx, cfg.Endpoint, rpcv1.MethodFeedLeaseRelease, map[string]any{
-				"id":         feedID,
-				"client_id":  "channel-watch",
-				"lease_kind": feeds.LeaseConsumer,
-				"owner_id":   "channel-watch",
-			}, nil)
+			_ = d.callExternalIPC(rctx, cfg.Endpoint, rpcv1.MethodFeedLeaseRelease, channelWatchLeaseParams(feedID), nil)
 			cancel()
 		}
 		if sup != nil {
-			sup.ReleaseLease("channel-watch", feeds.LeaseConsumer, "channel-watch", feedID, false)
+			sup.ReleaseLease(channelWatchLeaseOwner, feeds.LeaseConsumer, channelWatchLeaseOwner, feedID, false)
 		}
 	}
 }
@@ -258,12 +265,7 @@ func (d *Daemon) readFeedFromEdge(
 		return feeds.Snapshot{}, true, err
 	}
 	if strings.EqualFold(strings.TrimSpace(snap.Status), "stopped") {
-		if lerr := d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodFeedLeaseAcquire, map[string]any{
-			"id":         feedID,
-			"client_id":  "channel-watch",
-			"lease_kind": feeds.LeaseConsumer,
-			"owner_id":   "channel-watch",
-		}, nil); lerr == nil {
+		if lerr := d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodFeedLeaseAcquire, channelWatchLeaseParams(feedID), nil); lerr == nil {
 			d.trackChannelWatchFeed(feedID)
 			var fresh feeds.Snapshot
 			if rerr := d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodFeedRead, payload, &fresh); rerr == nil {
@@ -275,11 +277,7 @@ func (d *Daemon) readFeedFromEdge(
 }
 
 func (d *Daemon) daemonFeedRead(ctx context.Context, args map[string]any) (any, error) {
-	rawID, _ := args["id"].(string)
-	if strings.TrimSpace(rawID) == "" {
-		rawID, _ = args["feed_id"].(string)
-	}
-	feedID := strings.TrimSpace(rawID)
+	feedID := firstArgString(args, "id", "feed_id")
 	if feedID == "" {
 		return nil, livestream.ErrToolNotAllowed
 	}
@@ -316,7 +314,7 @@ func (d *Daemon) daemonFeedRead(ctx context.Context, args map[string]any) (any, 
 			return nil, err
 		}
 		if strings.EqualFold(strings.TrimSpace(snap.Status), "stopped") {
-			if _, lerr := sup.AcquireLease(ctx, "channel-watch", feeds.LeaseConsumer, "channel-watch", target); lerr == nil {
+			if _, lerr := sup.AcquireLease(ctx, channelWatchLeaseOwner, feeds.LeaseConsumer, channelWatchLeaseOwner, target); lerr == nil {
 				d.trackChannelWatchFeed(target)
 				if fresh, rerr := sup.Read(ctx, target, metrics); rerr == nil {
 					snap = fresh
@@ -444,7 +442,7 @@ func (a *daemonChannelAllowlist) AllowedSenders(channelID string) []string {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	cfg, ok := loadChannelConfigFile(context.Background(), a.dataDir, cid)
+	cfg, ok := loadSettingsFromDataDir(context.Background(), a.dataDir).Channels[cid]
 	if !ok {
 		return nil
 	}
@@ -466,19 +464,6 @@ func (a *daemonChannelAllowlist) AddAllowedSender(ctx context.Context, channelID
 		}
 		return cfg
 	})
-}
-
-func loadChannelConfigFile(ctx context.Context, dataDir, cid string) (config.ChannelConfig, bool) {
-	fs, err := config.NewFileStore(dataDir)
-	if err != nil {
-		return config.ChannelConfig{}, false
-	}
-	st, err := fs.Load(ctx)
-	if err != nil {
-		return config.ChannelConfig{}, false
-	}
-	cfg, ok := st.Channels[cid]
-	return cfg, ok
 }
 
 func updateChannelConfigFile(
@@ -1250,8 +1235,7 @@ func (d *Daemon) handleChannelReplyForward(ctx context.Context, raw json.RawMess
 		return nil, err
 	}
 	res, err := rt.host.ReplyChat(ctx, cid, params.Reply)
-	if err == nil && rt.store != nil &&
-		(params.Reply.Phase == channelv1.ChatReplyFinish || params.Reply.Phase == channelv1.ChatReplyError) {
+	if err == nil && rt.store != nil && isTerminalChatReplyPhase(params.Reply.Phase) {
 		_ = rt.store.ClearActiveReplyIfMatch(ctx, cid, params.Reply.ExternalThreadID, params.Reply.ReplyID)
 	}
 	return res, err

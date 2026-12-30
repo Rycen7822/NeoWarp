@@ -348,12 +348,7 @@ func (s *Store) SaveActiveReply(ctx context.Context, channelID, externalThreadID
 		}
 		m["active_reply"] = active
 	})
-	_, err = s.db.ExecContext(ctx, `
-		UPDATE channel_chat_bindings SET metadata_json = ?, updated_at = ?
-		WHERE channel_id = ? AND external_thread_id = ?`,
-		normalizeJSONObject(nextMeta), formatTime(s.now().UTC()), cid, tid,
-	)
-	return err
+	return s.updateChatBindingMetaLocked(ctx, cid, tid, nextMeta)
 }
 
 // ClearActiveReplyIfMatch removes active_reply when replyID is empty or matches the stored reply_id.
@@ -386,7 +381,11 @@ func (s *Store) ClearActiveReplyIfMatch(ctx context.Context, channelID, external
 	nextMeta := mergeChatBindingMeta(prev.Metadata, func(m map[string]any) {
 		delete(m, "active_reply")
 	})
-	_, err = s.db.ExecContext(ctx, `
+	return s.updateChatBindingMetaLocked(ctx, cid, tid, nextMeta)
+}
+
+func (s *Store) updateChatBindingMetaLocked(ctx context.Context, cid, tid string, nextMeta json.RawMessage) error {
+	_, err := s.db.ExecContext(ctx, `
 		UPDATE channel_chat_bindings SET metadata_json = ?, updated_at = ?
 		WHERE channel_id = ? AND external_thread_id = ?`,
 		normalizeJSONObject(nextMeta), formatTime(s.now().UTC()), cid, tid,

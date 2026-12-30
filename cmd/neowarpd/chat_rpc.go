@@ -806,8 +806,7 @@ func (d *Daemon) resolveSessionMCPServers(
 		}
 		specs = append(specs, d.resolveEnabledBotPluginMCPServers(ctx, botID, botName, sess.ID, provider)...)
 	}
-	if len(specs) > 0 && (strings.EqualFold(strings.TrimSpace(provider), "antigravity") ||
-		strings.EqualFold(strings.TrimSpace(provider), "agy")) {
+	if len(specs) > 0 && isAntigravityProvider(provider) {
 		specs = relay.BuildACPMCPServers(provider, specs, botID)
 	}
 	return specs

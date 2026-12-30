@@ -245,6 +245,7 @@ type Daemon struct {
 	controlMu             sync.Mutex
 	externalToken         string
 	consumedApprovals     map[string]struct{}
+	collabRelay           botRelayGuard
 	reloadHooksMu         sync.RWMutex
 	onReloadConfigHooks   []func(dataDir string) (string, int, error)
 	edgeMu                sync.Mutex

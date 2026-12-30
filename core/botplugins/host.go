@@ -166,33 +166,12 @@ func (h *Host) ResolveMCPServers(
 		if !cfg.Enabled {
 			continue
 		}
-		cmdPath, err := ResolvePluginPath(h.dataDir, m.Command)
+		cmdPath, err := resolvePluginBinary(h.dataDir, m.Command)
 		if err != nil {
 			continue
 		}
-		if info, serr := os.Stat(cmdPath); serr != nil || info.IsDir() {
-			continue
-		}
 		args := append(slices.Clone(m.Args), m.MCP.Args...)
-		env := make(map[string]string, len(m.Env)+len(m.MCP.Env)+5)
-		for k, v := range m.Env {
-			env[k] = v
-		}
-		for k, v := range m.MCP.Env {
-			env[k] = v
-		}
-		env["NEOWARP_DATA_DIR"] = h.dataDir
-		env["NEOWARP_PLUGIN_ID"] = m.ID
-		env["NEOWARP_PLUGIN_SETTINGS"] = encodeSettingsJSON(m, cfg.Settings)
-		if strings.TrimSpace(caller.BotID) != "" {
-			env["NEOWARP_BOT_ID"] = strings.TrimSpace(caller.BotID)
-		}
-		if strings.TrimSpace(caller.BotName) != "" {
-			env["NEOWARP_BOT_NAME"] = strings.TrimSpace(caller.BotName)
-		}
-		if strings.TrimSpace(caller.SessionID) != "" {
-			env["NEOWARP_SESSION_ID"] = strings.TrimSpace(caller.SessionID)
-		}
+		env := buildMCPEnvMap(h.dataDir, m, encodeSettingsJSON(m, cfg.Settings), caller)
 		out = append(out, adapters.MCPServerSpec{
 			Name:    m.MCP.Name,
 			Command: cmdPath,
@@ -218,7 +197,7 @@ func (h *Host) ResolveSkillDirs(configs map[string]config.BotPluginConfig) []str
 		if err != nil {
 			continue
 		}
-		if info, serr := os.Stat(filepath.Join(root, "SKILL.md")); serr == nil && !info.IsDir() {
+		if hasSkillManifest(root) {
 			out = append(out, root)
 			continue
 		}
@@ -231,7 +210,7 @@ func (h *Host) ResolveSkillDirs(configs map[string]config.BotPluginConfig) []str
 				continue
 			}
 			cand := filepath.Join(root, e.Name())
-			if info, serr := os.Stat(filepath.Join(cand, "SKILL.md")); serr == nil && !info.IsDir() {
+			if hasSkillManifest(cand) {
 				out = append(out, cand)
 			}
 		}
@@ -245,12 +224,9 @@ func (h *Host) runOnce(
 	args []string,
 	timeout time.Duration,
 ) ([]byte, error) {
-	cmdPath, err := ResolvePluginPath(h.dataDir, m.Command)
+	cmdPath, err := resolvePluginBinary(h.dataDir, m.Command)
 	if err != nil {
 		return nil, err
-	}
-	if _, serr := os.Stat(cmdPath); serr != nil {
-		return nil, fmt.Errorf("botplugins: binary %s unavailable: %w", cmdPath, serr)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -284,6 +260,49 @@ func (h *Host) runOnce(
 		return nil, fmt.Errorf("botplugins: %s failed: %s", m.ID, msg)
 	}
 	return stdout.Bytes(), nil
+}
+
+func resolvePluginBinary(dataDir, command string) (string, error) {
+	cmdPath, err := ResolvePluginPath(dataDir, command)
+	if err != nil {
+		return "", err
+	}
+	info, serr := os.Stat(cmdPath)
+	if serr != nil {
+		return "", fmt.Errorf("botplugins: binary %s unavailable: %w", cmdPath, serr)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("botplugins: binary %s unavailable", cmdPath)
+	}
+	return cmdPath, nil
+}
+
+func buildMCPEnvMap(dataDir string, m botpluginv1.Manifest, settingsJSON string, caller CallerContext) map[string]string {
+	var mcpEnv map[string]string
+	if m.MCP != nil {
+		mcpEnv = m.MCP.Env
+	}
+	env := make(map[string]string, len(m.Env)+len(mcpEnv)+6)
+	maps.Copy(env, m.Env)
+	maps.Copy(env, mcpEnv)
+	env["NEOWARP_DATA_DIR"] = dataDir
+	env["NEOWARP_PLUGIN_ID"] = m.ID
+	env["NEOWARP_PLUGIN_SETTINGS"] = settingsJSON
+	if v := strings.TrimSpace(caller.BotID); v != "" {
+		env["NEOWARP_BOT_ID"] = v
+	}
+	if v := strings.TrimSpace(caller.BotName); v != "" {
+		env["NEOWARP_BOT_NAME"] = v
+	}
+	if v := strings.TrimSpace(caller.SessionID); v != "" {
+		env["NEOWARP_SESSION_ID"] = v
+	}
+	return env
+}
+
+func hasSkillManifest(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "SKILL.md"))
+	return err == nil && !info.IsDir()
 }
 
 func encodeSettingsJSON(m botpluginv1.Manifest, settings map[string]any) string {

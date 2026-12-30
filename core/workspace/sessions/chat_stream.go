@@ -515,14 +515,30 @@ func DiscoverAntigravityTranscript(rootDir, sessionID string) (string, bool) {
 	return "", false
 }
 
+func normalizeDiscoveryInputs(rootDir, sessionID string) (root, sid string, ok bool) {
+	if hasControlChars(sessionID) {
+		return "", "", false
+	}
+	root = filepath.Clean(strings.TrimSpace(rootDir))
+	sid = strings.TrimSpace(sessionID)
+	if root == "" || root == "." || !isValidAntigravitySessionID(sid) {
+		return "", "", false
+	}
+	return root, sid, true
+}
+
+func isRegularWithinRoot(base, cand string) bool {
+	if !pathguard.IsStrictlyWithinRoot(base, cand) {
+		return false
+	}
+	info, err := os.Lstat(cand)
+	return err == nil && info.Mode().IsRegular()
+}
+
 // DiscoverCopilotTranscript locates a Copilot CLI session events.jsonl under rootDir.
 func DiscoverCopilotTranscript(rootDir, sessionID string) (string, bool) {
-	if hasControlChars(sessionID) {
-		return "", false
-	}
-	root := filepath.Clean(strings.TrimSpace(rootDir))
-	sid := strings.TrimSpace(sessionID)
-	if root == "" || root == "." || !isValidAntigravitySessionID(sid) {
+	root, sid, ok := normalizeDiscoveryInputs(rootDir, sessionID)
+	if !ok {
 		return "", false
 	}
 	for _, sub := range []string{"session-state", "sessions"} {
@@ -531,10 +547,7 @@ func DiscoverCopilotTranscript(rootDir, sessionID string) (string, bool) {
 			filepath.Join(base, sid, "events.jsonl"),
 			filepath.Join(base, sid+".jsonl"),
 		} {
-			if !pathguard.IsStrictlyWithinRoot(base, cand) {
-				continue
-			}
-			if info, err := os.Lstat(cand); err == nil && info.Mode().IsRegular() {
+			if isRegularWithinRoot(base, cand) {
 				return cand, true
 			}
 		}
@@ -544,20 +557,13 @@ func DiscoverCopilotTranscript(rootDir, sessionID string) (string, bool) {
 
 // DiscoverGrokTranscript locates a Grok CLI chat_history.jsonl under rootDir/sessions.
 func DiscoverGrokTranscript(rootDir, sessionID string) (string, bool) {
-	if hasControlChars(sessionID) {
-		return "", false
-	}
-	root := filepath.Clean(strings.TrimSpace(rootDir))
-	sid := strings.TrimSpace(sessionID)
-	if root == "" || root == "." || !isValidAntigravitySessionID(sid) {
+	root, sid, ok := normalizeDiscoveryInputs(rootDir, sessionID)
+	if !ok {
 		return "", false
 	}
 	sessionsRoot := filepath.Clean(filepath.Join(root, "sessions"))
-	direct := filepath.Join(sessionsRoot, sid, "chat_history.jsonl")
-	if pathguard.IsStrictlyWithinRoot(sessionsRoot, direct) {
-		if info, err := os.Lstat(direct); err == nil && info.Mode().IsRegular() {
-			return direct, true
-		}
+	if direct := filepath.Join(sessionsRoot, sid, "chat_history.jsonl"); isRegularWithinRoot(sessionsRoot, direct) {
+		return direct, true
 	}
 	groups, err := os.ReadDir(sessionsRoot)
 	if err != nil {
@@ -574,10 +580,7 @@ func DiscoverGrokTranscript(rootDir, sessionID string) (string, bool) {
 			break
 		}
 		cand := filepath.Join(sessionsRoot, g.Name(), sid, "chat_history.jsonl")
-		if !pathguard.IsStrictlyWithinRoot(sessionsRoot, cand) {
-			continue
-		}
-		if info, serr := os.Lstat(cand); serr == nil && info.Mode().IsRegular() {
+		if isRegularWithinRoot(sessionsRoot, cand) {
 			return cand, true
 		}
 	}
@@ -586,12 +589,8 @@ func DiscoverGrokTranscript(rootDir, sessionID string) (string, bool) {
 
 // DiscoverOpenCodeTranscript locates an OpenCode JSONL transcript under rootDir when present.
 func DiscoverOpenCodeTranscript(rootDir, sessionID string) (string, bool) {
-	if hasControlChars(sessionID) {
-		return "", false
-	}
-	root := filepath.Clean(strings.TrimSpace(rootDir))
-	sid := strings.TrimSpace(sessionID)
-	if root == "" || root == "." || !isValidAntigravitySessionID(sid) {
+	root, sid, ok := normalizeDiscoveryInputs(rootDir, sessionID)
+	if !ok {
 		return "", false
 	}
 	for _, cand := range []string{
@@ -599,10 +598,7 @@ func DiscoverOpenCodeTranscript(rootDir, sessionID string) (string, bool) {
 		filepath.Join(root, "storage", "transcript", sid+".jsonl"),
 		filepath.Join(root, "transcripts", sid+".jsonl"),
 	} {
-		if !pathguard.IsStrictlyWithinRoot(root, cand) {
-			continue
-		}
-		if info, err := os.Lstat(cand); err == nil && info.Mode().IsRegular() {
+		if isRegularWithinRoot(root, cand) {
 			return cand, true
 		}
 	}

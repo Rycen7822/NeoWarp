@@ -88,6 +88,29 @@ func queueRoot(dataDir string) string {
 	return filepath.Join(strings.TrimSpace(dataDir), "bridges", "agy-app")
 }
 
+func buildDiscoverOptions(
+	dataDir, targetMode string,
+	installed []string,
+	override *discoverOptions,
+) discoverOptions {
+	if override != nil {
+		cp := *override
+		if cp.DataDir == "" {
+			cp.DataDir = dataDir
+		}
+		cp.TargetMode = normalizeTargetMode(targetMode)
+		cp.InstalledTargets = installed
+		return cp
+	}
+	exe, _ := os.Executable()
+	return discoverOptions{
+		DataDir:          dataDir,
+		TargetMode:       normalizeTargetMode(targetMode),
+		InstalledTargets: installed,
+		SidecarBinary:    exe,
+	}
+}
+
 func sanitizeTargetKey(targetID string) string {
 	raw := strings.TrimSpace(targetID)
 	if raw == "" || strings.EqualFold(raw, targetIDLocal) {

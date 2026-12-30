@@ -166,71 +166,67 @@ def handle_sessions_request(req_path, resp_path, agy_data_dir):
 def process_message(msg_path, receipts_dir, base_cmd):
     msg_id = os.path.splitext(os.path.basename(msg_path))[0]
     try:
-        with open(msg_path, "r", encoding="utf-8") as fh:
-            msg = json.load(fh)
-    except Exception as exc:
-        _write_receipt(receipts_dir, msg_id, "", "failed", f"invalid message json: {exc}")
-        _safe_remove(msg_path)
-        return
+        try:
+            with open(msg_path, "r", encoding="utf-8") as fh:
+                msg = json.load(fh)
+        except Exception as exc:
+            _write_receipt(receipts_dir, msg_id, "", "failed", f"invalid message json: {exc}")
+            return
 
-    msg_id = str(msg.get("message_id") or msg_id)
-    conv_id = str(msg.get("conversation_id") or "").strip()
-    mode = str(msg.get("mode") or "as_user").strip().lower()
-    if mode not in ("as_user", "notify"):
-        mode = "as_user"
-    content = str(msg.get("message") or "")
-    title = str(msg.get("title") or "").strip()
-    model = str(msg.get("model") or "").strip()
+        msg_id = str(msg.get("message_id") or msg_id)
+        conv_id = str(msg.get("conversation_id") or "").strip()
+        mode = str(msg.get("mode") or "as_user").strip().lower()
+        if mode not in ("as_user", "notify"):
+            mode = "as_user"
+        content = str(msg.get("message") or "")
+        title = str(msg.get("title") or "").strip()
+        model = str(msg.get("model") or "").strip()
 
-    exp = parse_iso_utc(msg.get("expires_at"))
-    if exp is not None and datetime.datetime.now(datetime.timezone.utc) > exp:
-        _write_receipt(receipts_dir, msg_id, conv_id, "expired", "message expired before delivery")
-        _safe_remove(msg_path)
-        return
+        exp = parse_iso_utc(msg.get("expires_at"))
+        if exp is not None and datetime.datetime.now(datetime.timezone.utc) > exp:
+            _write_receipt(receipts_dir, msg_id, conv_id, "expired", "message expired before delivery")
+            return
 
-    if not conv_id or conv_id.startswith("-") or not content:
-        _write_receipt(receipts_dir, msg_id, conv_id, "failed", "missing or invalid conversation_id/message")
-        _safe_remove(msg_path)
-        return
+        if not conv_id or conv_id.startswith("-") or not content:
+            _write_receipt(receipts_dir, msg_id, conv_id, "failed", "missing or invalid conversation_id/message")
+            return
 
-    if not base_cmd:
-        _write_receipt(receipts_dir, msg_id, conv_id, "failed", "agentapi command not found in PATH")
-        _safe_remove(msg_path)
-        return
+        if not base_cmd:
+            _write_receipt(receipts_dir, msg_id, conv_id, "failed", "agentapi command not found in PATH")
+            return
 
-    argv = list(base_cmd) + ["send-message"]
-    if mode == "as_user":
-        argv.append("--as-user")
-        if model and not model.startswith("-"):
-            argv.append(f"--model={model}")
-    else:
-        if title:
+        argv = list(base_cmd) + ["send-message"]
+        if mode == "as_user":
+            argv.append("--as-user")
+            if model and not model.startswith("-"):
+                argv.append(f"--model={model}")
+        elif title:
             argv.append(f"--title={title}")
-    argv.extend([conv_id, content])
+        argv.extend([conv_id, content])
 
-    timeout_sec = float(msg.get("timeout_sec") or DEFAULT_SEND_TIMEOUT_SEC)
-    timeout_sec = max(2.0, min(timeout_sec, 60.0))
+        timeout_sec = float(msg.get("timeout_sec") or DEFAULT_SEND_TIMEOUT_SEC)
+        timeout_sec = max(2.0, min(timeout_sec, 60.0))
 
-    try:
-        proc = subprocess.run(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-            check=False,
-        )
-        if proc.returncode == 0:
-            _write_receipt(receipts_dir, msg_id, conv_id, "sent", "")
-        else:
-            err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-            _write_receipt(receipts_dir, msg_id, conv_id, "failed", err[:MAX_STDERR_CHARS])
-    except subprocess.TimeoutExpired:
-        _write_receipt(receipts_dir, msg_id, conv_id, "failed", f"agentapi send-message timed out after {int(timeout_sec)}s")
-    except Exception as exc:
-        _write_receipt(receipts_dir, msg_id, conv_id, "failed", str(exc)[:MAX_STDERR_CHARS])
+        try:
+            proc = subprocess.run(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+                check=False,
+            )
+            if proc.returncode == 0:
+                _write_receipt(receipts_dir, msg_id, conv_id, "sent", "")
+            else:
+                err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+                _write_receipt(receipts_dir, msg_id, conv_id, "failed", err[:MAX_STDERR_CHARS])
+        except subprocess.TimeoutExpired:
+            _write_receipt(receipts_dir, msg_id, conv_id, "failed", f"agentapi send-message timed out after {int(timeout_sec)}s")
+        except Exception as exc:
+            _write_receipt(receipts_dir, msg_id, conv_id, "failed", str(exc)[:MAX_STDERR_CHARS])
     finally:
         _safe_remove(msg_path)
 
@@ -279,38 +275,37 @@ def run_sidecar(config_path):
     os.makedirs(outbox_dir, exist_ok=True)
     os.makedirs(receipts_dir, exist_ok=True)
 
+    def should_stop():
+        return STOP_REQUESTED or os.path.exists(uninstall_signal) or not os.path.exists(managed_marker)
+
     last_hb = 0.0
-    while not STOP_REQUESTED:
-        if os.path.exists(uninstall_signal) or not os.path.exists(managed_marker):
-            _safe_remove(hb_path)
-            return 0
+    try:
+        while not should_stop():
+            base_cmd, cmd_path = resolve_agentapi_cmd()
+            now = time.monotonic()
+            if now - last_hb >= hb_interval or last_hb == 0.0:
+                write_heartbeat(hb_path, cfg, cmd_path)
+                last_hb = now
 
-        base_cmd, cmd_path = resolve_agentapi_cmd()
-        now = time.monotonic()
-        if now - last_hb >= hb_interval or last_hb == 0.0:
-            write_heartbeat(hb_path, cfg, cmd_path)
-            last_hb = now
+            if agy_data_dir and os.path.exists(req_path):
+                handle_sessions_request(req_path, resp_path, agy_data_dir)
 
-        if agy_data_dir and os.path.exists(req_path):
-            handle_sessions_request(req_path, resp_path, agy_data_dir)
+            try:
+                with os.scandir(outbox_dir) as it:
+                    entries = sorted(
+                        (e.path for e in it if e.is_file() and e.name.endswith(".json") and not e.name.endswith(".tmp")),
+                    )
+            except OSError:
+                entries = []
 
-        try:
-            with os.scandir(outbox_dir) as it:
-                entries = sorted(
-                    (e.path for e in it if e.is_file() and e.name.endswith(".json") and not e.name.endswith(".tmp")),
-                )
-        except OSError:
-            entries = []
+            for msg_path in entries:
+                if should_stop():
+                    return 0
+                process_message(msg_path, receipts_dir, base_cmd)
 
-        for msg_path in entries:
-            if STOP_REQUESTED or os.path.exists(uninstall_signal) or not os.path.exists(managed_marker):
-                _safe_remove(hb_path)
-                return 0
-            process_message(msg_path, receipts_dir, base_cmd)
-
-        time.sleep(POLL_INTERVAL_SEC)
-
-    _safe_remove(hb_path)
+            time.sleep(POLL_INTERVAL_SEC)
+    finally:
+        _safe_remove(hb_path)
     return 0
 
 

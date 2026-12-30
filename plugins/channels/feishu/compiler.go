@@ -395,37 +395,24 @@ func compileProgress(p ProgressBlock, elemID string) map[string]any {
 	if math.IsNaN(pct) || math.IsInf(pct, 0) {
 		pct = 0
 	}
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	filled := int(math.Round(pct / 10.0))
-	if filled < 0 {
-		filled = 0
-	}
-	if filled > 10 {
-		filled = 10
-	}
+	pct = min(100.0, max(0.0, pct))
+	filled := min(10, max(0, int(math.Round(pct/10.0))))
 	bar := strings.Repeat("█", filled) + strings.Repeat("░", 10-filled)
 	label := firstNonEmpty(p.Label, "Progress")
 	var meta []string
 	curStr := formatProgressBound(p.Current)
 	totStr := formatProgressBound(p.Total)
-	if totStr != "" {
-		if curStr == "" {
-			curStr = "0"
-		}
-		pair := fmt.Sprintf("%s / %s", curStr, totStr)
-		if strings.TrimSpace(p.Unit) != "" {
-			pair += " " + strings.TrimSpace(p.Unit)
-		}
-		meta = append(meta, pair)
-	} else if curStr != "" {
+	unit := strings.TrimSpace(p.Unit)
+	if totStr != "" || curStr != "" {
 		val := curStr
-		if strings.TrimSpace(p.Unit) != "" {
-			val += " " + strings.TrimSpace(p.Unit)
+		if totStr != "" {
+			if curStr == "" {
+				curStr = "0"
+			}
+			val = fmt.Sprintf("%s / %s", curStr, totStr)
+		}
+		if unit != "" {
+			val += " " + unit
 		}
 		meta = append(meta, val)
 	}
@@ -644,49 +631,40 @@ func compileFormField(field FormField, idx int, idGen, nameGen *elementIDAllocat
 			}
 			return el
 		}
-		fallthrough
 	case "date":
-		if strings.ToLower(field.EffectiveKind()) == "date" {
-			el := map[string]any{
-				"tag":         "date_picker",
-				"element_id":  idGen.next("dt_" + name),
-				"name":        name,
-				"placeholder": plainText(placeholder),
-			}
-			if defVal != nil {
-				if defStr := strings.TrimSpace(fmt.Sprint(defVal)); defStr != "" {
-					el["initial_date"] = defStr
-				}
-			}
-			return el
-		}
-		fallthrough
-	case "checkbox", "toggle", "bool", "boolean":
-		kind := strings.ToLower(field.EffectiveKind())
-		if kind == "checkbox" || kind == "toggle" || kind == "bool" || kind == "boolean" {
-			return map[string]any{
-				"tag":        "checker",
-				"element_id": idGen.next("chk_" + name),
-				"name":       name,
-				"checked":    parseBoolDefault(defVal),
-				"text":       plainText(label),
-			}
-		}
-		fallthrough
-	default:
 		el := map[string]any{
-			"tag":         "input",
-			"element_id":  idGen.next("inp_" + name),
+			"tag":         "date_picker",
+			"element_id":  idGen.next("dt_" + name),
 			"name":        name,
-			"required":    field.Required,
-			"label":       plainText(label),
 			"placeholder": plainText(placeholder),
 		}
 		if defVal != nil {
-			el["default_value"] = fmt.Sprint(defVal)
+			if defStr := strings.TrimSpace(fmt.Sprint(defVal)); defStr != "" {
+				el["initial_date"] = defStr
+			}
 		}
 		return el
+	case "checkbox", "toggle", "bool", "boolean":
+		return map[string]any{
+			"tag":        "checker",
+			"element_id": idGen.next("chk_" + name),
+			"name":       name,
+			"checked":    parseBoolDefault(defVal),
+			"text":       plainText(label),
+		}
 	}
+	el := map[string]any{
+		"tag":         "input",
+		"element_id":  idGen.next("inp_" + name),
+		"name":        name,
+		"required":    field.Required,
+		"label":       plainText(label),
+		"placeholder": plainText(placeholder),
+	}
+	if defVal != nil {
+		el["default_value"] = fmt.Sprint(defVal)
+	}
+	return el
 }
 
 func compileActions(surfaceID string, items []ActionButton, elemID string, idGen *elementIDAllocator) map[string]any {
@@ -775,22 +753,16 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 		md.WriteString(fmt.Sprintf("\n\n**Expires:** `%s`", strings.TrimSpace(p.ExpiresAt)))
 	}
 
-	approveParams := cloneMap(p.Params)
-	if approveParams == nil {
-		approveParams = make(map[string]any, 2)
-	}
-	approveParams["decision"] = "approve"
-	if strings.TrimSpace(p.ApprovalID) != "" {
-		approveParams["approval_id"] = strings.TrimSpace(p.ApprovalID)
-	}
-
-	rejectParams := cloneMap(p.Params)
-	if rejectParams == nil {
-		rejectParams = make(map[string]any, 2)
-	}
-	rejectParams["decision"] = "deny"
-	if strings.TrimSpace(p.ApprovalID) != "" {
-		rejectParams["approval_id"] = strings.TrimSpace(p.ApprovalID)
+	makeDecisionParams := func(decision string) map[string]any {
+		out := cloneMap(p.Params)
+		if out == nil {
+			out = make(map[string]any, 2)
+		}
+		out["decision"] = decision
+		if id := strings.TrimSpace(p.ApprovalID); id != "" {
+			out["approval_id"] = id
+		}
+		return out
 	}
 
 	idGen := newElementIDAllocator()
@@ -802,13 +774,13 @@ func CompileApprovalCard(p ApprovalPromptParams) (string, error) {
 			RequiresConfirm: true,
 			ConfirmTitle:    "Confirm Approval",
 			ConfirmText:     "Approve this high-risk action on your local machine?",
-			Params:          approveParams,
+			Params:          makeDecisionParams("approve"),
 		},
 		{
 			ActionID: rejectID,
 			Label:    "Reject",
 			Style:    "default",
-			Params:   rejectParams,
+			Params:   makeDecisionParams("deny"),
 		},
 	}, idGen.next("approval_actions"), idGen)
 

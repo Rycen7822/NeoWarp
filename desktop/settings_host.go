@@ -782,13 +782,9 @@ func (h shellSettingsHost) ApplyBotPlugin(req settingsui.BotPluginApplyRequest) 
 }
 
 func (sh *Shell) refreshBotPluginsPassiveAsync() {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
+	if ade := sh.activeADEHost(); ade != nil && ade.DaemonClient() != nil {
+		sh.refreshBotPluginsAsync(false)
 	}
-	if sh.wb.ade.DaemonClient() == nil {
-		return
-	}
-	sh.refreshBotPluginsAsync(false)
 }
 
 func toSettingsBotPluginSummary(in rpcv1.BotPluginSummary) settingsui.BotPluginSummary {
@@ -830,36 +826,24 @@ func toSettingsBotPluginSummary(in rpcv1.BotPluginSummary) settingsui.BotPluginS
 }
 
 func (sh *Shell) refreshBotPluginsAsync(allowSpawn bool) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
+	if sh.activeADEHost() == nil {
 		return
 	}
 	seq := sh.botPluginsSeq.Add(1)
-	ade := sh.wb.ade
-	go func() {
-		if sh.closed.Load() {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		cli := ade.DaemonClient()
-		if cli == nil && allowSpawn {
-			var err error
-			cli, err = ade.EnsureDaemonRunning(ctx, nil)
-			if err != nil {
+	sh.runADEAsync(8*time.Second, func(ctx context.Context, ade *ADEHost) {
+		cli, err := ade.daemonClientOrSpawn(ctx, allowSpawn)
+		if err != nil {
+			if allowSpawn && !sh.closed.Load() {
 				sh.postSurfaceUI(func() {
-					if sh.botPluginsSeq.Load() != seq || sh.settingsState == nil {
-						return
+					if sh.botPluginsSeq.Load() == seq && sh.settingsState != nil {
+						sh.settingsState.SyncBotPlugins(nil, err.Error())
 					}
-					sh.settingsState.SyncBotPlugins(nil, err.Error())
 				})
-				return
 			}
-		}
-		if cli == nil {
 			return
 		}
 		var res rpcv1.BotPluginListResult
-		err := cli.Call(ctx, rpcv1.MethodBotPluginList, map[string]any{}, &res)
+		err = cli.Call(ctx, rpcv1.MethodBotPluginList, map[string]any{}, &res)
 		if sh.closed.Load() {
 			return
 		}
@@ -879,21 +863,18 @@ func (sh *Shell) refreshBotPluginsAsync(allowSpawn bool) {
 			}
 			sh.settingsState.SyncBotPlugins(out, "")
 		})
-	}()
+	})
 }
 
 func (sh *Shell) applyBotPluginAsync(req settingsui.BotPluginApplyRequest) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
-	}
+	ade := sh.activeADEHost()
 	pid := strings.TrimSpace(req.PluginID)
-	if pid == "" {
+	if ade == nil || pid == "" {
 		return
 	}
 	if sh.settingsState != nil {
 		sh.settingsState.SetBotPluginBusy(pid, true)
 	}
-	ade := sh.wb.ade
 	go func() {
 		sh.botPluginsSyncMu.Lock()
 		defer sh.botPluginsSyncMu.Unlock()
@@ -902,28 +883,16 @@ func (sh *Shell) applyBotPluginAsync(req settingsui.BotPluginApplyRequest) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 		defer cancel()
-		cli := ade.DaemonClient()
-		if cli == nil {
-			var err error
-			cli, err = ade.EnsureDaemonRunning(ctx, nil)
-			if err != nil {
-				sh.postSurfaceUI(func() {
-					if sh.settingsState == nil {
-						return
-					}
-					sh.settingsState.SetBotPluginBusy(pid, false)
-					sh.settingsState.BotPluginsError.Set(err.Error())
-				})
-				return
-			}
-		}
 		var res rpcv1.BotPluginApplyResult
-		err := cli.Call(ctx, rpcv1.MethodBotPluginApply, rpcv1.BotPluginApplyParams{
-			PluginID:  pid,
-			Enabled:   req.Enabled,
-			Settings:  req.Settings,
-			Reinstall: req.Reinstall,
-		}, &res)
+		cli, err := ade.daemonClientOrSpawn(ctx, true)
+		if err == nil {
+			err = cli.Call(ctx, rpcv1.MethodBotPluginApply, rpcv1.BotPluginApplyParams{
+				PluginID:  pid,
+				Enabled:   req.Enabled,
+				Settings:  req.Settings,
+				Reinstall: req.Reinstall,
+			}, &res)
+		}
 		if sh.closed.Load() {
 			return
 		}

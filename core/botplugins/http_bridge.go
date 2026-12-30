@@ -44,9 +44,8 @@ func ProcessIDForPlugin(pluginID string) string {
 	b.Grow(len(processIDPrefix) + len(raw))
 	b.WriteString(processIDPrefix)
 	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
-			b.WriteByte(c)
+		if isPluginIDChar(raw[i]) {
+			b.WriteByte(raw[i])
 		} else {
 			b.WriteByte('_')
 		}
@@ -254,27 +253,19 @@ func (b *StdioHTTPBridge) ServeProcessHTTP(
 		return nil
 	}
 
-	var env bridgeRPCEnvelope
-	if err := json.Unmarshal(body, &env); err != nil {
-		writeBridgeRPCError(w, json.RawMessage("null"), -32700, "invalid JSON payload")
-		return nil
-	}
-	if env.JSONRPC != "2.0" || strings.TrimSpace(env.Method) == "" {
-		writeBridgeRPCError(w, normalizeBridgeID(env.ID), -32600, "invalid JSON-RPC 2.0 request")
-		return nil
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, body); err != nil {
-		writeBridgeRPCError(w, normalizeBridgeID(env.ID), -32700, "invalid JSON payload")
+	env, compactBytes, rpcCode, rpcMsg := parseBridgeRPCRequest(body)
+	if rpcCode != 0 {
+		writeBridgeRPCError(w, normalizeBridgeID(env.ID), rpcCode, rpcMsg)
 		return nil
 	}
 
-	isNotif := isJSONRPCNotification(env.ID)
-	proc, err := b.getOrSpawnProc(procKey, m, settingsJSON, caller)
+	proc, err := b.acquireLiveProc(procKey, m, settingsJSON, caller)
 	if err != nil {
 		writeBridgeRPCError(w, normalizeBridgeID(env.ID), -32000, err.Error())
 		return nil
 	}
+	defer proc.callMu.Unlock()
+	proc.touch()
 
 	callCtx := ctx
 	if callCtx == nil {
@@ -286,21 +277,6 @@ func (b *StdioHTTPBridge) ServeProcessHTTP(
 		defer cancel()
 	}
 
-	proc.callMu.Lock()
-	if !proc.alive() {
-		old := proc
-		old.callMu.Unlock()
-		b.evictProc(procKey, old)
-		proc, err = b.getOrSpawnProc(procKey, m, settingsJSON, caller)
-		if err != nil {
-			writeBridgeRPCError(w, normalizeBridgeID(env.ID), -32000, err.Error())
-			return nil
-		}
-		proc.callMu.Lock()
-	}
-	defer proc.callMu.Unlock()
-	proc.touch()
-
 	if !proc.initialized && env.Method != "initialize" {
 		if ierr := b.autoInitializeLocked(callCtx, proc); ierr != nil {
 			b.evictProc(procKey, proc)
@@ -309,15 +285,15 @@ func (b *StdioHTTPBridge) ServeProcessHTTP(
 		}
 	}
 
-	if isNotif {
-		if err := writeStdioLine(proc.stdin, compact.Bytes()); err != nil {
+	if isJSONRPCNotification(env.ID) {
+		if err := writeStdioLine(proc.stdin, compactBytes); err != nil {
 			b.evictProc(procKey, proc)
 		}
 		w.WriteHeader(http.StatusAccepted)
 		return nil
 	}
 
-	respBytes, err := b.roundTripLocked(callCtx, proc, compact.Bytes(), env.ID)
+	respBytes, err := b.roundTripLocked(callCtx, proc, compactBytes, env.ID)
 	if err != nil {
 		b.evictProc(procKey, proc)
 		if errors.Is(err, context.Canceled) {
@@ -330,11 +306,49 @@ func (b *StdioHTTPBridge) ServeProcessHTTP(
 		proc.initialized = true
 	}
 	proc.touch()
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
+	setBridgeJSONHeaders(w)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(respBytes)
 	return nil
+}
+
+func parseBridgeRPCRequest(body []byte) (bridgeRPCEnvelope, []byte, int, string) {
+	var env bridgeRPCEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return bridgeRPCEnvelope{}, nil, -32700, "invalid JSON payload"
+	}
+	if env.JSONRPC != "2.0" || strings.TrimSpace(env.Method) == "" {
+		return env, nil, -32600, "invalid JSON-RPC 2.0 request"
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, body); err != nil {
+		return env, nil, -32700, "invalid JSON payload"
+	}
+	return env, compact.Bytes(), 0, ""
+}
+
+func (b *StdioHTTPBridge) acquireLiveProc(
+	key string,
+	m botpluginv1.Manifest,
+	settingsJSON string,
+	caller CallerContext,
+) (*managedStdioProc, error) {
+	proc, err := b.getOrSpawnProc(key, m, settingsJSON, caller)
+	if err != nil {
+		return nil, err
+	}
+	proc.callMu.Lock()
+	if proc.alive() {
+		return proc, nil
+	}
+	proc.callMu.Unlock()
+	b.evictProc(key, proc)
+	proc, err = b.getOrSpawnProc(key, m, settingsJSON, caller)
+	if err != nil {
+		return nil, err
+	}
+	proc.callMu.Lock()
+	return proc, nil
 }
 
 func (b *StdioHTTPBridge) autoInitializeLocked(ctx context.Context, proc *managedStdioProc) error {
@@ -450,37 +464,17 @@ func (b *StdioHTTPBridge) spawnProc(
 	settingsJSON string,
 	caller CallerContext,
 ) (*managedStdioProc, error) {
-	cmdPath, err := ResolvePluginPath(b.host.dataDir, m.Command)
+	cmdPath, err := resolvePluginBinary(b.host.dataDir, m.Command)
 	if err != nil {
 		return nil, err
-	}
-	if info, serr := os.Stat(cmdPath); serr != nil || info.IsDir() {
-		return nil, fmt.Errorf("botplugins: binary %s unavailable", cmdPath)
 	}
 	args := append(slices.Clone(m.Args), m.MCP.Args...)
 	cmd := exec.Command(cmdPath, args...)
 	procutil.HideWindow(cmd)
 	cmd.Dir = filepath.Dir(cmdPath)
 	env := os.Environ()
-	for k, v := range m.Env {
+	for k, v := range buildMCPEnvMap(b.host.dataDir, m, settingsJSON, caller) {
 		env = append(env, k+"="+v)
-	}
-	for k, v := range m.MCP.Env {
-		env = append(env, k+"="+v)
-	}
-	env = append(env,
-		"NEOWARP_DATA_DIR="+b.host.dataDir,
-		"NEOWARP_PLUGIN_ID="+m.ID,
-		"NEOWARP_PLUGIN_SETTINGS="+settingsJSON,
-	)
-	if caller.BotID != "" {
-		env = append(env, "NEOWARP_BOT_ID="+caller.BotID)
-	}
-	if caller.BotName != "" {
-		env = append(env, "NEOWARP_BOT_NAME="+caller.BotName)
-	}
-	if caller.SessionID != "" {
-		env = append(env, "NEOWARP_SESSION_ID="+caller.SessionID)
 	}
 	cmd.Env = env
 
@@ -620,18 +614,23 @@ func jsonIDMatches(a, b json.RawMessage) bool {
 	return bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
-func writeBridgeJSONError(w http.ResponseWriter, status int, msg string) {
+func setBridgeJSONHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+}
+
+func writeBridgeJSON(w http.ResponseWriter, status int, payload any) {
+	setBridgeJSONHeaders(w)
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeBridgeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeBridgeJSON(w, status, map[string]string{"error": msg})
 }
 
 func writeBridgeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeBridgeJSON(w, http.StatusOK, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"error": map[string]any{

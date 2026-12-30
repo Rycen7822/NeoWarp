@@ -659,17 +659,13 @@ func extractACPResponseTitle(resp map[string]any) string {
 	if len(resp) == 0 {
 		return ""
 	}
-	for _, key := range []string{"title", "name"} {
-		if v, ok := resp[key].(string); ok && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
+	if t := adapters.FirstStringField(resp, "title", "name"); t != "" {
+		return t
 	}
 	for _, key := range []string{"sessionInfo", "session"} {
 		if m, ok := resp[key].(map[string]any); ok {
-			for _, tk := range []string{"title", "name"} {
-				if v, ok := m[tk].(string); ok && strings.TrimSpace(v) != "" {
-					return strings.TrimSpace(v)
-				}
+			if t := adapters.FirstStringField(m, "title", "name"); t != "" {
+				return t
 			}
 		}
 	}

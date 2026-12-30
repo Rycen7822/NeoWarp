@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -88,17 +90,25 @@ func scanSkillDirEntries(skillsRoot string) ([]string, error) {
 			continue
 		}
 		dir := filepath.Join(skillsRoot, e.Name())
-		linfo, lerr := os.Lstat(dir)
-		if lerr != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
-			continue
-		}
-		skillMD := filepath.Join(dir, "SKILL.md")
-		if fi, serr := os.Lstat(skillMD); serr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() {
+		if isValidSkillFolder(dir) {
 			folders = append(folders, dir)
 		}
 	}
 	sort.Strings(folders)
 	return folders, nil
+}
+
+func isValidSkillFolder(dir string) bool {
+	name := filepath.Base(dir)
+	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
+		return false
+	}
+	linfo, err := os.Lstat(dir)
+	if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+		return false
+	}
+	fi, serr := os.Lstat(filepath.Join(dir, "SKILL.md"))
+	return serr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular()
 }
 
 func normalizeExtraSkillFolders(dirs []string) []string {
@@ -108,19 +118,7 @@ func normalizeExtraSkillFolders(dirs []string) []string {
 	var out []string
 	for _, raw := range dirs {
 		clean := strings.TrimSpace(raw)
-		if clean == "" {
-			continue
-		}
-		name := filepath.Base(clean)
-		if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") {
-			continue
-		}
-		linfo, err := os.Lstat(clean)
-		if err != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
-			continue
-		}
-		skillMD := filepath.Join(clean, "SKILL.md")
-		if fi, serr := os.Lstat(skillMD); serr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		if clean == "" || !isValidSkillFolder(clean) {
 			continue
 		}
 		if realDir, rerr := filepath.EvalSymlinks(clean); rerr == nil && realDir != "" {
@@ -151,11 +149,7 @@ func mergeScopedSkillFolders(layers ...[]string) []string {
 			byName[name] = dir
 		}
 	}
-	names := make([]string, 0, len(byName))
-	for name := range byName {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(byName))
 	out := make([]string, 0, len(names))
 	for _, name := range names {
 		out = append(out, byName[name])

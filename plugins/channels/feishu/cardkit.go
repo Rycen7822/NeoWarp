@@ -221,16 +221,23 @@ func (s *CardKitService) SendTextReply(
 	if target == "" {
 		return "", errors.New("target thread_id is required")
 	}
-	if err := s.waitRate(ctx, ""); err != nil {
+	return s.createIMMessage(ctx, target, receiveIDType, "", "text", string(contentBytes))
+}
+
+func (s *CardKitService) createIMMessage(
+	ctx context.Context,
+	threadID, receiveIDType, rateKey, msgType, content string,
+) (string, error) {
+	if err := s.waitRate(ctx, rateKey); err != nil {
 		return "", err
 	}
-	recvType := resolveReceiveIDType(target, receiveIDType)
+	recvType := resolveReceiveIDType(threadID, receiveIDType)
 	msgReq := larkim.NewCreateMessageReqBuilder().
 		ReceiveIdType(recvType).
 		Body(larkim.NewCreateMessageReqBodyBuilder().
-			ReceiveId(target).
-			MsgType("text").
-			Content(string(contentBytes)).
+			ReceiveId(threadID).
+			MsgType(msgType).
+			Content(content).
 			Uuid(newUUIDv4()).
 			Build()).
 		Build()
@@ -282,29 +289,9 @@ func (s *CardKitService) PublishCard(
 	if err != nil {
 		return seed, err
 	}
-	if err := s.waitRate(ctx, cardID); err != nil {
-		return seed, err
-	}
-	recvType := resolveReceiveIDType(threadID, receiveIDType)
-	msgReq := larkim.NewCreateMessageReqBuilder().
-		ReceiveIdType(recvType).
-		Body(larkim.NewCreateMessageReqBodyBuilder().
-			ReceiveId(threadID).
-			MsgType("interactive").
-			Content(string(msgContent)).
-			Uuid(newUUIDv4()).
-			Build()).
-		Build()
-	msgResp, err := s.client.Im.V1.Message.Create(ctx, msgReq)
+	messageID, err := s.createIMMessage(ctx, threadID, receiveIDType, cardID, "interactive", string(msgContent))
 	if err != nil {
-		return seed, fmt.Errorf("im message create: %w", err)
-	}
-	if !msgResp.Success() {
-		return seed, fmt.Errorf("im message create failed: code=%d msg=%s", msgResp.Code, msgResp.Msg)
-	}
-	messageID := ""
-	if msgResp.Data != nil && msgResp.Data.MessageId != nil {
-		messageID = *msgResp.Data.MessageId
+		return seed, err
 	}
 
 	next := ExternalRef{

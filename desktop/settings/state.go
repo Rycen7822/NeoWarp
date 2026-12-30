@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -343,8 +344,7 @@ func (st *State) SyncChannels(list []ChannelPluginSummary, forceHydrate bool) {
 	if st == nil || st.Channels == nil {
 		return
 	}
-	cloned := make([]ChannelPluginSummary, len(list))
-	copy(cloned, list)
+	cloned := slices.Clone(list)
 	for _, ch := range cloned {
 		st.channelDraft(ch, forceHydrate)
 	}
@@ -356,9 +356,7 @@ func (st *State) SyncChannelBotOptions(list []ChannelBotOption) {
 	if st == nil || st.ChannelBotOptions == nil {
 		return
 	}
-	cloned := make([]ChannelBotOption, len(list))
-	copy(cloned, list)
-	st.ChannelBotOptions.Set(cloned)
+	st.ChannelBotOptions.Set(slices.Clone(list))
 }
 
 // SyncBotPlugins replaces the discovered external Bot plugin list on the UI thread.
@@ -367,9 +365,7 @@ func (st *State) SyncBotPlugins(list []BotPluginSummary, errMsg string) {
 		return
 	}
 	if st.BotPlugins != nil {
-		cloned := make([]BotPluginSummary, len(list))
-		copy(cloned, list)
-		st.BotPlugins.Set(cloned)
+		st.BotPlugins.Set(slices.Clone(list))
 	}
 	if st.BotPluginsError != nil {
 		st.BotPluginsError.Set(strings.TrimSpace(errMsg))
@@ -381,9 +377,7 @@ func (st *State) UpdateBotPlugin(item BotPluginSummary) {
 	if st == nil || st.BotPlugins == nil {
 		return
 	}
-	cur := st.BotPlugins.Peek()
-	next := make([]BotPluginSummary, len(cur))
-	copy(next, cur)
+	next := slices.Clone(st.BotPlugins.Peek())
 	replaced := false
 	for i := range next {
 		if next[i].ID == item.ID {
@@ -403,15 +397,15 @@ func (st *State) SetBotPluginBusy(pluginID string, busy bool) {
 	if st == nil || st.BotPluginsBusy == nil {
 		return
 	}
-	cur := st.BotPluginsBusy.Peek()
-	next := make(map[string]bool, len(cur)+1)
-	for k, v := range cur {
-		next[k] = v
-	}
+	next := maps.Clone(st.BotPluginsBusy.Peek())
+	id := strings.TrimSpace(pluginID)
 	if busy {
-		next[strings.TrimSpace(pluginID)] = true
+		if next == nil {
+			next = make(map[string]bool, 1)
+		}
+		next[id] = true
 	} else {
-		delete(next, strings.TrimSpace(pluginID))
+		delete(next, id)
 	}
 	st.BotPluginsBusy.Set(next)
 }
@@ -429,53 +423,47 @@ func (st *State) UpdateChannelStatus(channelID, state, statusMessage string, lat
 	if len(cur) == 0 {
 		return
 	}
-	next := make([]ChannelPluginSummary, len(cur))
-	copy(next, cur)
-	found := false
+	next := slices.Clone(cur)
 	for i := range next {
-		if next[i].ID == cid {
-			if strings.TrimSpace(state) != "" {
-				next[i].State = strings.TrimSpace(state)
-			}
-			next[i].StatusMessage = strings.TrimSpace(statusMessage)
-			if latencyMs >= 0 {
-				next[i].LatencyMs = latencyMs
-			}
-			found = true
-			break
+		if next[i].ID != cid {
+			continue
 		}
-	}
-	if found {
+		if s := strings.TrimSpace(state); s != "" {
+			next[i].State = s
+		}
+		next[i].StatusMessage = strings.TrimSpace(statusMessage)
+		if latencyMs >= 0 {
+			next[i].LatencyMs = latencyMs
+		}
 		st.Channels.Set(next)
+		return
 	}
+}
+
+func (st *State) lookupChannelDraft(channelID string) *ChannelCardDraft {
+	if st == nil || st.channelDrafts == nil {
+		return nil
+	}
+	return st.channelDrafts[strings.TrimSpace(channelID)]
 }
 
 // SetChannelBusy updates the busy spinner/disabled state for a channel card on the UI thread.
 func (st *State) SetChannelBusy(channelID string, busy bool) {
-	if st == nil || st.channelDrafts == nil {
-		return
-	}
-	if d := st.channelDrafts[strings.TrimSpace(channelID)]; d != nil && d.Busy != nil {
+	if d := st.lookupChannelDraft(channelID); d != nil && d.Busy != nil {
 		d.Busy.Set(busy)
 	}
 }
 
 // SetChannelFeedback updates inline save/test feedback for a channel card on the UI thread.
 func (st *State) SetChannelFeedback(channelID, message string, isErr bool) {
-	if st == nil || st.channelDrafts == nil {
-		return
-	}
-	if d := st.channelDrafts[strings.TrimSpace(channelID)]; d != nil && d.Feedback != nil {
+	if d := st.lookupChannelDraft(channelID); d != nil && d.Feedback != nil {
 		d.Feedback.Set(ChannelFeedback{Message: message, IsError: isErr})
 	}
 }
 
 // SetChannelPairing updates the generated pairing code display for a channel card on the UI thread.
 func (st *State) SetChannelPairing(channelID string, res ChannelPairingResult) {
-	if st == nil || st.channelDrafts == nil {
-		return
-	}
-	if d := st.channelDrafts[strings.TrimSpace(channelID)]; d != nil && d.Pairing != nil {
+	if d := st.lookupChannelDraft(channelID); d != nil && d.Pairing != nil {
 		d.Pairing.Set(res)
 		if d.PairingCopied != nil {
 			d.PairingCopied.Set(false)

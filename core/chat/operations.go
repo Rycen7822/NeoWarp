@@ -395,11 +395,7 @@ type ItemOutputResult struct {
 }
 
 func (s *Service) GetSession(ctx context.Context, sessionID string) (SessionSnapshot, error) {
-	if strings.TrimSpace(sessionID) != "" && !s.isTurnRunning(sessionID) && !s.hasActiveDispatch(sessionID) {
-		syncCtx, syncCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		_, _ = s.syncExternalTranscript(syncCtx, sessionID, false, false)
-		syncCancel()
-	}
+	s.syncExternalTranscriptBounded(ctx, sessionID, false, false, 1500*time.Millisecond)
 	return s.loadSessionSnapshot(ctx, sessionID)
 }
 
@@ -793,11 +789,7 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 	if strings.TrimSpace(req.SessionID) == "" {
 		return SendResult{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
 	}
-	if !s.isTurnRunning(req.SessionID) && !s.hasActiveDispatch(req.SessionID) {
-		syncCtx, syncCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		_, _ = s.syncExternalTranscript(syncCtx, req.SessionID, true, false)
-		syncCancel()
-	}
+	s.syncExternalTranscriptBounded(ctx, req.SessionID, true, false, 1500*time.Millisecond)
 	var out SendResult
 	var dispatch *liveDispatchInput
 	var userWire *chatjournal.WireItem
@@ -1462,9 +1454,7 @@ func (s *Service) HistoryPage(ctx context.Context, req HistoryPageRequest) (chat
 		return chatjournal.HistoryPage{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
 	}
 	if req.BeforeSequence == 0 && strings.TrimSpace(req.Epoch) == "" {
-		syncCtx, syncCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		_, _ = s.syncExternalTranscript(syncCtx, req.SessionID, false, false)
-		syncCancel()
+		s.syncExternalTranscriptBounded(ctx, req.SessionID, false, false, 1500*time.Millisecond)
 	}
 	return s.journal.ReadHistoryPage(ctx, req.SessionID, chatjournal.HistoryPageRequest{
 		Epoch:          req.Epoch,

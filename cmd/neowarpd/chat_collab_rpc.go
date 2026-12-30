@@ -2,16 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
-	"weak"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
@@ -49,30 +48,8 @@ type botRelayGuard struct {
 	pairTimestamps map[string][]time.Time
 }
 
-var (
-	daemonRelayGuardsMu sync.Mutex
-	daemonRelayGuards   = map[weak.Pointer[Daemon]]*botRelayGuard{}
-)
-
 func (d *Daemon) relayGuard() *botRelayGuard {
-	wp := weak.Make(d)
-	daemonRelayGuardsMu.Lock()
-	if g := daemonRelayGuards[wp]; g != nil {
-		daemonRelayGuardsMu.Unlock()
-		return g
-	}
-	g := &botRelayGuard{
-		incomingHop:    make(map[string]botHopRecord),
-		pairTimestamps: make(map[string][]time.Time),
-	}
-	daemonRelayGuards[wp] = g
-	daemonRelayGuardsMu.Unlock()
-	runtime.AddCleanup(d, func(key weak.Pointer[Daemon]) {
-		daemonRelayGuardsMu.Lock()
-		delete(daemonRelayGuards, key)
-		daemonRelayGuardsMu.Unlock()
-	}, wp)
-	return g
+	return &d.collabRelay
 }
 
 func relayPairKey(a, b string) string {
@@ -82,12 +59,22 @@ func relayPairKey(a, b string) string {
 	return b + "|" + a
 }
 
+func (g *botRelayGuard) ensureMapsLocked() {
+	if g.incomingHop == nil {
+		g.incomingHop = make(map[string]botHopRecord)
+	}
+	if g.pairTimestamps == nil {
+		g.pairTimestamps = make(map[string][]time.Time)
+	}
+}
+
 func (g *botRelayGuard) reserve(fromKey, toSessionID string, now time.Time) (int, func(), error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.ensureMapsLocked()
 
 	callerHop := 0
 	if rec, ok := g.incomingHop[fromKey]; ok {
@@ -157,6 +144,7 @@ func (g *botRelayGuard) commitIncomingHop(toSessionID string, hop int, now time.
 		now = time.Now().UTC()
 	}
 	g.mu.Lock()
+	g.ensureMapsLocked()
 	g.incomingHop[toSessionID] = botHopRecord{hop: hop, recordedAt: now}
 	g.mu.Unlock()
 }
@@ -257,7 +245,6 @@ type botActivityStats struct {
 	queued              map[string]int
 	activeSessionCount  map[string]int
 	lastActivityTS      map[string]time.Time
-	defaultSessionID    map[string]string
 	homeSessionID       map[string]string
 	closedDefault       map[string]bool
 	latestOpenSessionID map[string]string
@@ -275,7 +262,6 @@ func (d *Daemon) collectBotActivityStats(ctx context.Context) *botActivityStats 
 		queued:              make(map[string]int),
 		activeSessionCount:  make(map[string]int),
 		lastActivityTS:      make(map[string]time.Time),
-		defaultSessionID:    make(map[string]string),
 		homeSessionID:       make(map[string]string),
 		closedDefault:       make(map[string]bool),
 		latestOpenSessionID: make(map[string]string),
@@ -296,25 +282,20 @@ func (d *Daemon) collectBotActivityStats(ctx context.Context) *botActivityStats 
 	if err != nil || db == nil {
 		return stats
 	}
-	if rows, err := db.QueryContext(ctx, `SELECT bot_id, COUNT(*) FROM bot_items WHERE status = 'needs-you' GROUP BY bot_id`); err == nil {
-		for rows.Next() {
-			var id string
-			var cnt int
-			if rows.Scan(&id, &cnt) == nil {
-				stats.needs[id] += cnt
+	for _, q := range []string{
+		`SELECT bot_id, COUNT(*) FROM bot_items WHERE status = 'needs-you' GROUP BY bot_id`,
+		`SELECT bot_id, COUNT(*) FROM bot_skill_proposals WHERE status = 'pending' GROUP BY bot_id`,
+	} {
+		if rows, qerr := db.QueryContext(ctx, q); qerr == nil {
+			for rows.Next() {
+				var id string
+				var cnt int
+				if rows.Scan(&id, &cnt) == nil {
+					stats.needs[id] += cnt
+				}
 			}
+			_ = rows.Close()
 		}
-		_ = rows.Close()
-	}
-	if rows, err := db.QueryContext(ctx, `SELECT bot_id, COUNT(*) FROM bot_skill_proposals WHERE status = 'pending' GROUP BY bot_id`); err == nil {
-		for rows.Next() {
-			var id string
-			var cnt int
-			if rows.Scan(&id, &cnt) == nil {
-				stats.needs[id] += cnt
-			}
-		}
-		_ = rows.Close()
 	}
 
 	chatSvc := d.currentChatService()
@@ -630,13 +611,7 @@ func (d *Daemon) handleBotCollabSessions(
 	default:
 		return nil, invalidParamsErr(fmt.Errorf("invalid kind %q (expected all|project|bot|worker|group)", kind))
 	}
-	limit := argInt(params, "limit")
-	if limit <= 0 {
-		limit = defaultChatListLimit
-	}
-	if limit > maxChatListLimit {
-		limit = maxChatListLimit
-	}
+	limit := clampPositiveInt(argInt(params, "limit"), defaultChatListLimit, maxChatListLimit)
 	sessions, total, err := d.queryEnrichedSessions(ctx, now, enrichedSessionFilter{
 		CallerSessionID:      strings.TrimSpace(caller.SessionID),
 		Kind:                 kind,
@@ -900,20 +875,8 @@ func (d *Daemon) handleBotCollabRead(
 	default:
 		return nil, invalidParamsErr(fmt.Errorf("invalid view %q (expected trajectory|messages|raw)", view))
 	}
-	limit := argInt(params, "limit")
-	if limit <= 0 {
-		limit = defaultChatReadLimit
-	}
-	if limit > maxChatReadLimit {
-		limit = maxChatReadLimit
-	}
-	maxItemChars := argInt(params, "max_item_chars")
-	if maxItemChars <= 0 {
-		maxItemChars = defaultMaxItemChars
-	}
-	if maxItemChars > maxAllowedItemChars {
-		maxItemChars = maxAllowedItemChars
-	}
+	limit := clampPositiveInt(argInt(params, "limit"), defaultChatReadLimit, maxChatReadLimit)
+	maxItemChars := clampPositiveInt(argInt(params, "max_item_chars"), defaultMaxItemChars, maxAllowedItemChars)
 	beforeSeq := argInt64(params, "before_sequence")
 	epoch := firstArgString(params, "epoch")
 	budgetBytes := argInt(params, "budget_bytes")
@@ -1234,13 +1197,7 @@ func (d *Daemon) handleBotCollabItemOutput(ctx context.Context, params map[strin
 	if sessionID == "" || itemID == "" {
 		return nil, invalidParamsErr(errors.New("session_id and item_id are required"))
 	}
-	maxBytes := argInt(params, "max_bytes")
-	if maxBytes <= 0 {
-		maxBytes = defaultItemOutputMaxBytes
-	}
-	if maxBytes > maxItemOutputMaxBytes {
-		maxBytes = maxItemOutputMaxBytes
-	}
+	maxBytes := clampPositiveInt(argInt(params, "max_bytes"), defaultItemOutputMaxBytes, maxItemOutputMaxBytes)
 	svc, err := d.ensureChatService(ctx)
 	if err != nil {
 		return nil, err
@@ -1506,6 +1463,21 @@ func (d *Daemon) buildAttributedMessage(
 	return fullText, string(payloadBytes)
 }
 
+func resolveBotIDFromDB(ctx context.Context, db *sql.DB, ref string) string {
+	if db == nil {
+		return ""
+	}
+	var id string
+	if db.QueryRowContext(
+		ctx,
+		`SELECT id FROM bots WHERE id = ? OR LOWER(slug) = LOWER(?) LIMIT 1`,
+		ref, ref,
+	).Scan(&id) == nil {
+		return strings.TrimSpace(id)
+	}
+	return ""
+}
+
 func (d *Daemon) lookupBotByIDOrSlug(
 	ctx context.Context,
 	botSvc *botsservice.Service,
@@ -1520,14 +1492,9 @@ func (d *Daemon) lookupBotByIDOrSlug(
 	} else if !errors.Is(err, bots.ErrBotNotFound) {
 		return bots.Bot{}, err
 	}
-	if db, dberr := d.readOnlyDB(ctx); dberr == nil && db != nil {
-		var id string
-		if db.QueryRowContext(
-			ctx,
-			`SELECT id FROM bots WHERE id = ? OR LOWER(slug) = LOWER(?) LIMIT 1`,
-			trimmed, trimmed,
-		).Scan(&id) == nil && strings.TrimSpace(id) != "" {
-			return botSvc.GetBot(ctx, strings.TrimSpace(id))
+	if db, dberr := d.readOnlyDB(ctx); dberr == nil {
+		if id := resolveBotIDFromDB(ctx, db, trimmed); id != "" {
+			return botSvc.GetBot(ctx, id)
 		}
 	}
 	return bots.Bot{}, bots.ErrBotNotFound
@@ -1538,17 +1505,7 @@ func (d *Daemon) resolveTargetBotSessionIDForHandoff(ctx context.Context, target
 	if trimmed == "" {
 		return ""
 	}
-	botID := trimmed
-	if db := d.currentLazyDB(); db != nil {
-		var id string
-		if db.QueryRowContext(
-			ctx,
-			`SELECT id FROM bots WHERE id = ? OR LOWER(slug) = LOWER(?) LIMIT 1`,
-			trimmed, trimmed,
-		).Scan(&id) == nil && strings.TrimSpace(id) != "" {
-			botID = strings.TrimSpace(id)
-		}
-	}
+	botID := firstNonEmptyStr(resolveBotIDFromDB(ctx, d.currentLazyDB(), trimmed), trimmed)
 	return formatBotSessionIDForControl(botID, firstNonEmptyStr(targetChatID, "default"))
 }
 
@@ -1565,15 +1522,9 @@ func formatBotSessionIDForControl(botID, chatID string) string {
 	return prefix + cleanChat
 }
 
-func argInt64(m map[string]any, key string) int64 {
-	switch v := m[key].(type) {
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	case float64:
-		return int64(v)
-	default:
-		return 0
+func clampPositiveInt(v, def, maxVal int) int {
+	if v <= 0 {
+		return def
 	}
+	return min(v, maxVal)
 }

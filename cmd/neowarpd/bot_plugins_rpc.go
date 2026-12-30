@@ -35,15 +35,12 @@ func (d *Daemon) reloadBotPluginManifests(_ string) (string, int, error) {
 }
 
 func (d *Daemon) loadBotPluginConfigs(ctx context.Context) map[string]config.BotPluginConfig {
-	fs, err := config.NewFileStore(d.cfg.DataDir)
-	if err != nil {
-		return nil
-	}
-	s, err := fs.Load(ctx)
-	if err != nil {
-		return nil
-	}
-	return config.NormalizeBotPlugins(s.BotPlugins)
+	return config.NormalizeBotPlugins(d.loadSettingsForDaemon(ctx).BotPlugins)
+}
+
+func isAntigravityProvider(provider string) bool {
+	p := strings.TrimSpace(provider)
+	return strings.EqualFold(p, "agy") || strings.EqualFold(p, "antigravity")
 }
 
 func (d *Daemon) ensureBotPluginBridge() *botplugins.StdioHTTPBridge {
@@ -123,8 +120,7 @@ func (d *Daemon) resolveEnabledBotPluginMCPServers(
 		}
 		if grant, gerr := botSvc.GrantRelay(owner, relay.RelayFolders{Host: d.cfg.DataDir}, relay.GrantOptions{}); gerr == nil &&
 			grant.Origin != "" && grant.Token != "" {
-			isAgy := strings.EqualFold(strings.TrimSpace(provider), "agy") ||
-				strings.EqualFold(strings.TrimSpace(provider), "antigravity")
+			isAgy := isAntigravityProvider(provider)
 			out := make([]adapters.MCPServerSpec, 0, len(enabled))
 			for _, m := range enabled {
 				headers := map[string]string{
@@ -290,20 +286,28 @@ func (d *Daemon) handleBotPluginList(ctx context.Context, _ json.RawMessage) (an
 	}, nil
 }
 
-func (d *Daemon) handleBotPluginStatus(ctx context.Context, raw json.RawMessage) (any, error) {
-	var params rpcv1.BotPluginStatusParams
-	if err := decodeOptionalParams(raw, &params); err != nil {
-		return nil, err
-	}
-	id := strings.ToLower(strings.TrimSpace(params.PluginID))
+func (d *Daemon) resolveBotPluginManifest(rawID string) (*botplugins.Host, botpluginv1.Manifest, error) {
+	id := strings.ToLower(strings.TrimSpace(rawID))
 	if id == "" {
-		return nil, invalidParamsErr(errors.New("plugin_id is required"))
+		return nil, botpluginv1.Manifest{}, invalidParamsErr(errors.New("plugin_id is required"))
 	}
 	h := d.ensureBotPluginsHost()
 	_, _ = h.Reload()
 	m, ok := h.Get(id)
 	if !ok {
-		return nil, invalidParamsErr(fmt.Errorf("bot plugin %q not found", id))
+		return nil, botpluginv1.Manifest{}, invalidParamsErr(fmt.Errorf("bot plugin %q not found", id))
+	}
+	return h, m, nil
+}
+
+func (d *Daemon) handleBotPluginStatus(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.BotPluginStatusParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	h, m, err := d.resolveBotPluginManifest(params.PluginID)
+	if err != nil {
+		return nil, err
 	}
 	cfg := d.loadBotPluginConfigs(ctx)[m.ID]
 	st, _ := h.Status(ctx, m, cfg)
@@ -318,15 +322,9 @@ func (d *Daemon) handleBotPluginApply(ctx context.Context, raw json.RawMessage) 
 	if d.draining.Load() {
 		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
 	}
-	id := strings.ToLower(strings.TrimSpace(params.PluginID))
-	if id == "" {
-		return nil, invalidParamsErr(errors.New("plugin_id is required"))
-	}
-	h := d.ensureBotPluginsHost()
-	_, _ = h.Reload()
-	m, ok := h.Get(id)
-	if !ok {
-		return nil, invalidParamsErr(fmt.Errorf("bot plugin %q not found", id))
+	h, m, err := d.resolveBotPluginManifest(params.PluginID)
+	if err != nil {
+		return nil, err
 	}
 
 	d.botPluginsApplyMu.Lock()

@@ -347,6 +347,10 @@ func (s *channelReplyStreamer) pushUpdate(upd channelReplyUpdate) {
 	s.updates <- upd
 }
 
+func isTerminalChatReplyPhase(phase channelv1.ChatReplyPhase) bool {
+	return phase == channelv1.ChatReplyFinish || phase == channelv1.ChatReplyError
+}
+
 func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -354,6 +358,7 @@ func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 		return false
 	}
 	now := s.now()
+	wireEnded := ev.Type == chatjournal.WireEventEnd
 
 	if !s.accepted {
 		for _, it := range ev.Items {
@@ -374,7 +379,7 @@ func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 			}
 		}
 		if !matched {
-			if ev.Type == chatjournal.WireEventEnd {
+			if wireEnded {
 				s.closed = true
 				s.acquireFinalDeliveryHoldLocked()
 				s.pushUpdate(channelReplyUpdate{
@@ -483,8 +488,8 @@ func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 		}
 	}
 
-	body := s.buildCombinedTextLocked(ev.Type == chatjournal.WireEventEnd || s.turnOutcome != "" || (s.seenRun && !ev.TurnRunning))
-	explicitDone := ev.Type == chatjournal.WireEventEnd || s.turnOutcome != "" ||
+	body := s.buildCombinedTextLocked(wireEnded || s.turnOutcome != "" || (s.seenRun && !ev.TurnRunning))
+	explicitDone := wireEnded || s.turnOutcome != "" ||
 		(s.seenRun && !ev.TurnRunning && (body != "" || !s.interactive || s.hadQuietReplyLocked()))
 	ambiguousEnd := !explicitDone && s.seenRun && !ev.TurnRunning
 	resumedFromGrace := false
@@ -506,7 +511,7 @@ func (s *channelReplyStreamer) onWireEvent(ev chatjournal.WireEvent) bool {
 	}
 	if explicitDone {
 		s.closed = true
-		isErr, errMsg := s.classifyTerminalLocked(ev.Type == chatjournal.WireEventEnd, body)
+		isErr, errMsg := s.classifyTerminalLocked(wireEnded, body)
 		upd.isError = isErr
 		upd.err = errMsg
 		if body != "" || isErr || s.interactive {
@@ -714,14 +719,14 @@ func (s *channelReplyStreamer) run() {
 		)
 		if localAllowed {
 			timeout := channelLiveDeliverTimeout
-			if reply.Phase == channelv1.ChatReplyFinish || reply.Phase == channelv1.ChatReplyError {
+			if isTerminalChatReplyPhase(reply.Phase) {
 				timeout = 10 * time.Second
 			}
 			callCtx, callCancel := context.WithTimeout(context.Background(), timeout)
 			res, err = s.host.ReplyChat(callCtx, s.channelID, reply)
 			callCancel()
 		}
-		if (!localAllowed || err != nil) && s.d != nil && (s.d.handoffDraining.Load() || !localAllowed) {
+		if s.d != nil && (!localAllowed || (err != nil && s.d.handoffDraining.Load())) {
 			res, err = s.d.forwardChannelReplyToPrimary(s.channelID, reply)
 		}
 		if err == nil && len(res.ExternalRef) > 0 {
@@ -734,7 +739,6 @@ func (s *channelReplyStreamer) run() {
 		if strings.TrimSpace(s.threadID) == "" {
 			return nil
 		}
-		isTerminal := phase == channelv1.ChatReplyFinish || phase == channelv1.ChatReplyError
 		reply := channelv1.ChatReplyParams{
 			ReplyID:          s.replyID,
 			ExternalThreadID: s.threadID,
@@ -743,7 +747,7 @@ func (s *channelReplyStreamer) run() {
 			Text:             text,
 			Error:            errMsg,
 		}
-		if !isTerminal {
+		if !isTerminalChatReplyPhase(phase) {
 			_, err := deliverOnce(reply)
 			if err == nil && len(extRef) > 0 {
 				persistActiveRef(extRef)
@@ -928,11 +932,34 @@ func (d *Daemon) forwardChannelReplyToPrimary(
 		}
 	}
 	budget := 2500 * time.Millisecond
-	if reply.Phase == channelv1.ChatReplyFinish || reply.Phase == channelv1.ChatReplyError {
+	if isTerminalChatReplyPhase(reply.Phase) {
 		budget = 12 * time.Second
 	}
 	deadline := time.Now().Add(budget)
 	backoff := 150 * time.Millisecond
+	attempt := func(timeout time.Duration) (channelv1.ChatReplyResult, error) {
+		callCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cli, err := ipc.Dial(callCtx, ep, ipc.ClientConfig{})
+		if err != nil {
+			return channelv1.ChatReplyResult{}, err
+		}
+		defer func() { _ = cli.Close() }()
+		hello, err := cli.Hello(callCtx, "neowarpd-channel-relay", effectiveDaemonVersion())
+		if err != nil {
+			return channelv1.ChatReplyResult{}, err
+		}
+		if !customEP && hello.PID == os.Getpid() {
+			return channelv1.ChatReplyResult{}, errDraining
+		}
+		var res channelv1.ChatReplyResult
+		err = cli.Call(callCtx, methodChannelReplyForward, channelReplyForwardParams{
+			ChannelID: channelID,
+			Reply:     reply,
+		}, &res)
+		return res, err
+	}
+
 	var lastErr error
 	for {
 		remaining := time.Until(deadline)
@@ -942,42 +969,17 @@ func (d *Daemon) forwardChannelReplyToPrimary(
 			}
 			return channelv1.ChatReplyResult{}, lastErr
 		}
-		attemptTimeout := min(remaining, 3*time.Second)
-		callCtx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
-		cli, err := ipc.Dial(callCtx, ep, ipc.ClientConfig{})
+		res, err := attempt(min(remaining, 3*time.Second))
 		if err == nil {
-			hello, herr := cli.Hello(callCtx, "neowarpd-channel-relay", effectiveDaemonVersion())
-			if herr != nil {
-				err = herr
-			} else if !customEP && hello.PID == os.Getpid() {
-				err = errDraining
-			} else {
-				var res channelv1.ChatReplyResult
-				err = cli.Call(callCtx, methodChannelReplyForward, channelReplyForwardParams{
-					ChannelID: channelID,
-					Reply:     reply,
-				}, &res)
-				_ = cli.Close()
-				cancel()
-				if err == nil {
-					return res, nil
-				}
-				lastErr = err
-				goto waitRetry
-			}
-			_ = cli.Close()
+			return res, nil
 		}
-		cancel()
 		lastErr = err
-	waitRetry:
 		sleepDur := min(backoff, time.Until(deadline))
 		if sleepDur <= 0 {
 			return channelv1.ChatReplyResult{}, lastErr
 		}
 		time.Sleep(sleepDur)
-		if backoff < 500*time.Millisecond {
-			backoff = min(backoff*2, 500*time.Millisecond)
-		}
+		backoff = min(backoff*2, 500*time.Millisecond)
 	}
 }
 
@@ -1407,19 +1409,8 @@ func extractChannelMCPToolLabel(toolName string, rawInput json.RawMessage, paylo
 				}
 			}
 		}
-		var srv, tl string
-		for _, k := range []string{"ServerName", "server_name", "serverName", "server"} {
-			if v, ok := inMap[k].(string); ok && strings.TrimSpace(v) != "" {
-				srv = v
-				break
-			}
-		}
-		for _, k := range []string{"ToolName", "tool_name", "toolName", "tool"} {
-			if v, ok := inMap[k].(string); ok && strings.TrimSpace(v) != "" {
-				tl = v
-				break
-			}
-		}
+		srv := firstArgString(inMap, "ServerName", "server_name", "serverName", "server")
+		tl := firstArgString(inMap, "ToolName", "tool_name", "toolName", "tool")
 		return formatPair(srv, tl)
 	default:
 		return ""

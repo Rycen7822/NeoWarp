@@ -106,10 +106,8 @@ func (c *acpReplayCollector) observeTool(u acpUpdatePayload, parsed acpParsedCon
 	}
 
 	rawIn := bytes.Clone(bytes.TrimSpace(u.RawInput))
-	if len(rawIn) > 0 && len(u.Locations) > 0 {
+	if len(u.Locations) > 0 {
 		rawIn = enrichInputWithLocation(rawIn, u.Locations)
-	} else if len(rawIn) == 0 && len(u.Locations) > 0 {
-		rawIn = enrichInputWithLocation(nil, u.Locations)
 	}
 
 	var prevName, prevPath string
@@ -157,12 +155,10 @@ func (c *acpReplayCollector) observeTool(u acpUpdatePayload, parsed acpParsedCon
 		}
 		if outText != "" {
 			c.totalBytes += len(outText)
-			if blk.Output == "" {
+			if blk.Output == "" || strings.HasPrefix(outText, blk.Output) {
 				blk.Output = outText
-			} else if !strings.HasPrefix(outText, blk.Output) {
-				blk.Output += outText
 			} else {
-				blk.Output = outText
+				blk.Output += outText
 			}
 		}
 		if isErr {

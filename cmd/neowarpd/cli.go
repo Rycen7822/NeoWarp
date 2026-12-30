@@ -150,24 +150,28 @@ func callControlPlaneWithHandoffRetry(
 	var retryWindowStart time.Time
 	inHandoffRecovery := false
 	backoff := 50 * time.Millisecond
+	waitRetry := func(lastErr error) error {
+		if time.Since(retryWindowStart) >= cliHandoffRetryWindow {
+			return lastErr
+		}
+		if !sleepCLIContext(ctx, backoff) {
+			return ctx.Err()
+		}
+		backoff = min(backoff*2, 300*time.Millisecond)
+		return nil
+	}
 
 	for {
 		client, spawned, dialErr := dialOrSpawnControlPlane(ctx, target, stderr)
 		if dialErr != nil {
 			if !inHandoffRecovery || ctx.Err() != nil ||
-				errors.Is(dialErr, context.Canceled) || errors.Is(dialErr, context.DeadlineExceeded) {
+				errors.Is(dialErr, context.Canceled) || errors.Is(dialErr, context.DeadlineExceeded) ||
+				strings.Contains(dialErr.Error(), controlspec.PluginDisabledNotice) {
 				return nil, dialErr
 			}
-			if strings.Contains(dialErr.Error(), controlspec.PluginDisabledNotice) {
-				return nil, dialErr
+			if err := waitRetry(dialErr); err != nil {
+				return nil, err
 			}
-			if time.Since(retryWindowStart) >= cliHandoffRetryWindow {
-				return nil, dialErr
-			}
-			if !sleepCLIContext(ctx, backoff) {
-				return nil, ctx.Err()
-			}
-			backoff = min(backoff*2, 300*time.Millisecond)
 			continue
 		}
 
@@ -194,13 +198,9 @@ func callControlPlaneWithHandoffRetry(
 			inHandoffRecovery = true
 			retryWindowStart = time.Now()
 		}
-		if time.Since(retryWindowStart) >= cliHandoffRetryWindow {
-			return nil, callErr
+		if err := waitRetry(callErr); err != nil {
+			return nil, err
 		}
-		if !sleepCLIContext(ctx, backoff) {
-			return nil, ctx.Err()
-		}
-		backoff = min(backoff*2, 300*time.Millisecond)
 	}
 }
 
@@ -221,7 +221,7 @@ func newCLIAutoMutationID() string {
 	return "cli-auto-" + hex.EncodeToString(raw[:])
 }
 
-func prepareCLIIdempotentParams(method string, params any) any {
+func isCLIBotOrchMutationMethod(method string) bool {
 	switch method {
 	case rpcv1.MethodBotOrchRunCreate,
 		rpcv1.MethodBotOrchWorkerStart,
@@ -231,6 +231,15 @@ func prepareCLIIdempotentParams(method string, params any) any {
 		rpcv1.MethodBotOrchGateResolve,
 		rpcv1.MethodBotOrchApprove,
 		rpcv1.MethodBotOrchDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+func prepareCLIIdempotentParams(method string, params any) any {
+	switch {
+	case isCLIBotOrchMutationMethod(method):
 		if m, ok := params.(map[string]any); ok {
 			if strings.TrimSpace(firstArgString(m, "request_id")) == "" {
 				cp := maps.Clone(m)
@@ -238,7 +247,7 @@ func prepareCLIIdempotentParams(method string, params any) any {
 				return cp
 			}
 		}
-	case rpcv1.MethodControlExecute:
+	case method == rpcv1.MethodControlExecute:
 		if p, ok := params.(controlExecuteParams); ok {
 			if strings.HasPrefix(p.Operation, "bot.orchestration.") && !isCLIReadOrWaitControlOp(p.Operation) &&
 				strings.TrimSpace(p.ClientMutationID) == "" {
@@ -260,17 +269,8 @@ func prepareCLIIdempotentParams(method string, params any) any {
 
 func extractCLIWaitTimeoutMS(method string, params any) int64 {
 	if method == rpcv1.MethodBotOrchCheck {
-		if m, ok := params.(map[string]any); ok {
-			if wait, _ := m["wait"].(bool); wait {
-				switch v := m["timeout_ms"].(type) {
-				case int64:
-					return v
-				case int:
-					return int64(v)
-				case float64:
-					return int64(v)
-				}
-			}
+		if m, ok := params.(map[string]any); ok && argBool(m, "wait") {
+			return argInt64(m, "timeout_ms")
 		}
 	}
 	return 0
@@ -339,6 +339,22 @@ func isCLIReadOrWaitControlOp(opName string) bool {
 }
 
 func isCLISafeRetryOnDisconnect(method string, params any) bool {
+	switch {
+	case isCLIBotOrchMutationMethod(method):
+		if m, ok := params.(map[string]any); ok {
+			return strings.TrimSpace(firstArgString(m, "request_id")) != ""
+		}
+		return false
+	case method == rpcv1.MethodControlExecute:
+		p, ok := params.(controlExecuteParams)
+		if !ok {
+			return false
+		}
+		if isCLIReadOrWaitControlOp(p.Operation) {
+			return true
+		}
+		return strings.HasPrefix(p.Operation, "bot.orchestration.") && strings.TrimSpace(p.ClientMutationID) != ""
+	}
 	switch method {
 	case rpcv1.MethodDaemonStatus,
 		rpcv1.MethodControlCatalog,
@@ -350,27 +366,6 @@ func isCLISafeRetryOnDisconnect(method string, params any) bool {
 		rpcv1.MethodBotOrchGateList,
 		methodBotUIPromptList:
 		return true
-	case rpcv1.MethodBotOrchRunCreate,
-		rpcv1.MethodBotOrchWorkerStart,
-		rpcv1.MethodBotOrchSend,
-		rpcv1.MethodBotOrchReply,
-		rpcv1.MethodBotOrchGateCreate,
-		rpcv1.MethodBotOrchGateResolve,
-		rpcv1.MethodBotOrchApprove,
-		rpcv1.MethodBotOrchDeny:
-		if m, ok := params.(map[string]any); ok {
-			return strings.TrimSpace(firstArgString(m, "request_id")) != ""
-		}
-		return false
-	case rpcv1.MethodControlExecute:
-		p, ok := params.(controlExecuteParams)
-		if !ok {
-			return false
-		}
-		if isCLIReadOrWaitControlOp(p.Operation) {
-			return true
-		}
-		return strings.HasPrefix(p.Operation, "bot.orchestration.") && strings.TrimSpace(p.ClientMutationID) != ""
 	default:
 		return false
 	}

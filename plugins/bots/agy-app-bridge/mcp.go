@@ -66,6 +66,21 @@ func newMCPServerFromEnv() *mcpServer {
 	}
 }
 
+func rpcResult(id json.RawMessage, result any) mcpResponse {
+	return mcpResponse{JSONRPC: "2.0", ID: id, Result: result}
+}
+
+func rpcError(id json.RawMessage, code int, msg string) mcpResponse {
+	return mcpResponse{JSONRPC: "2.0", ID: id, Error: &mcpError{Code: code, Message: msg}}
+}
+
+func rpcToolResult(id json.RawMessage, text string, isErr bool) mcpResponse {
+	return rpcResult(id, map[string]any{
+		"isError": isErr,
+		"content": []map[string]any{{"type": "text", "text": text}},
+	})
+}
+
 func (s *mcpServer) serveStdio(ctx context.Context, r io.Reader, w io.Writer) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -80,11 +95,7 @@ func (s *mcpServer) serveStdio(ctx context.Context, r io.Reader, w io.Writer) er
 		}
 		var req mcpRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			_ = enc.Encode(mcpResponse{
-				JSONRPC: "2.0",
-				ID:      json.RawMessage("null"),
-				Error:   &mcpError{Code: -32700, Message: "invalid JSON"},
-			})
+			_ = enc.Encode(rpcError(json.RawMessage("null"), -32700, "invalid JSON"))
 			continue
 		}
 		resp, send := s.handleRequest(ctx, req)
@@ -106,59 +117,47 @@ func (s *mcpServer) handleRequest(ctx context.Context, req mcpRequest) (mcpRespo
 
 	switch req.Method {
 	case "initialize":
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Result: map[string]any{
-				"protocolVersion": mcpProtocolVersion,
-				"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-				"serverInfo":      map[string]any{"name": "agy-app-bridge", "version": "1.0.0"},
-			},
-		}, true
+		return rpcResult(id, map[string]any{
+			"protocolVersion": mcpProtocolVersion,
+			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
+			"serverInfo":      map[string]any{"name": "agy-app-bridge", "version": "1.0.0"},
+		}), true
 	case "notifications/initialized":
 		if isNotif {
 			return mcpResponse{}, false
 		}
-		return mcpResponse{JSONRPC: "2.0", ID: id, Result: map[string]any{}}, true
+		return rpcResult(id, map[string]any{}), true
 	case "ping":
-		return mcpResponse{JSONRPC: "2.0", ID: id, Result: map[string]any{}}, true
+		return rpcResult(id, map[string]any{}), true
 	case "tools/list":
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Result: map[string]any{
-				"tools": []map[string]any{
-					{
-						"name":        mcpToolName,
-						"description": "Bridge to Antigravity App sessions via managed Global Plugin Sidecar & official agentapi send-message.",
-						"inputSchema": map[string]any{
-							"type":                 "object",
-							"additionalProperties": false,
-							"required":             []string{"action"},
-							"properties": map[string]any{
-								"action": map[string]any{
-									"type":        "string",
-									"enum":        []string{"status", "sessions", "read_tail", "send"},
-									"description": "Bridge action to execute.",
-								},
-								"params": map[string]any{
-									"type":        "object",
-									"description": "Optional action-specific parameters (see agy-app-bridge skill).",
-								},
+		return rpcResult(id, map[string]any{
+			"tools": []map[string]any{
+				{
+					"name":        mcpToolName,
+					"description": "Bridge to Antigravity App sessions via managed Global Plugin Sidecar & official agentapi send-message.",
+					"inputSchema": map[string]any{
+						"type":                 "object",
+						"additionalProperties": false,
+						"required":             []string{"action"},
+						"properties": map[string]any{
+							"action": map[string]any{
+								"type":        "string",
+								"enum":        []string{"status", "sessions", "read_tail", "send"},
+								"description": "Bridge action to execute.",
+							},
+							"params": map[string]any{
+								"type":        "object",
+								"description": "Optional action-specific parameters (see agy-app-bridge skill).",
 							},
 						},
 					},
 				},
 			},
-		}, true
+		}), true
 	case "tools/call":
 		return s.handleToolCall(ctx, id, req.Params), true
 	default:
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Error:   &mcpError{Code: -32601, Message: fmt.Sprintf("unknown method %q", req.Method)},
-		}, true
+		return rpcError(id, -32601, fmt.Sprintf("unknown method %q", req.Method)), true
 	}
 }
 
@@ -168,52 +167,19 @@ func (s *mcpServer) handleToolCall(ctx context.Context, id, rawParams json.RawMe
 		Arguments map[string]any `json:"arguments"`
 	}
 	if err := json.Unmarshal(rawParams, &p); err != nil || strings.TrimSpace(p.Name) != mcpToolName {
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Error:   &mcpError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", p.Name)},
-		}
+		return rpcError(id, -32602, fmt.Sprintf("unknown tool %q", p.Name))
 	}
 	out, err := s.executeAction(ctx, p.Arguments)
 	if err != nil {
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      id,
-			Result: map[string]any{
-				"isError": true,
-				"content": []map[string]any{{"type": "text", "text": err.Error()}},
-			},
-		}
+		return rpcToolResult(id, err.Error(), true)
 	}
 	encoded, _ := json.Marshal(out)
-	return mcpResponse{
-		JSONRPC: "2.0",
-		ID:      id,
-		Result: map[string]any{
-			"isError": false,
-			"content": []map[string]any{{"type": "text", "text": string(encoded)}},
-		},
-	}
+	return rpcToolResult(id, string(encoded), false)
 }
 
 func (s *mcpServer) buildDiscoverOpts() discoverOptions {
 	st := loadPersistedState(s.dataDir)
-	if s.discoverOpts != nil {
-		cp := *s.discoverOpts
-		if cp.DataDir == "" {
-			cp.DataDir = s.dataDir
-		}
-		cp.TargetMode = normalizeTargetMode(s.settings.TargetMode)
-		cp.InstalledTargets = st.InstalledTargets
-		return cp
-	}
-	exe, _ := os.Executable()
-	return discoverOptions{
-		DataDir:          s.dataDir,
-		TargetMode:       normalizeTargetMode(s.settings.TargetMode),
-		InstalledTargets: st.InstalledTargets,
-		SidecarBinary:    exe,
-	}
+	return buildDiscoverOptions(s.dataDir, s.settings.TargetMode, st.InstalledTargets, s.discoverOpts)
 }
 
 func (s *mcpServer) executeAction(ctx context.Context, args map[string]any) (any, error) {
@@ -224,8 +190,7 @@ func (s *mcpServer) executeAction(ctx context.Context, args map[string]any) (any
 	}
 	switch action {
 	case "status":
-		targets, statuses := s.inspectFiltered(ctx, strVal(params["target"]))
-		_ = targets
+		_, statuses := s.inspectFiltered(ctx, strVal(params["target"]))
 		return map[string]any{
 			"enabled":               true,
 			"target_mode":           normalizeTargetMode(s.settings.TargetMode),

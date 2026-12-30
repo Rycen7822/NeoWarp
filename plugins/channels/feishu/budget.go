@@ -76,8 +76,7 @@ func hoistForbiddenChildren(el map[string]any, insideCollapsible bool) (map[stri
 
 	nextInside := insideCollapsible || tag == "collapsible_panel"
 	var hoisted []map[string]any
-
-	if children, ok := extractElementSlice(el["elements"]); ok {
+	transformChildLists(el, func(children []map[string]any) []map[string]any {
 		kept := make([]map[string]any, 0, len(children))
 		for _, child := range children {
 			c, lifted := hoistForbiddenChildren(child, nextInside)
@@ -86,25 +85,8 @@ func hoistForbiddenChildren(el map[string]any, insideCollapsible bool) (map[stri
 			}
 			hoisted = append(hoisted, lifted...)
 		}
-		el["elements"] = kept
-	}
-
-	if cols, ok := extractElementSlice(el["columns"]); ok {
-		for _, col := range cols {
-			if colChildren, ok := extractElementSlice(col["elements"]); ok {
-				kept := make([]map[string]any, 0, len(colChildren))
-				for _, child := range colChildren {
-					c, lifted := hoistForbiddenChildren(child, nextInside)
-					if c != nil {
-						kept = append(kept, c)
-					}
-					hoisted = append(hoisted, lifted...)
-				}
-				col["elements"] = kept
-			}
-		}
-		el["columns"] = cols
-	}
+		return kept
+	})
 	return el, hoisted
 }
 
@@ -223,7 +205,7 @@ func collectLeavesAndForms(el map[string]any, insideForm bool) ([]map[string]any
 	}
 	var out []map[string]any
 	var forms []map[string]any
-	if children, ok := extractElementSlice(el["elements"]); ok {
+	forEachChildList(el, func(children []map[string]any) bool {
 		for _, child := range children {
 			if childTag, _ := child["tag"].(string); childTag == "form" {
 				forms = append(forms, child)
@@ -233,22 +215,8 @@ func collectLeavesAndForms(el map[string]any, insideForm bool) ([]map[string]any
 			out = append(out, sub...)
 			forms = append(forms, lf...)
 		}
-	}
-	if cols, ok := extractElementSlice(el["columns"]); ok {
-		for _, col := range cols {
-			if colChildren, ok := extractElementSlice(col["elements"]); ok {
-				for _, child := range colChildren {
-					if childTag, _ := child["tag"].(string); childTag == "form" {
-						forms = append(forms, child)
-						continue
-					}
-					sub, lf := collectLeavesAndForms(child, insideForm)
-					out = append(out, sub...)
-					forms = append(forms, lf...)
-				}
-			}
-		}
-	}
+		return true
+	})
 	return out, forms
 }
 
@@ -297,23 +265,12 @@ func capChartsAndTables(el map[string]any, charts, tables *int) map[string]any {
 		*tables++
 		return el
 	}
-	if children, ok := extractElementSlice(el["elements"]); ok {
+	transformChildLists(el, func(children []map[string]any) []map[string]any {
 		for i, child := range children {
 			children[i] = capChartsAndTables(child, charts, tables)
 		}
-		el["elements"] = children
-	}
-	if cols, ok := extractElementSlice(el["columns"]); ok {
-		for _, col := range cols {
-			if colChildren, ok := extractElementSlice(col["elements"]); ok {
-				for i, child := range colChildren {
-					colChildren[i] = capChartsAndTables(child, charts, tables)
-				}
-				col["elements"] = colChildren
-			}
-		}
-		el["columns"] = cols
-	}
+		return children
+	})
 	return el
 }
 
@@ -442,22 +399,50 @@ func anyElementMatches(
 			return true
 		}
 		nextInside := inside || tag == scopeTag
-		if children, ok := extractElementSlice(el["elements"]); ok {
+		matched := false
+		forEachChildList(el, func(children []map[string]any) bool {
 			if anyElementMatches(children, nextInside, scopeTag, match) {
-				return true
+				matched = true
+				return false
+			}
+			return true
+		})
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func transformChildLists(el map[string]any, fn func([]map[string]any) []map[string]any) {
+	if children, ok := extractElementSlice(el["elements"]); ok {
+		el["elements"] = fn(children)
+	}
+	if cols, ok := extractElementSlice(el["columns"]); ok {
+		for _, col := range cols {
+			if colChildren, ok := extractElementSlice(col["elements"]); ok {
+				col["elements"] = fn(colChildren)
 			}
 		}
-		if cols, ok := extractElementSlice(el["columns"]); ok {
-			for _, col := range cols {
-				if colChildren, ok := extractElementSlice(col["elements"]); ok {
-					if anyElementMatches(colChildren, nextInside, scopeTag, match) {
-						return true
-					}
+		el["columns"] = cols
+	}
+}
+
+func forEachChildList(el map[string]any, fn func([]map[string]any) bool) {
+	if children, ok := extractElementSlice(el["elements"]); ok {
+		if !fn(children) {
+			return
+		}
+	}
+	if cols, ok := extractElementSlice(el["columns"]); ok {
+		for _, col := range cols {
+			if colChildren, ok := extractElementSlice(col["elements"]); ok {
+				if !fn(colChildren) {
+					return
 				}
 			}
 		}
 	}
-	return false
 }
 
 func extractElementSlice(raw any) ([]map[string]any, bool) {

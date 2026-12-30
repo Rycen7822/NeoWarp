@@ -53,38 +53,40 @@ type heartbeat struct {
 	UpdatedAtTime     *time.Time `json:"-"`
 }
 
-func outboxDir(dataDir, targetKey string) string {
-	return filepath.Join(queueRoot(dataDir), "outbox", targetKey)
+type queuePaths struct {
+	root         string
+	outbox       string
+	receipts     string
+	heartbeat    string
+	uninstallSig string
+	sessionsReq  string
+	sessionsResp string
 }
 
-func receiptsDir(dataDir, targetKey string) string {
-	return filepath.Join(queueRoot(dataDir), "receipts", targetKey)
+func newQueuePaths(root, targetKey string) queuePaths {
+	return queuePaths{
+		root:         root,
+		outbox:       filepath.Join(root, "outbox", targetKey),
+		receipts:     filepath.Join(root, "receipts", targetKey),
+		heartbeat:    filepath.Join(root, "heartbeat", targetKey+".json"),
+		uninstallSig: filepath.Join(root, "control", targetKey+".uninstall"),
+		sessionsReq:  filepath.Join(root, "requests", targetKey, "sessions.req"),
+		sessionsResp: filepath.Join(root, "responses", targetKey, "sessions.json"),
+	}
 }
 
-func heartbeatPath(dataDir, targetKey string) string {
-	return filepath.Join(queueRoot(dataDir), "heartbeat", targetKey+".json")
+func dataDirQueuePaths(dataDir, targetKey string) queuePaths {
+	return newQueuePaths(queueRoot(dataDir), targetKey)
 }
 
-func uninstallSignalPath(dataDir, targetKey string) string {
-	return filepath.Join(queueRoot(dataDir), "control", targetKey+".uninstall")
-}
-
-func sessionsRequestPath(dataDir, targetKey string) string {
-	return filepath.Join(queueRoot(dataDir), "requests", targetKey, "sessions.req")
-}
-
-func sessionsResponsePath(dataDir, targetKey string) string {
-	return filepath.Join(queueRoot(dataDir), "responses", targetKey, "sessions.json")
-}
-
-func ensureQueueDirs(dataDir, targetKey string) error {
+func (qp queuePaths) ensureDirs() error {
 	dirs := []string{
-		outboxDir(dataDir, targetKey),
-		receiptsDir(dataDir, targetKey),
-		filepath.Join(queueRoot(dataDir), "heartbeat"),
-		filepath.Join(queueRoot(dataDir), "control"),
-		filepath.Join(queueRoot(dataDir), "requests", targetKey),
-		filepath.Join(queueRoot(dataDir), "responses", targetKey),
+		qp.outbox,
+		qp.receipts,
+		filepath.Dir(qp.heartbeat),
+		filepath.Dir(qp.uninstallSig),
+		filepath.Dir(qp.sessionsReq),
+		filepath.Dir(qp.sessionsResp),
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -94,28 +96,21 @@ func ensureQueueDirs(dataDir, targetKey string) error {
 	return nil
 }
 
+func removeIfExists(p string) error {
+	err := os.Remove(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func writeUninstallSignal(dataDir, targetKey string) error {
-	return writeFileAtomic(uninstallSignalPath(dataDir, targetKey), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
-}
-
-func clearUninstallSignal(dataDir, targetKey string) error {
-	err := os.Remove(uninstallSignalPath(dataDir, targetKey))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-func removeHeartbeat(dataDir, targetKey string) error {
-	err := os.Remove(heartbeatPath(dataDir, targetKey))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	qp := dataDirQueuePaths(dataDir, targetKey)
+	return writeFileAtomic(qp.uninstallSig, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 }
 
 func readHeartbeat(dataDir, targetKey string) (heartbeat, error) {
-	raw, err := os.ReadFile(heartbeatPath(dataDir, targetKey))
+	raw, err := os.ReadFile(dataDirQueuePaths(dataDir, targetKey).heartbeat)
 	if err != nil {
 		return heartbeat{}, err
 	}
@@ -204,62 +199,73 @@ func enqueueMessage(dataDir, targetKey string, msg outboxMessage) (outboxMessage
 	if msg.ExpiresAt == "" {
 		msg.ExpiresAt = now.Add(defaultMsgTTL).Format(time.RFC3339Nano)
 	}
-	if err := ensureQueueDirs(dataDir, targetKey); err != nil {
+	qp := dataDirQueuePaths(dataDir, targetKey)
+	if err := qp.ensureDirs(); err != nil {
 		return outboxMessage{}, err
 	}
-	raw, err := marshalPrettyJSON(msg)
-	if err != nil {
-		return outboxMessage{}, err
-	}
-	dst := filepath.Join(outboxDir(dataDir, targetKey), msg.MessageID+".json")
-	if err := writeFileAtomic(dst, raw, 0o600); err != nil {
+	dst := filepath.Join(qp.outbox, msg.MessageID+".json")
+	if err := writeJSONAtomic(dst, msg, 0o600); err != nil {
 		return outboxMessage{}, err
 	}
 	return msg, nil
 }
 
-func waitReceipt(ctx context.Context, dataDir, targetKey, msgID string, wait time.Duration) (receipt, bool, error) {
+func pollUntil(ctx context.Context, wait, interval time.Duration, check func() (bool, error)) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	deadline := time.Now().Add(wait)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		done, err := check()
+		if err != nil || done {
+			return done, err
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitReceipt(ctx context.Context, dataDir, targetKey, msgID string, wait time.Duration) (receipt, bool, error) {
 	if wait <= 0 {
 		wait = time.Duration(defaultWaitMs) * time.Millisecond
 	}
 	if wait > defaultWaitMax {
 		wait = defaultWaitMax
 	}
-	p := filepath.Join(receiptsDir(dataDir, targetKey), msgID+".json")
-	deadline := time.Now().Add(wait)
-	ticker := time.NewTicker(60 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if raw, err := os.ReadFile(p); err == nil {
-			var r receipt
-			if json.Unmarshal(raw, &r) == nil {
-				return r, true, nil
-			}
+	p := filepath.Join(dataDirQueuePaths(dataDir, targetKey).receipts, msgID+".json")
+	var got receipt
+	ok, err := pollUntil(ctx, wait, 60*time.Millisecond, func() (bool, error) {
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return false, nil
 		}
-		if time.Now().After(deadline) {
-			return receipt{}, false, nil
+		if json.Unmarshal(raw, &got) != nil {
+			return false, nil
 		}
-		select {
-		case <-ctx.Done():
-			return receipt{}, false, ctx.Err()
-		case <-ticker.C:
-		}
-	}
+		return true, nil
+	})
+	return got, ok, err
 }
 
 func pruneExpired(dataDir, targetKey string, now time.Time) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	if entries, err := os.ReadDir(outboxDir(dataDir, targetKey)); err == nil {
+	qp := dataDirQueuePaths(dataDir, targetKey)
+	if entries, err := os.ReadDir(qp.outbox); err == nil {
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 				continue
 			}
-			p := filepath.Join(outboxDir(dataDir, targetKey), e.Name())
+			p := filepath.Join(qp.outbox, e.Name())
 			raw, rerr := os.ReadFile(p)
 			if rerr != nil {
 				continue
@@ -273,14 +279,14 @@ func pruneExpired(dataDir, targetKey string, now time.Time) {
 			}
 		}
 	}
-	if entries, err := os.ReadDir(receiptsDir(dataDir, targetKey)); err == nil {
+	if entries, err := os.ReadDir(qp.receipts); err == nil {
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 				continue
 			}
 			info, ierr := e.Info()
 			if ierr == nil && now.Sub(info.ModTime()) > receiptRetention {
-				_ = os.Remove(filepath.Join(receiptsDir(dataDir, targetKey), e.Name()))
+				_ = os.Remove(filepath.Join(qp.receipts, e.Name()))
 			}
 		}
 	}

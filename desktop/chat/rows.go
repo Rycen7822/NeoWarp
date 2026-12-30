@@ -3818,22 +3818,18 @@ func renderReactiveToolOutputDrawer(
 		shown     string
 		truncated bool
 	}
-	argsDisplay := ui.NewMemo(func() outputDisplaySpec {
-		raw := argsMemo.Get()
-		preview, truncated := truncateRunes(raw, ToolOutputMaxPreviewRunes)
-		if !truncated || showFull.Get() {
-			return outputDisplaySpec{shown: raw, truncated: false}
-		}
-		return outputDisplaySpec{shown: preview, truncated: true}
-	})
-	outDisplay := ui.NewMemo(func() outputDisplaySpec {
-		output := outMemo.Get()
-		preview, truncated := truncateRunes(output, ToolOutputMaxPreviewRunes)
-		if !truncated || showFull.Get() {
-			return outputDisplaySpec{shown: output, truncated: false}
-		}
-		return outputDisplaySpec{shown: preview, truncated: true}
-	})
+	makeDisplayMemo := func(src *ui.Memo[string]) *ui.Memo[outputDisplaySpec] {
+		return ui.NewMemo(func() outputDisplaySpec {
+			raw := src.Get()
+			preview, truncated := truncateRunes(raw, ToolOutputMaxPreviewRunes)
+			if !truncated || showFull.Get() {
+				return outputDisplaySpec{shown: raw, truncated: false}
+			}
+			return outputDisplaySpec{shown: preview, truncated: true}
+		})
+	}
+	argsDisplay := makeDisplayMemo(argsMemo)
+	outDisplay := makeDisplayMemo(outMemo)
 	var (
 		cachedCmdKey   string
 		cachedCmdSpans []ui.Span
@@ -3856,24 +3852,22 @@ func renderReactiveToolOutputDrawer(
 		cachedCmdSpans = spans
 		return spans
 	}, sameSpanSlicePtr)
-	argsSpansMemo := ui.NewMemoFunc(func() []ui.Span {
-		ct := resolveChatTokens(t, state.FontScale.Get())
-		disp := argsDisplay.Get()
-		spans := argsCache.build(ct, disp.shown, false)
-		if findQ := activeFindQuery(state); findQ != "" {
-			return applyFindHighlightToSpans(spans, findQ, ct.FindMatchBG)
-		}
-		return spans
-	}, sameSpanSlicePtr)
-	outSpansMemo := ui.NewMemoFunc(func() []ui.Span {
-		ct := resolveChatTokens(t, state.FontScale.Get())
-		disp := outDisplay.Get()
-		spans := outCache.build(ct, disp.shown, isErrorMemo.Get())
-		if findQ := activeFindQuery(state); findQ != "" {
-			return applyFindHighlightToSpans(spans, findQ, ct.FindMatchBG)
-		}
-		return spans
-	}, sameSpanSlicePtr)
+	makeHighlightedSpansMemo := func(
+		dispMemo *ui.Memo[outputDisplaySpec],
+		cache *toolOutputHighlightCache,
+		isErr func() bool,
+	) *ui.Memo[[]ui.Span] {
+		return ui.NewMemoFunc(func() []ui.Span {
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			spans := cache.build(ct, dispMemo.Get().shown, isErr())
+			if findQ := activeFindQuery(state); findQ != "" {
+				return applyFindHighlightToSpans(spans, findQ, ct.FindMatchBG)
+			}
+			return spans
+		}, sameSpanSlicePtr)
+	}
+	argsSpansMemo := makeHighlightedSpansMemo(argsDisplay, &argsCache, func() bool { return false })
+	outSpansMemo := makeHighlightedSpansMemo(outDisplay, &outCache, isErrorMemo.Get)
 	outputTruncatedMemo := ui.NewMemo(func() bool {
 		blk := blkMemo.Get()
 		return blk != nil && blk.OutputTruncated
@@ -3988,14 +3982,17 @@ func renderReactiveToolOutputDrawer(
 				}),
 			)
 		})
-		ui.Show(hasArgs, func() {
-			ui.Text(t.T(i18n.KeyChatToolArguments)).Style(
+		renderDrawerLabel := func(label string) {
+			ui.Text(label).Style(
 				s.TextColor(baseCT.HintInk),
 				s.Dynamic(func() s.Attr {
 					ct := resolveChatTokens(t, state.FontScale.Get())
 					return ct.sansStyle(ct.CaptionSize, s.Medium)
 				}),
 			)
+		}
+		ui.Show(hasArgs, func() {
+			renderDrawerLabel(t.T(i18n.KeyChatToolArguments))
 			ui.Spans(argsSpansMemo).Style(
 				s.Width(s.Fill),
 				s.Dynamic(func() s.Attr {
@@ -4006,13 +4003,7 @@ func renderReactiveToolOutputDrawer(
 		})
 		ui.Show(showArgsOutDivider, func() {
 			ui.Box().Style(s.Width(s.Fill), s.Height(baseCT.BorderWidth), s.Background(baseCT.HairlineSubtle))
-			ui.Text(t.T(i18n.KeyChatToolOutput)).Style(
-				s.TextColor(baseCT.HintInk),
-				s.Dynamic(func() s.Attr {
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					return ct.sansStyle(ct.CaptionSize, s.Medium)
-				}),
-			)
+			renderDrawerLabel(t.T(i18n.KeyChatToolOutput))
 		})
 		ui.Show(hasOut, func() {
 			ui.Spans(outSpansMemo).Style(

@@ -77,16 +77,23 @@ func collectLiveHostLeaseVersions(appRoot string, extraDataDirs ...string) []str
 	dataDirs := collectLeaseDataDirs(appRoot, extraDataDirs)
 	seenVer := make(map[string]struct{})
 	var out []string
+	addVer := func(ver string) {
+		if ver == "" {
+			return
+		}
+		key := strings.ToLower(ver)
+		if _, ok := seenVer[key]; ok {
+			return
+		}
+		seenVer[key] = struct{}{}
+		out = append(out, ver)
+	}
 	for _, dataDir := range dataDirs {
 		if raw, err := os.ReadFile(filepath.Join(dataDir, "run", "gui-health.json")); err == nil {
 			var gh shimGUIHealthRecord
 			if json.Unmarshal(raw, &gh) == nil && gh.PID > 0 && isSameProcess(gh.PID, "", 0) {
 				if ver := strings.TrimSpace(gh.Version); ver != "" && ver != "1.0.0-dev" {
-					key := strings.ToLower(ver)
-					if _, ok := seenVer[key]; !ok {
-						seenVer[key] = struct{}{}
-						out = append(out, ver)
-					}
+					addVer(ver)
 				}
 			}
 		}
@@ -114,15 +121,7 @@ func collectLiveHostLeaseVersions(appRoot string, extraDataDirs ...string) []str
 			if ver == "" || ver == "1.0.0-dev" {
 				ver = resolveVersionFromExePath(lease.ExePath)
 			}
-			if ver == "" {
-				continue
-			}
-			key := strings.ToLower(ver)
-			if _, ok := seenVer[key]; ok {
-				continue
-			}
-			seenVer[key] = struct{}{}
-			out = append(out, ver)
+			addVer(ver)
 		}
 	}
 	return out

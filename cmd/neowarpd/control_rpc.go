@@ -1503,13 +1503,17 @@ func argBool(m map[string]any, key string) bool {
 }
 
 func argInt(m map[string]any, key string) int {
+	return int(argInt64(m, key))
+}
+
+func argInt64(m map[string]any, key string) int64 {
 	switch v := m[key].(type) {
-	case int:
-		return v
 	case int64:
-		return int(v)
+		return v
+	case int:
+		return int64(v)
 	case float64:
-		return int(v)
+		return int64(v)
 	default:
 		return 0
 	}

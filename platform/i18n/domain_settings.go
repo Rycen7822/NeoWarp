@@ -314,7 +314,6 @@ const (
 	KeySettingsChannelsCopied                 Key = "settings.channels.copied"
 	KeySettingsChannelsActiveWatches          Key = "settings.channels.active_watches"
 	KeySettingsChannelsDaemonOffline          Key = "settings.channels.daemon_offline"
-	KeySettingsChannelsRequired               Key = "settings.channels.required"
 	KeySettingsChannelsDefaultBot             Key = "settings.channels.default_bot"
 	KeySettingsChannelsDefaultBotDesc         Key = "settings.channels.default_bot_desc"
 	KeySettingsChannelsDefaultBotNone         Key = "settings.channels.default_bot_none"
@@ -794,7 +793,6 @@ func init() {
 			en: "Connect to background daemon to load or manage channel plugins.",
 			zh: "连接后台守护进程后即可加载与管理远程通道插件。",
 		},
-		KeySettingsChannelsRequired:   {en: "Required", zh: "必填"},
 		KeySettingsChannelsDefaultBot: {en: "Default bound Bot", zh: "默认绑定 Bot"},
 		KeySettingsChannelsDefaultBotDesc: {
 			en: "Route messages, approvals, and scheduled updates for this channel to a NeoWarp Bot (override per chat with /bot use).",

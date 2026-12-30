@@ -197,34 +197,32 @@ func querySessionsViaSidecar(ctx context.Context, dataDir, targetKey string, lim
 	if err != nil || hb.UpdatedAtTime == nil || time.Since(*hb.UpdatedAtTime) > heartbeatFreshness {
 		return nil, false
 	}
-	reqPath := sessionsRequestPath(dataDir, targetKey)
-	respPath := sessionsResponsePath(dataDir, targetKey)
-	_ = os.Remove(respPath)
-	reqBody, _ := marshalPrettyJSON(map[string]any{"limit": limit, "requested_at": time.Now().UTC().Format(time.RFC3339Nano)})
-	if err := writeFileAtomic(reqPath, reqBody, 0o600); err != nil {
+	qp := dataDirQueuePaths(dataDir, targetKey)
+	_ = os.Remove(qp.sessionsResp)
+	reqDoc := map[string]any{"limit": limit, "requested_at": time.Now().UTC().Format(time.RFC3339Nano)}
+	if err := writeJSONAtomic(qp.sessionsReq, reqDoc, 0o600); err != nil {
 		return nil, false
 	}
-	deadline := time.Now().Add(sidecarQueryWaitLimit)
-	ticker := time.NewTicker(60 * time.Millisecond)
-	defer ticker.Stop()
-	for time.Now().Before(deadline) {
-		if raw, rerr := os.ReadFile(respPath); rerr == nil {
-			var doc struct {
-				Sessions []sessionSummary `json:"sessions"`
-				Error    string           `json:"error"`
-			}
-			if json.Unmarshal(raw, &doc) == nil && doc.Error == "" {
-				return doc.Sessions, true
-			}
-			return nil, false
+	var sessions []sessionSummary
+	ok, err := pollUntil(ctx, sidecarQueryWaitLimit, 60*time.Millisecond, func() (bool, error) {
+		raw, rerr := os.ReadFile(qp.sessionsResp)
+		if rerr != nil {
+			return false, nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil, false
-		case <-ticker.C:
+		var doc struct {
+			Sessions []sessionSummary `json:"sessions"`
+			Error    string           `json:"error"`
 		}
+		if json.Unmarshal(raw, &doc) != nil || doc.Error != "" {
+			return false, errors.New("sidecar sessions query failed")
+		}
+		sessions = doc.Sessions
+		return true, nil
+	})
+	if err != nil || !ok {
+		return nil, false
 	}
-	return nil, false
+	return sessions, true
 }
 
 func querySessionsFromSnapshotCopy(ctx context.Context, dataDir, agyDataDir string, limit int) ([]sessionSummary, error) {
@@ -379,75 +377,92 @@ func resolveTranscriptFile(logsDir, filename, chunkKind string) string {
 	return latest
 }
 
-func readTailJSONLRecords(filePath string, limit int) ([]rawTranscriptRecord, error) {
+func scanFileTailWindows(
+	filePath string,
+	windows []int64,
+	onWindowStart func(),
+	onLine func([]byte),
+	done func() bool,
+) error {
 	f, err := os.Open(filePath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	size := info.Size()
-	windows := []int64{512 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024, size}
-	var lastRecords []rawTranscriptRecord
 	for _, win := range windows {
 		offset := int64(0)
 		if win > 0 && win < size {
 			offset = size - win
 		}
-		recs, rerr := scanJSONLRecordsFromOffset(f, offset, limit)
-		if rerr != nil {
-			return nil, rerr
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return err
 		}
-		lastRecords = recs
-		if len(recs) >= limit || offset == 0 {
-			return recs, nil
-		}
-	}
-	return lastRecords, nil
-}
-
-func scanJSONLRecordsFromOffset(f *os.File, offset int64, limit int) ([]rawTranscriptRecord, error) {
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-	reader := bufio.NewReaderSize(f, 64*1024)
-	if offset > 0 {
-		if _, err := reader.ReadBytes('\n'); err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-	}
-	ring := make([]rawTranscriptRecord, 0, limit)
-	for {
-		lineBytes, err := reader.ReadBytes('\n')
-		if len(lineBytes) > 0 {
-			line := strings.TrimSpace(string(lineBytes))
-			if line != "" {
-				var raw map[string]any
-				if json.Unmarshal([]byte(line), &raw) == nil {
-					rec := rawTranscriptRecord{raw: raw}
-					if idx, ok := raw["step_index"].(float64); ok {
-						rec.stepIndex = int(idx)
-						rec.hasStep = true
-					}
-					if len(ring) < limit {
-						ring = append(ring, rec)
-					} else {
-						copy(ring, ring[1:])
-						ring[len(ring)-1] = rec
-					}
-				}
+		reader := bufio.NewReaderSize(f, 64*1024)
+		if offset > 0 {
+			if _, err := reader.ReadBytes('\n'); err != nil && !errors.Is(err, io.EOF) {
+				return err
 			}
 		}
-		if errors.Is(err, io.EOF) {
-			break
+		if onWindowStart != nil {
+			onWindowStart()
 		}
-		if err != nil {
-			return nil, err
+		for {
+			lineBytes, rerr := reader.ReadBytes('\n')
+			if len(lineBytes) > 0 {
+				onLine(lineBytes)
+			}
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				return rerr
+			}
 		}
+		if done() || offset == 0 {
+			return nil
+		}
+	}
+	return nil
+}
+
+func readTailJSONLRecords(filePath string, limit int) ([]rawTranscriptRecord, error) {
+	windows := []int64{512 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024, 0}
+	var ring []rawTranscriptRecord
+	err := scanFileTailWindows(
+		filePath,
+		windows,
+		func() { ring = make([]rawTranscriptRecord, 0, limit) },
+		func(lineBytes []byte) {
+			line := strings.TrimSpace(string(lineBytes))
+			if line == "" {
+				return
+			}
+			var raw map[string]any
+			if json.Unmarshal([]byte(line), &raw) != nil {
+				return
+			}
+			rec := rawTranscriptRecord{raw: raw}
+			if idx, ok := raw["step_index"].(float64); ok {
+				rec.stepIndex = int(idx)
+				rec.hasStep = true
+			}
+			if len(ring) < limit {
+				ring = append(ring, rec)
+			} else {
+				copy(ring, ring[1:])
+				ring[len(ring)-1] = rec
+			}
+		},
+		func() bool { return len(ring) >= limit },
+	)
+	if err != nil {
+		return nil, err
 	}
 	return ring, nil
 }
@@ -475,48 +490,19 @@ func isFormalOutputEntry(raw map[string]any) bool {
 }
 
 func loadFullContentByStep(fullPath string, want map[int]struct{}) map[int]string {
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	size := info.Size()
-	windows := []int64{2 * 1024 * 1024, 8 * 1024 * 1024, 32 * 1024 * 1024, size}
+	windows := []int64{2 * 1024 * 1024, 8 * 1024 * 1024, 32 * 1024 * 1024, 0}
 	found := make(map[int]string, len(want))
-	for _, win := range windows {
-		offset := int64(0)
-		if win > 0 && win < size {
-			offset = size - win
-		}
-		if _, serr := f.Seek(offset, io.SeekStart); serr != nil {
-			break
-		}
-		reader := bufio.NewReaderSize(f, 64*1024)
-		if offset > 0 {
-			if _, rerr := reader.ReadBytes('\n'); rerr != nil && !errors.Is(rerr, io.EOF) {
-				break
+	_ = scanFileTailWindows(
+		fullPath,
+		windows,
+		nil,
+		func(lineBytes []byte) {
+			if step, content, ok := extractStepContent(lineBytes, want); ok {
+				found[step] = content
 			}
-		}
-		for {
-			lineBytes, rerr := reader.ReadBytes('\n')
-			if len(lineBytes) > 0 {
-				if step, content, ok := extractStepContent(lineBytes, want); ok {
-					found[step] = content
-				}
-			}
-			if errors.Is(rerr, io.EOF) || rerr != nil {
-				break
-			}
-		}
-		if len(found) >= len(want) || offset == 0 {
-			break
-		}
-	}
+		},
+		func() bool { return len(found) >= len(want) },
+	)
 	return found
 }
 

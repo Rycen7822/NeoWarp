@@ -51,16 +51,23 @@ func isMCPWrapperToolName(name string) bool {
 	}
 }
 
+var mcpToolPrefixes = [...]struct{ prefix, sep string }{
+	{"mcp__", "__"},
+	{"mcp:", ":"},
+}
+
 // IsMCPToolName reports whether name represents an MCP tool invocation.
 func IsMCPToolName(name string) bool {
 	if isMCPWrapperToolName(name) {
 		return true
 	}
 	lower := strings.ToLower(strings.TrimSpace(name))
-	if strings.HasPrefix(lower, "mcp__") && len(lower) > len("mcp__") {
-		return true
+	for _, p := range mcpToolPrefixes {
+		if strings.HasPrefix(lower, p.prefix) && len(lower) > len(p.prefix) {
+			return true
+		}
 	}
-	return strings.HasPrefix(lower, "mcp:") && len(lower) > len("mcp:")
+	return false
 }
 
 func isMCPToolBlock(b ToolBlock) bool {
@@ -100,23 +107,16 @@ func joinMCPDisplayName(server, tool string) string {
 func parsePrefixedMCPToolName(name string) (string, bool) {
 	trimmed := strings.TrimSpace(name)
 	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "mcp__") {
-		rest := strings.TrimSpace(trimmed[len("mcp__"):])
+	for _, p := range mcpToolPrefixes {
+		if !strings.HasPrefix(lower, p.prefix) {
+			continue
+		}
+		rest := strings.TrimSpace(trimmed[len(p.prefix):])
 		if rest == "" {
 			return "", true
 		}
-		if idx := strings.Index(rest, "__"); idx > 0 && idx+2 < len(rest) {
-			return joinMCPDisplayName(rest[:idx], rest[idx+2:]), true
-		}
-		return rest, true
-	}
-	if strings.HasPrefix(lower, "mcp:") {
-		rest := strings.TrimSpace(trimmed[len("mcp:"):])
-		if rest == "" {
-			return "", true
-		}
-		if idx := strings.IndexByte(rest, ':'); idx > 0 && idx+1 < len(rest) {
-			return joinMCPDisplayName(rest[:idx], rest[idx+1:]), true
+		if idx := strings.Index(rest, p.sep); idx > 0 && idx+len(p.sep) < len(rest) {
+			return joinMCPDisplayName(rest[:idx], rest[idx+len(p.sep):]), true
 		}
 		return rest, true
 	}
@@ -124,15 +124,6 @@ func parsePrefixedMCPToolName(name string) (string, bool) {
 }
 
 func mcpBlockDisplayName(b ToolBlock) string {
-	if strings.EqualFold(strings.TrimSpace(b.Kind), "mcp") {
-		if parsed, ok := parsePrefixedMCPToolName(b.Name); ok {
-			return parsed
-		}
-		if isMCPWrapperToolName(b.Name) {
-			return ""
-		}
-		return strings.TrimSpace(b.Name)
-	}
 	if parsed, ok := parsePrefixedMCPToolName(b.Name); ok {
 		return parsed
 	}
@@ -279,10 +270,7 @@ type mcpArgPair struct {
 	val any
 }
 
-func flattenMCPArgPairs(m map[string]any) []mcpArgPair {
-	if len(m) == 0 {
-		return nil
-	}
+func sortedMCPArgKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -290,6 +278,14 @@ func flattenMCPArgPairs(m map[string]any) []mcpArgPair {
 	sort.Slice(keys, func(i, j int) bool {
 		return compareMCPArgKeys(keys[i], keys[j])
 	})
+	return keys
+}
+
+func flattenMCPArgPairs(m map[string]any) []mcpArgPair {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := sortedMCPArgKeys(m)
 	pairs := make([]mcpArgPair, 0, len(keys))
 	for _, k := range keys {
 		v := m[k]
@@ -297,14 +293,7 @@ func flattenMCPArgPairs(m map[string]any) []mcpArgPair {
 			continue
 		}
 		if sub, isMap := v.(map[string]any); isMap && (strings.EqualFold(k, "params") || strings.EqualFold(k, "arguments")) {
-			subKeys := make([]string, 0, len(sub))
-			for sk := range sub {
-				subKeys = append(subKeys, sk)
-			}
-			sort.Slice(subKeys, func(i, j int) bool {
-				return compareMCPArgKeys(subKeys[i], subKeys[j])
-			})
-			for _, sk := range subKeys {
+			for _, sk := range sortedMCPArgKeys(sub) {
 				if sub[sk] != nil {
 					pairs = append(pairs, mcpArgPair{key: sk, val: sub[sk]})
 				}

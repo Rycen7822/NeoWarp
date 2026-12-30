@@ -154,11 +154,14 @@ func EffectiveQueryRefreshSeconds(
 	slot *QuerySlot,
 	ensureSlot func() *QuerySlot,
 ) (int, bool) {
-	if !IsPositiveRefresh(rawRefresh) {
+	clearLimitWarning := func() {
 		if ensureSlot != nil && slot != nil && slot.HasError && slot.ErrDiag.Code == "polling-limit-exceeded" {
 			slot.HasError = false
 			slot.ErrDiag = Diagnostic{}
 		}
+	}
+	if !IsPositiveRefresh(rawRefresh) {
+		clearLimitWarning()
 		return 0, false
 	}
 	rank := slices.Index(pollingIDs, id)
@@ -180,10 +183,7 @@ func EffectiveQueryRefreshSeconds(
 		}
 		return 0, false
 	}
-	if ensureSlot != nil && slot != nil && slot.HasError && slot.ErrDiag.Code == "polling-limit-exceeded" {
-		slot.HasError = false
-		slot.ErrDiag = Diagnostic{}
-	}
+	clearLimitWarning()
 	status := ""
 	errCount := 0
 	var idleSince time.Time
@@ -410,6 +410,38 @@ func (fs *FormStore) ExistingValue(formName, fieldName string) (any, bool) {
 	return nil, false
 }
 
+func (fs *FormStore) ensureFields(formName string) map[string]FormFieldValue {
+	if formName == "" {
+		if fs.pageFields == nil {
+			fs.pageFields = make(map[string]FormFieldValue)
+		}
+		return fs.pageFields
+	}
+	if fs.formFields == nil {
+		fs.formFields = make(map[string]map[string]FormFieldValue)
+	}
+	if fs.formFields[formName] == nil {
+		fs.formFields[formName] = make(map[string]FormFieldValue)
+	}
+	return fs.formFields[formName]
+}
+
+func (fs *FormStore) ensureBindings(formName string) map[string]string {
+	if formName == "" {
+		if fs.pageBindings == nil {
+			fs.pageBindings = make(map[string]string)
+		}
+		return fs.pageBindings
+	}
+	if fs.formBindings == nil {
+		fs.formBindings = make(map[string]map[string]string)
+	}
+	if fs.formBindings[formName] == nil {
+		fs.formBindings[formName] = make(map[string]string)
+	}
+	return fs.formBindings[formName]
+}
+
 func (fs *FormStore) Seed(formName, fieldName string, val any, componentType, boundVar string) {
 	if strings.TrimSpace(fieldName) == "" {
 		return
@@ -417,38 +449,12 @@ func (fs *FormStore) Seed(formName, fieldName string, val any, componentType, bo
 	if componentType == "" {
 		componentType = "input"
 	}
-	if formName == "" {
-		if fs.pageFields == nil {
-			fs.pageFields = make(map[string]FormFieldValue)
-		}
-		if boundVar != "" {
-			if fs.pageBindings == nil {
-				fs.pageBindings = make(map[string]string)
-			}
-			fs.pageBindings[fieldName] = boundVar
-		}
-		if _, exists := fs.pageFields[fieldName]; !exists || boundVar != "" {
-			fs.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-		}
-		return
-	}
-	if fs.formFields == nil {
-		fs.formFields = make(map[string]map[string]FormFieldValue)
-	}
-	if fs.formFields[formName] == nil {
-		fs.formFields[formName] = make(map[string]FormFieldValue)
-	}
+	fields := fs.ensureFields(formName)
 	if boundVar != "" {
-		if fs.formBindings == nil {
-			fs.formBindings = make(map[string]map[string]string)
-		}
-		if fs.formBindings[formName] == nil {
-			fs.formBindings[formName] = make(map[string]string)
-		}
-		fs.formBindings[formName][fieldName] = boundVar
+		fs.ensureBindings(formName)[fieldName] = boundVar
 	}
-	if _, exists := fs.formFields[formName][fieldName]; !exists || boundVar != "" {
-		fs.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+	if _, exists := fields[fieldName]; !exists || boundVar != "" {
+		fields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
 	}
 }
 
@@ -456,47 +462,28 @@ func (fs *FormStore) Set(formName, fieldName string, val any, componentType stri
 	if componentType == "" {
 		componentType = "input"
 	}
-	if formName == "" {
-		if fs.pageFields == nil {
-			fs.pageFields = make(map[string]FormFieldValue)
+	fs.ensureFields(formName)[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
+}
+
+func resetBoundFields(fields map[string]FormFieldValue, bindings map[string]string, stateVar, plainName string, def any) {
+	for fieldName, fv := range fields {
+		if (bindings != nil && bindings[fieldName] == stateVar) || fieldName == plainName {
+			if def == nil {
+				delete(fields, fieldName)
+			} else {
+				fv.Value = def
+				fields[fieldName] = fv
+			}
 		}
-		fs.pageFields[fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
-		return
 	}
-	if fs.formFields == nil {
-		fs.formFields = make(map[string]map[string]FormFieldValue)
-	}
-	if fs.formFields[formName] == nil {
-		fs.formFields[formName] = make(map[string]FormFieldValue)
-	}
-	fs.formFields[formName][fieldName] = FormFieldValue{Value: val, ComponentType: componentType}
 }
 
 func (fs *FormStore) ResetBoundVar(stateVar string, def any) {
 	plainName := strings.TrimPrefix(stateVar, "$")
 	for formName, fields := range fs.formFields {
-		bindings := fs.formBindings[formName]
-		for fieldName, fv := range fields {
-			if (bindings != nil && bindings[fieldName] == stateVar) || fieldName == plainName {
-				if def == nil {
-					delete(fields, fieldName)
-				} else {
-					fv.Value = def
-					fields[fieldName] = fv
-				}
-			}
-		}
+		resetBoundFields(fields, fs.formBindings[formName], stateVar, plainName, def)
 	}
-	for fieldName, fv := range fs.pageFields {
-		if fs.pageBindings[fieldName] == stateVar || fieldName == plainName {
-			if def == nil {
-				delete(fs.pageFields, fieldName)
-			} else {
-				fv.Value = def
-				fs.pageFields[fieldName] = fv
-			}
-		}
-	}
+	resetBoundFields(fs.pageFields, fs.pageBindings, stateVar, plainName, def)
 }
 
 func (fs *FormStore) Snapshot(
@@ -572,12 +559,7 @@ func (fs *FormStore) ImportSnapshot(namedForms map[string]map[string]FormFieldVa
 		if fn == "" || len(fields) == 0 {
 			continue
 		}
-		if fs.formFields == nil {
-			fs.formFields = make(map[string]map[string]FormFieldValue)
-		}
-		if fs.formFields[fn] == nil {
-			fs.formFields[fn] = make(map[string]FormFieldValue, len(fields))
-		}
+		dst := fs.ensureFields(fn)
 		for k, fv := range fields {
 			if strings.TrimSpace(k) == "" {
 				continue
@@ -586,7 +568,7 @@ func (fs *FormStore) ImportSnapshot(namedForms map[string]map[string]FormFieldVa
 			if ct == "" {
 				ct = "input"
 			}
-			fs.formFields[fn][k] = FormFieldValue{
+			dst[k] = FormFieldValue{
 				Value:         CloneSnapshotValue(fv.Value),
 				ComponentType: ct,
 			}
@@ -609,10 +591,7 @@ func (fs *FormStore) ImportSnapshot(namedForms map[string]map[string]FormFieldVa
 		if ct == "" {
 			ct = "input"
 		}
-		if fs.pageFields == nil {
-			fs.pageFields = make(map[string]FormFieldValue)
-		}
-		fs.pageFields[k] = FormFieldValue{
+		fs.ensureFields("")[k] = FormFieldValue{
 			Value:         CloneSnapshotValue(val),
 			ComponentType: ct,
 		}
@@ -1356,34 +1335,31 @@ func (rt *HeadlessRuntime) runStatementTarget(target string) bool {
 	if !isM {
 		return true
 	}
+	var mr MutationResult
+	ok := false
 	if tools == nil {
+		mr = MutationResult{Status: "error", ErrMsg: "tool not found"}
+	} else {
+		toolName, argsMap := EvalToolTarget(doc, rt, target, md.ToolExpr, md.ArgsExpr)
 		rt.mu.Lock()
-		rt.mutResults[target] = MutationResult{Status: "error", ErrMsg: "tool not found"}
+		rt.toolCalls = RecordToolCall(rt.toolCalls, toolName, argsMap)
 		rt.mu.Unlock()
-		rt.queryRev.Add(1)
-		rt.rev.Add(1)
-		return false
+		ctx, cancel := context.WithTimeout(context.Background(), headlessQueryTimeout)
+		res, err := tools(ctx, toolName, CloneToolArgs(argsMap))
+		cancel()
+		if err != nil {
+			mr = MutationResult{Status: "error", ErrMsg: err.Error()}
+		} else {
+			mr = MutationResult{Status: "success", Data: res}
+			ok = true
+		}
 	}
-	toolName, argsMap := EvalToolTarget(doc, rt, target, md.ToolExpr, md.ArgsExpr)
 	rt.mu.Lock()
-	rt.toolCalls = RecordToolCall(rt.toolCalls, toolName, argsMap)
-	rt.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), headlessQueryTimeout)
-	res, err := tools(ctx, toolName, CloneToolArgs(argsMap))
-	cancel()
-	rt.mu.Lock()
-	if err != nil {
-		rt.mutResults[target] = MutationResult{Status: "error", ErrMsg: err.Error()}
-		rt.mu.Unlock()
-		rt.queryRev.Add(1)
-		rt.rev.Add(1)
-		return false
-	}
-	rt.mutResults[target] = MutationResult{Status: "success", Data: res}
+	rt.mutResults[target] = mr
 	rt.mu.Unlock()
 	rt.queryRev.Add(1)
 	rt.rev.Add(1)
-	return true
+	return ok
 }
 
 // DispatchAction executes plan steps sequentially and forwards host actions to onEvent.

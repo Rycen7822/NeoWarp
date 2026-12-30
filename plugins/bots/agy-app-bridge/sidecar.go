@@ -56,48 +56,43 @@ func runSidecar(ctx context.Context, configPath string) error {
 
 	pluginRoot := filepath.Clean(filepath.Join(filepath.Dir(absCfg), "..", ".."))
 	managedMarker := filepath.Join(pluginRoot, managedMarkerFile)
-	outDir := filepath.Join(qRoot, "outbox", targetKey)
-	recDir := filepath.Join(qRoot, "receipts", targetKey)
-	hbPath := filepath.Join(qRoot, "heartbeat", targetKey+".json")
-	uninstallSig := filepath.Join(qRoot, "control", targetKey+".uninstall")
-	reqPath := filepath.Join(qRoot, "requests", targetKey, "sessions.req")
-	respPath := filepath.Join(qRoot, "responses", targetKey, "sessions.json")
+	qp := newQueuePaths(qRoot, targetKey)
 
-	_ = os.MkdirAll(outDir, 0o700)
-	_ = os.MkdirAll(recDir, 0o700)
-	defer func() { _ = os.Remove(hbPath) }()
+	_ = os.MkdirAll(qp.outbox, 0o700)
+	_ = os.MkdirAll(qp.receipts, 0o700)
+	defer func() { _ = os.Remove(qp.heartbeat) }()
 
 	var lastHB time.Time
 	ticker := time.NewTicker(sidecarPollInterval)
 	defer ticker.Stop()
 
 	for {
-		if shouldStopSidecar(ctx, uninstallSig, managedMarker) {
+		if shouldStopSidecar(ctx, qp.uninstallSig, managedMarker) {
 			return nil
 		}
 		baseCmd, cmdPath := resolveAgentAPICommand()
 		if lastHB.IsZero() || time.Since(lastHB) >= hbInterval {
-			writeSidecarHeartbeat(hbPath, cfg, cmdPath)
+			writeSidecarHeartbeat(qp.heartbeat, cfg, cmdPath)
 			lastHB = time.Now()
 		}
 		if cfg.AntigravityDataDir != "" {
-			if _, err := os.Stat(reqPath); err == nil {
-				handleSidecarSessionsReq(ctx, reqPath, respPath, cfg.AntigravityDataDir)
+			if _, err := os.Stat(qp.sessionsReq); err == nil {
+				handleSidecarSessionsReq(ctx, qp.sessionsReq, qp.sessionsResp, cfg.AntigravityDataDir)
 			}
 		}
-		if entries, err := os.ReadDir(outDir); err == nil {
+		if entries, err := os.ReadDir(qp.outbox); err == nil {
 			var files []string
 			for _, e := range entries {
 				if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && !strings.HasSuffix(e.Name(), ".tmp") {
-					files = append(files, filepath.Join(outDir, e.Name()))
+					files = append(files, filepath.Join(qp.outbox, e.Name()))
 				}
 			}
 			sort.Strings(files)
 			for _, msgPath := range files {
-				if shouldStopSidecar(ctx, uninstallSig, managedMarker) {
+				if shouldStopSidecar(ctx, qp.uninstallSig, managedMarker) {
 					return nil
 				}
-				processSidecarMessage(ctx, msgPath, recDir, baseCmd)
+				processSidecarMessage(ctx, msgPath, qp.receipts, baseCmd)
 			}
 		}
 		select {
@@ -163,9 +158,7 @@ func writeSidecarHeartbeat(hbPath string, cfg bridgeConfig, cmdPath string) {
 		AgentAPIPath:      cmdPath,
 		UpdatedAt:         time.Now().UTC().Format(time.RFC3339Nano),
 	}
-	if raw, err := marshalPrettyJSON(hb); err == nil {
-		_ = writeFileAtomic(hbPath, raw, 0o600)
-	}
+	_ = writeJSONAtomic(hbPath, hb, 0o600)
 }
 
 func handleSidecarSessionsReq(ctx context.Context, reqPath, respPath, agyDataDir string) {
@@ -188,9 +181,7 @@ func handleSidecarSessionsReq(ctx context.Context, reqPath, respPath, agyDataDir
 		doc["error"] = err.Error()
 		doc["sessions"] = []sessionSummary{}
 	}
-	if raw, merr := marshalPrettyJSON(doc); merr == nil {
-		_ = writeFileAtomic(respPath, raw, 0o600)
-	}
+	_ = writeJSONAtomic(respPath, doc, 0o600)
 	_ = os.Remove(reqPath)
 }
 
@@ -283,7 +274,5 @@ func writeSidecarReceipt(recDir, msgID, convID, status, stderrText string) {
 		Stderr:         stderrText,
 		SentAt:         time.Now().UTC().Format(time.RFC3339Nano),
 	}
-	if raw, err := marshalPrettyJSON(rec); err == nil {
-		_ = writeFileAtomic(filepath.Join(recDir, msgID+".json"), raw, 0o600)
-	}
+	_ = writeJSONAtomic(filepath.Join(recDir, msgID+".json"), rec, 0o600)
 }

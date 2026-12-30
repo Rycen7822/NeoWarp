@@ -83,17 +83,9 @@ func (s *edgeMCPStateStore) Load() ([]mcpserver.PersistedTokenRecord, error) {
 }
 
 func (s *edgeMCPStateStore) Save(records []mcpserver.PersistedTokenRecord) error {
-	s.mu.Lock()
-	s.doc.Version = 1
-	s.doc.Tokens = append([]mcpserver.PersistedTokenRecord(nil), records...)
-	raw, err := json.MarshalIndent(s.doc, "", "  ")
-	path := s.path
-	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	return writeEdgeAtomic0600(path, raw)
+	return s.updateMeta(func(doc *edgeMCPStateDoc) {
+		doc.Tokens = append([]mcpserver.PersistedTokenRecord(nil), records...)
+	})
 }
 
 func (s *edgeMCPStateStore) updateMeta(fn func(doc *edgeMCPStateDoc)) error {
@@ -239,6 +231,13 @@ func (g *edgeMCPGateway) listening() bool {
 	return g != nil && g.gateway != nil && g.gateway.Listening()
 }
 
+func edgeMCPURL(origin string) string {
+	if origin == "" {
+		return ""
+	}
+	return strings.TrimRight(origin, "/") + "/ade/mcp"
+}
+
 func (g *edgeMCPGateway) info(ensureStart bool) (rpcv1.EdgeMCPInfoResult, error) {
 	pluginEnabled, externalEnabled := g.mcpSrv.Policy()
 	if ensureStart {
@@ -248,10 +247,7 @@ func (g *edgeMCPGateway) info(ensureStart bool) (rpcv1.EdgeMCPInfoResult, error)
 	}
 	origin := g.gateway.Origin()
 	port := g.gateway.Port()
-	mcpURL := ""
-	if origin != "" {
-		mcpURL = strings.TrimRight(origin, "/") + "/ade/mcp"
-	}
+	mcpURL := edgeMCPURL(origin)
 	return rpcv1.EdgeMCPInfoResult{
 		Enabled:                pluginEnabled,
 		ExternalEnabled:        externalEnabled,
@@ -538,9 +534,9 @@ func (s *edgeServer) handleEdgeMCPConfigure(_ context.Context, raw json.RawMessa
 	var extToken string
 	if nextPlugin && nextExt {
 		s.mcp.mu.RLock()
-		cachedExt := s.mcp.externalRawTok
+		extToken = s.mcp.externalRawTok
 		s.mcp.mu.RUnlock()
-		if params.ResetExternalToken || (cachedExt == "" && s.mcp.mcpSrv.ExternalTokenID() == "") {
+		if params.ResetExternalToken || (extToken == "" && s.mcp.mcpSrv.ExternalTokenID() == "") {
 			tok, _, err := s.mcp.mcpSrv.ResetExternalTokenWithID()
 			if err != nil {
 				return nil, err
@@ -549,8 +545,6 @@ func (s *edgeServer) handleEdgeMCPConfigure(_ context.Context, raw json.RawMessa
 			s.mcp.externalRawTok = tok
 			s.mcp.mu.Unlock()
 			extToken = tok
-		} else {
-			extToken = cachedExt
 		}
 	} else {
 		s.mcp.mu.Lock()
@@ -616,7 +610,7 @@ func (s *edgeServer) handleEdgeMCPMintToken(_ context.Context, raw json.RawMessa
 		}
 		return nil, invalidEdgeParamsErr(err)
 	}
-	mcpURL := strings.TrimRight(origin, "/") + "/ade/mcp"
+	mcpURL := edgeMCPURL(origin)
 	return rpcv1.EdgeMCPMintTokenResult{
 		Token:   tok,
 		TokenID: tokenID,
@@ -662,7 +656,7 @@ func (s *edgeServer) handleEdgeMCPResetExternal(_ context.Context, _ json.RawMes
 	s.mcp.mu.Lock()
 	s.mcp.externalRawTok = tok
 	s.mcp.mu.Unlock()
-	mcpURL := strings.TrimRight(origin, "/") + "/ade/mcp"
+	mcpURL := edgeMCPURL(origin)
 	return rpcv1.EdgeMCPResetExternalResult{
 		Token:   tok,
 		TokenID: tokenID,

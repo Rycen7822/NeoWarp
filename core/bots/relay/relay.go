@@ -106,20 +106,20 @@ func RelayToolURL(origin string, scope RelayScope, credentialID string, normaliz
 	if scope == ScopeHost {
 		seg = "mcp-servers"
 	}
-	suffix := ""
-	if normalizeForAgy {
-		suffix = "?normalize=array-items"
-	}
-	return strings.TrimRight(origin, "/") + "/" + seg + "/" + credentialID + "/mcp" + suffix
+	return relayEndpointURL(origin, seg, credentialID, normalizeForAgy)
 }
 
 // RelayProcessURL formats a hosted stdio-process MCP relay endpoint URL.
 func RelayProcessURL(origin, processID string, normalizeForAgy bool) string {
+	return relayEndpointURL(origin, "mcp-processes", processID, normalizeForAgy)
+}
+
+func relayEndpointURL(origin, segment, id string, normalizeForAgy bool) string {
 	suffix := ""
 	if normalizeForAgy {
 		suffix = "?normalize=array-items"
 	}
-	return strings.TrimRight(origin, "/") + "/mcp-processes/" + processID + "/mcp" + suffix
+	return strings.TrimRight(origin, "/") + "/" + segment + "/" + id + "/mcp" + suffix
 }
 
 // ParseRelayPath validates and parses a BotToolRelay request path and query string.
@@ -393,10 +393,32 @@ func (r *BotToolRelay) loadPersistedGrants() {
 				Host: rec.HostFolder,
 			},
 		}
-		if r.hashesOf[owner] == nil {
-			r.hashesOf[owner] = make(map[string]struct{})
+		r.addOwnerHashLocked(owner, h)
+	}
+}
+
+func (r *BotToolRelay) addOwnerHashLocked(owner, hash string) {
+	if r.hashesOf[owner] == nil {
+		r.hashesOf[owner] = make(map[string]struct{})
+	}
+	r.hashesOf[owner][hash] = struct{}{}
+}
+
+func (r *BotToolRelay) pruneOwnerHashesLocked(owner, keepHash string, maxHashes int) {
+	hashes := r.hashesOf[owner]
+	if len(hashes) <= maxHashes {
+		return
+	}
+	extras := make([]string, 0, len(hashes))
+	for h := range hashes {
+		if h != keepHash {
+			extras = append(extras, h)
 		}
-		r.hashesOf[owner][h] = struct{}{}
+	}
+	sort.Strings(extras)
+	for _, drop := range extras[:len(hashes)-maxHashes] {
+		delete(hashes, drop)
+		delete(r.grants, drop)
 	}
 }
 
@@ -505,16 +527,28 @@ func (r *BotToolRelay) Grant(owner string, folders RelayFolders, opts GrantOptio
 		}
 	}
 
+	res, snap, err := r.grantLocked(owner, resolved, opts)
+	if err != nil {
+		return GrantResult{}, err
+	}
+	r.savePersistedGrants(snap)
+	return res, nil
+}
+
+func (r *BotToolRelay) grantLocked(
+	owner string,
+	resolved RelayFolders,
+	opts GrantOptions,
+) (GrantResult, []persistedGrantRecord, error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	if opts.ExpectedBotRevocationGen != nil && *opts.ExpectedBotRevocationGen != r.botRev[owner].gen {
-		r.mu.Unlock()
-		return GrantResult{}, errors.New("bots/relay: stale bot revocation generation")
+		return GrantResult{}, nil, errors.New("bots/relay: stale bot revocation generation")
 	}
 	origin, err := r.ensureListeningLocked()
 	if err != nil {
-		r.mu.Unlock()
-		return GrantResult{}, err
+		return GrantResult{}, nil, err
 	}
 	staleHost := resolved.Host != "" &&
 		opts.ExpectedHostRevocationGen != nil &&
@@ -536,8 +570,7 @@ func (r *BotToolRelay) Grant(owner string, folders RelayFolders, opts GrantOptio
 	if tok == "" {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
-			r.mu.Unlock()
-			return GrantResult{}, err
+			return GrantResult{}, nil, err
 		}
 		tok = base64.RawURLEncoding.EncodeToString(raw[:])
 		r.tokens[owner] = tok
@@ -549,30 +582,9 @@ func (r *BotToolRelay) Grant(owner string, folders RelayFolders, opts GrantOptio
 		}
 	}
 	r.grants[h] = &tokenGrant{owner: owner, folders: resolved}
-	if r.hashesOf[owner] == nil {
-		r.hashesOf[owner] = make(map[string]struct{})
-	}
-	r.hashesOf[owner][h] = struct{}{}
-	const maxHashesPerOwner = 8
-	if len(r.hashesOf[owner]) > maxHashesPerOwner {
-		var extras []string
-		for existingHash := range r.hashesOf[owner] {
-			if existingHash != h {
-				extras = append(extras, existingHash)
-			}
-		}
-		sort.Strings(extras)
-		for len(r.hashesOf[owner]) > maxHashesPerOwner && len(extras) > 0 {
-			drop := extras[0]
-			extras = extras[1:]
-			delete(r.hashesOf[owner], drop)
-			delete(r.grants, drop)
-		}
-	}
-	snap := r.snapshotPersistedGrantsLocked()
-	r.mu.Unlock()
-	r.savePersistedGrants(snap)
-	return GrantResult{Origin: origin, Token: tok}, nil
+	r.addOwnerHashLocked(owner, h)
+	r.pruneOwnerHashesLocked(owner, h, 8)
+	return GrantResult{Origin: origin, Token: tok}, r.snapshotPersistedGrantsLocked(), nil
 }
 
 // BotOf returns the bot owner of token, or empty string if revoked or host-shared.

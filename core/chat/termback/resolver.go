@@ -111,6 +111,13 @@ func ResolveTranscriptPath(ctx context.Context, opts ResolveOptions) (string, er
 	return "", nil
 }
 
+func mapWSLPosixToNative(posixPath, distro string, mapper workspace.PathMapper) (string, error) {
+	if mapper != nil {
+		return mapper.ToNative(posixPath)
+	}
+	return `\\wsl.localhost\` + distro + strings.ReplaceAll(posixPath, "/", `\`), nil
+}
+
 func resolveHookPath(
 	ctx context.Context,
 	hookPath, wslDistro string,
@@ -125,15 +132,11 @@ func resolveHookPath(
 			}
 			candidate = hookPath
 		} else if strings.HasPrefix(hookPath, "/") {
-			if mapper != nil {
-				mapped, err := mapper.ToNative(hookPath)
-				if err != nil {
-					return "", true, err
-				}
-				candidate = mapped
-			} else {
-				candidate = `\\wsl.localhost\` + wslDistro + strings.ReplaceAll(hookPath, "/", `\`)
+			mapped, err := mapWSLPosixToNative(hookPath, wslDistro, mapper)
+			if err != nil {
+				return "", true, err
 			}
+			candidate = mapped
 		} else {
 			return "", true, ErrCrossBoundaryFallback
 		}
@@ -269,40 +272,29 @@ func resolveExtraCLITranscript(family, distro string, opts ResolveOptions) (stri
 	if sid == "" {
 		return "", nil
 	}
-	toNative := func(p string) string {
-		trimmed := strings.TrimSpace(p)
-		if trimmed == "" {
-			return ""
-		}
-		if distro == "" {
-			return filepath.Clean(trimmed)
-		}
-		if wspath.IsWSLUNC(trimmed) {
-			return filepath.Clean(trimmed)
-		}
-		if strings.HasPrefix(trimmed, "/") {
-			if opts.PathMapper != nil {
-				if mapped, err := opts.PathMapper.ToNative(trimmed); err == nil {
-					return mapped
-				}
-			}
-			return `\\wsl.localhost\` + distro + strings.ReplaceAll(trimmed, "/", `\`)
-		}
-		return ""
-	}
 	joinHost := func(base, rel string) string {
 		if distro != "" {
 			return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(rel, "/")
 		}
 		return filepath.Join(base, filepath.FromSlash(rel))
 	}
-
 	var roots []string
 	addRoot := func(raw string) {
-		if n := toNative(raw); n != "" {
-			roots = append(roots, n)
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if distro == "" || wspath.IsWSLUNC(trimmed) {
+			roots = append(roots, filepath.Clean(trimmed))
+			return
+		}
+		if strings.HasPrefix(trimmed, "/") {
+			if mapped, err := mapWSLPosixToNative(trimmed, distro, opts.PathMapper); err == nil && mapped != "" {
+				roots = append(roots, mapped)
+			}
 		}
 	}
+	var discover func(rootDir, sessionID string) (string, bool)
 	switch family {
 	case "copilot":
 		if d := lookupEnvFoldResolver(opts.Environment, "COPILOT_HOME"); d != "" {
@@ -311,11 +303,7 @@ func resolveExtraCLITranscript(family, distro string, opts ResolveOptions) (stri
 		if opts.Home != "" {
 			addRoot(joinHost(opts.Home, ".copilot"))
 		}
-		for _, r := range roots {
-			if p, ok := sessions.DiscoverCopilotTranscript(r, sid); ok {
-				return p, nil
-			}
-		}
+		discover = sessions.DiscoverCopilotTranscript
 	case "grok":
 		if d := lookupEnvFoldResolver(opts.Environment, "GROK_HOME"); d != "" {
 			addRoot(d)
@@ -323,11 +311,7 @@ func resolveExtraCLITranscript(family, distro string, opts ResolveOptions) (stri
 		if opts.Home != "" {
 			addRoot(joinHost(opts.Home, ".grok"))
 		}
-		for _, r := range roots {
-			if p, ok := sessions.DiscoverGrokTranscript(r, sid); ok {
-				return p, nil
-			}
-		}
+		discover = sessions.DiscoverGrokTranscript
 	case "opencode":
 		if d := lookupEnvFoldResolver(opts.Environment, "XDG_DATA_HOME"); d != "" {
 			addRoot(joinHost(d, "opencode"))
@@ -344,8 +328,11 @@ func resolveExtraCLITranscript(family, distro string, opts ResolveOptions) (stri
 				addRoot(filepath.Join(la, "opencode"))
 			}
 		}
+		discover = sessions.DiscoverOpenCodeTranscript
+	}
+	if discover != nil {
 		for _, r := range roots {
-			if p, ok := sessions.DiscoverOpenCodeTranscript(r, sid); ok {
+			if p, ok := discover(r, sid); ok {
 				return p, nil
 			}
 		}
@@ -379,13 +366,10 @@ func locateSessionTranscriptNative(q sessions.Query, sessionID string) (string, 
 	if hostPath == "" {
 		return "", nil
 	}
-	if q.PathMapper != nil {
-		return q.PathMapper.ToNative(hostPath)
+	if q.PathMapper != nil || !q.Host.IsLocal() {
+		return mapWSLPosixToNative(hostPath, q.Host.Distro, q.PathMapper)
 	}
-	if q.Host.IsLocal() {
-		return filepath.FromSlash(hostPath), nil
-	}
-	return `\\wsl.localhost\` + q.Host.Distro + strings.ReplaceAll(hostPath, "/", `\`), nil
+	return filepath.FromSlash(hostPath), nil
 }
 
 func domainProviderForFamily(family string) (domain.Provider, bool) {

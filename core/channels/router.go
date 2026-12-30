@@ -350,17 +350,8 @@ func (r *Router) HandleInboundMessage(
 ) (channelv1.InboundMessageResult, error) {
 	cid := strings.ToLower(strings.TrimSpace(channelID))
 	text := strings.TrimSpace(params.Text)
-	if code, isBind := parseBindCommand(text); isBind {
-		isNew, err := r.recordEventIfNew(ctx, cid, params.EventID, "message")
-		if err != nil {
-			return channelv1.InboundMessageResult{}, err
-		}
-		if !isNew {
-			return channelv1.InboundMessageResult{Accepted: false}, nil
-		}
-		return r.handleBind(ctx, cid, params, code)
-	}
-	if !r.isAllowedSender(cid, params.SenderID) {
+	code, isBind := parseBindCommand(text)
+	if !isBind && !r.isAllowedSender(cid, params.SenderID) {
 		return channelv1.InboundMessageResult{
 			Accepted: false,
 			Error:    ErrUnauthorizedSender.Error(),
@@ -372,6 +363,9 @@ func (r *Router) HandleInboundMessage(
 	}
 	if !isNew {
 		return channelv1.InboundMessageResult{Accepted: false}, nil
+	}
+	if isBind {
+		return r.handleBind(ctx, cid, params, code)
 	}
 	if strings.HasPrefix(text, "/") {
 		return r.handleCommand(ctx, cid, params, text)
@@ -833,16 +827,11 @@ func (r *Router) handleStatusCommand(
 	if effectiveRef != "" {
 		label := nonEmptyStr(meta.BotName, effectiveRef)
 		fmt.Fprintf(&b, "Bot binding: %s (%s, mode=%s)\n", label, source, mode)
-		if binding.ChatSessionID != "" {
-			fmt.Fprintf(&b, "Active session: %s\n", binding.ChatSessionID)
-		}
 	} else {
 		fmt.Fprintf(&b, "Bot binding: none (mode=%s)\n", mode)
-		if binding.ChatSessionID != "" {
-			fmt.Fprintf(&b, "Active session: %s\n", binding.ChatSessionID)
-		}
 	}
 	if strings.TrimSpace(binding.ChatSessionID) != "" {
+		fmt.Fprintf(&b, "Active session: %s\n", binding.ChatSessionID)
 		if inspector, ok := r.chat.(ChatSessionInspector); ok {
 			if st, serr := inspector.SessionStatus(ctx, binding.ChatSessionID); serr == nil {
 				fmt.Fprintf(&b, "Session status: %s\n", formatSessionRunStatus(st, r.now()))

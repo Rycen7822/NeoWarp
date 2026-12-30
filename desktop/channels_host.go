@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -65,185 +66,140 @@ func NewChannelRPCClient(client *ipc.Client) *ChannelRPCClient {
 	return &ChannelRPCClient{client: client}
 }
 
-func (c *ChannelRPCClient) requireClient() (*ipc.Client, error) {
-	if c == nil || c.client == nil {
-		return nil, errChannelClientNil
+func (c *ChannelRPCClient) rawClient() *ipc.Client {
+	if c == nil {
+		return nil
 	}
-	return c.client, nil
+	return c.client
+}
+
+func callChannelIPC[Res any](cli *ipc.Client, ctx context.Context, method string, params any) (Res, error) {
+	var res Res
+	if cli == nil {
+		return res, errChannelClientNil
+	}
+	err := cli.Call(ctx, method, params, &res)
+	return res, err
 }
 
 func (c *ChannelRPCClient) ListChannels(ctx context.Context) ([]ChannelSummary, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return nil, err
-	}
-	var res ChannelListResult
-	if err := cli.Call(ctx, MethodChannelList, map[string]any{}, &res); err != nil {
-		return nil, err
-	}
-	return res.Channels, nil
+	res, err := callChannelIPC[ChannelListResult](c.rawClient(), ctx, MethodChannelList, map[string]any{})
+	return res.Channels, err
 }
 
 func (c *ChannelRPCClient) ConfigureChannel(
 	ctx context.Context,
 	params ChannelConfigureParams,
 ) (ChannelConfigureResult, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return ChannelConfigureResult{}, err
-	}
-	var res ChannelConfigureResult
-	err = cli.Call(ctx, MethodChannelConfigure, params, &res)
-	return res, err
+	return callChannelIPC[ChannelConfigureResult](c.rawClient(), ctx, MethodChannelConfigure, params)
 }
 
 func (c *ChannelRPCClient) TestChannel(
 	ctx context.Context,
 	params ChannelTestParams,
 ) (ChannelTestResult, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return ChannelTestResult{}, err
-	}
-	var res ChannelTestResult
-	err = cli.Call(ctx, MethodChannelTest, params, &res)
-	return res, err
+	return callChannelIPC[ChannelTestResult](c.rawClient(), ctx, MethodChannelTest, params)
 }
 
 func (c *ChannelRPCClient) CreateChannelPairing(
 	ctx context.Context,
 	channelID string,
 ) (ChannelPairingCreateResult, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return ChannelPairingCreateResult{}, err
-	}
-	var res ChannelPairingCreateResult
-	err = cli.Call(ctx, MethodChannelPairingCreate, ChannelPairingCreateParams{
+	return callChannelIPC[ChannelPairingCreateResult](c.rawClient(), ctx, MethodChannelPairingCreate, ChannelPairingCreateParams{
 		ChannelID: strings.TrimSpace(channelID),
-	}, &res)
-	return res, err
+	})
 }
 
 func (c *ChannelRPCClient) StartChannelWatch(
 	ctx context.Context,
 	params ChannelWatchStartParams,
 ) (ChannelWatchStartResult, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return ChannelWatchStartResult{}, err
-	}
-	var res ChannelWatchStartResult
-	err = cli.Call(ctx, MethodChannelWatchStart, params, &res)
-	return res, err
+	return callChannelIPC[ChannelWatchStartResult](c.rawClient(), ctx, MethodChannelWatchStart, params)
 }
 
 func (c *ChannelRPCClient) StopChannelWatch(
 	ctx context.Context,
 	params ChannelWatchStopParams,
 ) (ChannelWatchStopResult, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return ChannelWatchStopResult{}, err
-	}
-	var res ChannelWatchStopResult
-	err = cli.Call(ctx, MethodChannelWatchStop, params, &res)
-	return res, err
+	return callChannelIPC[ChannelWatchStopResult](c.rawClient(), ctx, MethodChannelWatchStop, params)
 }
 
 func (c *ChannelRPCClient) ListChannelWatches(
 	ctx context.Context,
 	params ChannelWatchListParams,
 ) ([]ChannelWatchSummary, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return nil, err
-	}
-	var res ChannelWatchListResult
-	if err := cli.Call(ctx, MethodChannelWatchList, params, &res); err != nil {
-		return nil, err
-	}
-	return res.Watches, nil
+	res, err := callChannelIPC[ChannelWatchListResult](c.rawClient(), ctx, MethodChannelWatchList, params)
+	return res.Watches, err
 }
 
-func (h *ADEHost) channelRPC(ctx context.Context, allowSpawn bool) (*ChannelRPCClient, error) {
+func (h *ADEHost) daemonClientOrSpawn(ctx context.Context, allowSpawn bool) (*ipc.Client, error) {
 	if h == nil {
 		return nil, errChannelHostNil
 	}
 	if cli := h.DaemonClient(); cli != nil {
-		return NewChannelRPCClient(cli), nil
+		return cli, nil
 	}
 	if !allowSpawn {
 		return nil, errChannelClientNil
 	}
-	cli, err := h.EnsureDaemonRunning(ctx, nil)
+	return h.EnsureDaemonRunning(ctx, nil)
+}
+
+func callHostChannelRPC[Res any](
+	h *ADEHost,
+	ctx context.Context,
+	allowSpawn bool,
+	method string,
+	params any,
+) (Res, error) {
+	var zero Res
+	cli, err := h.daemonClientOrSpawn(ctx, allowSpawn)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
-	return NewChannelRPCClient(cli), nil
+	return callChannelIPC[Res](cli, ctx, method, params)
 }
 
 func (h *ADEHost) ListChannels(ctx context.Context, allowSpawn bool) ([]ChannelSummary, error) {
-	cli, err := h.channelRPC(ctx, allowSpawn)
-	if err != nil {
-		return nil, err
-	}
-	return cli.ListChannels(ctx)
+	res, err := callHostChannelRPC[ChannelListResult](h, ctx, allowSpawn, MethodChannelList, map[string]any{})
+	return res.Channels, err
 }
 
 func (h *ADEHost) ConfigureChannel(
 	ctx context.Context,
 	params ChannelConfigureParams,
 ) (ChannelConfigureResult, error) {
-	cli, err := h.channelRPC(ctx, true)
-	if err != nil {
-		return ChannelConfigureResult{}, err
-	}
-	return cli.ConfigureChannel(ctx, params)
+	return callHostChannelRPC[ChannelConfigureResult](h, ctx, true, MethodChannelConfigure, params)
 }
 
 func (h *ADEHost) TestChannel(
 	ctx context.Context,
 	params ChannelTestParams,
 ) (ChannelTestResult, error) {
-	cli, err := h.channelRPC(ctx, true)
-	if err != nil {
-		return ChannelTestResult{}, err
-	}
-	return cli.TestChannel(ctx, params)
+	return callHostChannelRPC[ChannelTestResult](h, ctx, true, MethodChannelTest, params)
 }
 
 func (h *ADEHost) CreateChannelPairing(
 	ctx context.Context,
 	channelID string,
 ) (ChannelPairingCreateResult, error) {
-	cli, err := h.channelRPC(ctx, true)
-	if err != nil {
-		return ChannelPairingCreateResult{}, err
-	}
-	return cli.CreateChannelPairing(ctx, channelID)
+	return callHostChannelRPC[ChannelPairingCreateResult](h, ctx, true, MethodChannelPairingCreate, ChannelPairingCreateParams{
+		ChannelID: strings.TrimSpace(channelID),
+	})
 }
 
 func (h *ADEHost) StartChannelWatch(
 	ctx context.Context,
 	params ChannelWatchStartParams,
 ) (ChannelWatchStartResult, error) {
-	cli, err := h.channelRPC(ctx, true)
-	if err != nil {
-		return ChannelWatchStartResult{}, err
-	}
-	return cli.StartChannelWatch(ctx, params)
+	return callHostChannelRPC[ChannelWatchStartResult](h, ctx, true, MethodChannelWatchStart, params)
 }
 
 func (h *ADEHost) StopChannelWatch(
 	ctx context.Context,
 	params ChannelWatchStopParams,
 ) (ChannelWatchStopResult, error) {
-	cli, err := h.channelRPC(ctx, true)
-	if err != nil {
-		return ChannelWatchStopResult{}, err
-	}
-	return cli.StopChannelWatch(ctx, params)
+	return callHostChannelRPC[ChannelWatchStopResult](h, ctx, true, MethodChannelWatchStop, params)
 }
 
 func (h *ADEHost) ListChannelWatches(
@@ -251,11 +207,8 @@ func (h *ADEHost) ListChannelWatches(
 	params ChannelWatchListParams,
 	allowSpawn bool,
 ) ([]ChannelWatchSummary, error) {
-	cli, err := h.channelRPC(ctx, allowSpawn)
-	if err != nil {
-		return nil, err
-	}
-	return cli.ListChannelWatches(ctx, params)
+	res, err := callHostChannelRPC[ChannelWatchListResult](h, ctx, allowSpawn, MethodChannelWatchList, params)
+	return res.Watches, err
 }
 
 func (h *ADEHost) handleChannelStatusPayload(raw json.RawMessage) {
@@ -295,10 +248,7 @@ func toSettingsChannelSummaries(list []ChannelSummary) []settingsui.ChannelPlugi
 		}
 		var settingsCopy map[string]any
 		if len(ch.Settings) > 0 {
-			settingsCopy = make(map[string]any, len(ch.Settings))
-			for k, v := range ch.Settings {
-				settingsCopy[k] = v
-			}
+			settingsCopy = maps.Clone(ch.Settings)
 		}
 		out = append(out, settingsui.ChannelPluginSummary{
 			ID:                ch.ID,
@@ -309,8 +259,8 @@ func toSettingsChannelSummaries(list []ChannelSummary) []settingsui.ChannelPlugi
 			LatencyMs:         ch.LatencyMs,
 			ConfigSchema:      fields,
 			Settings:          settingsCopy,
-			ConfiguredSecrets: append([]string(nil), ch.ConfiguredSecrets...),
-			AllowedSenders:    append([]string(nil), ch.AllowedSenders...),
+			ConfiguredSecrets: slices.Clone(ch.ConfiguredSecrets),
+			AllowedSenders:    slices.Clone(ch.AllowedSenders),
 			DefaultBotID:      strings.TrimSpace(ch.DefaultBotID),
 			BotSessionMode:    strings.TrimSpace(ch.BotSessionMode),
 			ActiveWatches:     ch.ActiveWatches,
@@ -378,6 +328,28 @@ func fetchChannelBotOptions(ctx context.Context, client *ipc.Client) ([]settings
 	return out, nil
 }
 
+func (sh *Shell) activeADEHost() *ADEHost {
+	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
+		return nil
+	}
+	return sh.wb.ade
+}
+
+func (sh *Shell) runADEAsync(timeout time.Duration, work func(ctx context.Context, ade *ADEHost)) {
+	ade := sh.activeADEHost()
+	if ade == nil {
+		return
+	}
+	go func() {
+		if sh.closed.Load() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		work(ctx, ade)
+	}()
+}
+
 func (sh *Shell) refreshChannelsOnConnect(client *ipc.Client) {
 	if sh == nil || client == nil || sh.closed.Load() {
 		return
@@ -388,28 +360,18 @@ func (sh *Shell) refreshChannelsOnConnect(client *ipc.Client) {
 }
 
 func (sh *Shell) refreshChannelsPassiveAsync() {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
+	if ade := sh.activeADEHost(); ade != nil && ade.DaemonClient() != nil {
+		sh.refreshChannelsAsync(false, false)
 	}
-	if sh.wb.ade.DaemonClient() == nil {
-		return
-	}
-	sh.refreshChannelsAsync(false, false)
 }
 
 func (sh *Shell) refreshChannelsAsync(allowSpawn, forceHydrate bool) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
+	ade := sh.activeADEHost()
+	if ade == nil {
 		return
 	}
-	ade := sh.wb.ade
 	sh.refreshChannelsWithClient(func(ctx context.Context) (*ipc.Client, error) {
-		if cli := ade.DaemonClient(); cli != nil {
-			return cli, nil
-		}
-		if !allowSpawn {
-			return nil, errChannelClientNil
-		}
-		return ade.EnsureDaemonRunning(ctx, nil)
+		return ade.daemonClientOrSpawn(ctx, allowSpawn)
 	}, 6*time.Second, forceHydrate, true)
 }
 
@@ -524,21 +486,15 @@ func (sh *Shell) handleChannelStatusEvent(ev ChannelStatusEvent) {
 }
 
 func (sh *Shell) saveChannelConfigAsync(req settingsui.ChannelSaveRequest) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
-	}
-	ade := sh.wb.ade
 	cid := strings.TrimSpace(req.ChannelID)
-	if cid == "" {
+	if sh.activeADEHost() == nil || cid == "" {
 		return
 	}
 	if sh.settingsState != nil {
 		sh.settingsState.SetChannelBusy(cid, true)
 		sh.settingsState.SetChannelFeedback(cid, sh.T(i18n.KeySettingsChannelsSaving), false)
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
+	sh.runADEAsync(8*time.Second, func(ctx context.Context, ade *ADEHost) {
 		defaultBot := strings.TrimSpace(req.DefaultBotID)
 		res, err := ade.ConfigureChannel(ctx, ChannelConfigureParams{
 			ChannelID:      cid,
@@ -563,33 +519,24 @@ func (sh *Shell) saveChannelConfigAsync(req settingsui.ChannelSaveRequest) {
 					sh.settingsState.SetChannelFeedback(cid, sh.Tf(i18n.KeySettingsChannelsSaveFailed, res.Message), true)
 					return
 				}
-				msg := strings.TrimSpace(res.Message)
-				if msg == "" {
-					msg = sh.T(i18n.KeySettingsChannelsSaved)
-				}
+				msg := firstNonEmptyString(res.Message, sh.T(i18n.KeySettingsChannelsSaved))
 				sh.settingsState.SetChannelFeedback(cid, msg, false)
 			}
 			sh.refreshChannelsAsync(false, true)
 		})
-	}()
+	})
 }
 
 func (sh *Shell) testChannelConnectionAsync(req settingsui.ChannelTestRequest) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
-	}
-	ade := sh.wb.ade
 	cid := strings.TrimSpace(req.ChannelID)
-	if cid == "" {
+	if sh.activeADEHost() == nil || cid == "" {
 		return
 	}
 	if sh.settingsState != nil {
 		sh.settingsState.SetChannelBusy(cid, true)
 		sh.settingsState.SetChannelFeedback(cid, sh.T(i18n.KeySettingsChannelsTesting), false)
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	sh.runADEAsync(10*time.Second, func(ctx context.Context, ade *ADEHost) {
 		res, err := ade.TestChannel(ctx, ChannelTestParams{
 			ChannelID: cid,
 			Settings:  req.Settings,
@@ -608,38 +555,25 @@ func (sh *Shell) testChannelConnectionAsync(req settingsui.ChannelTestRequest) {
 				return
 			}
 			if !res.OK {
-				detail := strings.TrimSpace(res.Error)
-				if detail == "" {
-					detail = strings.TrimSpace(res.Message)
-				}
+				detail := firstNonEmptyString(res.Error, res.Message)
 				sh.settingsState.SetChannelFeedback(cid, sh.Tf(i18n.KeySettingsChannelsTestFailed, detail), true)
 				return
 			}
-			var msg string
+			msg := firstNonEmptyString(res.Message, sh.T(i18n.KeySettingsChannelsTestOkSimple))
 			if res.LatencyMs > 0 {
 				msg = sh.Tf(i18n.KeySettingsChannelsTestOk, res.LatencyMs)
-			} else if m := strings.TrimSpace(res.Message); m != "" {
-				msg = m
-			} else {
-				msg = sh.T(i18n.KeySettingsChannelsTestOkSimple)
 			}
 			sh.settingsState.SetChannelFeedback(cid, msg, false)
 		})
-	}()
+	})
 }
 
 func (sh *Shell) createChannelPairingAsync(channelID string) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
-	}
-	ade := sh.wb.ade
 	cid := strings.TrimSpace(channelID)
-	if cid == "" {
+	if sh.activeADEHost() == nil || cid == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
+	sh.runADEAsync(6*time.Second, func(ctx context.Context, ade *ADEHost) {
 		res, err := ade.CreateChannelPairing(ctx, cid)
 		if sh.closed.Load() {
 			return
@@ -657,56 +591,43 @@ func (sh *Shell) createChannelPairingAsync(channelID string) {
 				ExpiresAt: strings.TrimSpace(res.ExpiresAt),
 			})
 		})
-	}()
+	})
 }
 
 func (sh *Shell) startBoardRemoteSyncAsync(board bothome.BoardRecord, channelID, externalThreadID string) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
-	}
-	ade := sh.wb.ade
 	cid := strings.TrimSpace(channelID)
 	bid := strings.TrimSpace(board.ID)
 	if cid == "" || bid == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
+	sh.runADEAsync(8*time.Second, func(ctx context.Context, ade *ADEHost) {
 		_, err := ade.StartChannelWatch(ctx, ChannelWatchStartParams{
 			ChannelID:        cid,
 			SourceKind:       "board",
 			SourceID:         bid,
 			ExternalThreadID: strings.TrimSpace(externalThreadID),
 		})
-		if err != nil || sh.closed.Load() {
-			return
+		if err == nil && !sh.closed.Load() {
+			sh.refreshChannelsAsync(false, false)
 		}
-		sh.refreshChannelsAsync(false, false)
-	}()
+	})
 }
 
 func (sh *Shell) stopBoardRemoteSyncAsync(board bothome.BoardRecord, watchID, channelID string) {
-	if sh == nil || sh.wb == nil || sh.wb.ade == nil || sh.closed.Load() {
-		return
-	}
-	ade := sh.wb.ade
 	bid := strings.TrimSpace(board.ID)
-	if bid == "" && strings.TrimSpace(watchID) == "" {
+	wid := strings.TrimSpace(watchID)
+	if bid == "" && wid == "" {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
+	sh.runADEAsync(8*time.Second, func(ctx context.Context, ade *ADEHost) {
 		_, err := ade.StopChannelWatch(ctx, ChannelWatchStopParams{
-			WatchID:    strings.TrimSpace(watchID),
+			WatchID:    wid,
 			ChannelID:  strings.TrimSpace(channelID),
 			SourceKind: "board",
 			SourceID:   bid,
 		})
-		if err != nil || sh.closed.Load() {
-			return
+		if err == nil && !sh.closed.Load() {
+			sh.refreshChannelsAsync(false, false)
 		}
-		sh.refreshChannelsAsync(false, false)
-	}()
+	})
 }

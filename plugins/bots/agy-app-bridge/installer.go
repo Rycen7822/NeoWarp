@@ -107,11 +107,28 @@ func loadPersistedState(dataDir string) persistedPluginState {
 }
 
 func savePersistedState(dataDir string, st persistedPluginState) error {
-	raw, err := marshalPrettyJSON(st)
-	if err != nil {
-		return err
+	return writeJSONAtomic(pluginStatePath(dataDir), st, 0o600)
+}
+
+func verifyManagedPluginDir(t targetEnv) (bool, managedMarker, error) {
+	if err := verifyNoSymlinkPath(t.ConfigDir, t.PluginDir); err != nil {
+		return false, managedMarker{}, err
 	}
-	return writeFileAtomic(pluginStatePath(dataDir), raw, 0o600)
+	info, err := os.Lstat(t.PluginDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, managedMarker{}, nil
+		}
+		return false, managedMarker{}, err
+	}
+	if !info.IsDir() {
+		return true, managedMarker{}, errUnmanagedPluginExists
+	}
+	marker, err := readManagedMarker(t.PluginDir)
+	if err != nil {
+		return true, managedMarker{}, err
+	}
+	return true, marker, nil
 }
 
 func inspectTarget(dataDir string, t targetEnv, now time.Time) targetStatus {
@@ -135,30 +152,13 @@ func inspectTarget(dataDir string, t targetEnv, now time.Time) targetStatus {
 		st.Error = "plugin directory could not be resolved"
 		return st
 	}
-	if err := verifyNoSymlinkPath(t.ConfigDir, t.PluginDir); err != nil {
-		st.State = stateError
-		st.Error = err.Error()
-		return st
-	}
-
-	info, err := os.Lstat(t.PluginDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return st
-		}
-		st.State = stateError
-		st.Error = err.Error()
-		return st
-	}
-	if !info.IsDir() {
-		st.State = stateError
-		st.Error = errUnmanagedPluginExists.Error()
-		return st
-	}
-	marker, err := readManagedMarker(t.PluginDir)
+	exists, marker, err := verifyManagedPluginDir(t)
 	if err != nil {
 		st.State = stateError
 		st.Error = err.Error()
+		return st
+	}
+	if !exists {
 		return st
 	}
 	expectedFiles, expectedHash, err := buildTargetAssets(t)
@@ -207,22 +207,13 @@ func installTarget(dataDir string, t targetEnv, now time.Time) (managedMarker, e
 	if strings.TrimSpace(t.PluginDir) == "" || strings.TrimSpace(t.ConfigDir) == "" {
 		return managedMarker{}, errors.New("agy-app-bridge: empty plugin destination")
 	}
-	if err := verifyNoSymlinkPath(t.ConfigDir, t.PluginDir); err != nil {
-		return managedMarker{}, err
-	}
-	if info, err := os.Lstat(t.PluginDir); err == nil {
-		if !info.IsDir() {
-			return managedMarker{}, errUnmanagedPluginExists
-		}
-		if _, merr := readManagedMarker(t.PluginDir); merr != nil {
-			return managedMarker{}, merr
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if _, _, err := verifyManagedPluginDir(t); err != nil {
 		return managedMarker{}, err
 	}
 
-	_ = clearUninstallSignal(dataDir, t.Key)
-	if err := ensureQueueDirs(dataDir, t.Key); err != nil {
+	qp := dataDirQueuePaths(dataDir, t.Key)
+	_ = removeIfExists(qp.uninstallSig)
+	if err := qp.ensureDirs(); err != nil {
 		return managedMarker{}, err
 	}
 
@@ -253,11 +244,7 @@ func installTarget(dataDir string, t targetEnv, now time.Time) (managedMarker, e
 		Runtime:     t.SidecarRuntime,
 		InstalledAt: now.UTC().Format(time.RFC3339),
 	}
-	markerRaw, err := marshalPrettyJSON(marker)
-	if err != nil {
-		return managedMarker{}, err
-	}
-	if err := writeFileAtomic(filepath.Join(t.PluginDir, managedMarkerFile), markerRaw, 0o644); err != nil {
+	if err := writeJSONAtomic(filepath.Join(t.PluginDir, managedMarkerFile), marker, 0o644); err != nil {
 		return managedMarker{}, err
 	}
 	return marker, nil
@@ -273,27 +260,19 @@ func uninstallTarget(ctx context.Context, dataDir string, t targetEnv) error {
 		}
 		return errors.New("agy-app-bridge: empty plugin directory")
 	}
-	if err := verifyNoSymlinkPath(t.ConfigDir, t.PluginDir); err != nil {
-		return err
-	}
-	info, err := os.Lstat(t.PluginDir)
+	exists, _, err := verifyManagedPluginDir(t)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			_ = clearUninstallSignal(dataDir, t.Key)
-			_ = removeHeartbeat(dataDir, t.Key)
-			return nil
-		}
 		return err
 	}
-	if !info.IsDir() {
-		return errUnmanagedPluginExists
-	}
-	if _, err := readManagedMarker(t.PluginDir); err != nil {
-		return err
+	qp := dataDirQueuePaths(dataDir, t.Key)
+	if !exists {
+		_ = removeIfExists(qp.uninstallSig)
+		_ = removeIfExists(qp.heartbeat)
+		return nil
 	}
 
 	_ = writeUninstallSignal(dataDir, t.Key)
-	waitForSidecarStop(ctx, dataDir, t.Key, uninstallWaitTimeout)
+	waitForSidecarStop(ctx, qp.heartbeat, uninstallWaitTimeout)
 
 	var removeErr error
 	for attempt := 0; attempt < 5; attempt++ {
@@ -316,29 +295,16 @@ func uninstallTarget(ctx context.Context, dataDir string, t targetEnv) error {
 	if removeErr != nil {
 		return fmt.Errorf("agy-app-bridge: remove managed plugin %s: %w", t.PluginDir, removeErr)
 	}
-	_ = removeHeartbeat(dataDir, t.Key)
-	_ = clearUninstallSignal(dataDir, t.Key)
+	_ = removeIfExists(qp.heartbeat)
+	_ = removeIfExists(qp.uninstallSig)
 	return nil
 }
 
-func waitForSidecarStop(ctx context.Context, dataDir, targetKey string, maxWait time.Duration) {
-	hbPath := heartbeatPath(dataDir, targetKey)
-	if _, err := os.Stat(hbPath); errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	deadline := time.Now().Add(maxWait)
-	ticker := time.NewTicker(80 * time.Millisecond)
-	defer ticker.Stop()
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(hbPath); errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+func waitForSidecarStop(ctx context.Context, hbPath string, maxWait time.Duration) {
+	_, _ = pollUntil(ctx, maxWait, 80*time.Millisecond, func() (bool, error) {
+		_, err := os.Stat(hbPath)
+		return errors.Is(err, os.ErrNotExist), nil
+	})
 }
 
 func buildTargetAssets(t targetEnv) (map[string][]byte, string, error) {
@@ -507,6 +473,14 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 	}
 	ok = true
 	return nil
+}
+
+func writeJSONAtomic(dst string, v any, perm os.FileMode) error {
+	raw, err := marshalPrettyJSON(v)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(dst, raw, perm)
 }
 
 func marshalPrettyJSON(v any) ([]byte, error) {

@@ -1877,9 +1877,51 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	v.renderRemoteChannelsSection(tokens)
 }
 
+func renderSettingsCard(
+	tokens kit.Tokens,
+	label string,
+	padV, padH, gap float32,
+	children func(),
+) {
+	p := tokens.Palette
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	col := ui.Column()
+	if label != "" {
+		col = col.Role(ui.RoleRegion).Label(label)
+	}
+	col.Style(
+		s.Width(s.Fill),
+		s.Padding(padV, padH),
+		s.Gap(gap),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(children)
+}
+
+func renderUIText(tokens kit.Tokens, text string, size float32, col s.Color, extra ...s.Attr) {
+	attrs := make([]s.Attr, 0, 3+len(extra))
+	attrs = append(attrs, kit.ApplyUIFont(tokens.UIFont), s.FontSize(size), s.TextColor(col))
+	attrs = append(attrs, extra...)
+	ui.Text(text).Style(attrs...)
+}
+
+func channelSubDescSize(tokens kit.Tokens) float32 {
+	return max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)
+}
+
+func subSectionHeadingColor(p theme.DerivedPalette, disabled bool) s.Color {
+	if disabled {
+		return kit.Color(p.TextHint).Alpha(0.75)
+	}
+	return kit.Color(p.TextSub)
+}
+
 func (v viewRenderer) renderRemoteChannelsSection(tokens kit.Tokens) {
 	p := tokens.Palette
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	compact := kit.CompactFontSize(tokens.UIFont)
 
 	renderDivider(tokens)
 	ui.Row().Style(
@@ -1889,11 +1931,12 @@ func (v viewRenderer) renderRemoteChannelsSection(tokens kit.Tokens) {
 		s.Gap(12),
 		s.Margin(20, 0, 4, 0),
 	).Children(func() {
-		ui.Text(v.T(i18n.KeySettingsChannelsHeading)).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(tokens.UIFont.Size+3),
+		renderUIText(
+			tokens,
+			v.T(i18n.KeySettingsChannelsHeading),
+			tokens.UIFont.Size+3,
+			kit.Color(p.TextMain),
 			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
 			s.NoWrap(true),
 		)
 		kit.Button(kit.ButtonProps{
@@ -1906,12 +1949,7 @@ func (v viewRenderer) renderRemoteChannelsSection(tokens kit.Tokens) {
 			OnClick: v.host.RefreshChannels,
 		})
 	})
-	ui.Text(v.T(i18n.KeySettingsChannelsDesc)).Style(
-		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-		s.TextColor(kit.Color(p.TextSub)),
-		s.Margin(0, 0, 8, 0),
-	)
+	renderUIText(tokens, v.T(i18n.KeySettingsChannelsDesc), compact, kit.Color(p.TextSub), s.Margin(0, 0, 8, 0))
 
 	renderDynamicError(tokens, v.state.ChannelsError)
 
@@ -1932,16 +1970,8 @@ func (v viewRenderer) renderRemoteChannelsSection(tokens kit.Tokens) {
 					icons.Render(icons.Globe, 18)
 				})
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Text(v.T(i18n.KeySettingsChannelsEmptyTitle)).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.FontWeight(s.Medium),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
-					ui.Text(v.T(i18n.KeySettingsChannelsEmptyDesc)).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					renderUIText(tokens, v.T(i18n.KeySettingsChannelsEmptyTitle), tokens.UIFont.Size, kit.Color(p.TextMain), s.FontWeight(s.Medium))
+					renderUIText(tokens, v.T(i18n.KeySettingsChannelsEmptyDesc), compact, kit.Color(p.TextSub))
 				})
 			})
 			return
@@ -1987,59 +2017,57 @@ func (v viewRenderer) channelFieldLabel(f ChannelConfigField) string {
 	return f.Key
 }
 
+func peekTrimmedSignal(sig *ui.Signal[string]) (string, bool) {
+	if sig == nil {
+		return "", false
+	}
+	return strings.TrimSpace(sig.Peek()), true
+}
+
 func buildChannelRequests(ch ChannelPluginSummary, draft *ChannelCardDraft) (ChannelSaveRequest, ChannelTestRequest) {
 	settingsMap := make(map[string]any, len(ch.ConfigSchema))
 	secretsMap := make(map[string]string)
 	for _, f := range ch.ConfigSchema {
 		switch f.Type {
 		case "secret":
-			if sig := draft.SecretFields[f.Key]; sig != nil {
-				if val := strings.TrimSpace(sig.Peek()); val != "" {
-					secretsMap[f.Key] = val
-				}
+			if val, ok := peekTrimmedSignal(draft.SecretFields[f.Key]); ok && val != "" {
+				secretsMap[f.Key] = val
 			}
 		case "bool":
 			if sig := draft.BoolFields[f.Key]; sig != nil {
 				settingsMap[f.Key] = sig.Peek()
 			}
 		case "enum":
-			if sig := draft.EnumFields[f.Key]; sig != nil {
-				settingsMap[f.Key] = strings.TrimSpace(sig.Peek())
+			if val, ok := peekTrimmedSignal(draft.EnumFields[f.Key]); ok {
+				settingsMap[f.Key] = val
 			}
 		case "number":
-			if sig := draft.TextFields[f.Key]; sig != nil {
-				raw := strings.TrimSpace(sig.Peek())
-				if raw != "" {
-					if fv, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
-						if math.Trunc(fv) == fv {
-							settingsMap[f.Key] = int64(fv)
-						} else {
-							settingsMap[f.Key] = fv
-						}
+			if raw, ok := peekTrimmedSignal(draft.TextFields[f.Key]); ok && raw != "" {
+				if fv, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+					if math.Trunc(fv) == fv {
+						settingsMap[f.Key] = int64(fv)
+					} else {
+						settingsMap[f.Key] = fv
 					}
 				}
 			}
 		default:
-			if sig := draft.TextFields[f.Key]; sig != nil {
-				settingsMap[f.Key] = strings.TrimSpace(sig.Peek())
+			if val, ok := peekTrimmedSignal(draft.TextFields[f.Key]); ok {
+				settingsMap[f.Key] = val
 			}
 		}
 	}
-	senders := append([]string(nil), draft.AllowedSenders.Peek()...)
-	defaultBotID := ""
-	if draft.DefaultBotID != nil {
-		defaultBotID = strings.TrimSpace(draft.DefaultBotID.Peek())
-	}
+	defaultBotID, _ := peekTrimmedSignal(draft.DefaultBotID)
 	sessionMode := config.ChannelBotSessionPerThread
-	if draft.BotSessionMode != nil {
-		sessionMode = config.NormalizeChannelBotSessionMode(draft.BotSessionMode.Peek())
+	if rawMode, ok := peekTrimmedSignal(draft.BotSessionMode); ok {
+		sessionMode = config.NormalizeChannelBotSessionMode(rawMode)
 	}
 	saveReq := ChannelSaveRequest{
 		ChannelID:      ch.ID,
 		Enabled:        draft.Enabled.Peek(),
 		Settings:       settingsMap,
 		Secrets:        secretsMap,
-		AllowedSenders: senders,
+		AllowedSenders: slices.Clone(draft.AllowedSenders.Peek()),
 		DefaultBotID:   defaultBotID,
 		BotSessionMode: sessionMode,
 	}
@@ -2054,6 +2082,7 @@ func buildChannelRequests(ch ChannelPluginSummary, draft *ChannelCardDraft) (Cha
 func (v viewRenderer) renderChannelPluginCard(tokens kit.Tokens, ch ChannelPluginSummary) {
 	p := tokens.Palette
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	compact := kit.CompactFontSize(tokens.UIFont)
 	draft := v.state.ChannelDraft(ch)
 	title := strings.TrimSpace(ch.DisplayName)
 	if title == "" {
@@ -2070,15 +2099,7 @@ func (v viewRenderer) renderChannelPluginCard(tokens kit.Tokens, ch ChannelPlugi
 		v.host.TestChannelConnection(testReq)
 	}
 
-	ui.Column().Role(ui.RoleRegion).Label("Channel plugin "+ch.ID).Style(
-		s.Width(s.Fill),
-		s.Padding(14, 16),
-		s.Gap(10),
-		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
-	).Children(func() {
+	renderSettingsCard(tokens, "Channel plugin "+ch.ID, 14, 16, 10, func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
@@ -2086,19 +2107,9 @@ func (v viewRenderer) renderChannelPluginCard(tokens kit.Tokens, ch ChannelPlugi
 			s.Gap(12),
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(title).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(tokens.UIFont.Size+1),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.NoWrap(true),
-				)
+				renderUIText(tokens, title, tokens.UIFont.Size+1, kit.Color(p.TextMain), s.FontWeight(s.Semibold), s.NoWrap(true))
 				if title != ch.ID {
-					kit.Badge(kit.BadgeProps{
-						Tokens: tokens,
-						Text:   ch.ID,
-						Tone:   kit.BadgeMuted,
-					})
+					kit.Badge(kit.BadgeProps{Tokens: tokens, Text: ch.ID, Tone: kit.BadgeMuted})
 				}
 				kit.Badge(kit.BadgeProps{
 					Tokens: tokens,
@@ -2117,12 +2128,7 @@ func (v viewRenderer) renderChannelPluginCard(tokens kit.Tokens, ch ChannelPlugi
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
-				ui.Text(v.T(i18n.KeySettingsChannelsEnable)).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
-				)
+				renderUIText(tokens, v.T(i18n.KeySettingsChannelsEnable), compact, kit.Color(p.TextSub), s.NoWrap(true))
 				ui.Dynamic(func() {
 					on := draft.Enabled.Get()
 					renderToggle(tokens, "Enable channel "+ch.ID, on, func() {
@@ -2136,11 +2142,7 @@ func (v viewRenderer) renderChannelPluginCard(tokens kit.Tokens, ch ChannelPlugi
 			if strings.EqualFold(ch.State, "error") {
 				renderErrorTextOn(tokens, msg, p.Surface1)
 			} else {
-				ui.Text(msg).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				renderUIText(tokens, msg, compact, kit.Color(p.TextSub))
 			}
 		}
 
@@ -2214,6 +2216,7 @@ func (v viewRenderer) renderChannelSchemaField(
 	onSubmit func(),
 ) {
 	p := tokens.Palette
+	compact := kit.CompactFontSize(tokens.UIFont)
 	label := v.channelFieldLabel(field)
 	a11y := "Channel " + ch.ID + " " + field.Key
 	isConfiguredSecret := field.Type == "secret" && slices.Contains(ch.ConfiguredSecrets, field.Key)
@@ -2226,19 +2229,9 @@ func (v viewRenderer) renderChannelSchemaField(
 		s.Gap(16),
 	).Children(func() {
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-			ui.Text(label).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-				s.FontWeight(s.Medium),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			renderUIText(tokens, label, compact, kit.Color(p.TextMain), s.FontWeight(s.Medium))
 			if field.Required {
-				ui.Text("*").Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-					s.TextColor(kit.Color(p.StatusError)),
-					s.NoWrap(true),
-				)
+				renderUIText(tokens, "*", compact, kit.Color(p.StatusError), s.NoWrap(true))
 			}
 			if isConfiguredSecret {
 				kit.Badge(kit.BadgeProps{
@@ -2331,6 +2324,8 @@ func (v viewRenderer) renderChannelBotBindingSection(
 		return
 	}
 	p := tokens.Palette
+	compact := kit.CompactFontSize(tokens.UIFont)
+	subDesc := channelSubDescSize(tokens)
 
 	renderChannelCardSubSection(tokens, 8, func() {
 		ui.Row().Style(
@@ -2341,21 +2336,12 @@ func (v viewRenderer) renderChannelBotBindingSection(
 			s.Wrap(true),
 		).Children(func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(2)).Children(func() {
-				ui.Text(v.T(i18n.KeySettingsChannelsDefaultBot)).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
-				ui.Text(v.T(i18n.KeySettingsChannelsDefaultBotDesc)).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				renderUIText(tokens, v.T(i18n.KeySettingsChannelsDefaultBot), compact, kit.Color(p.TextMain), s.FontWeight(s.Semibold))
+				renderUIText(tokens, v.T(i18n.KeySettingsChannelsDefaultBotDesc), subDesc, kit.Color(p.TextSub))
 			})
 			ui.Dynamic(func() {
 				cur := strings.TrimSpace(draft.DefaultBotID.Get())
-				bots := []ChannelBotOption(nil)
+				var bots []ChannelBotOption
 				if v.state != nil && v.state.ChannelBotOptions != nil {
 					bots = v.state.ChannelBotOptions.Get()
 				}
@@ -2400,11 +2386,7 @@ func (v viewRenderer) renderChannelBotBindingSection(
 			s.Gap(12),
 			s.Wrap(true),
 		).Children(func() {
-			ui.Text(v.T(i18n.KeySettingsChannelsBotSessionMode)).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			renderUIText(tokens, v.T(i18n.KeySettingsChannelsBotSessionMode), compact, kit.Color(p.TextMain))
 			ui.Dynamic(func() {
 				mode := config.NormalizeChannelBotSessionMode(draft.BotSessionMode.Get())
 				kit.SegmentedControl(kit.SegmentedProps{
@@ -2440,6 +2422,8 @@ func (v viewRenderer) renderChannelAllowedSenders(
 ) {
 	p := tokens.Palette
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	compact := kit.CompactFontSize(tokens.UIFont)
+	subDesc := channelSubDescSize(tokens)
 
 	addSender := func() {
 		raw := strings.TrimSpace(draft.NewSenderInput.Peek())
@@ -2448,32 +2432,18 @@ func (v viewRenderer) renderChannelAllowedSenders(
 		}
 		cur := draft.AllowedSenders.Peek()
 		if !slices.Contains(cur, raw) {
-			next := append(append([]string(nil), cur...), raw)
-			draft.AllowedSenders.Set(next)
+			draft.AllowedSenders.Set(append(slices.Clone(cur), raw))
 		}
 		draft.NewSenderInput.Set("")
 	}
 
 	renderChannelCardSubSection(tokens, 6, func() {
-		ui.Text(v.T(i18n.KeySettingsChannelsAllowedSenders)).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-			s.FontWeight(s.Semibold),
-			s.TextColor(kit.Color(p.TextMain)),
-		)
-		ui.Text(v.T(i18n.KeySettingsChannelsAllowedSendersDesc)).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
+		renderUIText(tokens, v.T(i18n.KeySettingsChannelsAllowedSenders), compact, kit.Color(p.TextMain), s.FontWeight(s.Semibold))
+		renderUIText(tokens, v.T(i18n.KeySettingsChannelsAllowedSendersDesc), subDesc, kit.Color(p.TextSub))
 		ui.Dynamic(func() {
 			senders := draft.AllowedSenders.Get()
 			if len(senders) == 0 {
-				ui.Text(v.T(i18n.KeySettingsChannelsAllowedSendersEmpty)).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
-					s.TextColor(kit.Color(p.TextHint)),
-				)
+				renderUIText(tokens, v.T(i18n.KeySettingsChannelsAllowedSendersEmpty), subDesc, kit.Color(p.TextHint))
 				return
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
@@ -2501,13 +2471,9 @@ func (v viewRenderer) renderChannelAllowedSenders(
 							Icon:     icons.Close,
 							IconSize: 12,
 							OnClick: func() {
-								cur := draft.AllowedSenders.Peek()
-								next := make([]string, 0, len(cur))
-								for _, item := range cur {
-									if item != sid {
-										next = append(next, item)
-									}
-								}
+								next := slices.DeleteFunc(slices.Clone(draft.AllowedSenders.Peek()), func(item string) bool {
+									return item == sid
+								})
 								draft.AllowedSenders.Set(next)
 							},
 						})
@@ -2544,15 +2510,12 @@ func (v viewRenderer) renderChannelPairingSection(
 ) {
 	p := tokens.Palette
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	compact := kit.CompactFontSize(tokens.UIFont)
+	subDesc := channelSubDescSize(tokens)
 
 	renderChannelCardSubSection(tokens, 6, func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-			ui.Text(v.T(i18n.KeySettingsChannelsPairingHeading)).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-			)
+			renderUIText(tokens, v.T(i18n.KeySettingsChannelsPairingHeading), compact, kit.Color(p.TextMain), s.FontWeight(s.Semibold))
 			kit.Button(kit.ButtonProps{
 				Tokens:  tokens,
 				Text:    v.T(i18n.KeySettingsChannelsGeneratePairing),
@@ -2595,11 +2558,7 @@ func (v viewRenderer) renderChannelPairingSection(
 						s.FontWeight(s.Semibold),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
-					ui.Text(hint).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.FontSize(max(kit.CompactFontSize(tokens.UIFont)-1, kit.MicroFontMinSize)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
+					renderUIText(tokens, hint, subDesc, kit.Color(p.TextSub))
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 					kit.Button(kit.ButtonProps{
@@ -2629,12 +2588,8 @@ func (v viewRenderer) renderChannelPairingSection(
 
 func (v viewRenderer) renderBotPluginsSection(tokens kit.Tokens, st config.Settings) {
 	p := tokens.Palette
-	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	compact := kit.CompactFontSize(tokens.UIFont)
 	disabled := !st.BotsEnabled
-	headingCol := kit.Color(p.TextSub)
-	if disabled {
-		headingCol = kit.Color(p.TextHint).Alpha(0.75)
-	}
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
@@ -2642,11 +2597,12 @@ func (v viewRenderer) renderBotPluginsSection(tokens kit.Tokens, st config.Setti
 		s.Margin(12, 0, 4, 0),
 		s.Gap(8),
 	).Children(func() {
-		ui.Text(v.T(i18n.KeySettingsBotPluginsHeading)).Style(
-			kit.ApplyUIFont(tokens.UIFont),
-			s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+		renderUIText(
+			tokens,
+			v.T(i18n.KeySettingsBotPluginsHeading),
+			compact,
+			subSectionHeadingColor(p, disabled),
 			s.FontWeight(s.Semibold),
-			s.TextColor(headingCol),
 			s.NoWrap(true),
 		)
 		kit.Button(kit.ButtonProps{
@@ -2660,12 +2616,7 @@ func (v viewRenderer) renderBotPluginsSection(tokens kit.Tokens, st config.Setti
 			OnClick:  v.host.RefreshBotPlugins,
 		})
 	})
-	ui.Text(v.T(i18n.KeySettingsBotPluginsDesc)).Style(
-		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(kit.MicroFontMinSize),
-		s.TextColor(kit.Color(p.TextHint)),
-		s.Margin(0, 0, 6, 0),
-	)
+	renderUIText(tokens, v.T(i18n.KeySettingsBotPluginsDesc), kit.MicroFontMinSize, kit.Color(p.TextHint), s.Margin(0, 0, 6, 0))
 
 	ui.Dynamic(func() {
 		list := v.state.BotPlugins.Get()
@@ -2676,25 +2627,9 @@ func (v viewRenderer) renderBotPluginsSection(tokens kit.Tokens, st config.Setti
 				renderErrorTextOn(tokens, errMsg, p.Raw.Background)
 			}
 			if len(list) == 0 {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Padding(10, 12),
-					s.Gap(3),
-					s.Radius(kit.RadiusMD),
-					s.Background(kit.Color(p.Surface1)),
-					s.BorderWidth(sep),
-					s.BorderColor(kit.Color(p.Outline)),
-				).Children(func() {
-					ui.Text(v.T(i18n.KeySettingsBotPluginsEmpty)).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-					)
-					ui.Text(v.T(i18n.KeySettingsBotPluginsEmptyHint)).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.FontSize(kit.MicroFontMinSize),
-						s.TextColor(kit.Color(p.TextHint)),
-					)
+				renderSettingsCard(tokens, "", 10, 12, 3, func() {
+					renderUIText(tokens, v.T(i18n.KeySettingsBotPluginsEmpty), compact, kit.Color(p.TextSub))
+					renderUIText(tokens, v.T(i18n.KeySettingsBotPluginsEmptyHint), kit.MicroFontMinSize, kit.Color(p.TextHint))
 				})
 				return struct{}{}
 			}
@@ -2715,6 +2650,7 @@ func (v viewRenderer) renderBotPluginCard(
 ) {
 	p := tokens.Palette
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	compact := kit.CompactFontSize(tokens.UIFont)
 	title := strings.TrimSpace(plug.DisplayName)
 	if title == "" {
 		title = plug.ID
@@ -2722,15 +2658,7 @@ func (v viewRenderer) renderBotPluginCard(
 	stateText, stateTone := v.botPluginStateBadge(plug.State)
 	cardDisabled := botsDisabled || busy
 
-	ui.Column().Role(ui.RoleRegion).Label("Bot plugin "+plug.ID).Style(
-		s.Width(s.Fill),
-		s.Padding(12, 14),
-		s.Gap(8),
-		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
-	).Children(func() {
+	renderSettingsCard(tokens, "Bot plugin "+plug.ID, 12, 14, 8, func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
 			s.Align(s.Center),
@@ -2738,22 +2666,12 @@ func (v viewRenderer) renderBotPluginCard(
 			s.Gap(10),
 		).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(title).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-				)
+				renderUIText(tokens, title, compact, kit.Color(p.TextMain), s.FontWeight(s.Semibold))
 				kit.Badge(kit.BadgeProps{Tokens: tokens, Text: plug.ID, Tone: kit.BadgeMuted})
 				kit.Badge(kit.BadgeProps{Tokens: tokens, Text: stateText, Tone: stateTone})
 			})
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-				ui.Text(v.T(i18n.KeySettingsBotPluginsEnable)).Style(
-					kit.ApplyUIFont(tokens.UIFont),
-					s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
-				)
+				renderUIText(tokens, v.T(i18n.KeySettingsBotPluginsEnable), compact, kit.Color(p.TextSub), s.NoWrap(true))
 				renderToggleState(tokens, "Toggle Bot plugin "+plug.ID, plug.Enabled, cardDisabled, func() {
 					next := !plug.Enabled
 					v.host.ApplyBotPlugin(BotPluginApplyRequest{PluginID: plug.ID, Enabled: &next})
@@ -2762,14 +2680,10 @@ func (v viewRenderer) renderBotPluginCard(
 		})
 
 		if strings.TrimSpace(plug.Description) != "" {
-			ui.Text(plug.Description).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(kit.MicroFontMinSize),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			renderUIText(tokens, plug.Description, kit.MicroFontMinSize, kit.Color(p.TextSub))
 		}
 
-		if plug.Enabled && len(plug.ConfigSchema) > 0 {
+		if plug.Enabled {
 			for _, f := range plug.ConfigSchema {
 				v.renderBotPluginConfigField(tokens, plug, f, cardDisabled)
 			}
@@ -2796,20 +2710,11 @@ func (v viewRenderer) renderBotPluginCard(
 					s.Justify(s.SpaceBetween),
 					s.Gap(8),
 				).Children(func() {
-					ui.Text(itLabel).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.FontSize(kit.CompactFontSize(tokens.UIFont)),
-						s.FontWeight(s.Semibold),
-						s.TextColor(kit.Color(p.TextMain)),
-					)
+					renderUIText(tokens, itLabel, compact, kit.Color(p.TextMain), s.FontWeight(s.Semibold))
 					kit.Badge(kit.BadgeProps{Tokens: tokens, Text: itText, Tone: itTone})
 				})
 				if strings.TrimSpace(it.Detail) != "" {
-					ui.Text(it.Detail).Style(
-						kit.ApplyUIFont(tokens.UIFont),
-						s.FontSize(kit.MicroFontMinSize),
-						s.TextColor(kit.Color(p.TextHint)),
-					)
+					renderUIText(tokens, it.Detail, kit.MicroFontMinSize, kit.Color(p.TextHint))
 				}
 				if strings.TrimSpace(it.Error) != "" {
 					renderErrorTextOn(tokens, it.Error, p.Surface2)
@@ -2818,11 +2723,7 @@ func (v viewRenderer) renderBotPluginCard(
 		}
 
 		if strings.TrimSpace(plug.Message) != "" {
-			ui.Text(plug.Message).Style(
-				kit.ApplyUIFont(tokens.UIFont),
-				s.FontSize(kit.MicroFontMinSize),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			renderUIText(tokens, plug.Message, kit.MicroFontMinSize, kit.Color(p.TextSub))
 		}
 		if strings.TrimSpace(plug.Error) != "" {
 			renderErrorTextOn(tokens, plug.Error, p.Surface1)
@@ -2947,15 +2848,12 @@ func (v viewRenderer) botPluginStateBadge(state string) (string, kit.BadgeTone) 
 
 func (v viewRenderer) renderLiveMonitoringSettings(tokens kit.Tokens, st config.Settings) {
 	disabled := !st.BotsEnabled
-	headingCol := kit.Color(tokens.Palette.TextSub)
-	if disabled {
-		headingCol = kit.Color(tokens.Palette.TextHint).Alpha(0.75)
-	}
-	ui.Text(v.T(i18n.KeySettingsBotsLiveMonitoring)).Style(
-		kit.ApplyUIFont(tokens.UIFont),
-		s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+	renderUIText(
+		tokens,
+		v.T(i18n.KeySettingsBotsLiveMonitoring),
+		kit.CompactFontSize(tokens.UIFont),
+		subSectionHeadingColor(tokens.Palette, disabled),
 		s.FontWeight(s.Semibold),
-		s.TextColor(headingCol),
 		s.Margin(12, 0, 2, 0),
 		s.NoWrap(true),
 	)
@@ -3751,7 +3649,7 @@ func renderTextInput(
 	width float32,
 	onSubmit func(),
 ) {
-	renderStyledTextInput(tokens, sig, placeholder, label, onSubmit, s.Width(width))
+	renderStyledTextInput(tokens, sig, placeholder, label, false, onSubmit, s.Width(width))
 }
 
 func renderFlexTextInput(
@@ -3761,13 +3659,14 @@ func renderFlexTextInput(
 	minWidth float32,
 	onSubmit func(),
 ) {
-	renderStyledTextInput(tokens, sig, placeholder, label, onSubmit, s.Grow(1), s.MinWidth(minWidth))
+	renderStyledTextInput(tokens, sig, placeholder, label, false, onSubmit, s.Grow(1), s.MinWidth(minWidth))
 }
 
 func renderStyledTextInput(
 	tokens kit.Tokens,
 	sig *ui.Signal[string],
 	placeholder, label string,
+	password bool,
 	onSubmit func(),
 	sizeAttrs ...s.Attr,
 ) {
@@ -3791,6 +3690,9 @@ func renderStyledTextInput(
 	}
 	attrs = append(attrs, sizeAttrs...)
 	in := ui.TextInput(sig)
+	if password {
+		in = in.Password(true)
+	}
 	in.Placeholder(placeholder).
 		Label(label).
 		Style(attrs...)

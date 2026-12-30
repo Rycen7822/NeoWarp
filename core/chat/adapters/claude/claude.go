@@ -1090,6 +1090,11 @@ func isSafeClaudeSessionID(sessionID string) bool {
 	return !strings.ContainsAny(sid, `/\`+"\x00") && !strings.Contains(sid, "..")
 }
 
+func isRegularNonSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular()
+}
+
 func locateClaudeSessionFile(workspaceDir, accountHome, sessionID string) (string, error) {
 	if !isSafeClaudeSessionID(sessionID) {
 		return "", errors.New("claude: invalid session id")
@@ -1102,7 +1107,7 @@ func locateClaudeSessionFile(workspaceDir, accountHome, sessionID string) (strin
 	fileName := strings.TrimSpace(sessionID) + ".jsonl"
 	if encoded := encodeClaudeProjectDir(workspaceDir); encoded != "" {
 		cand := filepath.Join(projectsRoot, encoded, fileName)
-		if info, serr := os.Lstat(cand); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+		if isRegularNonSymlink(cand) {
 			return cand, nil
 		}
 	}
@@ -1115,7 +1120,7 @@ func locateClaudeSessionFile(workspaceDir, accountHome, sessionID string) (strin
 			continue
 		}
 		cand := filepath.Join(projectsRoot, ent.Name(), fileName)
-		if info, serr := os.Lstat(cand); serr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+		if isRegularNonSymlink(cand) {
 			return cand, nil
 		}
 	}
@@ -1325,23 +1330,27 @@ func (s *Session) handleRawLine(line []byte) bool {
 		}
 	}
 
-	switch env.Type {
-	case "custom-title", "summary", "session_title":
+	emitEnvTitle := func(includeSummary bool) {
+		summary := ""
+		if includeSummary {
+			summary = env.Summary
+		}
 		if t := firstNonEmptyClaude(
-			env.CustomTitle, env.CustomTitleSnake, env.SessionTitle, env.SessionTitleCamel, env.Summary, env.Title,
+			env.CustomTitle, env.CustomTitleSnake, env.SessionTitle, env.SessionTitleCamel, summary, env.Title,
 		); t != "" {
 			s.emitTitleIfChanged(t)
 		}
+	}
+
+	switch env.Type {
+	case "custom-title", "summary", "session_title":
+		emitEnvTitle(true)
 		return true
 	case "system":
 		sub := strings.ToLower(strings.TrimSpace(env.Subtype))
 		switch sub {
 		case "init":
-			if t := firstNonEmptyClaude(
-				env.CustomTitle, env.CustomTitleSnake, env.SessionTitle, env.SessionTitleCamel, env.Title,
-			); t != "" {
-				s.emitTitleIfChanged(t)
-			}
+			emitEnvTitle(false)
 			if m := strings.TrimSpace(env.Model); m != "" {
 				s.mu.Lock()
 				if s.activeModel == "" {
@@ -1364,11 +1373,7 @@ func (s *Session) handleRawLine(line []byte) bool {
 				})
 			}
 		case "custom-title", "summary", "session_title":
-			if t := firstNonEmptyClaude(
-				env.CustomTitle, env.CustomTitleSnake, env.SessionTitle, env.SessionTitleCamel, env.Summary, env.Title,
-			); t != "" {
-				s.emitTitleIfChanged(t)
-			}
+			emitEnvTitle(true)
 		case "status":
 			stLow := strings.ToLower(strings.TrimSpace(env.Status))
 			if stLow == "compacting" {

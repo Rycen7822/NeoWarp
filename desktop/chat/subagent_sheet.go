@@ -145,28 +145,26 @@ func buildWorkerTreeRows(workers []WorkerEntry) []workerTreeRow {
 	return out
 }
 
+func renderWorkerStatusIcon(col s.Color, iconName string, size float32) {
+	ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(col), s.NoShrink(true)).Children(func() {
+		icons.Render(iconName, size)
+	})
+}
+
 func renderWorkerStatusGlyph(ct chatTokens, w WorkerEntry) {
 	if isWorkerNeedsAttention(w) {
-		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.WarnIcon), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.AlertTriangle, 12)
-		})
+		renderWorkerStatusIcon(ct.WarnIcon, icons.AlertTriangle, 12)
 		return
 	}
 	switch strings.ToLower(strings.TrimSpace(w.Status)) {
 	case "running", "working", "active":
 		renderActivitySpinner(13, ct.MutedInk, ct.HairlineSubtle)
 	case "done", "completed":
-		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.SuccessInk), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Check, 12)
-		})
+		renderWorkerStatusIcon(ct.SuccessInk, icons.Check, 12)
 	case "failed", "error":
-		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.ErrorInk), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Close, 12)
-		})
+		renderWorkerStatusIcon(ct.ErrorInk, icons.Close, 12)
 	case "interrupted", "stopped":
-		ui.Box().Style(s.Size(13), s.Align(s.Center), s.Justify(s.Center), s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.Stop, 11)
-		})
+		renderWorkerStatusIcon(ct.MutedInk, icons.Stop, 11)
 	default:
 		renderStatusDot(6, ct.MutedInk)
 	}

@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,38 +279,28 @@ func MCPServersFingerprint(servers []MCPServerSpec) string {
 			}
 			ns.Headers = append(ns.Headers, [2]string{lk, v})
 		}
-		sort.Slice(ns.Headers, func(i, j int) bool {
-			if ns.Headers[i][0] != ns.Headers[j][0] {
-				return ns.Headers[i][0] < ns.Headers[j][0]
-			}
-			return ns.Headers[i][1] < ns.Headers[j][1]
-		})
+		sortStringPairs(ns.Headers)
 		for k, v := range srv.Env {
 			ns.Env = append(ns.Env, [2]string{k, v})
 		}
-		sort.Slice(ns.Env, func(i, j int) bool {
-			if ns.Env[i][0] != ns.Env[j][0] {
-				return ns.Env[i][0] < ns.Env[j][0]
-			}
-			return ns.Env[i][1] < ns.Env[j][1]
-		})
+		sortStringPairs(ns.Env)
 		items = append(items, ns)
 	}
 	if len(items) == 0 {
 		return ""
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Name != items[j].Name {
-			return items[i].Name < items[j].Name
-		}
-		if items[i].URL != items[j].URL {
-			return items[i].URL < items[j].URL
-		}
-		return items[i].Command < items[j].Command
+	slices.SortFunc(items, func(a, b normSpec) int {
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.URL, b.URL), cmp.Compare(a.Command, b.Command))
 	})
 	raw, _ := json.Marshal(items)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
+}
+
+func sortStringPairs(pairs [][2]string) {
+	slices.SortFunc(pairs, func(a, b [2]string) int {
+		return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
+	})
 }
 
 type LiveSession interface {

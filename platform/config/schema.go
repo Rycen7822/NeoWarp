@@ -257,19 +257,7 @@ func (c ChannelConfig) Normalized() ChannelConfig {
 	if mode := strings.TrimSpace(c.BotSessionMode); mode != "" {
 		out.BotSessionMode = NormalizeChannelBotSessionMode(mode)
 	}
-	if len(c.Settings) > 0 {
-		cleaned := make(map[string]any, len(c.Settings))
-		for k, v := range c.Settings {
-			tk := strings.TrimSpace(k)
-			if tk == "" {
-				continue
-			}
-			cleaned[tk] = cloneAnyValue(v)
-		}
-		if len(cleaned) > 0 {
-			out.Settings = cleaned
-		}
-	}
+	out.Settings = normalizeSettingsMap(c.Settings)
 	if len(c.AllowedSenders) > 0 {
 		seen := make(map[string]struct{}, len(c.AllowedSenders))
 		senders := make([]string, 0, len(c.AllowedSenders))
@@ -307,33 +295,12 @@ func (c ChannelConfig) Equal(other ChannelConfig) bool {
 
 // CloneChannels returns a deep defensive copy of src.
 func CloneChannels(src map[string]ChannelConfig) map[string]ChannelConfig {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make(map[string]ChannelConfig, len(src))
-	for k, v := range src {
-		out[k] = v.Clone()
-	}
-	return out
+	return cloneConfigMap(src)
 }
 
 // NormalizeChannels canonicalizes channel IDs and normalizes each ChannelConfig entry.
 func NormalizeChannels(src map[string]ChannelConfig) map[string]ChannelConfig {
-	if len(src) == 0 {
-		return nil
-	}
-	out := make(map[string]ChannelConfig, len(src))
-	for k, v := range src {
-		id := strings.ToLower(strings.TrimSpace(k))
-		if id == "" {
-			continue
-		}
-		out[id] = v.Normalized()
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return normalizeConfigMap(src)
 }
 
 // ChannelsEqual reports whether a and b have equivalent normalized channel configurations.
@@ -366,19 +333,10 @@ func (c BotPluginConfig) Clone() BotPluginConfig {
 }
 
 func (c BotPluginConfig) Normalized() BotPluginConfig {
-	out := BotPluginConfig{Enabled: c.Enabled}
-	if len(c.Settings) > 0 {
-		cleaned := make(map[string]any, len(c.Settings))
-		for k, v := range c.Settings {
-			if tk := strings.TrimSpace(k); tk != "" {
-				cleaned[tk] = cloneAnyValue(v)
-			}
-		}
-		if len(cleaned) > 0 {
-			out.Settings = cleaned
-		}
+	return BotPluginConfig{
+		Enabled:  c.Enabled,
+		Settings: normalizeSettingsMap(c.Settings),
 	}
-	return out
 }
 
 func (c BotPluginConfig) Equal(other BotPluginConfig) bool {
@@ -388,32 +346,54 @@ func (c BotPluginConfig) Equal(other BotPluginConfig) bool {
 }
 
 func CloneBotPlugins(src map[string]BotPluginConfig) map[string]BotPluginConfig {
+	return cloneConfigMap(src)
+}
+
+func NormalizeBotPlugins(src map[string]BotPluginConfig) map[string]BotPluginConfig {
+	return normalizeConfigMap(src)
+}
+
+func cloneConfigMap[T interface{ Clone() T }](src map[string]T) map[string]T {
 	if len(src) == 0 {
 		return nil
 	}
-	out := make(map[string]BotPluginConfig, len(src))
+	out := make(map[string]T, len(src))
 	for k, v := range src {
 		out[k] = v.Clone()
 	}
 	return out
 }
 
-func NormalizeBotPlugins(src map[string]BotPluginConfig) map[string]BotPluginConfig {
+func normalizeConfigMap[T interface{ Normalized() T }](src map[string]T) map[string]T {
 	if len(src) == 0 {
 		return nil
 	}
-	out := make(map[string]BotPluginConfig, len(src))
+	out := make(map[string]T, len(src))
 	for k, v := range src {
-		id := strings.ToLower(strings.TrimSpace(k))
-		if id == "" {
-			continue
+		if id := strings.ToLower(strings.TrimSpace(k)); id != "" {
+			out[id] = v.Normalized()
 		}
-		out[id] = v.Normalized()
 	}
 	if len(out) == 0 {
 		return nil
 	}
 	return out
+}
+
+func normalizeSettingsMap(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	cleaned := make(map[string]any, len(src))
+	for k, v := range src {
+		if tk := strings.TrimSpace(k); tk != "" {
+			cleaned[tk] = cloneAnyValue(v)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	return cleaned
 }
 
 func cloneAnyMap(src map[string]any) map[string]any {
@@ -939,23 +919,23 @@ func (s Settings) ChannelConfig(channelID string) (ChannelConfig, bool) {
 // Clone returns a defensive copy of s with slices, maps, and pointer fields detached.
 func (s Settings) Clone() Settings {
 	cp := s
-	cp.ShellIntegration = cloneBoolPtr(s.ShellIntegration)
-	cp.DimInactivePanes = cloneBoolPtr(s.DimInactivePanes)
-	cp.TerminalFontLigatures = cloneBoolPtr(s.TerminalFontLigatures)
-	cp.CursorBlink = cloneBoolPtr(s.CursorBlink)
-	cp.ShowTabIndicators = cloneBoolPtr(s.ShowTabIndicators)
-	cp.TerminalPadding = cloneIntPtr(s.TerminalPadding)
-	cp.AutoCollapseDiffLines = cloneIntPtr(s.AutoCollapseDiffLines)
-	cp.RestoreSessionOnStartup = cloneBoolPtr(s.RestoreSessionOnStartup)
-	cp.UndoCloseEnabled = cloneBoolPtr(s.UndoCloseEnabled)
-	cp.MiddleClickPaste = cloneBoolPtr(s.MiddleClickPaste)
-	cp.CopyOnSelect = cloneBoolPtr(s.CopyOnSelect)
-	cp.PreferLowPowerGPU = cloneBoolPtr(s.PreferLowPowerGPU)
-	cp.SecretRedactionEnabled = cloneBoolPtr(s.SecretRedactionEnabled)
-	cp.ChatQueueFollowUps = cloneBoolPtr(s.ChatQueueFollowUps)
-	cp.LiveUIIdleSlowdownSec = cloneIntPtr(s.LiveUIIdleSlowdownSec)
-	cp.LiveUIAutoPauseInactive = cloneBoolPtr(s.LiveUIAutoPauseInactive)
-	cp.LiveUILoopbackHTTPEnabled = cloneBoolPtr(s.LiveUILoopbackHTTPEnabled)
+	cp.ShellIntegration = clonePtr(s.ShellIntegration)
+	cp.DimInactivePanes = clonePtr(s.DimInactivePanes)
+	cp.TerminalFontLigatures = clonePtr(s.TerminalFontLigatures)
+	cp.CursorBlink = clonePtr(s.CursorBlink)
+	cp.ShowTabIndicators = clonePtr(s.ShowTabIndicators)
+	cp.TerminalPadding = clonePtr(s.TerminalPadding)
+	cp.AutoCollapseDiffLines = clonePtr(s.AutoCollapseDiffLines)
+	cp.RestoreSessionOnStartup = clonePtr(s.RestoreSessionOnStartup)
+	cp.UndoCloseEnabled = clonePtr(s.UndoCloseEnabled)
+	cp.MiddleClickPaste = clonePtr(s.MiddleClickPaste)
+	cp.CopyOnSelect = clonePtr(s.CopyOnSelect)
+	cp.PreferLowPowerGPU = clonePtr(s.PreferLowPowerGPU)
+	cp.SecretRedactionEnabled = clonePtr(s.SecretRedactionEnabled)
+	cp.ChatQueueFollowUps = clonePtr(s.ChatQueueFollowUps)
+	cp.LiveUIIdleSlowdownSec = clonePtr(s.LiveUIIdleSlowdownSec)
+	cp.LiveUIAutoPauseInactive = clonePtr(s.LiveUIAutoPauseInactive)
+	cp.LiveUILoopbackHTTPEnabled = clonePtr(s.LiveUILoopbackHTTPEnabled)
 	cp.CustomSecretPatterns = slices.Clone(s.CustomSecretPatterns)
 	cp.BotPlugins = CloneBotPlugins(s.BotPlugins)
 	cp.Channels = CloneChannels(s.Channels)
@@ -964,15 +944,7 @@ func (s Settings) Clone() Settings {
 	return cp
 }
 
-func cloneBoolPtr(v *bool) *bool {
-	if v == nil {
-		return nil
-	}
-	cp := *v
-	return &cp
-}
-
-func cloneIntPtr(v *int) *int {
+func clonePtr[T any](v *T) *T {
 	if v == nil {
 		return nil
 	}

@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -921,53 +919,15 @@ func launchSubprocessTransport(manifest channelv1.Manifest) (*PluginTransport, e
 		Stderr:     stderrBuf,
 		JobOpts:    procutil.JobStartOptions{Job: job},
 	}
-	resolved, err := procspawn.ResolveLaunch(spec, runtime.GOOS)
+	piped, err := procspawn.StartPiped(nil, spec)
 	if err != nil {
-		_ = job.Close()
-		return nil, err
-	}
-	if resolved.VerbatimCmdLine != "" {
-		piped, serr := procspawn.StartPiped(nil, spec)
-		if serr != nil {
-			_ = job.Close()
-			return nil, serr
-		}
-		return &PluginTransport{
-			Reader: piped.Stdout,
-			Writer: piped.Stdin,
-			Proc:   piped.Process,
-			Job:    job,
-			Stderr: stderrBuf,
-		}, nil
-	}
-
-	cmd := exec.Command(resolved.Program, resolved.Args...)
-	procutil.HideWindow(cmd)
-	cmd.Dir = resolved.Dir
-	cmd.Env = resolved.Env
-	cmd.Stderr = stderrBuf
-	stdinW, err := cmd.StdinPipe()
-	if err != nil {
-		_ = job.Close()
-		return nil, err
-	}
-	stdoutR, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinW.Close()
-		_ = job.Close()
-		return nil, err
-	}
-	jp, err := procutil.StartInJob(cmd, spec.JobOpts)
-	if err != nil {
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
 		_ = job.Close()
 		return nil, err
 	}
 	return &PluginTransport{
-		Reader: stdoutR,
-		Writer: stdinW,
-		Proc:   jp,
+		Reader: piped.Stdout,
+		Writer: piped.Stdin,
+		Proc:   piped.Process,
 		Job:    job,
 		Stderr: stderrBuf,
 	}, nil
