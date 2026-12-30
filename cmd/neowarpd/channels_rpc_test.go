@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -978,5 +980,108 @@ func TestChannelReplyHeartbeatStallErrorsAndCrashRecovery(t *testing.T) {
 		if r.ReplyID == "reply-obs-grace" && r.Phase == channelv1.ChatReplyError {
 			t.Fatalf("unexpected error during transient TurnRunning=false blip: %+v", r)
 		}
+	}
+}
+
+func TestDaemonFeedReadRoutesToEdgeWithSyncAndLease(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	edgeEP, err := ipc.NamedEndpoint(t.TempDir(), "edge-feed-test")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	edgeSrv := ipc.NewServer(ipc.ServerConfig{ServerName: "neowarp-edge"})
+	var (
+		mu          sync.Mutex
+		synced      bool
+		leased      bool
+		removedID   string
+		syncCount   int
+		leaseClient string
+	)
+	edgeSrv.Register(rpcv1.MethodEdgeFeedSyncBoards, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		synced = true
+		syncCount++
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodEdgeFeedRemoveBoard, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			BoardID string `json:"board_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		removedID = p.BoardID
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodFeedLeaseAcquire, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			ClientID string `json:"client_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		leased = true
+		leaseClient = p.ClientID
+		mu.Unlock()
+		return map[string]any{"state": "running"}, nil
+	})
+	edgeSrv.Register(rpcv1.MethodFeedRead, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !synced {
+			return nil, errors.New("feed not found")
+		}
+		if !leased {
+			return map[string]any{"status": "stopped", "data": map[string]any{}}, nil
+		}
+		return map[string]any{
+			"status": "running",
+			"data":   map[string]any{"tok_s": 579, "suite": "BIRD"},
+		}, nil
+	})
+	ln, err := ipc.Listen(edgeEP)
+	if err != nil {
+		t.Fatalf("edge Listen: %v", err)
+	}
+	srvCtx, srvCancel := context.WithCancel(ctx)
+	t.Cleanup(func() {
+		srvCancel()
+		_ = ln.Close()
+	})
+	go func() { _ = edgeSrv.Serve(srvCtx, ln) }()
+
+	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir, Stdio: true}, nil, nil, daemonOptions{
+		EdgeGateway: &rpcv1.EdgeGatewayConfig{
+			Enabled:         true,
+			EndpointKind:    string(edgeEP.Kind),
+			EndpointAddress: edgeEP.Address,
+		},
+	})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	t.Cleanup(d.Close)
+
+	res, err := d.daemonFeedRead(ctx, map[string]any{"id": "b:board-1:rocoh"})
+	if err != nil {
+		t.Fatalf("daemonFeedRead: %v", err)
+	}
+	outMap, _ := res.(map[string]any)
+	if status, _ := outMap["status"].(string); status != "running" {
+		t.Fatalf("daemonFeedRead status = %q, want running (out=%+v)", status, outMap)
+	}
+	dataMap, _ := outMap["data"].(map[string]any)
+	if suite, _ := dataMap["suite"].(string); suite != "BIRD" {
+		t.Fatalf("daemonFeedRead data = %+v, want suite=BIRD", dataMap)
+	}
+
+	d.syncEdgeBoardFeeds(ctx, "board-old-1")
+	mu.Lock()
+	gotSync, gotClient, gotRemoved := syncCount, leaseClient, removedID
+	mu.Unlock()
+	if gotSync < 2 || gotClient != "channel-watch" || gotRemoved != "board-old-1" {
+		t.Fatalf("edge sync/lease state = (sync=%d, client=%q, removed=%q)", gotSync, gotClient, gotRemoved)
 	}
 }

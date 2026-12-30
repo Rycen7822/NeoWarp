@@ -51,6 +51,9 @@ type channelsRuntime struct {
 	pendingReplies    map[string]pendingChannelReply
 	reconcileMu       sync.Mutex
 	reconciling       map[string]bool
+	watchFeedsMu      sync.Mutex
+	watchFeeds        map[string]bool
+	onReleaseFeeds    func(feedIDs []string)
 	isProcessAlive    func(int) bool
 	lifeCtx           context.Context
 	lifeCancel        context.CancelFunc
@@ -68,6 +71,18 @@ func (rt *channelsRuntime) Shutdown(ctx context.Context) error {
 		}
 		if rt.watch != nil {
 			rt.watch.Stop()
+		}
+		if rt.onReleaseFeeds != nil {
+			rt.watchFeedsMu.Lock()
+			var ids []string
+			for id := range rt.watchFeeds {
+				ids = append(ids, id)
+			}
+			clear(rt.watchFeeds)
+			rt.watchFeedsMu.Unlock()
+			if len(ids) > 0 {
+				rt.onReleaseFeeds(ids)
+			}
 		}
 		if rt.evaluator != nil {
 			rt.evaluator.Close()
@@ -172,11 +187,94 @@ func (d *Daemon) closeLivestreamRegistry() {
 	}
 }
 
-func (d *Daemon) daemonFeedRead(ctx context.Context, args map[string]any) (any, error) {
-	sup := d.ensureFeedSupervisor()
-	if sup == nil {
-		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+func isEdgeFeedNotFoundErr(err error) bool {
+	if err == nil {
+		return false
 	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not found") || strings.Contains(msg, "unknown feed")
+}
+
+func (d *Daemon) trackChannelWatchFeed(feedID string) {
+	if rt := d.currentChannelsRuntime(); rt != nil && strings.TrimSpace(feedID) != "" {
+		rt.watchFeedsMu.Lock()
+		if rt.watchFeeds == nil {
+			rt.watchFeeds = make(map[string]bool)
+		}
+		rt.watchFeeds[strings.TrimSpace(feedID)] = true
+		rt.watchFeedsMu.Unlock()
+	}
+}
+
+func (d *Daemon) releaseChannelWatchFeeds(feedIDs []string) {
+	if len(feedIDs) == 0 {
+		return
+	}
+	cfg := d.resolveEdgeConfig()
+	sup := d.currentFeedSupervisor()
+	for _, feedID := range feedIDs {
+		if cfg.Enabled && cfg.HasEndpoint {
+			rctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = d.callExternalIPC(rctx, cfg.Endpoint, rpcv1.MethodFeedLeaseRelease, map[string]any{
+				"id":         feedID,
+				"client_id":  "channel-watch",
+				"lease_kind": feeds.LeaseConsumer,
+				"owner_id":   "channel-watch",
+			}, nil)
+			cancel()
+		}
+		if sup != nil {
+			sup.ReleaseLease("channel-watch", feeds.LeaseConsumer, "channel-watch", feedID, false)
+		}
+	}
+}
+
+func (d *Daemon) readFeedFromEdge(
+	ctx context.Context,
+	feedID string,
+	metrics []string,
+	forced bool,
+) (feeds.Snapshot, bool, error) {
+	cfg := d.resolveEdgeConfig()
+	if !cfg.Enabled || !cfg.HasEndpoint {
+		return feeds.Snapshot{}, false, nil
+	}
+	payload := map[string]any{
+		"id":      feedID,
+		"refresh": forced,
+	}
+	if len(metrics) > 0 {
+		payload["metrics"] = metrics
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var snap feeds.Snapshot
+	err := d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodFeedRead, payload, &snap)
+	if err != nil && isEdgeFeedNotFoundErr(err) {
+		_ = d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodEdgeFeedSyncBoards, nil, nil)
+		err = d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodFeedRead, payload, &snap)
+	}
+	if err != nil {
+		return feeds.Snapshot{}, true, err
+	}
+	if strings.EqualFold(strings.TrimSpace(snap.Status), "stopped") {
+		if lerr := d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodFeedLeaseAcquire, map[string]any{
+			"id":         feedID,
+			"client_id":  "channel-watch",
+			"lease_kind": feeds.LeaseConsumer,
+			"owner_id":   "channel-watch",
+		}, nil); lerr == nil {
+			d.trackChannelWatchFeed(feedID)
+			var fresh feeds.Snapshot
+			if rerr := d.callExternalIPC(cctx, cfg.Endpoint, rpcv1.MethodFeedRead, payload, &fresh); rerr == nil {
+				snap = fresh
+			}
+		}
+	}
+	return snap, true, nil
+}
+
+func (d *Daemon) daemonFeedRead(ctx context.Context, args map[string]any) (any, error) {
 	rawID, _ := args["id"].(string)
 	if strings.TrimSpace(rawID) == "" {
 		rawID, _ = args["feed_id"].(string)
@@ -196,18 +294,35 @@ func (d *Daemon) daemonFeedRead(ctx context.Context, args map[string]any) (any, 
 			}
 		}
 	}
-	target := d.resolveTargetWithHydration(ctx, sup, feedID, "", "")
+	forced := openui.IsForcedRefresh(ctx)
 	var (
 		snap feeds.Snapshot
 		err  error
 	)
-	if openui.IsForcedRefresh(ctx) {
-		snap, err = sup.Refresh(ctx, target, metrics)
+	if edgeSnap, handled, edgeErr := d.readFeedFromEdge(ctx, feedID, metrics, forced); handled && edgeErr == nil {
+		snap = edgeSnap
 	} else {
-		snap, err = sup.Read(ctx, target, metrics)
-	}
-	if err != nil {
-		return nil, err
+		sup := d.ensureFeedSupervisor()
+		if sup == nil {
+			return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+		}
+		target := d.resolveTargetWithHydration(ctx, sup, feedID, "", "")
+		if forced {
+			snap, err = sup.Refresh(ctx, target, metrics)
+		} else {
+			snap, err = sup.Read(ctx, target, metrics)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(strings.TrimSpace(snap.Status), "stopped") {
+			if _, lerr := sup.AcquireLease(ctx, "channel-watch", feeds.LeaseConsumer, "channel-watch", target); lerr == nil {
+				d.trackChannelWatchFeed(target)
+				if fresh, rerr := sup.Read(ctx, target, metrics); rerr == nil {
+					snap = fresh
+				}
+			}
+		}
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -744,6 +859,8 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 		activeStreamers: make(map[string]*channelReplyStreamer),
 		pendingReplies:  make(map[string]pendingChannelReply),
 		reconciling:     make(map[string]bool),
+		watchFeeds:      make(map[string]bool),
+		onReleaseFeeds:  d.releaseChannelWatchFeeds,
 		isProcessAlive:  procutil.IsProcessAlive,
 		lifeCtx:         lifeCtx,
 		lifeCancel:      lifeCancel,

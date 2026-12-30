@@ -1498,6 +1498,7 @@ func (d *Daemon) handleBoardPin(ctx context.Context, raw json.RawMessage) (any, 
 	if canvasID != "" && canvasFolder != "" {
 		_ = home.SetCanvasBoardID(canvasFolder, canvasID, saved.ID)
 	}
+	d.syncEdgeBoardFeeds(ctx, "")
 	d.pushDesktopBoardSync()
 	return boardGetResult{
 		BoardRecord:    saved,
@@ -1735,7 +1736,23 @@ func (d *Daemon) handleBoardUnpin(ctx context.Context, raw json.RawMessage) (any
 				}
 			}
 		}
+		d.syncEdgeBoardFeeds(ctx, id)
 		d.pushDesktopBoardSync()
 	}
 	return map[string]any{"ok": ok, "id": id}, nil
+}
+
+func (d *Daemon) syncEdgeBoardFeeds(ctx context.Context, removedBoardID string) {
+	cfg := d.resolveEdgeConfig()
+	if !cfg.Enabled || !cfg.HasEndpoint {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if strings.TrimSpace(removedBoardID) != "" {
+		_ = d.callExternalIPC(sctx, cfg.Endpoint, rpcv1.MethodEdgeFeedRemoveBoard, map[string]any{
+			"board_id": strings.TrimSpace(removedBoardID),
+		}, nil)
+	}
+	_ = d.callExternalIPC(sctx, cfg.Endpoint, rpcv1.MethodEdgeFeedSyncBoards, nil, nil)
 }
