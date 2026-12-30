@@ -235,6 +235,7 @@ type ToolBlock struct {
 	Line             int
 	EndLine          int
 	Command          string
+	ArgsJSON         string
 	Output           string
 	OutputTruncated  bool
 	ThenRunCommand   string

@@ -186,7 +186,7 @@ func appendRowMatches(row *MessageRow, q string, qASCII bool, dst *[]FindMatch, 
 				runKey = seg.RunKey
 			}
 			for _, blk := range seg.Blocks {
-				hay := strings.Join([]string{blk.Summary, blk.Path, blk.Command, blk.Output, blk.DiffPatch}, "\n")
+				hay := strings.Join([]string{blk.Summary, blk.Path, blk.Command, blk.ArgsJSON, blk.Output, blk.DiffPatch}, "\n")
 				_, hayPos := findAllSubstringsFoldInto(hay, q, qASCII, (*posBuf)[:0])
 				*posBuf = hayPos
 				for range hayPos {
@@ -206,7 +206,7 @@ func appendRowMatches(row *MessageRow, q string, qASCII bool, dst *[]FindMatch, 
 	var runKeys []string
 	for bi := range tools {
 		blk := &tools[bi]
-		fields := [5]string{blk.Summary, blk.Path, blk.Command, blk.Output, blk.DiffPatch}
+		fields := [6]string{blk.Summary, blk.Path, blk.Command, blk.ArgsJSON, blk.Output, blk.DiffPatch}
 		for fi := range fields {
 			f := fields[fi]
 			if f == "" {
@@ -262,7 +262,7 @@ func scanFirstRowMatch(row *MessageRow, q string, qASCII bool) (FindMatch, bool)
 	}
 	for bi := range tools {
 		blk := &tools[bi]
-		fields := [5]string{blk.Summary, blk.Path, blk.Command, blk.Output, blk.DiffPatch}
+		fields := [6]string{blk.Summary, blk.Path, blk.Command, blk.ArgsJSON, blk.Output, blk.DiffPatch}
 		for fi := range fields {
 			f := fields[fi]
 			if f == "" {

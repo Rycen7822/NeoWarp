@@ -871,6 +871,19 @@ func TestCodexCollabSubagentItemAndSnapshotProjection(t *testing.T) {
 		t.Fatalf("expected collabAgentToolCall end event to populate both RawInput and RawOutput: %+v", closeEv)
 	}
 
+	mcpPayload := map[string]any{
+		"item": map[string]any{
+			"type":   "mcpToolCall",
+			"id":     "call-mcp-1",
+			"server": "neowarp-ade",
+			"tool":   "neowarp_tab_list",
+		},
+	}
+	mid, mname, mok := parseCodexToolItem(mcpPayload)
+	if !mok || mid != "call-mcp-1" || mname != "mcp__neowarp-ade__neowarp_tab_list" {
+		t.Fatalf("parseCodexToolItem(mcpToolCall) = (%q, %q, %v), want mcp__neowarp-ade__neowarp_tab_list", mid, mname, mok)
+	}
+
 	var events []adapters.SessionEvent
 	sess := &Session{
 		id: "th-parent",

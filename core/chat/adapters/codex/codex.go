@@ -1770,11 +1770,16 @@ func parseCodexToolItem(payload map[string]any) (itemID, toolName string, isTool
 	case "fileChange":
 		toolName = "file_change"
 	case "mcpToolCall":
-		toolName, _ = item["tool"].(string)
-		if strings.TrimSpace(toolName) == "" {
-			toolName, _ = item["name"].(string)
-		}
-		if strings.TrimSpace(toolName) == "" {
+		srv := strings.TrimSpace(firstCodexString(item, "server", "serverName", "server_name"))
+		tl := strings.TrimSpace(firstCodexString(item, "tool", "name"))
+		switch {
+		case strings.HasPrefix(strings.ToLower(tl), "mcp__") || strings.HasPrefix(strings.ToLower(tl), "mcp:"):
+			toolName = tl
+		case srv != "" && tl != "":
+			toolName = "mcp__" + srv + "__" + tl
+		case tl != "":
+			toolName = "mcp:" + tl
+		default:
 			toolName = "mcp_tool"
 		}
 	case "webSearch":

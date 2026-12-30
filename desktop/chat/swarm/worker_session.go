@@ -396,6 +396,20 @@ func defaultSwarmToolBlock(item swarmcore.WorkerStepItem, status chatui.ToolStat
 	if raw := strings.TrimSpace(item.ToolInput); raw != "" {
 		var m map[string]any
 		if json.Unmarshal([]byte(raw), &m) == nil {
+			if mcpName, mcpSum, mcpArgsJSON, isMCP := chatui.ParseMCPToolCall(name, m); isMCP {
+				blk.Kind = "mcp"
+				if mcpName != "" {
+					blk.Name = mcpName
+				}
+				blk.Summary = mcpSum
+				blk.ArgsJSON = mcpArgsJSON
+				if blk.Output != "" && !strings.Contains(blk.Output, "\n") {
+					if pretty := chatui.FormatPrettyJSONString(blk.Output); pretty != "" {
+						blk.Output = pretty
+					}
+				}
+				return blk, true
+			}
 			blk.Path = firstMapString(m, "Path", "path", "file_path", "filepath", "TargetFile", "AbsolutePath")
 			blk.Command = firstMapString(m, "CommandLine", "command", "cmd")
 			blk.Summary = firstMapString(m, "toolSummary", "tool_summary", "description", "query", "Query", "pattern", "Pattern", "action", "Action")
@@ -412,6 +426,11 @@ func defaultSwarmToolBlock(item swarmcore.WorkerStepItem, status chatui.ToolStat
 			if blk.Summary == "" && blk.Path != "" {
 				blk.Summary = filepath.Base(blk.Path)
 			}
+		}
+	} else if mcpName, _, _, isMCP := chatui.ParseMCPToolCall(name, nil); isMCP {
+		blk.Kind = "mcp"
+		if mcpName != "" {
+			blk.Name = mcpName
 		}
 	}
 	if blk.Kind == "command" && item.ExitCode != nil && *item.ExitCode != 0 && blk.Summary == "" {

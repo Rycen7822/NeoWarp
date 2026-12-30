@@ -6015,6 +6015,47 @@ func TestCrossHarnessAndACPSubagentSpawnAndKillDisplay(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("MCPToolCallsExtractNameArgsAndMerge", func(t *testing.T) {
+		inRaw := []byte(
+			`{"ServerName":"neowarp-ade_d14335e4","ToolName":"neowarp_bot_collab",` +
+				`"Arguments":{"action":"read","params":{"session_id":"chat-1","limit":6}}}`,
+		)
+		blk, ok := buildWireToolBlock(journal.WireItem{
+			ItemID:         "mcp-call-1",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			ToolName:       "call_mcp_tool",
+			LifecycleState: "running",
+			RawInput:       inRaw,
+		})
+		if !ok || blk.Kind != "mcp" || blk.Name != "neowarp-ade/neowarp_bot_collab" {
+			t.Fatalf("running MCP block = %+v (ok=%v)", blk, ok)
+		}
+		if !strings.Contains(blk.Summary, "action=read") || !strings.Contains(blk.Summary, "session_id=chat-1") {
+			t.Fatalf("running MCP summary = %q", blk.Summary)
+		}
+		if !strings.Contains(blk.ArgsJSON, `"session_id": "chat-1"`) {
+			t.Fatalf("running MCP ArgsJSON = %q", blk.ArgsJSON)
+		}
+
+		doneBlk, ok := buildWireToolBlock(journal.WireItem{
+			ItemID:         "mcp-call-1",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			ToolName:       "call_mcp_tool",
+			LifecycleState: "completed",
+			RawOutput:      []byte(`{"ok":true,"messages":2}`),
+		})
+		if !ok {
+			t.Fatalf("expected completed MCP block")
+		}
+		merged := mergeExistingToolBlocks([]chatui.ToolBlock{blk}, []chatui.ToolBlock{doneBlk})
+		if len(merged) != 1 || merged[0].Kind != "mcp" || merged[0].Name != "neowarp-ade/neowarp_bot_collab" ||
+			merged[0].ArgsJSON == "" || !strings.Contains(merged[0].Output, `"messages": 2`) {
+			t.Fatalf("merged MCP block lost metadata or structured output: %+v", merged)
+		}
+	})
 }
 
 func TestChatFileClickOpensPreviewWithActionsMenuAndRealTimeDiffCounts(t *testing.T) {

@@ -222,6 +222,9 @@ func toolBlockIcon(b ToolBlock) string {
 	if isSwarmStepToolName(b.Name) {
 		return icons.SwarmView
 	}
+	if isMCPToolBlock(b) {
+		return icons.Wrench
+	}
 	lower := strings.ToLower(strings.TrimSpace(b.Name + " " + b.Kind))
 	switch {
 	case strings.Contains(lower, "image") || strings.Contains(lower, "screenshot"):
@@ -376,6 +379,8 @@ func ToolVerb(name string, status ToolStatus) string {
 		return pickVerb(live, "Updating tasks", "Updated tasks")
 	case isBackgroundTaskManagerToolName(name):
 		return pickVerb(live, "Checking task", "Task")
+	case IsMCPToolName(name):
+		return pickVerb(live, "Running MCP", "Ran MCP")
 	case base == "swarm_status":
 		return pickVerb(live, "Getting swarm status", "Got swarm status")
 	case base == "read_board":
@@ -437,6 +442,8 @@ var toolVerbKeys = map[string]i18n.Key{
 	"Fetched":              i18n.KeyChatVerbFetched,
 	"Running":              i18n.KeyChatVerbRunning,
 	"Ran":                  i18n.KeyChatVerbRan,
+	"Running MCP":          i18n.KeyChatVerbRunningMCP,
+	"Ran MCP":              i18n.KeyChatVerbRanMCP,
 	"Spawning subagent":    i18n.KeyChatVerbSpawningSubagent,
 	"Spawned subagent":     i18n.KeyChatVerbSpawnedSubagent,
 	"Killing subagent":     i18n.KeyChatVerbKillingSubagent,
@@ -467,6 +474,14 @@ func resolveToolStepVerbAndTarget(t kit.Tokens, b ToolBlock, status ToolStatus) 
 		verb = pickVerb(status == ToolStatusRunning, "Getting swarm status", "Got swarm status")
 		return verb, localizedVerbString(t, verb), "", false
 	}
+	if isMCPToolBlock(b) {
+		verb = pickVerb(status == ToolStatusRunning, "Running MCP", "Ran MCP")
+		dispVerb = localizedVerbString(t, verb)
+		mcpName := mcpBlockDisplayName(b)
+		argSum := mcpBlockArgSummary(b, mcpName)
+		target = strings.TrimSpace(mcpName + " " + argSum)
+		return verb, dispVerb, target, false
+	}
 	verb = ToolVerb(b.Name, status)
 	dispVerb = localizedVerbString(t, verb)
 	target, useFileLink = formatToolTarget(verb, dispVerb, b)
@@ -485,6 +500,10 @@ func localizedToolRunStatsSummary(t kit.Tokens, blocks []ToolBlock) string {
 	for _, b := range blocks {
 		if isReasoningBlock(b) {
 			thoughts++
+			continue
+		}
+		if isMCPToolBlock(b) {
+			other++
 			continue
 		}
 		switch ToolVerb(b.Name, ToolStatusDone) {

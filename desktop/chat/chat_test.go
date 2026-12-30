@@ -3339,3 +3339,93 @@ func TestToolBlockLoadFullOutputButtonReplacesOutputInPlace(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestMCPToolBlockPresentationAndExpandableArgsOutput(t *testing.T) {
+	inMap := map[string]any{
+		"ServerName": "agy-app-bridge_74292f30",
+		"ToolName":   "agy_bridge",
+		"Arguments": map[string]any{
+			"action": "read_tail",
+			"params": map[string]any{
+				"conversation_id": "bbf4c349-d38c-4b42-a400-596ee76eac16",
+				"limit":           float64(3),
+				"target":          "wsl:Ubuntu-24.04-F",
+			},
+		},
+	}
+	mcpName, argSum, argsJSON, ok := ParseMCPToolCall("call_mcp_tool", inMap)
+	if !ok || mcpName != "agy-app-bridge/agy_bridge" {
+		t.Fatalf("ParseMCPToolCall = (%q, %q, %q, %v), want agy-app-bridge/agy_bridge", mcpName, argSum, argsJSON, ok)
+	}
+	if !strings.Contains(argSum, "action=read_tail") || !strings.Contains(argSum, "limit=3") {
+		t.Fatalf("argSummary = %q, want action=read_tail and limit=3", argSum)
+	}
+	if !strings.Contains(argsJSON, `"conversation_id": "bbf4c349-d38c-4b42-a400-596ee76eac16"`) {
+		t.Fatalf("argsJSON = %q, want pretty-printed conversation_id", argsJSON)
+	}
+
+	if clName, clSum, _, clOK := ParseMCPToolCall("mcp__github__list_issues", map[string]any{"repo": "org/app", "state": "open"}); !clOK ||
+		clName != "github/list_issues" || !strings.Contains(clSum, "repo=org/app") {
+		t.Fatalf("claude MCP parse = (%q, %q, %v)", clName, clSum, clOK)
+	}
+
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+	enToks := testChatTokens()
+	enToks.Locale = config.LocaleEN
+
+	blk := ToolBlock{
+		ID:       "mcp-1",
+		Kind:     "mcp",
+		Name:     mcpName,
+		Summary:  argSum,
+		ArgsJSON: argsJSON,
+		Output:   "{\n  \"ok\": true,\n  \"count\": 3\n}",
+		Status:   ToolStatusDone,
+	}
+	pZH := resolveToolBlockPresentation(zhToks, blk)
+	if pZH.displayVerb != "已运行 MCP" || pZH.target != "agy-app-bridge/agy_bridge" || pZH.targetDetail != argSum || pZH.iconName != icons.Wrench {
+		t.Fatalf("zh MCP presentation = %+v", pZH)
+	}
+	pEN := resolveToolBlockPresentation(enToks, blk)
+	if pEN.displayVerb != "Ran MCP" || pEN.target != "agy-app-bridge/agy_bridge" || pEN.targetDetail != argSum {
+		t.Fatalf("en MCP presentation = %+v", pEN)
+	}
+	liveBlk := blk
+	liveBlk.Status = ToolStatusRunning
+	if lbl, ic := formatLiveStepStatus(zhToks, liveBlk); !strings.HasPrefix(lbl, "正在运行 MCP agy-app-bridge/agy_bridge") || ic != icons.Wrench {
+		t.Fatalf("zh live MCP status = (%q, %q)", lbl, ic)
+	}
+
+	st := NewSessionState("s-mcp", "MCP")
+	row := NewMessageRow("m-mcp", "t1", RoleTool, "", false)
+	row.SetTools([]ToolBlock{blk})
+	st.AppendRow(row)
+
+	if hits := ScanRowMatches(row, "bbf4c349-d38c"); len(hits) == 0 {
+		t.Fatalf("expected Find-in-Chat to match MCP ArgsJSON")
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: zhToks, State: st, Actions: &CallbackActions{}})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("已运行 MCP") || !tt.HasText("agy-app-bridge/agy_bridge") || !tt.HasText("action=read_tail") {
+		t.Fatalf("expected collapsed MCP row to show verb, name, and arg summary, texts=%v", tt.Texts())
+	}
+	if tt.HasText("参数") {
+		t.Fatalf("expected MCP drawer initially collapsed, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("agy-app-bridge/agy_bridge"); err != nil {
+		t.Fatalf("click MCP row to expand: %v", err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("参数") || !tt.HasText("bbf4c349-d38c-4b42-a400-596ee76eac16") ||
+		!tt.HasText("输出") || !tt.HasText(`"count": 3`) {
+		t.Fatalf("expected expanded MCP drawer to show args and output, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}

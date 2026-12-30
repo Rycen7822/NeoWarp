@@ -2256,7 +2256,7 @@ func findResultMatchesBlock(res FindResult, rowID string, blk ToolBlock) bool {
 			return true
 		}
 	}
-	hay := strings.ToLower(blk.Command + "\n" + blk.Output + "\n" + blk.DiffPatch)
+	hay := strings.ToLower(blk.Command + "\n" + blk.ArgsJSON + "\n" + blk.Output + "\n" + blk.DiffPatch)
 	return strings.Contains(hay, q)
 }
 
@@ -3031,6 +3031,7 @@ type toolBlockPresentation struct {
 	verb          string
 	displayVerb   string
 	target        string
+	targetDetail  string
 	linkLabel     string
 	useFileLink   bool
 	linkPath      string
@@ -3051,6 +3052,13 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		mutationLive = false
 	}
 	verb, displayVerb, target, useFileLink := resolveToolStepVerbAndTarget(t, blk, mutationStatus)
+	targetDetail := ""
+	if isMCPToolBlock(blk) {
+		mcpName := mcpBlockDisplayName(blk)
+		argSum := mcpBlockArgSummary(blk, mcpName)
+		target = mcpName
+		targetDetail = argSum
+	}
 	linkPath := blk.Path
 	linkLine := blk.Line
 	linkEndLine := blk.EndLine
@@ -3080,6 +3088,7 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		verb:          verb,
 		displayVerb:   displayVerb,
 		target:        target,
+		targetDetail:  targetDetail,
 		linkLabel:     linkLabel,
 		useFileLink:   useFileLink,
 		linkPath:      linkPath,
@@ -3198,7 +3207,7 @@ func renderSingleToolBlock(
 			return ""
 		}
 		pres := resolveToolBlockPresentation(t, *blk)
-		return strings.TrimSpace(pres.verb + " " + pres.target)
+		return strings.TrimSpace(strings.TrimSpace(pres.verb+" "+pres.target) + " " + pres.targetDetail)
 	}
 
 	type toolHeaderSpec struct {
@@ -3207,6 +3216,7 @@ func renderSingleToolBlock(
 		status        ToolStatus
 		mutationLive  bool
 		target        string
+		targetDetail  string
 		linkLabel     string
 		hasFileLink   bool
 		linkPath      string
@@ -3227,6 +3237,7 @@ func renderSingleToolBlock(
 			status:        blk.Status,
 			mutationLive:  pres.mutationLive,
 			target:        pres.target,
+			targetDetail:  pres.targetDetail,
 			linkLabel:     pres.linkLabel,
 			hasFileLink:   pres.useFileLink && actions != nil && pres.linkPath != "",
 			linkPath:      pres.linkPath,
@@ -3242,6 +3253,7 @@ func renderSingleToolBlock(
 		status       ToolStatus
 		mutationLive bool
 		target       string
+		targetDetail string
 		hasFileLink  bool
 	}
 	leadMemo := ui.NewMemo(func() toolLeadSpec {
@@ -3252,6 +3264,7 @@ func renderSingleToolBlock(
 			status:       h.status,
 			mutationLive: h.mutationLive,
 			target:       h.target,
+			targetDetail: h.targetDetail,
 			hasFileLink:  h.hasFileLink,
 		}
 	})
@@ -3311,7 +3324,7 @@ func renderSingleToolBlock(
 		if blk == nil {
 			return false
 		}
-		if blk.TodoStepsJSON != "" || blk.Output != "" || blk.Command != "" || blk.ThenRunCommand != "" {
+		if blk.TodoStepsJSON != "" || blk.Output != "" || blk.Command != "" || blk.ArgsJSON != "" || blk.ThenRunCommand != "" {
 			return true
 		}
 		return blk.DiffPatch != "" && !isGeminiArtifactPath(blk.Path)
@@ -3324,7 +3337,7 @@ func renderSingleToolBlock(
 		if blk.TodoStepsJSON != "" && blk.Status != ToolStatusFailed {
 			return false
 		}
-		return blk.Command != "" || blk.Output != "" || blk.ThenRunCommand != ""
+		return blk.Command != "" || blk.ArgsJSON != "" || blk.Output != "" || blk.ThenRunCommand != ""
 	})
 	diffSpec := ui.NewMemo(func() [2]string {
 		blk := blkMemo.Get()
@@ -3419,19 +3432,35 @@ func renderSingleToolBlock(
 					s.NoWrap(true),
 					s.NoShrink(true),
 				)
-				if includeTarget && !h.hasFileLink && h.target != "" {
+				if includeTarget && !h.hasFileLink && (h.target != "" || h.targetDetail != "") {
 					targetInk := ct.BodyInk
 					if live {
 						targetInk = ct.MutedInk
 					}
-					ui.Text(h.target).Style(
-						ct.sansStyle(ct.BodySize, s.Regular),
-						s.TextColor(targetInk),
-						s.SingleLine(true),
-						s.MinWidth(0),
-						s.Shrink(1),
-						s.Overflow(s.Clip),
-					)
+					if h.target != "" {
+						targetAttrs := []s.Attr{
+							ct.sansStyle(ct.BodySize, s.Regular),
+							s.TextColor(targetInk),
+							s.SingleLine(true),
+							s.Overflow(s.Clip),
+						}
+						if h.targetDetail != "" {
+							targetAttrs = append(targetAttrs, s.NoShrink(true), s.MaxWidth(300))
+						} else {
+							targetAttrs = append(targetAttrs, s.MinWidth(0), s.Shrink(1))
+						}
+						ui.Text(h.target).Style(targetAttrs...)
+					}
+					if h.targetDetail != "" {
+						ui.Text(h.targetDetail).Style(
+							ct.sansStyle(ct.BodySize, s.Regular),
+							s.TextColor(ct.MutedInk),
+							s.SingleLine(true),
+							s.MinWidth(0),
+							s.Shrink(1),
+							s.Overflow(s.Clip),
+						)
+					}
 				}
 			})
 			applyStaticTextShimmer(labelRow, live, ct)
@@ -3757,6 +3786,16 @@ func renderReactiveToolOutputDrawer(
 	hasCmd := ui.NewMemo(func() bool {
 		return !hasThenRun.Get() && strings.TrimSpace(cmdMemo.Get()) != ""
 	})
+	argsMemo := ui.NewMemo(func() string {
+		blk := blkMemo.Get()
+		if blk == nil {
+			return ""
+		}
+		return strings.TrimSpace(blk.ArgsJSON)
+	})
+	hasArgs := ui.NewMemo(func() bool {
+		return !hasThenRun.Get() && argsMemo.Get() != ""
+	})
 	outMemo := ui.NewMemo(func() string {
 		if tr := thenRunMemo.Get(); tr.active {
 			return tr.cmdOutput
@@ -3779,6 +3818,14 @@ func renderReactiveToolOutputDrawer(
 		shown     string
 		truncated bool
 	}
+	argsDisplay := ui.NewMemo(func() outputDisplaySpec {
+		raw := argsMemo.Get()
+		preview, truncated := truncateRunes(raw, ToolOutputMaxPreviewRunes)
+		if !truncated || showFull.Get() {
+			return outputDisplaySpec{shown: raw, truncated: false}
+		}
+		return outputDisplaySpec{shown: preview, truncated: true}
+	})
 	outDisplay := ui.NewMemo(func() outputDisplaySpec {
 		output := outMemo.Get()
 		preview, truncated := truncateRunes(output, ToolOutputMaxPreviewRunes)
@@ -3790,6 +3837,7 @@ func renderReactiveToolOutputDrawer(
 	var (
 		cachedCmdKey   string
 		cachedCmdSpans []ui.Span
+		argsCache      toolOutputHighlightCache
 		outCache       toolOutputHighlightCache
 	)
 	cmdSpansMemo := ui.NewMemoFunc(func() []ui.Span {
@@ -3806,6 +3854,15 @@ func renderReactiveToolOutputDrawer(
 		}
 		cachedCmdKey = key
 		cachedCmdSpans = spans
+		return spans
+	}, sameSpanSlicePtr)
+	argsSpansMemo := ui.NewMemoFunc(func() []ui.Span {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		disp := argsDisplay.Get()
+		spans := argsCache.build(ct, disp.shown, false)
+		if findQ := activeFindQuery(state); findQ != "" {
+			return applyFindHighlightToSpans(spans, findQ, ct.FindMatchBG)
+		}
 		return spans
 	}, sameSpanSlicePtr)
 	outSpansMemo := ui.NewMemoFunc(func() []ui.Span {
@@ -3828,7 +3885,10 @@ func renderReactiveToolOutputDrawer(
 		return outputTruncatedMemo.Get() && loadFailed.Get()
 	})
 	showMoreBtn := ui.NewMemo(func() bool {
-		return !outputTruncatedMemo.Get() && outDisplay.Get().truncated
+		return !outputTruncatedMemo.Get() && (outDisplay.Get().truncated || argsDisplay.Get().truncated)
+	})
+	showArgsOutDivider := ui.NewMemo(func() bool {
+		return hasArgs.Get() && hasOut.Get()
 	})
 
 	ui.Column().TrackScroll(drawerScroll).Style(
@@ -3928,6 +3988,32 @@ func renderReactiveToolOutputDrawer(
 				}),
 			)
 		})
+		ui.Show(hasArgs, func() {
+			ui.Text(t.T(i18n.KeyChatToolArguments)).Style(
+				s.TextColor(baseCT.HintInk),
+				s.Dynamic(func() s.Attr {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					return ct.sansStyle(ct.CaptionSize, s.Medium)
+				}),
+			)
+			ui.Spans(argsSpansMemo).Style(
+				s.Width(s.Fill),
+				s.Dynamic(func() s.Attr {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					return s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(ct.BodyInk))
+				}),
+			)
+		})
+		ui.Show(showArgsOutDivider, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(baseCT.BorderWidth), s.Background(baseCT.HairlineSubtle))
+			ui.Text(t.T(i18n.KeyChatToolOutput)).Style(
+				s.TextColor(baseCT.HintInk),
+				s.Dynamic(func() s.Attr {
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					return ct.sansStyle(ct.CaptionSize, s.Medium)
+				}),
+			)
+		})
 		ui.Show(hasOut, func() {
 			ui.Spans(outSpansMemo).Style(
 				s.Width(s.Fill),
@@ -3940,66 +4026,66 @@ func renderReactiveToolOutputDrawer(
 					return s.Of(ct.monoStyle(ct.CodeSize), s.TextColor(outInk))
 				}),
 			)
-			ui.Show(showMoreBtn, func() {
-				ui.Dynamic(func() {
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatShowFullOutput), "Show full output", func() {
-						showFull.Set(true)
-					}, s.AlignSelf(s.Start))
-				})
+		})
+		ui.Show(showMoreBtn, func() {
+			ui.Dynamic(func() {
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatShowFullOutput), "Show full output", func() {
+					showFull.Set(true)
+				}, s.AlignSelf(s.Start))
 			})
-			ui.Show(showRemoteLoadBtn, func() {
-				ui.Dynamic(func() {
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					if loadingFull.Get() {
-						ui.Text(ct.Tokens.T(i18n.KeyChatLoadingFullOutput)).Style(
-							ct.sansStyle(ct.CaptionSize, s.Regular),
-							s.TextColor(ct.HintInk),
-							s.AlignSelf(s.Start),
-						)
-						return
-					}
-					renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatLoadFullOutput), "Load full output", func() {
-						if loadingFull.Peek() {
-							return
-						}
-						blk := blkMemo.Peek()
-						if blk == nil || blk.ID == "" {
-							return
-						}
-						showFull.Set(true)
-						if actions == nil {
-							loadFailed.Set(true)
-							return
-						}
-						loadingFull.Set(true)
-						loadFailed.Set(false)
-						itemID := blk.ID
-						actions.LoadFullToolOutput(itemID, func(fullOutput string, err error) {
-							if !alive {
-								return
-							}
-							loadingFull.Set(false)
-							if err != nil || fullOutput == "" {
-								loadFailed.Set(true)
-								return
-							}
-							if !replaceRowToolOutput(row, itemID, fullOutput) {
-								state.ReplaceToolOutput(itemID, fullOutput)
-							}
-						})
-					}, s.AlignSelf(s.Start))
-				})
-			})
-			ui.Show(showRemoteFailedHint, func() {
-				ui.Dynamic(func() {
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					ui.Text(ct.Tokens.T(i18n.KeyChatFullOutputUnavailable)).Style(
+		})
+		ui.Show(showRemoteLoadBtn, func() {
+			ui.Dynamic(func() {
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				if loadingFull.Get() {
+					ui.Text(ct.Tokens.T(i18n.KeyChatLoadingFullOutput)).Style(
 						ct.sansStyle(ct.CaptionSize, s.Regular),
 						s.TextColor(ct.HintInk),
 						s.AlignSelf(s.Start),
 					)
-				})
+					return
+				}
+				renderGhostTextButton(ct, ct.Tokens.T(i18n.KeyChatLoadFullOutput), "Load full output", func() {
+					if loadingFull.Peek() {
+						return
+					}
+					blk := blkMemo.Peek()
+					if blk == nil || blk.ID == "" {
+						return
+					}
+					showFull.Set(true)
+					if actions == nil {
+						loadFailed.Set(true)
+						return
+					}
+					loadingFull.Set(true)
+					loadFailed.Set(false)
+					itemID := blk.ID
+					actions.LoadFullToolOutput(itemID, func(fullOutput string, err error) {
+						if !alive {
+							return
+						}
+						loadingFull.Set(false)
+						if err != nil || fullOutput == "" {
+							loadFailed.Set(true)
+							return
+						}
+						if !replaceRowToolOutput(row, itemID, fullOutput) {
+							state.ReplaceToolOutput(itemID, fullOutput)
+						}
+					})
+				}, s.AlignSelf(s.Start))
+			})
+		})
+		ui.Show(showRemoteFailedHint, func() {
+			ui.Dynamic(func() {
+				ct := resolveChatTokens(t, state.FontScale.Get())
+				ui.Text(ct.Tokens.T(i18n.KeyChatFullOutputUnavailable)).Style(
+					ct.sansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(ct.HintInk),
+					s.AlignSelf(s.Start),
+				)
 			})
 		})
 	})

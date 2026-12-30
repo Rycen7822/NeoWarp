@@ -699,16 +699,36 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		summary = subSummary
 		suppressSubagentCard = suppress
 	}
-	if filePath != "" && isRedundantToolSummary(summary, name) {
-		summary = filePath
-	} else if command != "" && isRedundantToolSummary(summary, name) {
-		summary = command
-	} else if summary == "" {
-		summary = firstNonEmptyString(filePath, command, name)
-	}
-	if name != "" && len(summary) > len(name)+1 && strings.EqualFold(summary[:len(name)], name) && summary[len(name)] == ' ' {
-		if trimmed := strings.TrimSpace(summary[len(name)+1:]); trimmed != "" {
-			summary = trimmed
+	blockKind := "tool"
+	var argsJSON string
+	if mcpName, mcpArgSum, mcpArgsJSON, isMCP := chatui.ParseMCPToolCall(name, inMap); isMCP {
+		blockKind = "mcp"
+		if mcpName != "" {
+			name = mcpName
+		}
+		summary = mcpArgSum
+		argsJSON = mcpArgsJSON
+		filePath = ""
+		command = ""
+		if output == "" && len(rawOut) > 0 {
+			output = chatui.FormatPrettyJSONString(string(rawOut))
+		} else if output != "" && !strings.Contains(output, "\n") {
+			if pretty := chatui.FormatPrettyJSONString(output); pretty != "" {
+				output = pretty
+			}
+		}
+	} else {
+		if filePath != "" && isRedundantToolSummary(summary, name) {
+			summary = filePath
+		} else if command != "" && isRedundantToolSummary(summary, name) {
+			summary = command
+		} else if summary == "" {
+			summary = firstNonEmptyString(filePath, command, name)
+		}
+		if name != "" && len(summary) > len(name)+1 && strings.EqualFold(summary[:len(name)], name) && summary[len(name)] == ' ' {
+			if trimmed := strings.TrimSpace(summary[len(name)+1:]); trimmed != "" {
+				summary = trimmed
+			}
 		}
 	}
 
@@ -718,13 +738,14 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		strings.Contains(output, " bytes truncated] ...")
 	blk := chatui.ToolBlock{
 		ID:              it.ItemID,
-		Kind:            "tool",
+		Kind:            blockKind,
 		Name:            name,
 		Summary:         summary,
 		Path:            filePath,
 		Line:            line,
 		EndLine:         endLine,
 		Command:         command,
+		ArgsJSON:        argsJSON,
 		Output:          output,
 		OutputTruncated: outputTruncated,
 		ThenRunCommand:  thenRunCmd,
@@ -1703,12 +1724,22 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 			continue
 		}
 		rawIncName := inc.Name
+		if prev.Kind == "mcp" {
+			inc.Kind = "mcp"
+			if prev.Name != "" && !chatui.IsMCPToolName(prev.Name) &&
+				(inc.Name == "" || strings.EqualFold(inc.Name, "tool") || chatui.IsMCPToolName(inc.Name)) {
+				inc.Name = prev.Name
+			}
+		}
 		if (inc.Name == "" || strings.EqualFold(inc.Name, "tool") ||
 			(isSpecializedSubagentActionTool(prev.Name) && isRawSubagentManagerTool(inc.Name))) && prev.Name != "" {
 			inc.Name = prev.Name
 		}
 		if inc.Command == "" && prev.Command != "" {
 			inc.Command = prev.Command
+		}
+		if inc.ArgsJSON == "" && prev.ArgsJSON != "" {
+			inc.ArgsJSON = prev.ArgsJSON
 		}
 		if inc.ThenRunCommand == "" && prev.ThenRunCommand != "" {
 			inc.ThenRunCommand = prev.ThenRunCommand

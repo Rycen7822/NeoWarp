@@ -244,6 +244,8 @@ const (
 	KeyChatStepCountPlural          Key = "chat.step_count_plural"
 	KeyChatStepCountSingular        Key = "chat.step_count_singular"
 	KeyChatStopAction               Key = "chat.stop_action"
+	KeyChatToolArguments            Key = "chat.tool_arguments"
+	KeyChatToolOutput               Key = "chat.tool_output"
 	KeyChatToolRunEditSingular      Key = "chat.tool_run_edit_singular"
 	KeyChatToolRunEdits             Key = "chat.tool_run_edits"
 	KeyChatToolRunFetchSingular     Key = "chat.tool_run_fetch_singular"
@@ -266,6 +268,7 @@ const (
 	KeyChatVerbFetched              Key = "chat.verb_fetched"
 	KeyChatVerbFetching             Key = "chat.verb_fetching"
 	KeyChatVerbRan                  Key = "chat.verb_ran"
+	KeyChatVerbRanMCP               Key = "chat.verb_ran_mcp"
 	KeyChatVerbRead                 Key = "chat.verb_read"
 	KeyChatVerbReading              Key = "chat.verb_reading"
 	KeyChatVerbReadSkill            Key = "chat.verb_read_skill"
@@ -279,6 +282,7 @@ const (
 	KeyChatVerbWaitingSwarm         Key = "chat.verb_waiting_swarm"
 	KeyChatVerbWaitedSwarm          Key = "chat.verb_waited_swarm"
 	KeyChatVerbRunning              Key = "chat.verb_running"
+	KeyChatVerbRunningMCP           Key = "chat.verb_running_mcp"
 	KeyChatVerbSearched             Key = "chat.verb_searched"
 	KeyChatVerbSearching            Key = "chat.verb_searching"
 	KeyChatVerbSpawningSubagent     Key = "chat.verb_spawning_subagent"
@@ -667,6 +671,8 @@ func init() {
 		KeyChatStepCountPlural:            {en: "%d steps", zh: "%d 步"},
 		KeyChatStepCountSingular:          {en: "1 step", zh: "1 步"},
 		KeyChatStopAction:                 {en: "Stop", zh: "停止"},
+		KeyChatToolArguments:              {en: "Arguments", zh: "参数"},
+		KeyChatToolOutput:                 {en: "Output", zh: "输出"},
 		KeyChatToolRunEditSingular:        {en: "Edited 1 file", zh: "编辑 1 个文件"},
 		KeyChatToolRunEdits:               {en: "Edited %d files", zh: "编辑 %d 个文件"},
 		KeyChatToolRunFetchSingular:       {en: "Fetched 1 page", zh: "获取 1 个页面"},
@@ -689,6 +695,7 @@ func init() {
 		KeyChatVerbFetched:                {en: "Fetched", zh: "已获取"},
 		KeyChatVerbFetching:               {en: "Fetching", zh: "正在获取"},
 		KeyChatVerbRan:                    {en: "Ran", zh: "已运行"},
+		KeyChatVerbRanMCP:                 {en: "Ran MCP", zh: "已运行 MCP"},
 		KeyChatVerbRead:                   {en: "Read", zh: "已读取"},
 		KeyChatVerbReading:                {en: "Reading", zh: "正在读取"},
 		KeyChatVerbReadSkill:              {en: "Read SKILL", zh: "已读取SKILL"},
@@ -702,6 +709,7 @@ func init() {
 		KeyChatVerbWaitingSwarm:           {en: "Waiting on swarm", zh: "正在等待集群"},
 		KeyChatVerbWaitedSwarm:            {en: "Waited on swarm", zh: "已等待集群"},
 		KeyChatVerbRunning:                {en: "Running", zh: "正在运行"},
+		KeyChatVerbRunningMCP:             {en: "Running MCP", zh: "正在运行 MCP"},
 		KeyChatVerbSearched:               {en: "Searched", zh: "已搜索"},
 		KeyChatVerbSearching:              {en: "Searching", zh: "正在搜索"},
 		KeyChatVerbSpawningSubagent:       {en: "Spawning subagent", zh: "正在启动子代理"},
