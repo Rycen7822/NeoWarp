@@ -24,13 +24,13 @@ Use the single thin MCP tool `agy_bridge` (provided by the external `agy-app-bri
   - `limit` (int, default `20`, max `100`).
 - Returns: `target_id`, `server_now`, `sessions[]` (`conversation_id`, `title`, `status`, `not_fully_idle`, `step_count`, `last_modified_time`, `idle_seconds`, `workspace_uris`).
 
-### 3. `read_tail` — Read compact trailing entries from `transcript.jsonl`
+### 3. `read_tail` — Read trailing entries with full formal outputs hydrated from `transcript_full.jsonl`
 - `params`:
   - `conversation_id` (string, required)
   - `target` (string, optional)
   - `limit` (int, default `10`, max `50`)
-  - `max_item_chars` (int, default `1200`, max `8000`)
-- Returns: `target_id`, `conversation_id`, `items[]` (`step_index`, `source`, `type`, `status`, `created_at`, `model`, `content`, `tool_calls`).
+  - `max_item_chars` (int, optional, max `32768`; when omitted, formal outputs `PLANNER_RESPONSE`/`NOTIFY_USER`/`USER_INPUT` return in full up to `32768` chars and only fold beyond 32K, while intermediate tool items default to `4000`)
+- Returns: `target_id`, `conversation_id`, `items[]` (`step_index`, `source`, `type`, `status`, `created_at`, `model`, `content`, `truncated`, `total_chars`, `tool_calls`).
 
 ### 4. `send` — Deliver a message via official `agentapi send-message`
 - `params`:

@@ -102,6 +102,7 @@ func TestInstallDriftUninstallAndSafetyGuards(t *testing.T) {
 		LocalHomeDir:     homeDir,
 		LocalPythonPath:  "/usr/bin/python3",
 		DisableGoSidecar: true,
+		RunningDistrosFn: func(context.Context) ([]string, error) { return nil, nil },
 	}
 
 	onRes := executeApply(ctx, dataDir, true, false, pluginSettings{TargetMode: targetModeLocal}, override)
@@ -175,6 +176,7 @@ func TestSidecarAndStdioMCPServerEndToEnd(t *testing.T) {
 		LocalHomeDir:     homeDir,
 		LocalPythonPath:  "/usr/bin/python3",
 		DisableGoSidecar: true,
+		RunningDistrosFn: func(context.Context) ([]string, error) { return nil, nil },
 	}
 	onRes := executeApply(ctx, dataDir, true, false, pluginSettings{TargetMode: targetModeLocal}, override)
 	if !onRes.OK {
@@ -313,6 +315,7 @@ func TestPythonSidecarWhenAvailable(t *testing.T) {
 		LocalHomeDir:     homeDir,
 		LocalPythonPath:  py,
 		DisableGoSidecar: true,
+		RunningDistrosFn: func(context.Context) ([]string, error) { return nil, nil },
 	}
 	if res := executeApply(context.Background(), dataDir, true, false, pluginSettings{TargetMode: targetModeLocal}, override); !res.OK {
 		t.Fatalf("apply(on): %+v", res)
@@ -356,5 +359,95 @@ func TestPythonSidecarWhenAvailable(t *testing.T) {
 	captured, err := os.ReadFile(captureFile)
 	if err != nil || !strings.Contains(string(captured), "--title=Done") {
 		t.Fatalf("unexpected py capture: %q err=%v", string(captured), err)
+	}
+}
+
+func TestReadTranscriptTailHydratesFullFormalOutputAndFoldsOver32K(t *testing.T) {
+	agyDir := t.TempDir()
+	convID := "33333333-3333-3333-3333-333333333333"
+	logsDir := filepath.Join(agyDir, "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatalf("mkdir logs: %v", err)
+	}
+
+	toolOutFull := strings.Repeat("T", 6000)
+	reply15K := "FINAL_START_" + strings.Repeat("A", 15000) + "_FINAL_END"
+	reply36K := "HUGE_START_" + strings.Repeat("B", 36000) + "_HUGE_END"
+
+	compactLines := []map[string]any{
+		{
+			"step_index":       10,
+			"source":           "MODEL",
+			"type":             "GENERIC",
+			"content":          "tool preview... <truncated 6000 bytes>",
+			"truncated_fields": []string{"content"},
+		},
+		{
+			"step_index":       11,
+			"source":           "MODEL",
+			"type":             "PLANNER_RESPONSE",
+			"content":          "FINAL_START... <truncated 15022 bytes>",
+			"truncated_fields": []string{"content"},
+		},
+		{
+			"step_index":       12,
+			"source":           "MODEL",
+			"type":             "PLANNER_RESPONSE",
+			"content":          "HUGE_START... <truncated 36020 bytes>",
+			"truncated_fields": []string{"content"},
+		},
+	}
+	fullLines := []map[string]any{
+		{"step_index": 10, "source": "MODEL", "type": "GENERIC", "content": toolOutFull},
+		{"step_index": 11, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": reply15K},
+		{"step_index": 12, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": reply36K},
+	}
+
+	writeJSONL := func(path string, rows []map[string]any) {
+		var sb strings.Builder
+		for _, r := range rows {
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatalf("marshal row: %v", err)
+			}
+			sb.Write(b)
+			sb.WriteByte('\n')
+		}
+		if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	writeJSONL(filepath.Join(logsDir, "transcript.jsonl"), compactLines)
+	writeJSONL(filepath.Join(logsDir, "transcript_full.jsonl"), fullLines)
+
+	target := targetEnv{ID: targetIDLocal, AntigravityDataDir: agyDir}
+	items, err := readTranscriptTail(target, convID, 10, 0)
+	if err != nil {
+		t.Fatalf("readTranscriptTail: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("len(items) = %d, want 3", len(items))
+	}
+
+	if !items[0].Truncated || items[0].TotalChars != 6000 || strings.Contains(items[0].Content, "<truncated") {
+		t.Fatalf("tool entry should hydrate from full and fold at default 4000: truncated=%v total=%d len=%d",
+			items[0].Truncated, items[0].TotalChars, len(items[0].Content))
+	}
+	if items[1].Truncated || items[1].Content != reply15K {
+		t.Fatalf("15K formal PLANNER_RESPONSE must return untruncated in full: truncated=%v len=%d",
+			items[1].Truncated, len(items[1].Content))
+	}
+	if !items[2].Truncated || items[2].TotalChars != len([]rune(reply36K)) ||
+		!strings.HasPrefix(items[2].Content, "HUGE_START_") || !strings.Contains(items[2].Content, "[folded:") {
+		t.Fatalf("36K formal PLANNER_RESPONSE must fold over 32K: truncated=%v total=%d tail=%q",
+			items[2].Truncated, items[2].TotalChars, items[2].Content[max(0, len(items[2].Content)-80):])
+	}
+
+	if err := os.Remove(filepath.Join(logsDir, "transcript_full.jsonl")); err != nil {
+		t.Fatalf("remove transcript_full: %v", err)
+	}
+	fallbackItems, err := readTranscriptTail(target, convID, 10, 0)
+	if err != nil || len(fallbackItems) != 3 || !strings.Contains(fallbackItems[1].Content, "<truncated") {
+		t.Fatalf("missing transcript_full must gracefully fall back to compact transcript: (%+v, %v)", fallbackItems, err)
 	}
 }

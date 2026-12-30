@@ -22,8 +22,9 @@ const (
 	maxSessionLimit       = 100
 	defaultTailLimit      = 10
 	maxTailLimit          = 50
-	defaultTailItemChars  = 1200
-	maxTailItemChars      = 8000
+	defaultTailItemChars  = 4000
+	formalOutputMaxChars  = 32768
+	maxTailItemChars      = 32768
 	sidecarQueryWaitLimit = 2500 * time.Millisecond
 )
 
@@ -55,14 +56,16 @@ type sessionsResult struct {
 }
 
 type transcriptItem struct {
-	StepIndex int      `json:"step_index,omitempty"`
-	Source    string   `json:"source,omitempty"`
-	Type      string   `json:"type,omitempty"`
-	Status    string   `json:"status,omitempty"`
-	CreatedAt string   `json:"created_at,omitempty"`
-	Model     string   `json:"model,omitempty"`
-	Content   string   `json:"content,omitempty"`
-	ToolCalls []string `json:"tool_calls,omitempty"`
+	StepIndex  int      `json:"step_index,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Type       string   `json:"type,omitempty"`
+	Status     string   `json:"status,omitempty"`
+	CreatedAt  string   `json:"created_at,omitempty"`
+	Model      string   `json:"model,omitempty"`
+	Content    string   `json:"content,omitempty"`
+	Truncated  bool     `json:"truncated,omitempty"`
+	TotalChars int      `json:"total_chars,omitempty"`
+	ToolCalls  []string `json:"tool_calls,omitempty"`
 }
 
 func querySessions(ctx context.Context, dataDir string, t targetEnv, q sessionQuery) (sessionsResult, error) {
@@ -269,6 +272,12 @@ func copyFilePlain(src, dst string) error {
 	return closeErr
 }
 
+type rawTranscriptRecord struct {
+	raw       map[string]any
+	stepIndex int
+	hasStep   bool
+}
+
 func readTranscriptTail(t targetEnv, convID string, limit, maxChars int) ([]transcriptItem, error) {
 	cleanID, err := validateConversationID(convID)
 	if err != nil {
@@ -280,6 +289,7 @@ func readTranscriptTail(t targetEnv, convID string, limit, maxChars int) ([]tran
 	if limit > maxTailLimit {
 		limit = maxTailLimit
 	}
+	explicitMaxChars := maxChars > 0
 	if maxChars <= 0 {
 		maxChars = defaultTailItemChars
 	}
@@ -290,48 +300,254 @@ func readTranscriptTail(t targetEnv, convID string, limit, maxChars int) ([]tran
 		return nil, errors.New("target antigravity data directory unavailable")
 	}
 
-	transcriptPath := filepath.Join(t.AntigravityDataDir, "brain", cleanID, ".system_generated", "logs", "transcript.jsonl")
-	f, err := os.Open(transcriptPath)
+	logsDir := filepath.Join(t.AntigravityDataDir, "brain", cleanID, ".system_generated", "logs")
+	compactPath := resolveTranscriptFile(logsDir, "transcript.jsonl", "transcript")
+	fullPath := resolveTranscriptFile(logsDir, "transcript_full.jsonl", "transcript_full")
+
+	primaryPath := compactPath
+	usedFullPrimary := false
+	if primaryPath == "" {
+		primaryPath = fullPath
+		usedFullPrimary = true
+	}
+	if primaryPath == "" {
+		return nil, fmt.Errorf("open transcript: %w", os.ErrNotExist)
+	}
+
+	records, err := readTailJSONLRecords(primaryPath, limit)
 	if err != nil {
 		return nil, fmt.Errorf("open transcript: %w", err)
 	}
+
+	if !usedFullPrimary && fullPath != "" {
+		needSteps := make(map[int]struct{})
+		for _, rec := range records {
+			if rec.hasStep && entryNeedsFullContent(rec.raw) {
+				needSteps[rec.stepIndex] = struct{}{}
+			}
+		}
+		if len(needSteps) > 0 {
+			fullByStep := loadFullContentByStep(fullPath, needSteps)
+			for i := range records {
+				if !records[i].hasStep {
+					continue
+				}
+				if fullContent, ok := fullByStep[records[i].stepIndex]; ok {
+					records[i].raw["content"] = fullContent
+					delete(records[i].raw, "truncated_fields")
+				}
+			}
+		}
+	}
+
+	items := make([]transcriptItem, 0, len(records))
+	for _, rec := range records {
+		capChars := maxChars
+		if !explicitMaxChars && isFormalOutputEntry(rec.raw) {
+			capChars = formalOutputMaxChars
+		}
+		items = append(items, parseTranscriptEntry(rec.raw, capChars))
+	}
+	return items, nil
+}
+
+func resolveTranscriptFile(logsDir, filename, chunkKind string) string {
+	direct := filepath.Join(logsDir, filename)
+	if info, err := os.Stat(direct); err == nil && !info.IsDir() {
+		return direct
+	}
+	chunksDir := filepath.Join(logsDir, "chunks", chunkKind)
+	entries, err := os.ReadDir(chunksDir)
+	if err != nil {
+		return ""
+	}
+	var latest string
+	var latestMod time.Time
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".jsonl") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil {
+			continue
+		}
+		if latest == "" || info.ModTime().After(latestMod) || (info.ModTime().Equal(latestMod) && e.Name() > filepath.Base(latest)) {
+			latest = filepath.Join(chunksDir, e.Name())
+			latestMod = info.ModTime()
+		}
+	}
+	return latest
+}
+
+func readTailJSONLRecords(filePath string, limit int) ([]rawTranscriptRecord, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = f.Close() }()
 
-	if info, serr := f.Stat(); serr == nil && info.Size() > 512*1024 {
-		_, _ = f.Seek(info.Size()-512*1024, io.SeekStart)
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
 	}
+	size := info.Size()
+	windows := []int64{512 * 1024, 2 * 1024 * 1024, 8 * 1024 * 1024, size}
+	var lastRecords []rawTranscriptRecord
+	for _, win := range windows {
+		offset := int64(0)
+		if win > 0 && win < size {
+			offset = size - win
+		}
+		recs, rerr := scanJSONLRecordsFromOffset(f, offset, limit)
+		if rerr != nil {
+			return nil, rerr
+		}
+		lastRecords = recs
+		if len(recs) >= limit || offset == 0 {
+			return recs, nil
+		}
+	}
+	return lastRecords, nil
+}
 
-	ring := make([]transcriptItem, 0, limit)
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var raw map[string]any
-		if json.Unmarshal([]byte(line), &raw) != nil {
-			continue
-		}
-		item := parseTranscriptEntry(raw, maxChars)
-		if len(ring) < limit {
-			ring = append(ring, item)
-		} else {
-			copy(ring, ring[1:])
-			ring[len(ring)-1] = item
+func scanJSONLRecordsFromOffset(f *os.File, offset int64, limit int) ([]rawTranscriptRecord, error) {
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	reader := bufio.NewReaderSize(f, 64*1024)
+	if offset > 0 {
+		if _, err := reader.ReadBytes('\n'); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
 		}
 	}
-	return ring, sc.Err()
+	ring := make([]rawTranscriptRecord, 0, limit)
+	for {
+		lineBytes, err := reader.ReadBytes('\n')
+		if len(lineBytes) > 0 {
+			line := strings.TrimSpace(string(lineBytes))
+			if line != "" {
+				var raw map[string]any
+				if json.Unmarshal([]byte(line), &raw) == nil {
+					rec := rawTranscriptRecord{raw: raw}
+					if idx, ok := raw["step_index"].(float64); ok {
+						rec.stepIndex = int(idx)
+						rec.hasStep = true
+					}
+					if len(ring) < limit {
+						ring = append(ring, rec)
+					} else {
+						copy(ring, ring[1:])
+						ring[len(ring)-1] = rec
+					}
+				}
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return ring, nil
+}
+
+func entryNeedsFullContent(raw map[string]any) bool {
+	if tf, ok := raw["truncated_fields"].([]any); ok && len(tf) > 0 {
+		for _, field := range tf {
+			if strings.EqualFold(strings.TrimSpace(strVal(field)), "content") {
+				return true
+			}
+		}
+	}
+	content := strVal(raw["content"])
+	return strings.Contains(content, "<truncated ")
+}
+
+func isFormalOutputEntry(raw map[string]any) bool {
+	typ := strings.ToUpper(strings.TrimSpace(strVal(raw["type"])))
+	switch typ {
+	case "PLANNER_RESPONSE", "NOTIFY_USER", "USER_INPUT":
+		return true
+	}
+	src := strings.ToUpper(strings.TrimSpace(strVal(raw["source"])))
+	return src == "USER"
+}
+
+func loadFullContentByStep(fullPath string, want map[int]struct{}) map[int]string {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	size := info.Size()
+	windows := []int64{2 * 1024 * 1024, 8 * 1024 * 1024, 32 * 1024 * 1024, size}
+	found := make(map[int]string, len(want))
+	for _, win := range windows {
+		offset := int64(0)
+		if win > 0 && win < size {
+			offset = size - win
+		}
+		if _, serr := f.Seek(offset, io.SeekStart); serr != nil {
+			break
+		}
+		reader := bufio.NewReaderSize(f, 64*1024)
+		if offset > 0 {
+			if _, rerr := reader.ReadBytes('\n'); rerr != nil && !errors.Is(rerr, io.EOF) {
+				break
+			}
+		}
+		for {
+			lineBytes, rerr := reader.ReadBytes('\n')
+			if len(lineBytes) > 0 {
+				if step, content, ok := extractStepContent(lineBytes, want); ok {
+					found[step] = content
+				}
+			}
+			if errors.Is(rerr, io.EOF) || rerr != nil {
+				break
+			}
+		}
+		if len(found) >= len(want) || offset == 0 {
+			break
+		}
+	}
+	return found
+}
+
+func extractStepContent(lineBytes []byte, want map[int]struct{}) (int, string, bool) {
+	var probe struct {
+		StepIndex *int   `json:"step_index"`
+		Content   string `json:"content"`
+	}
+	if json.Unmarshal(lineBytes, &probe) != nil || probe.StepIndex == nil {
+		return 0, "", false
+	}
+	if _, needed := want[*probe.StepIndex]; !needed {
+		return 0, "", false
+	}
+	return *probe.StepIndex, probe.Content, true
 }
 
 func parseTranscriptEntry(raw map[string]any, maxChars int) transcriptItem {
+	rawContent := strVal(raw["content"])
+	content, truncated, totalChars := foldContentRunes(rawContent, maxChars)
 	item := transcriptItem{
 		Source:    strVal(raw["source"]),
 		Type:      strVal(raw["type"]),
 		Status:    strVal(raw["status"]),
 		CreatedAt: strVal(raw["created_at"]),
 		Model:     strVal(raw["model"]),
-		Content:   truncateRunes(strVal(raw["content"]), maxChars),
+		Content:   content,
+		Truncated: truncated,
+	}
+	if truncated {
+		item.TotalChars = totalChars
 	}
 	if idx, ok := raw["step_index"].(float64); ok {
 		item.StepIndex = int(idx)
@@ -346,6 +562,17 @@ func parseTranscriptEntry(raw map[string]any, maxChars int) transcriptItem {
 		}
 	}
 	return item
+}
+
+func foldContentRunes(s string, maxRunes int) (string, bool, int) {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s, false, 0
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s, false, 0
+	}
+	return fmt.Sprintf("%s\n... [folded: showing %d of %d chars]", string(r[:maxRunes]), maxRunes, len(r)), true, len(r)
 }
 
 func strVal(v any) string {
