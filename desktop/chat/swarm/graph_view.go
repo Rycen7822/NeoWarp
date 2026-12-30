@@ -100,7 +100,7 @@ func renderGraphTab(t kit.Tokens, st *PanelState, actions Actions) {
 			s.Grow(1),
 			s.MinHeight(220),
 			s.Overflow(s.Clip),
-			s.Background(kit.Color(p.Raw.Background)),
+			s.Background(kit.ChatCanvas(p)),
 		).Children(func() {
 			ui.Dynamic(func() {
 				if st.GraphMode.Get() == GraphMentions {
@@ -153,10 +153,10 @@ func renderReplayTransportBar(
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Radius(kit.RadiusSM),
-			s.Background(kit.Color(p.Surface2)),
+			s.Background(kit.ChatSurface(p)),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface3))),
+			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			s.NoShrink(true),
 		)
 		playBtn.OnClick(togglePlay)
@@ -528,7 +528,7 @@ func renderGraphModeToggle(t kit.Tokens, st *PanelState) {
 	ui.Row().Style(
 		s.Padding(2),
 		s.Radius(kit.RadiusSM),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.ChatSurface(p)),
 		s.BorderWidth(1),
 		s.BorderColor(kit.Color(p.Outline)),
 		s.NoShrink(true),
@@ -540,7 +540,7 @@ func renderGraphModeToggle(t kit.Tokens, st *PanelState) {
 				s.Cursor(s.CursorPointer),
 				s.Dynamic(func() s.Attr {
 					if st.GraphMode.Get() == mode {
-						return s.Of(s.Background(kit.Color(p.Surface3)), s.TextColor(kit.Color(p.TextMain)))
+						return s.Of(s.Background(kit.ChatSurfaceHover(p)), s.TextColor(kit.Color(p.TextMain)))
 					}
 					return s.Of(s.Background(s.Transparent), s.TextColor(kit.Color(p.TextSub)))
 				}),

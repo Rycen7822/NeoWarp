@@ -114,6 +114,18 @@ func PrimaryPressedFill(p theme.DerivedPalette) s.Color {
 	return Color(p.UIPrimaryPressedFill())
 }
 
+func ChatCanvas(p theme.DerivedPalette) s.Color {
+	return Color(p.UIChatCanvas())
+}
+
+func ChatSurface(p theme.DerivedPalette) s.Color {
+	return Color(p.UIChatSurface())
+}
+
+func ChatSurfaceHover(p theme.DerivedPalette) s.Color {
+	return Color(p.UIChatSurfaceHover())
+}
+
 func IsASCII(text string) bool {
 	for i := 0; i < len(text); i++ {
 		if text[i] >= 0x80 {

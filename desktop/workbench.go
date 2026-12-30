@@ -2083,7 +2083,7 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 			}),
 			s.Height(s.Fill),
 			s.MinHeight(0),
-			s.Background(kit.Color(p.Raw.Background)),
+			s.Background(kit.ChatCanvas(p)),
 			s.Overflow(s.Visible),
 		).Children(func() {
 			dividerHost := ui.Box().Style(
@@ -2279,7 +2279,7 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 					s.Align(s.Center),
 					s.Gap(4),
 					s.Padding(0, 8),
-					s.Background(kit.Color(p.Surface1)),
+					s.Background(kit.ChatCanvas(p)),
 					s.BorderWidth(0, 0, sep, 0),
 					s.BorderColor(kit.Color(p.Outline)),
 				).Children(func() {

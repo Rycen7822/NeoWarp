@@ -96,7 +96,7 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 			s.Gap(8),
 			s.Padding(8, 12),
 			s.NoShrink(true),
-			s.Background(kit.Color(p.Surface1)),
+			s.Background(kit.ChatCanvas(p)),
 			s.BorderWidth(0, 0, sep, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
@@ -108,7 +108,7 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 				s.Radius(kit.RadiusSM),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p)), s.TextColor(kit.Color(p.TextMain))),
 			)
 			backBtn.OnClick(func() { st.CloseWorker() })
 			backBtn.Children(func() { icons.Render(icons.ChevronLeft, 14) })
@@ -120,7 +120,10 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 				if !matchesWorkerPage(page, workerName) && (m.ConversationID == "" || !strings.EqualFold(page.WorkerID, m.ConversationID)) {
 					page = swarmcore.WorkerTranscriptPage{}
 				}
-				renderAvatarBox(t, firstNonEmptyStr(m.Name, workerName), m.Group, 24, true)
+				renderAvatarBoxWithState(
+					t, firstNonEmptyStr(m.Name, workerName), m.Group,
+					isMemberActive(m), isMemberSleeping(m), 24, true,
+				)
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 						ui.Text("@"+firstNonEmptyStr(m.Name, workerName)).Style(
@@ -167,7 +170,7 @@ func renderWorkerDetailView(t kit.Tokens, st *PanelState, workerName string, act
 				s.Radius(kit.RadiusSM),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p)), s.TextColor(kit.Color(p.TextMain))),
 			)
 			refreshBtn.OnClick(func() {
 				if actions.OnRefreshWorker != nil {

@@ -829,7 +829,7 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 				s.Height(s.Fill),
 				s.MinWidth(0),
 				s.MinHeight(0),
-				s.Background(kit.Color(p.Raw.Background)),
+				s.Background(kit.ChatCanvas(p)),
 				s.Overflow(s.Clip),
 			).Children(renderContent)
 		} else {
@@ -845,7 +845,7 @@ func renderBoardDockInner(props BoardDockProps, embedded bool) ui.Element {
 					s.Height(s.Fill),
 					s.MinHeight(0),
 					s.NoShrink(true),
-					s.Background(kit.Color(p.Raw.Background)),
+					s.Background(kit.ChatCanvas(p)),
 					s.Overflow(s.Clip),
 				)
 				panel.Children(func() {
@@ -1196,7 +1196,7 @@ func renderBoardGalleryCard(
 		s.MinWidth(260),
 		s.MaxWidth(460),
 		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.ChatSurface(p)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
 		s.Overflow(s.Clip),
@@ -1211,7 +1211,7 @@ func renderBoardGalleryCard(
 				s.Padding(12, 14),
 				s.Gap(6),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 				s.Pressed(s.Background(kit.Color(p.Surface3))),
 				kit.HoverColorMotion(),
 				kit.FocusRing(t),
@@ -1440,10 +1440,10 @@ func renderBoardDetailView(
 	}
 
 	barH := float32(34)
-	barBG := kit.Color(p.Raw.Background)
+	barBG := kit.ChatCanvas(p)
 	if !embedded {
 		barH = kit.HeaderHeight(t.Ruler)
-		barBG = kit.Color(p.Surface1)
+		barBG = kit.ChatSurface(p)
 	}
 
 	ui.Column().Role(ui.RoleGroup).Label("Board "+boardID).Style(
@@ -1540,7 +1540,7 @@ func renderBoardDetailView(
 			s.MinHeight(0),
 			s.Overflow(s.Scroll),
 			s.Padding(10, 12),
-			s.Background(kit.Color(p.Raw.Background)),
+			s.Background(kit.ChatCanvas(p)),
 		).Children(func() {
 			ui.Dynamic(func() {
 				bk := bodyKeyMemo.Get()

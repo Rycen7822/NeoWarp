@@ -228,12 +228,13 @@ func resolveChatTokens(tokens kit.Tokens, fontScale int) chatTokens {
 }
 
 func applyDarkChatSurfaces(ct *chatTokens, p theme.DerivedPalette) {
+	canvas := p.UIChatCanvas()
 	bg := p.Raw.Background.Solid()
 	isNeutralDark := bg.R == bg.G && bg.G == bg.B && bg.R <= 0x1C
 	isDefaultDark := p.Raw.ID == "" || p.Raw.ID == theme.CampbellThemeID || p.Raw.ID == theme.DarkThemeID || isNeutralDark
 	if isDefaultDark {
-		ct.CanvasRGBA = chatRGBA(0x1C, 0x1C, 0x1C)
-		ct.CanvasBG = kit.Color(ct.CanvasRGBA)
+		ct.CanvasRGBA = canvas
+		ct.CanvasBG = kit.Color(canvas)
 		ct.TrayBG = chatRGB(0x21, 0x21, 0x21)
 		ct.SheetBG = chatRGB(0x22, 0x22, 0x22)
 		ct.CodeBG = chatRGB(0x23, 0x23, 0x23)
@@ -249,7 +250,6 @@ func applyDarkChatSurfaces(ct *chatTokens, p theme.DerivedPalette) {
 	if fg.R == 0 && fg.G == 0 && fg.B == 0 {
 		fg = chatRGBA(0xF0, 0xF0, 0xF0)
 	}
-	canvas := theme.Blend(bg, theme.WithOpacity(fg, 5))
 	lift := func(pct uint8) s.Color {
 		return kit.Color(theme.Blend(canvas, theme.WithOpacity(fg, pct)))
 	}

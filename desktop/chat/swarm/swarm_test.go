@@ -719,3 +719,92 @@ func TestWorkerDetailOpensAtBottomFoldsLikeMainChatAndPausesOnScrollUp(t *testin
 		t.Errorf("owned reactive writes: %v", got)
 	}
 }
+
+func TestBeeWingFlapAnimatesWhenActiveAndHonorsReduceMotion(t *testing.T) {
+	basePhase := beePhaseOffsetMS("audit-arch")
+	t0 := beeWingFlapPeriodMS - basePhase
+	up := beeWingFlapOffset(t0+beeWingFlapPeriodMS/4, "audit-arch", true, false)
+	down := beeWingFlapOffset(t0+(3*beeWingFlapPeriodMS)/4, "audit-arch", true, false)
+	wrap := beeWingFlapOffset(t0+beeWingFlapPeriodMS, "audit-arch", true, false)
+	if up < 0.9 || down > -0.9 {
+		t.Fatalf("expected active bee to flap across [-1, 1], got up=%f down=%f", up, down)
+	}
+	if math.Abs(float64(wrap)) > 0.05 {
+		t.Fatalf("expected flap cycle to wrap cleanly at period, got %f", wrap)
+	}
+	if got := beeWingFlapOffset(t0+beeWingFlapPeriodMS/4, "audit-arch", false, false); got != 0 {
+		t.Fatalf("inactive bee must stay still (0), got %f", got)
+	}
+	if got := beeWingFlapOffset(t0+beeWingFlapPeriodMS/4, "audit-arch", true, true); got != 0 {
+		t.Fatalf("reduceMotion must freeze bee wings at 0, got %f", got)
+	}
+	if beePhaseOffsetMS("audit-arch") == beePhaseOffsetMS("audit-core") {
+		t.Fatal("expected distinct workers to stagger wing phases")
+	}
+
+	coordIdle := swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator, WakeMode: "waiting"}
+	if isMemberActive(coordIdle) || !isMemberSleeping(coordIdle) {
+		t.Fatalf("idle coordinator state mismatch: active=%v sleeping=%v", isMemberActive(coordIdle), isMemberSleeping(coordIdle))
+	}
+	coordBusy := swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator, WakeMode: "working"}
+	if !isMemberActive(coordBusy) || isMemberSleeping(coordBusy) {
+		t.Fatalf("working coordinator state mismatch: active=%v sleeping=%v", isMemberActive(coordBusy), isMemberSleeping(coordBusy))
+	}
+}
+
+func TestBoardPostFadeTriggerAndExpandCollapse(t *testing.T) {
+	if boardPostNeedsFade("resume") {
+		t.Fatal("short single-line board post must not fade")
+	}
+	if !boardPostNeedsFade("line1\nline2\nline3\nline4\nline5") {
+		t.Fatal("multi-line board post (>=4 newlines) must trigger fade")
+	}
+
+	st := NewPanelState("sess-board-fade")
+	snap := sampleSwarmSnapshot()
+	snap.Posts = []swarmcore.Post{
+		{Seq: 1, Agent: "coordinator", Text: "resume", Time: "2026-12-25 18:00:00"},
+		{
+			Seq:   2,
+			Agent: "coordinator",
+			Text:  strings.Repeat("Audit scope line with details. ", 16) + "FULL_FADE_TAIL",
+			Time:  "2026-12-25 18:01:00",
+		},
+	}
+	snap.TotalPosts = 2
+	st.ApplySnapshot(snap)
+	st.ActiveTab.Set(TabBoard)
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}), State: st})
+	}, 420, 480)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, ok := tt.Find("Toggle post #1"); ok {
+		t.Fatal("short post #1 should not render a collapse/fade toggle")
+	}
+	if tt.HasText("FULL_FADE_TAIL") {
+		t.Fatal("long post #2 tail must remain hidden while collapsed with fade")
+	}
+	if err := tt.Click("Toggle post #2"); err != nil {
+		t.Fatalf("click collapsed faded post #2: %v", err)
+	}
+	tt.Frame()
+	if !st.ExpandedPosts.Peek()[2] || !tt.HasText("FULL_FADE_TAIL") {
+		t.Fatal("expected post #2 expanded with full tail visible after click")
+	}
+	if err := tt.Click("Toggle post #2"); err != nil {
+		t.Fatalf("collapse expanded post #2: %v", err)
+	}
+	tt.Frame()
+	if st.ExpandedPosts.Peek()[2] || tt.HasText("FULL_FADE_TAIL") {
+		t.Fatal("expected post #2 collapsed again after clicking Show less")
+	}
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes: %v", got)
+	}
+}

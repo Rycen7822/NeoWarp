@@ -15,13 +15,35 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-const boardPostPreviewRunes = 420
+const (
+	boardPostPreviewRunes  = 420
+	boardPostFadeRunes     = 220
+	boardPostFadeNewlines  = 4
+	boardPostFadeMaxHeight = float32(96)
+)
+
+var boardPostFadeMask = ui.LinearGradient{
+	Angle: 180,
+	Stops: []ui.GradientStop{
+		{Color: s.RGB(0, 0, 0), At: 0},
+		{Color: s.RGB(0, 0, 0), At: 0.58},
+		{Color: s.Transparent, At: 1},
+	},
+}
+
+func boardPostNeedsFade(text string) bool {
+	if strings.Count(text, "\n") >= boardPostFadeNewlines {
+		return true
+	}
+	return len([]rune(text)) > boardPostFadeRunes
+}
 
 type boardListEntry struct {
 	key          string
 	isNewDivider bool
 	post         swarmcore.Post
 	group        swarmcore.MemberGroup
+	active       bool
 }
 
 func boardListEntriesEqual(a, b []boardListEntry) bool {
@@ -32,6 +54,7 @@ func boardListEntriesEqual(a, b []boardListEntry) bool {
 		if a[i].key != b[i].key ||
 			a[i].isNewDivider != b[i].isNewDivider ||
 			a[i].group != b[i].group ||
+			a[i].active != b[i].active ||
 			a[i].post.Seq != b[i].post.Seq ||
 			a[i].post.Agent != b[i].post.Agent ||
 			a[i].post.Text != b[i].post.Text ||
@@ -59,8 +82,10 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 			return nil
 		}
 		memberGroups := make(map[string]swarmcore.MemberGroup, len(snap.Members))
+		memberActive := make(map[string]bool, len(snap.Members))
 		for _, m := range snap.Members {
 			memberGroups[m.Name] = m.Group
+			memberActive[m.Name] = isMemberActive(m)
 		}
 		lastRead := coordinatorLastReadSeq(snap)
 		newShown := false
@@ -74,9 +99,10 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 				})
 			}
 			out = append(out, boardListEntry{
-				key:   fmt.Sprintf("post:%d", post.Seq),
-				post:  post,
-				group: memberGroups[post.Agent],
+				key:    fmt.Sprintf("post:%d", post.Seq),
+				post:   post,
+				group:  memberGroups[post.Agent],
+				active: memberActive[post.Agent],
 			})
 		}
 		return out
@@ -122,20 +148,20 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 					renderBoardNewDivider(t)
 					return
 				}
-				renderBoardPostRow(t, st, e.post, e.group, mdOpts, actions, func() {
+				renderBoardPostRow(t, st, e.post, e.group, e.active, mdOpts, actions, func() {
 					if boardList != nil {
 						boardList.HoldPlace()
 					}
 				})
 			}).
-				EstimatedRowHeight(84).
+				EstimatedRowHeight(104).
 				Overscan(4).
 				Style(
 					s.Width(s.Fill),
 					s.Grow(1),
 					s.MinHeight(0),
-					s.Padding(8, 12, 14, 12),
-					s.Gap(12),
+					s.Padding(6, 8, 16, 8),
+					s.Gap(10),
 				)
 			list.TrackScroll(st.BoardScroll)
 			if st.BoardFollow != nil && st.BoardFollow.Peek() {
@@ -194,27 +220,26 @@ func bindBoardAutoScroll(st *PanelState, list *ui.ListElement[boardListEntry, st
 }
 
 func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32, onFollowToggle func()) {
+	_ = sep
 	p := t.Palette
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Padding(8, 12),
+		s.Padding(10, 12, 6, 12),
 		s.NoShrink(true),
-		s.BorderWidth(0, 0, sep, 0),
-		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
 		renderSwarmSearchInput(t, st.BoardQuery, t.T(i18n.KeyChatSwarmSearchPosts), true)
 
 		filterBtn := ui.Row().Role(ui.RoleButton).Label(t.T(i18n.KeyChatSwarmFilterTitle)).Focusable().KeepFocus().Style(
-			s.Height(28),
+			s.Height(30),
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(0, 8),
 			s.Gap(4),
-			s.Radius(kit.RadiusSM),
+			s.Radius(kit.RadiusMD),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			s.Dynamic(func() s.Attr {
 				if st.BoardFilterActor.Get() != "" || st.BoardBriefOnly.Get() {
 					return s.Of(
@@ -236,7 +261,7 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32, onFollowToggl
 				s.Padding(8),
 				s.Gap(4),
 				s.Radius(kit.RadiusMD),
-				s.Background(kit.Color(p.Surface1)),
+				s.Background(kit.ChatSurface(p)),
 				s.BorderWidth(1),
 				s.BorderColor(kit.Color(p.Outline)),
 			)
@@ -252,7 +277,7 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32, onFollowToggl
 					s.Padding(2, 6),
 					s.Radius(kit.RadiusSM),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface2))),
+					s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 				)
 				clr.OnClick(func() {
 					st.BoardFilterActor.Set("")
@@ -289,15 +314,16 @@ func renderBoardToolbar(t kit.Tokens, st *PanelState, sep float32, onFollowToggl
 		}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
 
 		followBtn := ui.Row().Role(ui.RoleButton).Label("Toggle follow").Focusable().Style(
-			s.Height(28),
+			s.Height(30),
 			s.Align(s.Center),
 			s.Padding(0, 8),
-			s.Radius(kit.RadiusSM),
+			s.Radius(kit.RadiusMD),
 			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			s.Dynamic(func() s.Attr {
 				if st.BoardFollow.Get() {
 					return s.Of(
-						s.Background(kit.Color(p.Surface2)),
+						s.Background(kit.ChatSurface(p)),
 						s.BorderWidth(1),
 						s.BorderColor(kit.Color(p.Outline)),
 						s.TextColor(kit.Color(p.TextMain)),
@@ -331,7 +357,7 @@ func renderFilterOptionRow(t kit.Tokens, label string, active func() bool, onCli
 		s.Padding(4, 6),
 		s.Radius(kit.RadiusSM),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 	)
 	if active != nil {
 		row.Checked(active)
@@ -381,16 +407,30 @@ func renderBoardPostRow(
 	st *PanelState,
 	post swarmcore.Post,
 	group swarmcore.MemberGroup,
+	active bool,
 	mdOpts *markdown.Options,
 	actions Actions,
 	beforeToggle func(),
 ) {
 	p := t.Palette
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(10)).Children(func() {
-		av := ui.Box().Role(ui.RoleButton).Label("Inspect @" + post.Agent).Focusable().Style(s.Cursor(s.CursorPointer))
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Start),
+		s.Gap(10),
+		s.Padding(9, 10),
+		s.Radius(kit.RadiusLG),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p))),
+		kit.HoverColorMotion(),
+	).Children(func() {
+		av := ui.Box().Role(ui.RoleButton).Label("Inspect @"+post.Agent).Focusable().Style(
+			s.Margin(1, 0, 0, 0),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+		)
 		av.OnClick(func() { selectWorkerAction(st, actions, post.Agent) })
 		av.Children(func() {
-			renderAvatarBox(t, post.Agent, group, 26, false)
+			renderAvatarBoxWithState(t, post.Agent, group, active, false, 24, false)
 		})
 
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
@@ -435,48 +475,56 @@ func renderBoardPostRow(
 				ui.Text(meta).Style(
 					kit.ApplyTerminalFont(t.TerminalFont),
 					s.FontSize(kit.MicroFontMinSize),
-					s.TextColor(kit.Color(p.TextSub)),
+					s.TextColor(kit.Color(p.TextSub).Alpha(0.8)),
 					s.NoWrap(true),
 				)
 			})
 
-			runes := []rune(post.Text)
-			longPost := len(runes) > boardPostPreviewRunes
-			if !longPost {
+			if !boardPostNeedsFade(post.Text) {
 				markdown.View(post.Text, mdOpts).Style(s.Width(s.Fill))
 			} else {
 				postSeq := post.Seq
 				postText := post.Text
-				previewText := string(runes[:boardPostPreviewRunes]) + "…"
+				previewText := postText
+				if runes := []rune(postText); len(runes) > boardPostPreviewRunes {
+					previewText = string(runes[:boardPostPreviewRunes]) + "…"
+				}
+				togglePost := func() {
+					if beforeToggle != nil {
+						beforeToggle()
+					}
+					st.TogglePostExpanded(postSeq)
+				}
 				ui.Dynamic(func() {
 					expanded := st.IsPostExpanded(postSeq)
-					body := previewText
-					if expanded {
-						body = postText
+					if !expanded {
+						faded := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
+							s.Width(s.Fill),
+							s.MaxHeight(boardPostFadeMaxHeight),
+							s.Overflow(s.Clip),
+							s.Cursor(s.CursorPointer),
+						).Mask(ui.Mask{Image: boardPostFadeMask})
+						faded.OnClick(togglePost)
+						faded.Children(func() {
+							ui.Box().IgnoreInput(true).Style(s.Width(s.Fill)).Children(func() {
+								markdown.View(previewText, mdOpts).Style(s.Width(s.Fill))
+							})
+						})
+						return
 					}
-					markdown.View(body, mdOpts).Style(s.Width(s.Fill))
-
+					markdown.View(postText, mdOpts).Style(s.Width(s.Fill))
 					toggle := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
 						s.AlignSelf(s.Start),
-						s.Padding(1, 0),
+						s.Padding(2, 0),
 						s.Cursor(s.CursorPointer),
 					)
-					toggle.OnClick(func() {
-						if beforeToggle != nil {
-							beforeToggle()
-						}
-						st.TogglePostExpanded(postSeq)
-					})
+					toggle.OnClick(togglePost)
 					toggle.Children(func() {
-						lbl := t.T(i18n.KeyChatSwarmShowMore)
-						if expanded {
-							lbl = t.T(i18n.KeyChatSwarmShowLess)
-						}
-						ui.Text(lbl).Style(
+						ui.Text(t.T(i18n.KeyChatSwarmShowLess)).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(kit.MicroFontMinSize),
 							s.FontWeight(s.Medium),
-							s.TextColor(kit.Color(p.UIAccentFill().Solid())),
+							s.TextColor(kit.Color(p.TextSub)),
 						)
 					})
 				})
@@ -511,14 +559,14 @@ func buildSwarmMarkdownOptions(t kit.Tokens, actions Actions) *markdown.Options 
 			QuoteBarWidth:       2,
 			Link:                kit.Color(p.UIAccentFill().Solid()),
 			Code:                kit.Color(p.TextMain),
-			CodeBackground:      kit.Color(p.Surface2),
-			CodeBlockBackground: kit.Color(p.Surface1),
+			CodeBackground:      kit.ChatSurfaceHover(p),
+			CodeBlockBackground: kit.ChatSurface(p),
 			CodeBlockBorder:     kit.Color(p.Outline),
 			CodeBlockRadius:     kit.RadiusSM,
 			CodeBlockPadding:    0.7,
 			Rule:                kit.Color(p.Outline),
 			TableBorder:         kit.Color(p.Outline),
-			TableHeader:         kit.Color(p.Surface1),
+			TableHeader:         kit.ChatSurface(p),
 		},
 		OnLink: func(dest string) {
 			if actions.OnOpenURL != nil {

@@ -99,8 +99,8 @@ func FileRow(props FileRowProps) ui.Element {
 		s.Align(s.Center),
 		s.Gap(2),
 		s.Padding(0, 8, 0, 12),
-		s.Background(kit.Color(p.Raw.Background)),
-		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 		s.NoShrink(true),
 	)
 

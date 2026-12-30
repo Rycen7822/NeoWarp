@@ -121,3 +121,49 @@ func TestDiscoverCustomThemesValidMalformedReloadAndResolve(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestDerivedPaletteChatCanvasAndSurfaces(t *testing.T) {
+	darkPal := Derive(ThemeInput{
+		ID:         CampbellThemeID,
+		Background: RGB(0x0C, 0x0C, 0x0C),
+		Foreground: RGB(0xEE, 0xEE, 0xEE),
+		Accent:     RGB(0x3B, 0x78, 0xFF),
+	})
+	if got, want := darkPal.UIChatCanvas(), RGB(0x1C, 0x1C, 0x1C); got != want {
+		t.Fatalf("default dark UIChatCanvas = %v, want %v", got, want)
+	}
+	if RelativeLuminance(darkPal.UIChatSurface()) <= RelativeLuminance(darkPal.UIChatCanvas()) {
+		t.Fatalf("expected dark UIChatSurface brighter than UIChatCanvas: surf=%v canvas=%v",
+			darkPal.UIChatSurface(), darkPal.UIChatCanvas())
+	}
+	if RelativeLuminance(darkPal.UIChatSurfaceHover()) <= RelativeLuminance(darkPal.UIChatSurface()) {
+		t.Fatalf("expected dark UIChatSurfaceHover brighter than UIChatSurface: hover=%v surf=%v",
+			darkPal.UIChatSurfaceHover(), darkPal.UIChatSurface())
+	}
+
+	lightPal := Derive(ThemeInput{
+		ID:         LightThemeID,
+		IsLight:    true,
+		Background: RGB(0xFF, 0xFF, 0xFF),
+		Foreground: RGB(0x11, 0x11, 0x11),
+		Accent:     RGB(0x09, 0x69, 0xDA),
+	})
+	if got, want := lightPal.UIChatCanvas(), RGB(0xFF, 0xFF, 0xFF); got != want {
+		t.Fatalf("light UIChatCanvas = %v, want %v", got, want)
+	}
+	if RelativeLuminance(lightPal.UIChatSurfaceHover()) >= RelativeLuminance(lightPal.UIChatCanvas()) {
+		t.Fatalf("expected light UIChatSurfaceHover darker than UIChatCanvas: hover=%v canvas=%v",
+			lightPal.UIChatSurfaceHover(), lightPal.UIChatCanvas())
+	}
+
+	customDark := Derive(ThemeInput{
+		ID:         "nord_night",
+		Background: RGB(0x2E, 0x34, 0x40),
+		Foreground: RGB(0xEC, 0xEF, 0xF4),
+		Accent:     RGB(0x88, 0xC0, 0xD0),
+	})
+	if RelativeLuminance(customDark.UIChatCanvas()) <= RelativeLuminance(customDark.Raw.Background) {
+		t.Fatalf("expected custom dark UIChatCanvas slightly lifted over terminal background: canvas=%v raw=%v",
+			customDark.UIChatCanvas(), customDark.Raw.Background)
+	}
+}

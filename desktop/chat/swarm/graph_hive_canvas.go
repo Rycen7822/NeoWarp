@@ -307,7 +307,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			s.Gap(2),
 			s.Padding(2, 4),
 			s.Radius(kit.RadiusSM),
-			s.Background(kit.Color(p.Raw.Background).Alpha(0.75)),
+			s.Background(kit.ChatCanvas(p).Alpha(0.78)),
 		).Children(func() {
 			renderHiveZoomBtn(t, "Zoom out", icons.Minus, func() {
 				bw, bh, vw, vh := canvasDims()
@@ -359,7 +359,7 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, g swarmcore.HiveGraph, layout 
 			}
 		}
 		hexPath.Close()
-		pa.FillPath(&hexPath, kit.Color(p.Surface1))
+		pa.FillPath(&hexPath, kit.ChatSurface(p))
 		baseBorder := kit.Color(p.Outline)
 		if cell.JustSent {
 			baseBorder = kit.Color(p.StatusWarning.Solid())

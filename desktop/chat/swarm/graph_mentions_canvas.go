@@ -328,7 +328,7 @@ func paintMentionsScene(pa *ui.Painter, t kit.Tokens, layout mentionsLayout, hov
 			outer := ui.Rect{X: r.X - 4, Y: r.Y - 4, W: r.W + 8, H: r.H + 8}
 			pa.StrokeDashed(outer, kit.Color(p.TextSub).Alpha(0.45), rad+4, 1)
 		}
-		pa.Fill(r, kit.Color(p.Surface1), rad)
+		pa.Fill(r, kit.ChatSurface(p), rad)
 		borderCol := kit.Color(p.Outline)
 		if pl.node.Name == hovered {
 			borderCol = kit.Color(p.UIAccentFill().Solid())
@@ -364,10 +364,10 @@ func ExportMentionsSVG(g swarmcore.MentionsGraph, pal theme.DerivedPalette) stri
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" width="%.0f" height="%.0f">`,
 		layout.width, layout.height, layout.width, layout.height)
-	bg := pal.Raw.Background.Solid().Hex()
+	bg := pal.UIChatCanvas().Solid().Hex()
 	fg := pal.TextMain.Solid().Hex()
 	sub := pal.TextSub.Solid().Hex()
-	surf := pal.Surface1.Solid().Hex()
+	surf := pal.UIChatSurface().Solid().Hex()
 	outl := pal.Outline.Solid().Hex()
 	fmt.Fprintf(&b, `<rect width="100%%" height="100%%" fill="%s"/>`, bg)
 	for _, eg := range layout.edges {

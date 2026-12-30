@@ -44,7 +44,7 @@ func renderGoalCard(t kit.Tokens, snap swarmcore.Snapshot, sep float32) {
 		s.Padding(12, 14),
 		s.Gap(4),
 		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.ChatSurface(p)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
@@ -93,7 +93,7 @@ func renderRunningCard(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, ac
 		s.Padding(10, 12),
 		s.Gap(8),
 		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.ChatSurface(p)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
@@ -141,7 +141,7 @@ func renderTaskRow(
 		s.Padding(5, 6),
 		s.Radius(kit.RadiusSM),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2))),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 	)
 	row.OnClick(func() { selectWorkerAction(st, actions, item.Member) })
 	row.Children(func() {
@@ -251,7 +251,7 @@ func renderWorkerChip(t kit.Tokens, name string, group swarmcore.MemberGroup) {
 		s.Gap(5),
 		s.Padding(2, 7, 2, 3),
 		s.Radius(10),
-		s.Background(kit.Color(p.Surface2)),
+		s.Background(kit.ChatSurfaceHover(p)),
 		s.BorderWidth(1),
 		s.BorderColor(kit.Color(p.Outline)),
 		s.NoShrink(true),
@@ -278,7 +278,7 @@ func renderProgressSummaryBar(t kit.Tokens, st *PanelState, snap swarmcore.Snaps
 		s.Gap(8),
 		s.Padding(9, 12),
 		s.Radius(kit.RadiusMD),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.ChatSurface(p)),
 		s.BorderWidth(sep),
 		s.BorderColor(kit.Color(p.Outline)),
 	)
@@ -351,7 +351,7 @@ func renderThreadsSection(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot,
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.Radius(kit.RadiusMD),
-			s.Background(kit.Color(p.Surface1)),
+			s.Background(kit.ChatSurface(p)),
 			s.BorderWidth(sep),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
@@ -361,7 +361,7 @@ func renderThreadsSection(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot,
 				s.Gap(8),
 				s.Padding(10, 12),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			)
 			hdr.OnClick(func() { openSig.Set(!openSig.Peek()) })
 			hdr.Children(func() {
@@ -485,15 +485,15 @@ func renderTeamSection(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, ac
 			s.Gap(10),
 			s.Padding(10, 12),
 			s.Radius(kit.RadiusMD),
-			s.Background(kit.Color(p.Surface1)),
+			s.Background(kit.ChatSurface(p)),
 			s.BorderWidth(sep),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 		)
 		card.OnClick(func() { selectWorkerAction(st, actions, coord.Name) })
 		card.Children(func() {
-			renderAvatarBox(t, coord.Name, swarmcore.GroupCoordinator, 40, false)
+			renderMemberAvatarBox(t, coord, 40, true)
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(t.T(i18n.KeyChatSwarmCoordinator)).Style(
 					kit.ApplyUIFont(t.UIFont),
@@ -554,7 +554,7 @@ func renderTeamSection(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, ac
 			)
 			tile.OnClick(func() { selectWorkerAction(st, actions, member.Name) })
 			tile.Children(func() {
-				renderAvatarBox(t, member.Name, member.Group, 40, true)
+				renderMemberAvatarBox(t, member, 40, true)
 				ui.Text("@"+member.Name).Style(
 					kit.ApplyTerminalFont(t.TerminalFont),
 					s.FontSize(kit.MicroFontMinSize),

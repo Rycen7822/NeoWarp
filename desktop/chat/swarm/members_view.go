@@ -14,14 +14,11 @@ import (
 
 func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 	p := t.Palette
-	sep := max(float32(1), float32(t.Ruler.PanelSeparatorWidth))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 		ui.Box().Style(
 			s.Width(s.Fill),
-			s.Padding(8, 12),
+			s.Padding(10, 12, 6, 12),
 			s.NoShrink(true),
-			s.BorderWidth(0, 0, sep, 0),
-			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			renderSwarmSearchInput(t, st.MembersQuery, t.T(i18n.KeyChatSwarmSearchMembers), false)
 		})
@@ -31,8 +28,8 @@ func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 			s.Grow(1),
 			s.MinHeight(0),
 			s.Overflow(s.Scroll),
-			s.Padding(8, 12, 16, 12),
-			s.Gap(10),
+			s.Padding(4, 8, 16, 8),
+			s.Gap(6),
 		)
 		scroll.Children(func() {
 			ui.Dynamic(func() {
@@ -101,7 +98,7 @@ func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 
 func renderMemberSectionHeading(t kit.Tokens, label string, count int) {
 	p := t.Palette
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(6, 2, 0, 2)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Padding(10, 8, 2, 8)).Children(func() {
 		ui.Text(label).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.MicroFontMinSize),
@@ -122,10 +119,11 @@ func renderRetiredSection(t kit.Tokens, st *PanelState, retired []swarmcore.Memb
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Padding(6, 4),
-		s.Radius(kit.RadiusSM),
+		s.Padding(7, 8),
+		s.Radius(kit.RadiusMD),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p))),
+		kit.HoverColorMotion(),
 	)
 	hdr.OnClick(func() { st.RetiredExpanded.Set(!st.RetiredExpanded.Peek()) })
 	hdr.Children(func() {
@@ -171,15 +169,16 @@ func renderMemberRow(t kit.Tokens, st *PanelState, m swarmcore.Member, actions A
 	row := ui.Row().Role(ui.RoleButton).Label("Inspect @"+m.Name).Focusable().Style(
 		s.Width(s.Fill),
 		s.Align(s.Start),
-		s.Gap(10),
-		s.Padding(7, 8),
-		s.Radius(kit.RadiusMD),
+		s.Gap(11),
+		s.Padding(8, 8),
+		s.Radius(kit.RadiusLG),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface1))),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p))),
+		kit.HoverColorMotion(),
 	)
 	row.OnClick(func() { selectWorkerAction(st, actions, m.Name) })
 	row.Children(func() {
-		renderAvatarBox(t, m.Name, m.Group, 34, true)
+		renderMemberAvatarBox(t, m, 36, true)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(3)).Children(func() {
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Text("@"+m.Name).Style(
@@ -253,7 +252,7 @@ func renderMemberRow(t kit.Tokens, st *PanelState, m swarmcore.Member, actions A
 					s.AlignSelf(s.Start),
 					s.Padding(2, 7),
 					s.Radius(kit.RadiusSM),
-					s.Background(kit.Color(p.Surface2)),
+					s.Background(kit.ChatSurface(p)),
 				).Children(func() {
 					ui.Text(m.WorkspaceMode+" · "+m.WorkspacePath).Style(
 						kit.ApplyTerminalFont(t.TerminalFont),

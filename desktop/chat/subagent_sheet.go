@@ -1159,7 +1159,7 @@ func RenderSubagentPanel(props SubagentPanelProps) ui.Element {
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(kit.ChatCanvas(p)),
 		s.Overflow(s.Clip),
 	)
 	root.Children(func() {

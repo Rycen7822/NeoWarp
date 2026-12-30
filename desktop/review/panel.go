@@ -48,12 +48,16 @@ func Panel(props PanelProps) ui.Element {
 	root := ui.Column().Label(label).Style(s.Dynamic(func() s.Attr {
 		_ = state.revision.Get()
 		p := state.tokens.Palette
+		bg := kit.Color(p.Raw.Background)
+		if props.Embedded {
+			bg = kit.ChatCanvas(p)
+		}
 		return s.Of(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
 			s.MinWidth(0),
 			s.MinHeight(0),
-			s.Background(kit.Color(p.Raw.Background)),
+			s.Background(bg),
 			s.TextColor(kit.Color(p.TextMain)),
 			s.Overflow(s.Clip),
 		)
@@ -107,7 +111,7 @@ func renderReviewHeader(state *PanelState, props PanelProps) {
 		if props.Embedded {
 			headerH = 38
 			headerPad = s.Padding(0, 8, 0, 10)
-			headerBG = kit.Color(p.Raw.Background)
+			headerBG = kit.ChatCanvas(p)
 		}
 		return s.Of(
 			s.Width(s.Fill),
@@ -635,9 +639,13 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 			labelKey = card.id
 		}
 
+		cardBG := kit.Color(p.Raw.Background)
+		if props.Embedded {
+			cardBG = kit.ChatCanvas(p)
+		}
 		cardEl := ui.Column().Label("Diff card "+labelKey).Style(
 			s.Width(s.Fill),
-			s.Background(kit.Color(p.Raw.Background)),
+			s.Background(cardBG),
 			s.BorderWidth(0, 0, sepW, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.Overflow(s.Clip),

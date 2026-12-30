@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"hash/fnv"
+	"math"
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
@@ -10,6 +11,43 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+const (
+	beeWingFlapPeriodMS = int64(260)
+	beeWingFlapFPS      = float32(24)
+)
+
+func isMemberActive(m swarmcore.Member) bool {
+	if m.Group == swarmcore.GroupActive {
+		return true
+	}
+	return m.Group == swarmcore.GroupCoordinator && strings.EqualFold(m.WakeMode, "working")
+}
+
+func isMemberSleeping(m swarmcore.Member) bool {
+	if m.Group == swarmcore.GroupStandingBy {
+		return true
+	}
+	return m.Group == swarmcore.GroupCoordinator && !isMemberActive(m)
+}
+
+func beePhaseOffsetMS(name string) int64 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
+	return int64(h.Sum32()) % beeWingFlapPeriodMS
+}
+
+func beeWingFlapOffset(nowMS int64, name string, active, reduceMotion bool) float32 {
+	if !active || reduceMotion {
+		return 0
+	}
+	ms := (nowMS + beePhaseOffsetMS(name)) % beeWingFlapPeriodMS
+	if ms < 0 {
+		ms += beeWingFlapPeriodMS
+	}
+	phase := (float64(ms) / float64(beeWingFlapPeriodMS)) * 2 * math.Pi
+	return float32(math.Sin(phase))
+}
 
 func memberAccentRGBA(pal theme.DerivedPalette, name string, group swarmcore.MemberGroup) theme.RGBA {
 	if group == swarmcore.GroupCoordinator || strings.EqualFold(name, "coordinator") {
@@ -28,13 +66,13 @@ func memberAccentRGBA(pal theme.DerivedPalette, name string, group swarmcore.Mem
 	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
 	base := swatches[int(h.Sum32())%len(swatches)]
 	if group == swarmcore.GroupRetired {
-		return theme.Blend(pal.Surface2.Solid(), theme.WithOpacity(base, 36))
+		return theme.Blend(pal.UIChatSurface().Solid(), theme.WithOpacity(base, 36))
 	}
 	return base
 }
 
 // PaintAvatar draws a crisp theme-derived pixel-bee sprite at (cx, cy) with
-// optional Coordinator crown, Active green dot, or Standing-by Zzz badge.
+// optional Coordinator crown, Active flapping wings & green dot, or Standing-by Zzz badge.
 func PaintAvatar(
 	p *ui.Painter,
 	cx, cy, size float32,
@@ -43,62 +81,115 @@ func PaintAvatar(
 	group swarmcore.MemberGroup,
 	showBadge bool,
 ) {
+	paintAvatarWithState(
+		p, cx, cy, size, pal, name, group, showBadge,
+		group == swarmcore.GroupActive,
+		group == swarmcore.GroupStandingBy,
+	)
+}
+
+func paintAvatarWithState(
+	p *ui.Painter,
+	cx, cy, size float32,
+	pal theme.DerivedPalette,
+	name string,
+	group swarmcore.MemberGroup,
+	showBadge, active, sleeping bool,
+) {
 	if size <= 0 {
 		return
 	}
 	x0 := cx - size/2
 	y0 := cy - size/2
+	canvas := pal.UIChatCanvas().Solid()
+	surf := pal.UIChatSurface().Solid()
 	accent := memberAccentRGBA(pal, name, group)
-	tileBG := theme.Blend(pal.Surface1.Solid(), theme.WithOpacity(accent, 14))
-	tileBorder := theme.Blend(pal.Outline.Solid(), theme.WithOpacity(accent, 28))
-	if group == swarmcore.GroupRetired {
-		tileBG = pal.Surface1.Solid()
+
+	var tileBG, tileBorder theme.RGBA
+	switch group {
+	case swarmcore.GroupCoordinator:
+		tileBG = surf
+		tileBorder = theme.Blend(pal.Outline.Solid(), theme.WithOpacity(pal.Raw.Foreground.Solid(), 10))
+	case swarmcore.GroupRetired:
+		tileBG = surf
 		tileBorder = pal.Outline.Solid()
+	default:
+		tileBG = theme.Blend(canvas, theme.WithOpacity(accent, 34))
+		tileBorder = theme.Blend(canvas, theme.WithOpacity(accent, 52))
 	}
-	rad := max(float32(4), size*0.2)
+	rad := max(float32(5), size*0.24)
 	rect := ui.Rect{X: x0, Y: y0, W: size, H: size}
 	p.Fill(rect, kit.Color(tileBG), rad)
 	strokeRoundedRect(p, rect, rad, 1, kit.Color(tileBorder))
+
+	flap := float32(0)
+	if active {
+		reduce := p.ReduceMotion()
+		flap = beeWingFlapOffset(p.Now().UnixMilli(), name, true, reduce)
+		if !reduce {
+			p.AnimationFrameRate(beeWingFlapFPS)
+		}
+	}
+	bobY := -flap * 0.28
 
 	u := size / 10
 	px := func(gx, gy, gw, gh float32, col theme.RGBA) {
 		p.Fill(ui.Rect{X: x0 + gx*u, Y: y0 + gy*u, W: gw * u, H: gh * u}, kit.Color(col), max(float32(0.5), u*0.18))
 	}
 
-	wingCol := theme.Blend(pal.Raw.Foreground.Solid(), theme.WithOpacity(accent, 24))
-	if group == swarmcore.GroupRetired {
-		wingCol = theme.Blend(pal.Surface2.Solid(), theme.WithOpacity(pal.TextSub.Solid(), 45))
+	wingCol := theme.Blend(pal.Raw.Foreground.Solid(), theme.WithOpacity(accent, 18))
+	wingTipCol := theme.WithOpacity(wingCol, 72)
+	bodyCol := theme.Blend(pal.StatusYellow.Solid(), theme.WithOpacity(accent, 18))
+	switch group {
+	case swarmcore.GroupCoordinator:
+		bodyCol = pal.StatusWarning.Solid()
+	case swarmcore.GroupRetired:
+		wingCol = theme.Blend(surf, theme.WithOpacity(pal.TextSub.Solid(), 45))
+		wingTipCol = theme.WithOpacity(wingCol, 60)
+		bodyCol = accent
 	}
-	stripeCol := theme.Blend(pal.Raw.Background.Solid(), theme.WithOpacity(accent, 26))
+	stripeCol := theme.Blend(pal.Raw.Background.Solid(), theme.WithOpacity(bodyCol, 14))
 	eyeCol := pal.Raw.Background.Solid()
 
-	px(3.2, 2.1, 1.5, 1.4, wingCol)
-	px(5.1, 2.1, 1.5, 1.4, wingCol)
-	px(2.4, 3.6, 5.2, 3.4, accent)
-	px(4.1, 3.6, 1.0, 3.4, stripeCol)
-	px(5.8, 3.6, 1.0, 3.4, stripeCol)
-	px(2.8, 4.6, 0.9, 0.9, eyeCol)
+	wy := 2.15 + flap*0.75 + bobY*0.25
+	wh := 1.45 - flap*0.42
+	ww := 1.75 + flap*0.32
+	splay := flap * 0.35
+	px(3.05-splay, wy, ww, wh, wingCol)
+	px(5.20+splay, wy, ww, wh, wingCol)
+	if active {
+		tipH := max(float32(0.7), wh*0.65)
+		px(2.45-splay*1.2, wy+0.25, 0.85, tipH, wingTipCol)
+		px(6.70+splay*1.2, wy+0.25, 0.85, tipH, wingTipCol)
+	}
+
+	by := 3.8 + bobY
+	px(2.3, by, 5.4, 3.4, bodyCol)
+	px(4.1, by, 1.0, 3.4, stripeCol)
+	px(5.8, by, 1.0, 3.4, stripeCol)
+	px(7.6, by+1.2, 0.7, 1.0, stripeCol)
+	px(2.8, by+0.9, 0.9, 0.9, eyeCol)
 
 	if group == swarmcore.GroupCoordinator {
 		crown := pal.StatusWarning.Solid()
-		px(2.4, 2.3, 0.7, 1.2, crown)
-		px(3.5, 1.7, 0.8, 1.8, crown)
-		px(4.6, 2.3, 0.7, 1.2, crown)
-		px(2.4, 3.0, 2.9, 0.7, crown)
+		px(2.4, by-1.4, 0.7, 1.2, crown)
+		px(3.5, by-2.0, 0.8, 1.8, crown)
+		px(4.6, by-1.4, 0.7, 1.2, crown)
+		px(2.4, by-0.7, 2.9, 0.7, crown)
 	}
 
 	if showBadge && size >= 20 {
-		switch group {
-		case swarmcore.GroupActive:
+		switch {
+		case active:
 			dotR := max(float32(3), size*0.13)
 			dx := x0 + size - dotR*1.45
 			dy := y0 + size - dotR*1.45
-			p.Fill(ui.Rect{X: dx - 1, Y: dy - 1, W: dotR*2 + 2, H: dotR*2 + 2}, kit.Color(pal.Raw.Background.Solid()), dotR+1)
+			p.Fill(ui.Rect{X: dx - 1.2, Y: dy - 1.2, W: dotR*2 + 2.4, H: dotR*2 + 2.4}, kit.Color(canvas), dotR+1.2)
 			p.Fill(ui.Rect{X: dx, Y: dy, W: dotR * 2, H: dotR * 2}, kit.Color(pal.StatusGreen.Solid()), dotR)
-		case swarmcore.GroupStandingBy:
+		case sleeping:
 			zCol := kit.Color(pal.TextSub.Solid())
 			var zp ui.Path
-			zx, zy, zw := x0+size*0.12, y0+size*0.12, max(float32(4), size*0.2)
+			zx, zy, zw := x0+size*0.12, y0+size*0.12, max(float32(4), size*0.18)
 			zp.MoveTo(zx, zy)
 			zp.LineTo(zx+zw, zy)
 			zp.LineTo(zx, zy+zw)
@@ -109,6 +200,26 @@ func PaintAvatar(
 }
 
 func renderAvatarBox(t kit.Tokens, name string, group swarmcore.MemberGroup, size float32, showBadge bool) {
+	renderAvatarBoxWithState(
+		t, name, group,
+		group == swarmcore.GroupActive,
+		group == swarmcore.GroupStandingBy,
+		size, showBadge,
+	)
+}
+
+func renderMemberAvatarBox(t kit.Tokens, m swarmcore.Member, size float32, showBadge bool) {
+	renderAvatarBoxWithState(t, m.Name, m.Group, isMemberActive(m), isMemberSleeping(m), size, showBadge)
+}
+
+func renderAvatarBoxWithState(
+	t kit.Tokens,
+	name string,
+	group swarmcore.MemberGroup,
+	active, sleeping bool,
+	size float32,
+	showBadge bool,
+) {
 	pal := t.Palette
 	box := ui.Box().Style(
 		s.Width(size),
@@ -116,7 +227,7 @@ func renderAvatarBox(t kit.Tokens, name string, group swarmcore.MemberGroup, siz
 		s.NoShrink(true),
 	)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		PaintAvatar(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, group, showBadge)
+		paintAvatarWithState(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, group, showBadge, active, sleeping)
 	})
 }
 
@@ -136,7 +247,7 @@ func renderAllTeamAvatarBox(t kit.Tokens, members []swarmcore.Member, size float
 	}
 	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(r, kit.Color(pal.Surface1.Solid()), 6)
+		p.Fill(r, kit.ChatSurface(pal), 6)
 		strokeRoundedRect(p, r, 6, 1.2, kit.Color(pal.Raw.Foreground.Solid()).Alpha(0.7))
 		if len(names) == 0 {
 			return

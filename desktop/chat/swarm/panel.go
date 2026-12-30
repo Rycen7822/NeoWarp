@@ -40,7 +40,7 @@ func RenderPanel(props PanelProps) ui.Element {
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(kit.ChatCanvas(p)),
 		s.Overflow(s.Clip),
 	)
 	root.Children(func() {
@@ -82,7 +82,7 @@ func renderSwarmHeader(t kit.Tokens, st *PanelState) {
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.NoShrink(true),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(kit.ChatCanvas(p)),
 		s.BorderWidth(0, 0, sep, 0),
 		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
@@ -156,6 +156,7 @@ func renderHeaderTab(t kit.Tokens, st *PanelState, tab Tab, label string, countF
 		s.Gap(6),
 		s.Padding(4, 2, 0, 2),
 		s.Cursor(s.CursorPointer),
+		s.Hover(s.TextColor(kit.Color(p.TextMain))),
 	)
 	btn.OnClick(func() {
 		st.SelectedWorker.Set("")
@@ -214,12 +215,12 @@ func selectWorkerAction(st *PanelState, actions Actions, name string) {
 func renderSwarmSearchInput(t kit.Tokens, query *ui.Signal[string], placeholder string, grow bool) {
 	p := t.Palette
 	attrs := []s.Attr{
-		s.Height(28),
+		s.Height(30),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Padding(0, 8),
-		s.Radius(kit.RadiusSM),
-		s.Background(kit.Color(p.Surface1)),
+		s.Padding(0, 9),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.ChatSurface(p)),
 		s.BorderWidth(1),
 		s.BorderColor(kit.Color(p.Outline)),
 	}
