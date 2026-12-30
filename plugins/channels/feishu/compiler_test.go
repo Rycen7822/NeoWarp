@@ -730,3 +730,84 @@ func TestProgressZeroBoundFlexModesFormFieldsAndAlertFields(t *testing.T) {
 		}
 	}
 }
+
+func TestCompileFormDeduplicatesCardWideNamesAndSubmitButtons(t *testing.T) {
+	snap := SurfaceSnapshot{
+		SurfaceID: "board-dup-names",
+		Title:     "Stage-1B Monitor",
+		Status:    "running",
+		Blocks: []SurfaceBlock{
+			{
+				NodeID: "c_mode",
+				Kind:   "form",
+				Form: &FormBlock{
+					FormID:   "c_mode",
+					ActionID: "set_chart_tab",
+					Fields: []FormField{{
+						Name:         "c_mode",
+						Kind:         "select",
+						DefaultValue: "missing_opt",
+						Options:      []FormOption{{Value: "tput", Label: "Gen tok/s"}, {Value: "kv", Label: "KV"}},
+					}},
+				},
+			},
+			{
+				NodeID: "log_mode",
+				Kind:   "form",
+				Form: &FormBlock{
+					FormID:   "c_mode",
+					ActionID: "set_log_tab",
+					Fields: []FormField{{
+						Name:         "c_mode",
+						Kind:         "select",
+						DefaultValue: "tmux",
+						Options:      []FormOption{{Value: "tmux", Label: "tmux"}, {Value: "vllm", Label: "vLLM"}},
+					}},
+				},
+			},
+		},
+	}
+
+	compiled, err := CompileSurface(context.Background(), snap, CompileOptions{})
+	if err != nil {
+		t.Fatalf("CompileSurface duplicate form names: %v", err)
+	}
+	seenNames := map[string]int{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if tag, _ := x["tag"].(string); tag == "form" || tag == "select_static" || tag == "input" || tag == "button" {
+				if name, ok := x["name"].(string); ok && name != "" {
+					seenNames[name]++
+				}
+			}
+			for _, child := range x {
+				walk(child)
+			}
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		case []map[string]any:
+			for _, item := range x {
+				walk(item)
+			}
+		}
+	}
+	walk(compiled.Card)
+	for name, cnt := range seenNames {
+		if cnt > 1 {
+			t.Fatalf("duplicate CardKit name %q (%d times) in %s", name, cnt, compiled.JSON)
+		}
+	}
+	if _, ok := seenNames["c_mode"]; !ok {
+		t.Fatalf("expected first field to preserve c_mode name, got %v", seenNames)
+	}
+	if strings.Contains(compiled.JSON, `"initial_option":"missing_opt"`) {
+		t.Fatalf("select_static must omit initial_option not present in options: %s", compiled.JSON)
+	}
+	if !strings.Contains(compiled.JSON, `"initial_option":"tmux"`) {
+		t.Fatalf("select_static must keep valid initial_option: %s", compiled.JSON)
+	}
+}

@@ -207,10 +207,11 @@ func buildCardCandidate(
 	resolveOnce func(VisualFallbackBlock) string,
 ) (CompiledCard, error) {
 	idGen := newElementIDAllocator()
+	nameGen := newElementIDAllocator()
 	rawElements := make([]map[string]any, 0, len(blocks)+2)
 
 	for i, blk := range blocks {
-		el := compileBlock(snap.SurfaceID, blk, i, cfg, idGen, resolveOnce)
+		el := compileBlock(snap.SurfaceID, blk, i, cfg, idGen, nameGen, resolveOnce)
 		if el != nil {
 			rawElements = append(rawElements, el)
 		}
@@ -312,6 +313,7 @@ func compileBlock(
 	idx int,
 	cfg compilePassConfig,
 	idGen *elementIDAllocator,
+	nameGen *elementIDAllocator,
 	resolveOnce func(VisualFallbackBlock) string,
 ) map[string]any {
 	baseID := firstNonEmpty(blk.NodeID, fmt.Sprintf("%s_%d", blk.Kind, idx))
@@ -337,7 +339,7 @@ func compileBlock(
 		if blk.Collapsible == nil {
 			return nil
 		}
-		return compileCollapsible(surfaceID, *blk.Collapsible, elemID, cfg, idGen, resolveOnce)
+		return compileCollapsible(surfaceID, *blk.Collapsible, elemID, cfg, idGen, nameGen, resolveOnce)
 	case "table":
 		if blk.Table == nil {
 			return nil
@@ -357,7 +359,7 @@ func compileBlock(
 		if blk.Form == nil {
 			return nil
 		}
-		return compileForm(surfaceID, *blk.Form, elemID, idGen)
+		return compileForm(surfaceID, *blk.Form, elemID, idGen, nameGen)
 	case "actions":
 		if blk.Actions == nil || len(blk.Actions.Items) == 0 {
 			return nil
@@ -455,6 +457,7 @@ func compileCollapsible(
 	elemID string,
 	cfg compilePassConfig,
 	idGen *elementIDAllocator,
+	nameGen *elementIDAllocator,
 	resolveOnce func(VisualFallbackBlock) string,
 ) map[string]any {
 	childCfg := cfg
@@ -465,7 +468,7 @@ func compileCollapsible(
 			cp.IsLog = true
 			child.Markdown = &cp
 		}
-		if el := compileBlock(surfaceID, child, i, childCfg, idGen, resolveOnce); el != nil {
+		if el := compileBlock(surfaceID, child, i, childCfg, idGen, nameGen, resolveOnce); el != nil {
 			children = append(children, el)
 		}
 	}
@@ -480,10 +483,16 @@ func compileCollapsible(
 }
 
 func compileTable(tbl TableBlock, elemID string, maxRows int) map[string]any {
+	if len(tbl.Columns) == 0 {
+		return nil
+	}
+	colNameGen := newElementIDAllocator()
 	cols := make([]map[string]any, 0, len(tbl.Columns))
+	colSrcKeys := make([]string, 0, len(tbl.Columns))
 	for i, col := range tbl.Columns {
-		name := firstNonEmpty(col.Key, fmt.Sprintf("col_%d", i))
-		label := firstNonEmpty(col.Label, name)
+		rawKey := firstNonEmpty(col.Key, fmt.Sprintf("col_%d", i))
+		name := colNameGen.next(rawKey)
+		label := firstNonEmpty(col.Label, rawKey)
 		align := strings.ToLower(strings.TrimSpace(col.Align))
 		if align != "left" && align != "center" && align != "right" {
 			align = "left"
@@ -495,6 +504,7 @@ func compileTable(tbl TableBlock, elemID string, maxRows int) map[string]any {
 			"horizontal_align": align,
 			"width":            "auto",
 		})
+		colSrcKeys = append(colSrcKeys, rawKey)
 	}
 
 	limit := len(tbl.Rows)
@@ -505,13 +515,16 @@ func compileTable(tbl TableBlock, elemID string, maxRows int) map[string]any {
 	for i := 0; i < limit; i++ {
 		src := tbl.Rows[i]
 		dst := make(map[string]any, len(cols))
-		for _, col := range cols {
-			key := col["name"].(string)
-			val, ok := src[key]
+		for ci, col := range cols {
+			name := col["name"].(string)
+			val, ok := src[colSrcKeys[ci]]
+			if !ok {
+				val, ok = src[name]
+			}
 			if !ok || val == nil {
-				dst[key] = ""
+				dst[name] = ""
 			} else {
-				dst[key] = fmt.Sprint(val)
+				dst[name] = fmt.Sprint(val)
 			}
 		}
 		rows = append(rows, dst)
@@ -559,15 +572,21 @@ func compileVisualFallback(
 	return markdownElem(elemID, fmt.Sprintf("**%s**\n%s", title, summary))
 }
 
-func compileForm(surfaceID string, f FormBlock, elemID string, idGen *elementIDAllocator) map[string]any {
-	formName := firstNonEmpty(f.FormID, f.Name, elemID)
+func compileForm(
+	surfaceID string,
+	f FormBlock,
+	elemID string,
+	idGen *elementIDAllocator,
+	nameGen *elementIDAllocator,
+) map[string]any {
 	elements := make([]map[string]any, 0, len(f.Fields)+2)
 	if strings.TrimSpace(f.Title) != "" {
 		elements = append(elements, markdownElem(idGen.next("f_title"), "**"+strings.TrimSpace(f.Title)+"**"))
 	}
 	for i, field := range f.Fields {
-		elements = append(elements, compileFormField(field, i, idGen))
+		elements = append(elements, compileFormField(field, i, idGen, nameGen))
 	}
+	formName := nameGen.next("form_" + firstNonEmpty(f.FormID, f.Name, elemID))
 	submitLabel := firstNonEmpty(f.SubmitLabel, "Submit")
 	payload := map[string]any{
 		"surface_id": surfaceID,
@@ -577,7 +596,7 @@ func compileForm(surfaceID string, f FormBlock, elemID string, idGen *elementIDA
 		payload["params"] = f.Params
 	}
 	submitBtn := buildCallbackButton(idGen.next("f_submit"), "primary", submitLabel, payload)
-	submitBtn["name"] = "submit_btn"
+	submitBtn["name"] = nameGen.next("submit_btn")
 	submitBtn["form_action_type"] = "submit"
 	elements = append(elements, submitBtn)
 	return map[string]any{
@@ -588,50 +607,72 @@ func compileForm(surfaceID string, f FormBlock, elemID string, idGen *elementIDA
 	}
 }
 
-func compileFormField(field FormField, idx int, idGen *elementIDAllocator) map[string]any {
-	name := firstNonEmpty(field.Name, fmt.Sprintf("field_%d", idx))
-	label := firstNonEmpty(field.Label, name)
+func compileFormField(field FormField, idx int, idGen, nameGen *elementIDAllocator) map[string]any {
+	rawName := firstNonEmpty(field.Name, fmt.Sprintf("field_%d", idx))
+	name := nameGen.next(rawName)
+	label := firstNonEmpty(field.Label, rawName)
 	placeholder := firstNonEmpty(field.Placeholder, label)
 	defVal := field.EffectiveDefault()
 	switch strings.ToLower(field.EffectiveKind()) {
 	case "select", "radio":
 		opts := make([]map[string]any, 0, len(field.Options))
+		optValues := make(map[string]struct{}, len(field.Options))
 		for _, opt := range field.Options {
+			if strings.TrimSpace(opt.Value) == "" {
+				continue
+			}
 			opts = append(opts, map[string]any{
 				"value": opt.Value,
-				"text":  plainText(opt.Label),
+				"text":  plainText(firstNonEmpty(opt.Label, opt.Value)),
 			})
+			optValues[opt.Value] = struct{}{}
 		}
-		el := map[string]any{
-			"tag":         "select_static",
-			"element_id":  idGen.next("sel_" + name),
-			"name":        name,
-			"placeholder": plainText(placeholder),
-			"options":     opts,
+		if len(opts) > 0 {
+			el := map[string]any{
+				"tag":         "select_static",
+				"element_id":  idGen.next("sel_" + name),
+				"name":        name,
+				"placeholder": plainText(placeholder),
+				"options":     opts,
+			}
+			if defVal != nil {
+				if defStr := fmt.Sprint(defVal); defStr != "" {
+					if _, matched := optValues[defStr]; matched {
+						el["initial_option"] = defStr
+					}
+				}
+			}
+			return el
 		}
-		if defVal != nil {
-			el["initial_option"] = fmt.Sprint(defVal)
-		}
-		return el
+		fallthrough
 	case "date":
-		el := map[string]any{
-			"tag":         "date_picker",
-			"element_id":  idGen.next("dt_" + name),
-			"name":        name,
-			"placeholder": plainText(placeholder),
+		if strings.ToLower(field.EffectiveKind()) == "date" {
+			el := map[string]any{
+				"tag":         "date_picker",
+				"element_id":  idGen.next("dt_" + name),
+				"name":        name,
+				"placeholder": plainText(placeholder),
+			}
+			if defVal != nil {
+				if defStr := strings.TrimSpace(fmt.Sprint(defVal)); defStr != "" {
+					el["initial_date"] = defStr
+				}
+			}
+			return el
 		}
-		if defVal != nil {
-			el["initial_date"] = fmt.Sprint(defVal)
-		}
-		return el
+		fallthrough
 	case "checkbox", "toggle", "bool", "boolean":
-		return map[string]any{
-			"tag":        "checker",
-			"element_id": idGen.next("chk_" + name),
-			"name":       name,
-			"checked":    parseBoolDefault(defVal),
-			"text":       plainText(label),
+		kind := strings.ToLower(field.EffectiveKind())
+		if kind == "checkbox" || kind == "toggle" || kind == "bool" || kind == "boolean" {
+			return map[string]any{
+				"tag":        "checker",
+				"element_id": idGen.next("chk_" + name),
+				"name":       name,
+				"checked":    parseBoolDefault(defVal),
+				"text":       plainText(label),
+			}
 		}
+		fallthrough
 	default:
 		el := map[string]any{
 			"tag":         "input",
