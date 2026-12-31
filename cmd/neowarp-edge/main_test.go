@@ -877,3 +877,74 @@ func TestEdgeFlagsIdleTimeoutDefaultZeroDisableAndBinaryHash(t *testing.T) {
 		t.Fatalf("resolveBinaryHash = %q, want 64x 'a'", got)
 	}
 }
+
+func TestEdgeIdleExitRearmsAfterWorkloadDrainAndShrinksMemory(t *testing.T) {
+	dataDir := t.TempDir()
+	var shutdowns atomic.Int32
+	var idleExited atomic.Int32
+	var shrinkCalls atomic.Int32
+	idleCh := make(chan struct{}, 2)
+
+	launcher := wslsp.LauncherFunc(func(_ context.Context, _ string, _ workspace.Workspace) (wslsp.ServerInstance, error) {
+		return &fakeLSPInstance{conn: &fakeLSPConn{}, shutdowns: &shutdowns}, nil
+	})
+
+	_, edgeEP := startInProcessEdgeServer(t, edgeServerConfig{
+		DataDir:         dataDir,
+		Version:         "1.0.0-test",
+		LSPLauncher:     launcher,
+		IdleTimeout:     60 * time.Millisecond,
+		IdleShrinkDelay: 20 * time.Millisecond,
+		OnIdleExit: func() {
+			idleExited.Add(1)
+			select {
+			case idleCh <- struct{}{}:
+			default:
+			}
+		},
+		OnMemoryShrink: func() {
+			shrinkCalls.Add(1)
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cli1, err := ipc.Dial(ctx, edgeEP, ipc.ClientConfig{})
+	if err != nil {
+		t.Fatalf("dial edge #1: %v", err)
+	}
+	target := rpcv1.LSPTarget{Language: "go", WorkspaceID: "ws-idle-1", RootDir: dataDir}
+	if err := cli1.Call(ctx, rpcv1.MethodLSPOpen, rpcv1.LSPOpenParams{
+		LSPTarget: target,
+		URI:       "file:///idle/main.go",
+		Version:   1,
+		Text:      "package main\n",
+	}, nil); err != nil {
+		t.Fatalf("lsp.open: %v", err)
+	}
+	_ = cli1.Close()
+
+	time.Sleep(150 * time.Millisecond)
+	if idleExited.Load() != 0 {
+		t.Fatalf("OnIdleExit fired while LSP server was still active")
+	}
+	if shrinkCalls.Load() == 0 {
+		t.Fatalf("expected idle memory shrink to run after client disconnect")
+	}
+
+	cli2, err := ipc.Dial(ctx, edgeEP, ipc.ClientConfig{})
+	if err != nil {
+		t.Fatalf("dial edge #2: %v", err)
+	}
+	if err := cli2.Call(ctx, rpcv1.MethodLSPShutdown, rpcv1.LSPShutdownParams{All: true}, nil); err != nil {
+		t.Fatalf("lsp.shutdown: %v", err)
+	}
+	_ = cli2.Close()
+
+	select {
+	case <-idleCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for idle exit after workload drained and clients disconnected")
+	}
+}

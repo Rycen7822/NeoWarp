@@ -313,6 +313,7 @@ func (s *edgeServer) handleLSPRelease(_ context.Context, raw json.RawMessage) (a
 	if rec != nil && rec.release != nil {
 		rec.release()
 	}
+	s.onWorkloadDrained()
 	return map[string]any{"ok": true}, nil
 }
 
@@ -585,6 +586,7 @@ func (s *edgeServer) handleLSPShutdown(ctx context.Context, raw json.RawMessage)
 				stopped++
 			}
 		}
+		s.onWorkloadDrained()
 		return rpcv1.LSPShutdownResult{OK: true, Stopped: stopped}, nil
 	}
 	lang := wslsp.NormalizeLanguage(params.Language)
@@ -597,6 +599,7 @@ func (s *edgeServer) handleLSPShutdown(ctx context.Context, raw json.RawMessage)
 	if s.lsp.mgr.ShutdownServer(ctx, lang, wsID) {
 		stopped = 1
 	}
+	s.onWorkloadDrained()
 	return rpcv1.LSPShutdownResult{OK: true, Stopped: stopped}, nil
 }
 

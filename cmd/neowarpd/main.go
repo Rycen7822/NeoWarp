@@ -23,7 +23,7 @@ import (
 )
 
 func main() {
-	procutil.ApplyDefaultRuntimeLimits(4, 50, 192<<20)
+	procutil.ApplyDefaultRuntimeLimits(4, 35, 128<<20)
 	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 

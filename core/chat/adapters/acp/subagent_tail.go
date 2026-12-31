@@ -20,6 +20,7 @@ import (
 
 const (
 	acpSubagentPollInterval      = 400 * time.Millisecond
+	acpSubagentMaxPollInterval   = 2 * time.Second
 	acpSubagentCreateWaitTicks   = 150
 	acpSubagentIdleTicks         = 3000
 	acpSubagentPostDoneWaitTicks = 75
@@ -34,10 +35,13 @@ type acpPendingSubagentLaunch struct {
 }
 
 type acpSubagentTailer struct {
-	watcher     *adapters.SubagentWatcher
-	wslDistro   string
-	sessionIDFn func() string
-	emit        func(adapters.SessionEvent)
+	watcher      *adapters.SubagentWatcher
+	wslDistro    string
+	sessionIDFn  func() string
+	emit         func(adapters.SessionEvent)
+	pollEvery    time.Duration
+	maxPollEvery time.Duration
+	parentWakeCh chan struct{}
 
 	mu              sync.Mutex
 	parentPathFn    func() string
@@ -58,9 +62,49 @@ func newACPSubagentTailer(
 		wslDistro:       strings.TrimSpace(wslDistro),
 		sessionIDFn:     sessionIDFn,
 		emit:            emit,
+		parentWakeCh:    make(chan struct{}, 1),
 		trackedAgents:   make(map[string]bool),
 		completedAgents: make(map[string]bool),
 	}
+}
+
+func (t *acpSubagentTailer) pollBounds() (base, maxDelay time.Duration) {
+	base = t.pollEvery
+	if base <= 0 {
+		base = acpSubagentPollInterval
+	}
+	maxDelay = t.maxPollEvery
+	if maxDelay <= 0 {
+		if base < acpSubagentPollInterval {
+			maxDelay = base
+		} else {
+			maxDelay = max(acpSubagentMaxPollInterval, base)
+		}
+	} else if maxDelay < base {
+		maxDelay = base
+	}
+	return base, maxDelay
+}
+
+func nextACPPollBackoff(cur, base, maxDelay time.Duration) time.Duration {
+	if cur <= 0 {
+		return base
+	}
+	next := cur * 2
+	if next > maxDelay {
+		return maxDelay
+	}
+	return next
+}
+
+func resetACPTimer(timer *time.Timer, d time.Duration) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(d)
 }
 
 func (t *acpSubagentTailer) configureParentTranscript(pathFn func() string) {
@@ -136,6 +180,12 @@ func (t *acpSubagentTailer) observeToolWithInput(toolCallID, toolName string, ra
 
 	if hasParentFn {
 		t.ensureParentTail()
+		if t.parentWakeCh != nil {
+			select {
+			case t.parentWakeCh <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 
@@ -269,9 +319,6 @@ type acpParentPendingInvoke struct {
 }
 
 func (t *acpSubagentTailer) runParentTail(ctx context.Context) {
-	ticker := time.NewTicker(acpSubagentPollInterval)
-	defer ticker.Stop()
-
 	t.mu.Lock()
 	initOff := t.parentInitOff
 	pathFn := t.parentPathFn
@@ -280,29 +327,59 @@ func (t *acpSubagentTailer) runParentTail(ctx context.Context) {
 		return
 	}
 
+	base, maxDelay := t.pollBounds()
 	tailer := adapters.JSONLTailer{Offset: initOff, MaxLineBytes: acpSubagentMaxLineBytes}
 	var pendingInvokes []acpParentPendingInvoke
 	var resolvedPath string
+	var lastSize int64 = -1
+	var lastMod time.Time
 
-	step := func() {
+	step := func() bool {
 		if resolvedPath == "" {
 			resolvedPath = strings.TrimSpace(pathFn())
 			if resolvedPath == "" {
-				return
+				return false
 			}
 		}
-		_, _ = tailer.ReadNewLines(resolvedPath, func(_ int, trimmed []byte) {
+		info, err := os.Stat(resolvedPath)
+		if err != nil {
+			return false
+		}
+		if info.Size() == lastSize && info.ModTime().Equal(lastMod) && info.Size() == tailer.Offset {
+			return false
+		}
+		progressed, _ := tailer.ReadNewLines(resolvedPath, func(_ int, trimmed []byte) {
 			t.parseParentTranscriptLine(trimmed, &pendingInvokes)
 		})
+		lastSize = info.Size()
+		lastMod = info.ModTime()
+		return progressed
 	}
 
-	step()
+	curDelay := base
+	if step() {
+		curDelay = base
+	} else {
+		curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
+	}
+	timer := time.NewTimer(curDelay)
+	defer timer.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-t.parentWakeCh:
 			step()
+			curDelay = base
+			resetACPTimer(timer, curDelay)
+		case <-timer.C:
+			if step() {
+				curDelay = base
+			} else {
+				curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
+			}
+			timer.Reset(curDelay)
 		}
 	}
 }
@@ -445,61 +522,87 @@ func extractEmbeddedJSONMap(s string) map[string]any {
 }
 
 func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, checkRoot string) {
-	ticker := time.NewTicker(acpSubagentPollInterval)
-	defer ticker.Stop()
+	base, maxDelay := t.pollBounds()
+	createWaitLimit := time.Duration(acpSubagentCreateWaitTicks) * base
+	idleLimit := time.Duration(acpSubagentIdleTicks) * base
+	postDoneLimit := time.Duration(acpSubagentPostDoneWaitTicks) * base
 
 	tailer := adapters.JSONLTailer{MaxLineBytes: acpSubagentMaxLineBytes}
-	idleTicks := 0
-	missingTicks := 0
-	doneTicks := 0
+	var missingElapsed, idleElapsed, doneElapsed time.Duration
+	var errCount int
+	var lastSize int64 = -1
+	var lastMod time.Time
 	var st acpSubagentTailState
 
-	step := func() bool {
+	step := func(elapsed time.Duration) (keepGoing bool, progressed bool) {
 		info, lerr := os.Lstat(logPath)
 		if lerr != nil {
 			if os.IsNotExist(lerr) {
-				missingTicks++
-				return missingTicks < acpSubagentCreateWaitTicks
+				missingElapsed += elapsed
+				return missingElapsed < createWaitLimit, false
 			}
-			idleTicks++
-			return idleTicks < 20
+			errCount++
+			return errCount < 20, false
 		}
 		if !isSafeRegularLogFile(info, checkRoot, logPath) {
-			return false
+			return false, false
 		}
-		progressed, err := tailer.ReadNewLines(logPath, func(idx int, trimmed []byte) {
-			t.parseTranscriptLine(agentID, idx, trimmed, &st)
-		})
-		if err != nil {
-			idleTicks++
-			return idleTicks < 20
+		errCount = 0
+		if info.Size() != lastSize || !info.ModTime().Equal(lastMod) || info.Size() != tailer.Offset {
+			var err error
+			progressed, err = tailer.ReadNewLines(logPath, func(idx int, trimmed []byte) {
+				t.parseTranscriptLine(agentID, idx, trimmed, &st)
+			})
+			if err != nil {
+				errCount++
+				return errCount < 20, false
+			}
+			lastSize = info.Size()
+			lastMod = info.ModTime()
 		}
 		if progressed {
-			idleTicks = 0
-			doneTicks = 0
+			idleElapsed = 0
+			doneElapsed = 0
 		} else {
-			idleTicks++
+			idleElapsed += elapsed
 			if st.emittedDone {
-				doneTicks++
-				if doneTicks >= acpSubagentPostDoneWaitTicks {
-					return false
+				doneElapsed += elapsed
+				if doneElapsed >= postDoneLimit {
+					return false, false
 				}
 			}
 		}
-		return idleTicks < acpSubagentIdleTicks
+		return idleElapsed < idleLimit, progressed
 	}
 
-	if !step() {
+	curDelay := base
+	keep, prog := step(base)
+	if !keep {
 		return
 	}
+	if prog {
+		curDelay = base
+	} else {
+		curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
+	}
+	timer := time.NewTimer(curDelay)
+	defer timer.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if !step() {
+		case <-timer.C:
+			keep, prog = step(curDelay)
+			if !keep {
 				return
 			}
+			if prog {
+				curDelay = base
+			} else {
+				curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
+			}
+			timer.Reset(curDelay)
 		}
 	}
 }

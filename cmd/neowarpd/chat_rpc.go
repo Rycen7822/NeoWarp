@@ -95,6 +95,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 			}
 			d.revokeExternalEdgeSession(sessionID)
 			d.stopSwarmWatcher(sessionID)
+			d.scheduleDBShrink(defaultIdleShrinkDelay)
 		},
 		OnSwarmToolObserved: func(sessionID string) {
 			d.onSwarmToolObserved(sessionID)
@@ -112,7 +113,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 			}
 		},
 		OnTurnFinalized: func() {
-			d.scheduleDBShrink(10 * time.Second)
+			d.scheduleDBShrink(defaultIdleShrinkDelay)
 		},
 		AllowQueueAutoDrain: func() bool {
 			return !d.isHandoffDraining() && !d.draining.Load()
@@ -123,7 +124,7 @@ func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 		return nil, err
 	}
 	d.chatSvc = svc
-	d.scheduleDBShrink(10 * time.Second)
+	d.scheduleDBShrink(defaultIdleShrinkDelay)
 	return svc, nil
 }
 
@@ -136,7 +137,7 @@ func (d *Daemon) withChatService(ctx context.Context, fn func(*chat.Service) (an
 	if err != nil {
 		return nil, mapChatError(err)
 	}
-	d.scheduleDBShrink(10 * time.Second)
+	d.scheduleDBShrink(defaultIdleShrinkDelay)
 	return res, nil
 }
 

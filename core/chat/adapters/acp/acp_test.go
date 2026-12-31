@@ -4264,3 +4264,63 @@ func TestHandleElicitationAcceptEmptyCancelAndDecline(t *testing.T) {
 		})
 	}
 }
+
+func TestACPSubagentTailerAdaptiveBackoffAndReset(t *testing.T) {
+	base, maxD := (&acpSubagentTailer{}).pollBounds()
+	if base != acpSubagentPollInterval || maxD != acpSubagentMaxPollInterval {
+		t.Fatalf("default pollBounds = (%v, %v), want (%v, %v)", base, maxD, acpSubagentPollInterval, acpSubagentMaxPollInterval)
+	}
+	shortBase, shortMax := (&acpSubagentTailer{pollEvery: 15 * time.Millisecond}).pollBounds()
+	if shortBase != 15*time.Millisecond || shortMax != 15*time.Millisecond {
+		t.Fatalf("short pollBounds = (%v, %v), want (15ms, 15ms)", shortBase, shortMax)
+	}
+	if got := nextACPPollBackoff(400*time.Millisecond, 400*time.Millisecond, 2*time.Second); got != 800*time.Millisecond {
+		t.Fatalf("backoff step 1 = %v, want 800ms", got)
+	}
+	if got := nextACPPollBackoff(1600*time.Millisecond, 400*time.Millisecond, 2*time.Second); got != 2*time.Second {
+		t.Fatalf("backoff cap = %v, want 2s", got)
+	}
+
+	logFile := filepath.Join(t.TempDir(), "sub-backoff.jsonl")
+	if err := os.WriteFile(logFile, []byte(`{"step_index":1,"type":"PLANNER_RESPONSE","content":"first"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evCh := make(chan string, 8)
+	tailer := newACPSubagentTailer("", func() string { return "p-bo" }, func(ev adapters.SessionEvent) {
+		if ev.Kind == adapters.EventTextDelta {
+			evCh <- ev.Delta
+		}
+	})
+	tailer.pollEvery = 15 * time.Millisecond
+	tailer.maxPollEvery = 60 * time.Millisecond
+	defer tailer.stopAll()
+
+	rawOut, _ := json.Marshal(map[string]any{"conversationId": "sub-bo", "logAbsoluteUri": logFile})
+	tailer.observeTool("tc-bo", "invoke_subagent", rawOut)
+
+	select {
+	case d := <-evCh:
+		if d != "first" {
+			t.Fatalf("first delta = %q, want first", d)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first delta")
+	}
+
+	time.Sleep(110 * time.Millisecond)
+	f, err := os.OpenFile(logFile, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"step_index":2,"type":"PLANNER_RESPONSE","content":"second"}` + "\n")
+	_ = f.Close()
+
+	select {
+	case d := <-evCh:
+		if d != "second" {
+			t.Fatalf("second delta = %q, want second", d)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for second delta after backoff")
+	}
+}

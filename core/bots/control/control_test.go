@@ -1442,3 +1442,54 @@ func waitForPending(t *testing.T, broker *UIPromptBroker, botID, sessionID, want
 	}
 	t.Fatalf("timed out waiting for pending prompt %q", wantID)
 }
+
+func TestMailboxWaitWithoutKeepaliveWakesEventDriven(t *testing.T) {
+	ctx := context.Background()
+	db := openControlTestDB(t)
+	orch := NewOrchestrator(db, nil)
+
+	run, err := orch.RunCreate(ctx, "bot-1", "event-driven wait", "", "caller-ev", "req-ev-1")
+	if err != nil {
+		t.Fatalf("RunCreate: %v", err)
+	}
+	mailbox := "run:" + run.ID
+
+	resCh := make(chan CheckResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, cerr := orch.Check(ctx, CheckRequest{
+			RunID:         run.ID,
+			MailboxHandle: mailbox,
+			Wait:          true,
+			Timeout:       2 * time.Second,
+		})
+		if cerr != nil {
+			errCh <- cerr
+			return
+		}
+		resCh <- res
+	}()
+
+	time.Sleep(25 * time.Millisecond)
+	if _, err := orch.Send(ctx, SendRequest{
+		RunID:      run.ID,
+		FromHandle: "dispatch:wrk-ev",
+		ToHandle:   mailbox,
+		Subject:    "Ping",
+		Body:       "Ready",
+		Type:       "status",
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	select {
+	case cerr := <-errCh:
+		t.Fatalf("Check --wait without keepalive failed: %v", cerr)
+	case res := <-resCh:
+		if len(res.Messages) != 1 || res.Messages[0].Subject != "Ping" {
+			t.Fatalf("unexpected wait result: %+v", res)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for event-driven mailbox wake")
+	}
+}

@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	piSubagentPollInterval = 400 * time.Millisecond
-	piSubagentIdleTicks    = 150
-	piSubagentMissingTicks = 20
-	piSubagentMaxLineBytes = 4 << 20
+	piSubagentPollInterval    = 400 * time.Millisecond
+	piSubagentMaxPollInterval = 2 * time.Second
+	piSubagentIdleTicks       = 150
+	piSubagentMissingTicks    = 20
+	piSubagentMaxLineBytes    = 4 << 20
 )
 
 type piSubagentTarget struct {
@@ -31,6 +32,7 @@ type piSubagentTailer struct {
 	sessionIDFn  func() string
 	emit         func(adapters.SessionEvent)
 	pollEvery    time.Duration
+	maxPollEvery time.Duration
 	missingTicks int
 }
 
@@ -92,53 +94,107 @@ func (t *piSubagentTailer) ensureWatching(target piSubagentTarget) {
 	})
 }
 
-func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile string) {
-	interval := t.pollEvery
-	if interval <= 0 {
-		interval = piSubagentPollInterval
+func (t *piSubagentTailer) pollBounds() (base, maxDelay time.Duration) {
+	base = t.pollEvery
+	if base <= 0 {
+		base = piSubagentPollInterval
 	}
+	maxDelay = t.maxPollEvery
+	if maxDelay <= 0 {
+		if base < piSubagentPollInterval {
+			maxDelay = base
+		} else {
+			maxDelay = max(piSubagentMaxPollInterval, base)
+		}
+	} else if maxDelay < base {
+		maxDelay = base
+	}
+	return base, maxDelay
+}
+
+func nextPiPollBackoff(cur, base, maxDelay time.Duration) time.Duration {
+	if cur <= 0 {
+		return base
+	}
+	next := cur * 2
+	if next > maxDelay {
+		return maxDelay
+	}
+	return next
+}
+
+func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile string) {
+	base, maxDelay := t.pollBounds()
 	missingLimit := t.missingTicks
 	if missingLimit <= 0 {
 		missingLimit = piSubagentMissingTicks
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	missingDuration := time.Duration(missingLimit) * base
+	idleDuration := time.Duration(piSubagentIdleTicks) * base
 
 	state := &piJSONLTailState{
 		agentID:   agentID,
 		toolNames: make(map[string]string),
 	}
 	resolvedPath := t.resolveSessionPath(agentID, rawSessionFile)
-	idleTicks := 0
+	var idleElapsed time.Duration
+	var lastSize int64 = -1
+	var lastMod time.Time
 
-	step := func() bool {
+	step := func(elapsed time.Duration) (keepGoing bool, progressed bool) {
 		if resolvedPath == "" {
 			resolvedPath = t.resolveSessionPath(agentID, rawSessionFile)
 		}
 		if resolvedPath == "" {
-			idleTicks++
-			return idleTicks < missingLimit
+			idleElapsed += elapsed
+			return idleElapsed < missingDuration, false
 		}
-		progressed := t.readNewLines(resolvedPath, state)
-		if progressed {
-			idleTicks = 0
+		info, err := os.Stat(resolvedPath)
+		if err == nil && info.Size() == lastSize && info.ModTime().Equal(lastMod) && info.Size() == state.tailer.Offset {
+			progressed = false
 		} else {
-			idleTicks++
+			progressed = t.readNewLines(resolvedPath, state)
+			if err == nil {
+				lastSize = info.Size()
+				lastMod = info.ModTime()
+			}
 		}
-		return idleTicks < piSubagentIdleTicks
+		if progressed {
+			idleElapsed = 0
+		} else {
+			idleElapsed += elapsed
+		}
+		return idleElapsed < idleDuration, progressed
 	}
 
-	if !step() {
+	curDelay := base
+	keep, prog := step(base)
+	if !keep {
 		return
 	}
+	if prog {
+		curDelay = base
+	} else {
+		curDelay = nextPiPollBackoff(curDelay, base, maxDelay)
+	}
+	timer := time.NewTimer(curDelay)
+	defer timer.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if !step() {
+		case <-timer.C:
+			keep, prog = step(curDelay)
+			if !keep {
 				return
 			}
+			if prog {
+				curDelay = base
+			} else {
+				curDelay = nextPiPollBackoff(curDelay, base, maxDelay)
+			}
+			timer.Reset(curDelay)
 		}
 	}
 }

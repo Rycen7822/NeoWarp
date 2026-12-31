@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -28,6 +29,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+const defaultEdgeIdleShrinkDelay = 10 * time.Second
+
 type edgeServerConfig struct {
 	DataDir          string
 	Version          string
@@ -36,8 +39,10 @@ type edgeServerConfig struct {
 	PreferredMCPPort int
 	LSPLauncher      wslsp.Launcher
 	IdleTimeout      time.Duration
+	IdleShrinkDelay  time.Duration
 	OnIdleExit       func()
 	OnShutdown       func()
+	OnMemoryShrink   func()
 }
 
 type edgeConnFeedLease struct {
@@ -57,9 +62,11 @@ type edgeServer struct {
 	attachedClients atomic.Int64
 	closing         atomic.Bool
 
-	idleMu    sync.Mutex
-	idleTimer *time.Timer
-	idleGen   uint64
+	idleMu      sync.Mutex
+	idleTimer   *time.Timer
+	idleGen     uint64
+	shrinkTimer *time.Timer
+	shrinkGen   uint64
 
 	feedMu         sync.Mutex
 	feedSup        *feeds.Supervisor
@@ -109,6 +116,7 @@ func (s *edgeServer) Close() {
 		return
 	}
 	s.cancelIdleTimer()
+	s.cancelShrinkTimer()
 	s.closeFeedSupervisor()
 	if s.lsp != nil {
 		s.lsp.close()
@@ -125,10 +133,12 @@ func (s *edgeServer) onClientChange(attached int) {
 		return
 	}
 	s.scheduleIdleCheck()
+	s.scheduleMemoryShrink()
 }
 
 func (s *edgeServer) onDisconnect(conn *ipc.Conn) {
 	s.releaseFeedClientsForConn(conn)
+	s.scheduleMemoryShrink()
 }
 
 func (s *edgeServer) cancelIdleTimer() {
@@ -139,6 +149,57 @@ func (s *edgeServer) cancelIdleTimer() {
 		s.idleTimer = nil
 	}
 	s.idleMu.Unlock()
+}
+
+func (s *edgeServer) cancelShrinkTimer() {
+	s.idleMu.Lock()
+	s.shrinkGen++
+	if s.shrinkTimer != nil {
+		s.shrinkTimer.Stop()
+		s.shrinkTimer = nil
+	}
+	s.idleMu.Unlock()
+}
+
+func (s *edgeServer) scheduleMemoryShrink() {
+	delay := s.cfg.IdleShrinkDelay
+	if delay <= 0 {
+		delay = defaultEdgeIdleShrinkDelay
+	}
+	s.idleMu.Lock()
+	if s.closing.Load() {
+		s.idleMu.Unlock()
+		return
+	}
+	s.shrinkGen++
+	gen := s.shrinkGen
+	if s.shrinkTimer != nil {
+		s.shrinkTimer.Stop()
+	}
+	s.shrinkTimer = time.AfterFunc(delay, func() {
+		s.idleMu.Lock()
+		if s.shrinkGen != gen || s.closing.Load() {
+			s.idleMu.Unlock()
+			return
+		}
+		s.shrinkTimer = nil
+		s.idleMu.Unlock()
+		debug.FreeOSMemory()
+		if s.cfg.OnMemoryShrink != nil {
+			s.cfg.OnMemoryShrink()
+		}
+	})
+	s.idleMu.Unlock()
+}
+
+func (s *edgeServer) onWorkloadDrained() {
+	if s.closing.Load() || s.hasActiveWorkloads() {
+		return
+	}
+	s.scheduleMemoryShrink()
+	if s.attachedClients.Load() == 0 {
+		s.scheduleIdleCheck()
+	}
 }
 
 func (s *edgeServer) scheduleIdleCheck() {
@@ -156,18 +217,41 @@ func (s *edgeServer) scheduleIdleCheck() {
 		s.idleTimer.Stop()
 	}
 	s.idleTimer = time.AfterFunc(s.cfg.IdleTimeout, func() {
-		s.idleMu.Lock()
-		if s.idleGen != gen || s.closing.Load() {
-			s.idleMu.Unlock()
-			return
-		}
-		s.idleMu.Unlock()
-		if s.attachedClients.Load() > 0 || s.hasActiveWorkloads() {
-			return
-		}
-		s.cfg.OnIdleExit()
+		s.onIdleTimerFired(gen)
 	})
 	s.idleMu.Unlock()
+}
+
+func (s *edgeServer) onIdleTimerFired(gen uint64) {
+	s.idleMu.Lock()
+	if s.idleGen != gen || s.closing.Load() || s.attachedClients.Load() > 0 {
+		s.idleMu.Unlock()
+		return
+	}
+	s.idleTimer = nil
+	timeout := s.cfg.IdleTimeout
+	s.idleMu.Unlock()
+
+	if s.hasActiveWorkloads() {
+		s.idleMu.Lock()
+		if !s.closing.Load() && s.idleGen == gen && s.attachedClients.Load() == 0 && timeout > 0 {
+			s.idleGen++
+			nextGen := s.idleGen
+			s.idleTimer = time.AfterFunc(timeout, func() {
+				s.onIdleTimerFired(nextGen)
+			})
+		}
+		s.idleMu.Unlock()
+		return
+	}
+
+	s.idleMu.Lock()
+	if s.idleGen != gen || s.closing.Load() || s.attachedClients.Load() > 0 {
+		s.idleMu.Unlock()
+		return
+	}
+	s.idleMu.Unlock()
+	s.cfg.OnIdleExit()
 }
 
 func (s *edgeServer) hasActiveWorkloads() bool {
@@ -341,6 +425,9 @@ func (s *edgeServer) ensureFeedSupervisor() *feeds.Supervisor {
 		}
 		if raw, err := json.Marshal(wireEv); err == nil {
 			_, _ = s.ipcServer.PublishEvent("feed", rpcv1.MethodFeedEvent, json.RawMessage(raw))
+		}
+		if ev.State == feeds.StateStopped {
+			go s.onWorkloadDrained()
 		}
 	})
 	s.hydrateBoardsLocked(sup)
@@ -1021,6 +1108,7 @@ func (s *edgeServer) handleFeedStop(_ context.Context, raw json.RawMessage) (any
 	if err := sup.StopFeed(target, params.SessionID); err != nil {
 		return nil, mapEdgeFeedError(err)
 	}
+	s.onWorkloadDrained()
 	return map[string]any{"ok": true, "id": target}, nil
 }
 
@@ -1080,6 +1168,7 @@ func (s *edgeServer) handleFeedLeaseRelease(ctx context.Context, raw json.RawMes
 		}
 	}
 	s.untrackFeedConnLease(ctx, normalizeEdgeConnFeedLease(clientID, leaseKind, ownerID, target))
+	s.onWorkloadDrained()
 	return resp, nil
 }
 
@@ -1134,6 +1223,7 @@ func (s *edgeServer) handleEdgeFeedUnregister(_ context.Context, raw json.RawMes
 			return nil, mapEdgeFeedError(err)
 		}
 		s.resetFeedEventState(params.FeedID)
+		s.onWorkloadDrained()
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -1147,6 +1237,7 @@ func (s *edgeServer) handleEdgeFeedRemoveBoard(_ context.Context, raw json.RawMe
 	}
 	if sup := s.currentFeedSupervisor(); sup != nil {
 		sup.RemoveBoard(params.BoardID)
+		s.onWorkloadDrained()
 	}
 	return map[string]any{"ok": true}, nil
 }
@@ -1160,6 +1251,7 @@ func (s *edgeServer) handleEdgeFeedReleaseSession(_ context.Context, raw json.Ra
 	}
 	if sup := s.currentFeedSupervisor(); sup != nil {
 		sup.ReleaseSession(params.SessionID)
+		s.onWorkloadDrained()
 	}
 	return map[string]any{"ok": true}, nil
 }

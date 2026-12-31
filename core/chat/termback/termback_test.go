@@ -729,3 +729,77 @@ func TestWatcherAntigravityUsesFullTranscriptDecoder(t *testing.T) {
 		t.Fatalf("expected enriched full transcript text, got %+v", got)
 	}
 }
+
+func TestWatcherReconciliationBackoffResetsOnAppend(t *testing.T) {
+	dir := t.TempDir()
+	codexPath := filepath.Join(dir, "backoff.jsonl")
+	line1 := `{"type":"event_msg","payload":{"type":"user_message","message":"init"}}` + "\n"
+	if err := os.WriteFile(codexPath, []byte(line1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	wShort, err := NewWatcher(WatchConfig{
+		Agent:                  "codex",
+		FilePath:               codexPath,
+		ReconciliationInterval: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wShort.cfg.MaxReconciliationInterval != 25*time.Millisecond {
+		t.Fatalf("short test interval max = %v, want 25ms", wShort.cfg.MaxReconciliationInterval)
+	}
+
+	wDef, err := NewWatcher(WatchConfig{Agent: "codex", FilePath: codexPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wDef.cfg.MaxReconciliationInterval != DefaultMaxReconciliationInterval {
+		t.Fatalf("default max reconciliation = %v, want %v", wDef.cfg.MaxReconciliationInterval, DefaultMaxReconciliationInterval)
+	}
+
+	appendCh := make(chan string, 4)
+	w, err := NewWatcher(WatchConfig{
+		Agent:                     "codex",
+		FilePath:                  codexPath,
+		Debounce:                  5 * time.Millisecond,
+		MaxWait:                   15 * time.Millisecond,
+		ReconciliationInterval:    15 * time.Millisecond,
+		MaxReconciliationInterval: 60 * time.Millisecond,
+		Callbacks: WatchCallbacks{
+			OnAppend: func(msgs []sessions.ChatMessage) {
+				for _, m := range msgs {
+					if len(m.Blocks) > 0 {
+						appendCh <- m.Blocks[0].Text
+					}
+				}
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	time.Sleep(110 * time.Millisecond)
+	f, err := os.OpenFile(codexPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"event_msg","payload":{"type":"agent_message","message":"after-backoff"}}` + "\n")
+	_ = f.Close()
+
+	select {
+	case got := <-appendCh:
+		if got != "after-backoff" {
+			t.Fatalf("appended text = %q, want after-backoff", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for reconciled append after backoff")
+	}
+}

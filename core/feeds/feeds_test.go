@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -673,5 +674,68 @@ func TestSupervisorBoardFeedOwnershipTransferMigratesWorkerEnv(t *testing.T) {
 	}
 	if err := sup.StopFeed(specA.ID, "sess-b"); err != nil {
 		t.Fatalf("new owner sess-b StopFeed failed: %v", err)
+	}
+}
+
+func TestSupervisorPullWorkerPausesDuringIdleGraceAndWakesOnReacquire(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(SupervisorOptions{
+		DataDir:     t.TempDir(),
+		CanvasGrace: 2 * time.Second,
+		BoardGrace:  2 * time.Second,
+	})
+	defer sup.Close()
+
+	var snaps atomic.Int32
+	unsub := sup.Subscribe(func(ev Event) {
+		if ev.Type == "snapshot" {
+			snaps.Add(1)
+		}
+	})
+	defer unsub()
+
+	spec := bothome.FeedSpec{
+		ID:         bothome.ScopedBoardKey("board-idle-pause", "mon"),
+		Slug:       "mon",
+		Mode:       bothome.FeedModePull,
+		Command:    []string{exe, "-test.run=^TestHelperFeedWorkerProcess$"},
+		IntervalMS: 40,
+		EnvVars:    map[string]string{"NEOWARP_TEST_FEED_HELPER": "pull_session"},
+	}
+	if _, err := sup.Register("bot-1", ScopeBoard, "board-idle-pause", spec); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := sup.AcquireLease(ctx, "desktop-1", LeaseOwner, "board-idle-pause", spec.ID); err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && snaps.Load() == 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if snaps.Load() == 0 {
+		t.Fatal("timed out waiting for initial pull snapshot")
+	}
+
+	sup.ReleaseLease("desktop-1", LeaseOwner, "board-idle-pause", spec.ID, false)
+	time.Sleep(80 * time.Millisecond)
+	countAtGrace := snaps.Load()
+	time.Sleep(180 * time.Millisecond)
+	if got := snaps.Load(); got != countAtGrace {
+		t.Fatalf("pull worker kept polling during idle_grace: before=%d after=%d", countAtGrace, got)
+	}
+
+	if _, err := sup.AcquireLease(ctx, "desktop-1", LeaseOwner, "board-idle-pause", spec.ID); err != nil {
+		t.Fatalf("re-acquire lease: %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && snaps.Load() <= countAtGrace {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if snaps.Load() <= countAtGrace {
+		t.Fatalf("pull worker did not resume after re-acquiring lease (snaps=%d)", snaps.Load())
 	}
 }

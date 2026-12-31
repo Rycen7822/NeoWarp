@@ -50,10 +50,11 @@ import (
 )
 
 const (
-	defaultDBFilename = "automation.db"
-	RoleAll           = "all"
-	RoleTools         = "tools"
-	RoleRuntime       = "runtime"
+	defaultDBFilename      = "automation.db"
+	defaultIdleShrinkDelay = 15 * time.Second
+	RoleAll                = "all"
+	RoleTools              = "tools"
+	RoleRuntime            = "runtime"
 )
 
 func normalizeRole(raw string) (string, error) {
@@ -446,7 +447,7 @@ func newDaemonWithOptions(
 			d.attachedClients.Store(int64(n))
 			d.refreshIdleTimer()
 			if n == 0 {
-				d.scheduleDBShrink(5 * time.Second)
+				d.scheduleDBShrink(defaultIdleShrinkDelay)
 			}
 		},
 		OnDisconnect: d.onClientDisconnect,
@@ -519,11 +520,11 @@ func (d *Daemon) stopIdleTimerLocked() {
 }
 
 func (d *Daemon) scheduleDBShrink(delay time.Duration) {
-	if d == nil || d.db == nil || d.draining.Load() {
+	if d == nil || d.draining.Load() {
 		return
 	}
 	if delay <= 0 {
-		delay = 5 * time.Second
+		delay = defaultIdleShrinkDelay
 	}
 	d.idleMu.Lock()
 	if d.closed {
@@ -543,27 +544,29 @@ func (d *Daemon) scheduleDBShrink(delay time.Duration) {
 		}
 		d.shrinkTimer = nil
 		d.idleMu.Unlock()
-		if d.draining.Load() || d.db == nil {
+		if d.draining.Load() {
 			return
 		}
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		busy := d.hasActiveBackgroundWork(sctx)
-		if busy {
-			_, _ = d.db.CheckpointPassive(sctx)
-		} else if d.cfg.Role != RoleTools && d.dbMaintDone.CompareAndSwap(false, true) {
-			if wdb, werr := d.db.WriterDB(); werr == nil && wdb != nil {
-				mctx, mcancel := context.WithTimeout(context.Background(), 15*time.Second)
-				if _, merr := chat.RunIdleDBMaintenance(mctx, wdb); merr != nil {
+		if d.db != nil {
+			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			busy := d.hasActiveBackgroundWork(sctx)
+			if busy {
+				_, _ = d.db.CheckpointPassive(sctx)
+			} else if d.cfg.Role != RoleTools && d.dbMaintDone.CompareAndSwap(false, true) {
+				if wdb, werr := d.db.WriterDB(); werr == nil && wdb != nil {
+					mctx, mcancel := context.WithTimeout(context.Background(), 15*time.Second)
+					if _, merr := chat.RunIdleDBMaintenance(mctx, wdb); merr != nil {
+						d.dbMaintDone.Store(false)
+					}
+					mcancel()
+				} else {
 					d.dbMaintDone.Store(false)
 				}
-				mcancel()
-			} else {
-				d.dbMaintDone.Store(false)
 			}
+			_ = d.db.Optimize(sctx)
+			_ = d.db.ShrinkMemory(sctx)
+			cancel()
 		}
-		_ = d.db.Optimize(sctx)
-		_ = d.db.ShrinkMemory(sctx)
-		cancel()
 		debug.FreeOSMemory()
 	})
 	d.idleMu.Unlock()
@@ -586,7 +589,7 @@ func (d *Daemon) onClientDisconnect(conn *ipc.Conn) {
 	d.releaseFeedClientsForConn(conn)
 	d.releaseChatSubsForConn(conn)
 	d.releaseSwarmWatchesForConn(conn)
-	d.scheduleDBShrink(10 * time.Second)
+	d.scheduleDBShrink(defaultIdleShrinkDelay)
 }
 
 type daemonWorkStats struct {

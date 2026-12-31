@@ -22,6 +22,7 @@ import (
 
 const (
 	agyUsagePollInterval       = 200 * time.Millisecond
+	agyUsageMaxPollInterval    = 2 * time.Second
 	agyLookupMinBackoff        = 400 * time.Millisecond
 	agyLookupMaxBackoff        = 5 * time.Second
 	agyCompactFlushWait        = 400 * time.Millisecond

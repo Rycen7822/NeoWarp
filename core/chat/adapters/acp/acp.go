@@ -1559,16 +1559,24 @@ func (s *Session) startAgyUsagePoll() {
 
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(agyUsagePollInterval)
-		defer ticker.Stop()
+		delay := agyUsagePollInterval
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
 		for {
 			select {
 			case <-pollCtx.Done():
 				return
 			case <-drainCh:
 				s.runAgyCoalescedDrain(false)
-			case <-ticker.C:
-				s.runAgyCoalescedDrain(false)
+				delay = agyUsagePollInterval
+				resetACPTimer(timer, delay)
+			case <-timer.C:
+				if s.runAgyCoalescedDrain(false) {
+					delay = agyUsagePollInterval
+				} else {
+					delay = nextACPPollBackoff(delay, agyUsagePollInterval, agyUsageMaxPollInterval)
+				}
+				timer.Reset(delay)
 			}
 		}
 	}()
@@ -1623,7 +1631,7 @@ func (s *Session) enqueueAgyUsageHint(used *int64, size int64) {
 	}
 }
 
-func (s *Session) runAgyCoalescedDrain(forceLookup bool) {
+func (s *Session) runAgyCoalescedDrain(forceLookup bool) bool {
 	s.mu.Lock()
 	hint := s.agyPendingHint
 	s.agyPendingHint = agyPendingUsageHint{}
@@ -1675,6 +1683,7 @@ func (s *Session) runAgyCoalescedDrain(forceLookup bool) {
 	if shouldPredict {
 		s.maybeStartAgyAutoCompaction()
 	}
+	return drained || hint.pending
 }
 
 func (s *Session) drainAgyManualCompactCheckpoint(ctx context.Context, tracker *agyTranscriptUsageTracker) {

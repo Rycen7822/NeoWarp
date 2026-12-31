@@ -19,8 +19,9 @@ import (
 const (
 	DefaultWatchDebounce = 40 * time.Millisecond
 	DefaultWatchMaxWait  = 250 * time.Millisecond
-	// DefaultReconciliationInterval is the periodic reconciliation timer on local paths (1000ms).
-	DefaultReconciliationInterval = 1000 * time.Millisecond
+	// DefaultReconciliationInterval is the initial local reconciliation cadence (1000ms).
+	DefaultReconciliationInterval    = 1000 * time.Millisecond
+	DefaultMaxReconciliationInterval = 8 * time.Second
 )
 
 type WatchCallbacks struct {
@@ -31,17 +32,18 @@ type WatchCallbacks struct {
 }
 
 type WatchConfig struct {
-	Agent                  string
-	FilePath               string
-	Debounce               time.Duration
-	MaxWait                time.Duration
-	ReconciliationInterval time.Duration
-	InitialLimit           int
-	MaxLineBytes           int
-	BatchSize              int
-	WSLChecker             WSLRunningChecker
-	ExternalEvents         <-chan struct{}
-	Callbacks              WatchCallbacks
+	Agent                     string
+	FilePath                  string
+	Debounce                  time.Duration
+	MaxWait                   time.Duration
+	ReconciliationInterval    time.Duration
+	MaxReconciliationInterval time.Duration
+	InitialLimit              int
+	MaxLineBytes              int
+	BatchSize                 int
+	WSLChecker                WSLRunningChecker
+	ExternalEvents            <-chan struct{}
+	Callbacks                 WatchCallbacks
 }
 
 // Watcher tails a live CLI transcript (40ms/250ms debounce, 1s local-only reconcile,
@@ -90,6 +92,15 @@ func NewWatcher(cfg WatchConfig) (*Watcher, error) {
 	}
 	if cfg.ReconciliationInterval <= 0 {
 		cfg.ReconciliationInterval = DefaultReconciliationInterval
+	}
+	if cfg.MaxReconciliationInterval <= 0 {
+		if cfg.ReconciliationInterval < DefaultReconciliationInterval {
+			cfg.MaxReconciliationInterval = cfg.ReconciliationInterval
+		} else {
+			cfg.MaxReconciliationInterval = max(DefaultMaxReconciliationInterval, cfg.ReconciliationInterval)
+		}
+	} else if cfg.MaxReconciliationInterval < cfg.ReconciliationInterval {
+		cfg.MaxReconciliationInterval = cfg.ReconciliationInterval
 	}
 	if cfg.MaxLineBytes <= 0 {
 		cfg.MaxLineBytes = sessions.MaxTranscriptRecordBytes
@@ -154,6 +165,11 @@ func (w *Watcher) Close() {
 
 // DrainNow executes one synchronous guarded drain pass.
 func (w *Watcher) DrainNow(ctx context.Context) error {
+	_, err := w.drainNow(ctx)
+	return err
+}
+
+func (w *Watcher) drainNow(ctx context.Context) (bool, error) {
 	w.drainMu.Lock()
 	defer w.drainMu.Unlock()
 
@@ -162,7 +178,7 @@ func (w *Watcher) DrainNow(ctx context.Context) error {
 			if w.cfg.Callbacks.OnUnavailable != nil {
 				w.cfg.Callbacks.OnUnavailable(err)
 			}
-			return err
+			return false, err
 		}
 	}
 
@@ -171,17 +187,19 @@ func (w *Watcher) DrainNow(ctx context.Context) error {
 		if w.cfg.Callbacks.OnUnavailable != nil {
 			w.cfg.Callbacks.OnUnavailable(err)
 		}
-		return err
+		return false, err
 	}
 
-	curBoundary, err := sessions.BoundaryFingerprint(w.cfg.FilePath, w.reader.Offset())
+	prevOffset := w.reader.Offset()
+	wasInitial := w.initialDone
+	curBoundary, err := sessions.BoundaryFingerprint(w.cfg.FilePath, prevOffset)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, replaced := sessions.DetectFileReplacement(
 		curVer,
 		w.watchedVer,
-		w.reader.Offset(),
+		prevOffset,
 		w.reader.Boundary(),
 		curBoundary,
 	)
@@ -206,11 +224,12 @@ func (w *Watcher) DrainNow(ctx context.Context) error {
 		drainErr = w.drainAppends()
 	}
 	if drainErr != nil {
-		return drainErr
+		return false, drainErr
 	}
+	changed := !wasInitial || replaced || w.watchedVer == nil || *w.watchedVer != curVer || w.reader.Offset() != prevOffset
 	v := curVer
 	w.watchedVer = &v
-	return nil
+	return changed, nil
 }
 
 func (w *Watcher) drainAppends() error {
@@ -362,12 +381,13 @@ func (w *Watcher) runLoop(ctx context.Context) {
 	var debounceC <-chan time.Time
 	var firstEventAt time.Time
 
-	var reconcileTicker *time.Ticker
+	var reconcileTimer *time.Timer
 	var reconcileC <-chan time.Time
+	reconcileDelay := w.cfg.ReconciliationInterval
 	if w.reconcileOn {
-		reconcileTicker = time.NewTicker(w.cfg.ReconciliationInterval)
-		reconcileC = reconcileTicker.C
-		defer reconcileTicker.Stop()
+		reconcileTimer = time.NewTimer(reconcileDelay)
+		reconcileC = reconcileTimer.C
+		defer reconcileTimer.Stop()
 	}
 
 	drainTimer := func(t *time.Timer) {
@@ -377,6 +397,15 @@ func (w *Watcher) runLoop(ctx context.Context) {
 			default:
 			}
 		}
+	}
+
+	resetReconcile := func(d time.Duration) {
+		if reconcileTimer == nil {
+			return
+		}
+		reconcileDelay = d
+		drainTimer(reconcileTimer)
+		reconcileTimer.Reset(d)
 	}
 
 	stopDebounce := func() {
@@ -427,9 +456,20 @@ func (w *Watcher) runLoop(ctx context.Context) {
 			armDebounce()
 		case <-debounceC:
 			stopDebounce()
-			_ = w.DrainNow(ctx)
+			if changed, _ := w.drainNow(ctx); changed {
+				resetReconcile(w.cfg.ReconciliationInterval)
+			}
 		case <-reconcileC:
-			_ = w.DrainNow(ctx)
+			if changed, _ := w.drainNow(ctx); changed {
+				reconcileDelay = w.cfg.ReconciliationInterval
+			} else {
+				next := reconcileDelay * 2
+				if next > w.cfg.MaxReconciliationInterval {
+					next = w.cfg.MaxReconciliationInterval
+				}
+				reconcileDelay = next
+			}
+			reconcileTimer.Reset(reconcileDelay)
 		}
 	}
 }

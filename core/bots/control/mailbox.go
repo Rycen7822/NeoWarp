@@ -627,30 +627,37 @@ func (o *Orchestrator) waitForMailbox(ctx context.Context, handle string, req Ch
 	defer o.unsubscribeMailbox(handle, ch)
 
 	started := o.nowFn()
-	interval := req.KeepaliveInterval
-	if interval <= 0 {
-		interval = DefaultKeepaliveInterval
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		matched, err := o.hasMatchingUnread(waitCtx, handle, req.Types)
-		if err != nil {
-			return err
+	var keepaliveC <-chan time.Time
+	if req.OnKeepalive != nil {
+		interval := req.KeepaliveInterval
+		if interval <= 0 {
+			interval = DefaultKeepaliveInterval
 		}
-		if matched {
-			return nil
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		keepaliveC = ticker.C
+	}
+
+	checkUnread := true
+	for {
+		if checkUnread {
+			matched, err := o.hasMatchingUnread(waitCtx, handle, req.Types)
+			if err != nil {
+				return err
+			}
+			if matched {
+				return nil
+			}
+			checkUnread = false
 		}
 		select {
 		case <-ch:
-		case <-ticker.C:
-			if req.OnKeepalive != nil {
-				req.OnKeepalive(KeepaliveEvent{
-					Keepalive: true,
-					ElapsedMS: o.nowFn().Sub(started).Milliseconds(),
-				})
-			}
+			checkUnread = true
+		case <-keepaliveC:
+			req.OnKeepalive(KeepaliveEvent{
+				Keepalive: true,
+				ElapsedMS: o.nowFn().Sub(started).Milliseconds(),
+			})
 		case <-waitCtx.Done():
 			if ctx.Err() == nil {
 				if matched, merr := o.hasMatchingUnread(ctx, handle, req.Types); merr == nil && matched {
