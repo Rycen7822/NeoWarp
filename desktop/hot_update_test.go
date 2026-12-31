@@ -2256,6 +2256,16 @@ func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
 		defer tt.Close()
 		tt.Frame()
 
+		var fakeNow atomic.Int64
+		fakeNow.Store(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC).UnixNano())
+		advanceClock := func(d time.Duration) {
+			fakeNow.Add(int64(d))
+			hc := sh.HotUpdate()
+			hc.mu.Lock()
+			hc.wakeAutoSwapLocked()
+			hc.mu.Unlock()
+		}
+
 		var spawnCount atomic.Int32
 		hc := sh.HotUpdate()
 		hc.mu.Lock()
@@ -2263,9 +2273,10 @@ func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
 		hc.activeVersion = "1.0.0"
 		hc.activeExeHashed = true
 		hc.activeExeHash = ptr100.TargetExeSHA256
+		hc.nowFn = func() time.Time { return time.Unix(0, fakeNow.Load()).UTC() }
 		hc.pollPeriod = 40 * time.Millisecond
-		hc.autoSwapGrace = 20 * time.Millisecond
-		hc.autoSwapCooldown = 220 * time.Millisecond
+		hc.autoSwapGrace = 0
+		hc.autoSwapCooldown = 10 * time.Second
 		hc.autoSwapMaxFailures = 2
 		hc.swapTimeout = 500 * time.Millisecond
 		hc.visualSettleFn = func() {}
@@ -2279,6 +2290,15 @@ func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
 			return ch, nil
 		}
 		hc.mu.Unlock()
+
+		pendingVersion := func() string {
+			hc.mu.Lock()
+			defer hc.mu.Unlock()
+			if hc.pendingTarget == nil {
+				return ""
+			}
+			return hc.pendingTarget.Version
+		}
 
 		hc.Start()
 		hc.mu.Lock()
@@ -2301,6 +2321,17 @@ func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
 		}
 
 		stageFakeSxSVersionWithProto(t, appRoot, "1.2.0", ptyhost.ProtocolVersion, 1)
+		dl = time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			tt.Frame()
+			if pendingVersion() == "1.2.0" {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if pendingVersion() != "1.2.0" {
+			t.Fatalf("expected 1.2.0 detected during cooldown, got pending=%q", pendingVersion())
+		}
 		cooldownWindow := time.Now().Add(90 * time.Millisecond)
 		for time.Now().Before(cooldownWindow) {
 			tt.Frame()
@@ -2310,6 +2341,7 @@ func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
 			t.Fatalf("expected failure cooldown to suppress immediate retry of 1.2.0, got spawns=%d", spawnCount.Load())
 		}
 
+		advanceClock(11 * time.Second)
 		dl = time.Now().Add(3 * time.Second)
 		for time.Now().Before(dl) {
 			tt.Frame()
@@ -2324,7 +2356,16 @@ func TestHotUpdateSilentUnfocusedAutoSwapGatingAndCircuitBreaker(t *testing.T) {
 		}
 
 		stageFakeSxSVersionWithProto(t, appRoot, "1.3.0", ptyhost.ProtocolVersion, 1)
-		quietWindow := time.Now().Add(350 * time.Millisecond)
+		advanceClock(10 * time.Minute)
+		dl = time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) {
+			tt.Frame()
+			if pendingVersion() == "1.3.0" {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		quietWindow := time.Now().Add(150 * time.Millisecond)
 		for time.Now().Before(quietWindow) {
 			tt.Frame()
 			time.Sleep(20 * time.Millisecond)
