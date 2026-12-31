@@ -10,6 +10,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -29,11 +30,12 @@ type Props struct {
 	RevokeLabel  string
 	EmptyMessage string
 
-	OnApprove    func(requestID string)
-	OnDeny       func(requestID string)
-	OnRevoke     func(grantID string)
-	OnRevokeRule func(ruleID string)
-	OnClose      func()
+	OnApprove       func(requestID string)
+	OnDeny          func(requestID string)
+	OnFactoryDecide func(requestID string, decision factoryv1.ApprovalDecision, choice string)
+	OnRevoke        func(grantID string)
+	OnRevokeRule    func(ruleID string)
+	OnClose         func()
 }
 
 func Panel(props Props) ui.Element {
@@ -93,7 +95,62 @@ func Panel(props Props) ui.Element {
 		return resolveDaemon()
 	}
 
+	handleFactoryDecide := func(item RequestItem, decision factoryv1.ApprovalDecision, choice string) {
+		comment := strings.TrimSpace(choice)
+		if dc := resolveDaemonForItem(item); dc != nil {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				err := state.ResolveDaemonRequest(ctx, dc, item, string(decision), "", operator, comment)
+				if err != nil {
+					prefix := t.T(i18n.KeyApprovalsDenyFailed)
+					if decision == factoryv1.DecisionApprove {
+						prefix = t.T(i18n.KeyApprovalsApproveFailed)
+					}
+					postNotice(prefix + err.Error())
+					return
+				}
+				if decision == factoryv1.DecisionApprove {
+					postNotice(t.Tf(i18n.KeyApprovalsApprovedSS, item.RequestID, cmp.Or(comment, "human_desktop")))
+				} else {
+					postNotice(t.Tf(i18n.KeyApprovalsDeniedS, item.RequestID))
+				}
+				fireCallbacks := func() {
+					if props.OnFactoryDecide != nil {
+						props.OnFactoryDecide(item.RequestID, decision, comment)
+					}
+					if decision == factoryv1.DecisionApprove && props.OnApprove != nil {
+						props.OnApprove(item.RequestID)
+					} else if decision != factoryv1.DecisionApprove && props.OnDeny != nil {
+						props.OnDeny(item.RequestID)
+					}
+				}
+				if !state.Post(fireCallbacks) {
+					fireCallbacks()
+				}
+			}()
+			return
+		}
+		if decision == factoryv1.DecisionApprove {
+			state.SetNotice(t.Tf(i18n.KeyApprovalsApprovedSS, item.RequestID, cmp.Or(comment, "human_desktop")))
+		} else {
+			state.SetNotice(t.Tf(i18n.KeyApprovalsDeniedS, item.RequestID))
+		}
+		if props.OnFactoryDecide != nil {
+			props.OnFactoryDecide(item.RequestID, decision, comment)
+		}
+		if decision == factoryv1.DecisionApprove && props.OnApprove != nil {
+			props.OnApprove(item.RequestID)
+		} else if decision != factoryv1.DecisionApprove && props.OnDeny != nil {
+			props.OnDeny(item.RequestID)
+		}
+	}
+
 	handleApproveScope := func(item RequestItem, scope string) {
+		if item.Source == SourceFactoryGate {
+			handleFactoryDecide(item, factoryv1.DecisionApprove, state.selectedGateChoicePeek(item))
+			return
+		}
 		if dc := resolveDaemonForItem(item); dc != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -121,6 +178,10 @@ func Panel(props Props) ui.Element {
 	}
 
 	handleDeny := func(item RequestItem) {
+		if item.Source == SourceFactoryGate {
+			handleFactoryDecide(item, factoryv1.DecisionReject, state.selectedGateChoicePeek(item))
+			return
+		}
 		if dc := resolveDaemonForItem(item); dc != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -265,8 +326,8 @@ func Panel(props Props) ui.Element {
 							state.SelectRequest(id)
 						})
 						renderSelectedDetail(
-							t, selected, approveLabel, denyLabel,
-							handleApproveScope, handleDeny,
+							t, state, selected, approveLabel, denyLabel,
+							handleApproveScope, handleDeny, handleFactoryDecide,
 						)
 					}
 				})
@@ -399,13 +460,21 @@ func renderPendingQueue(
 								Tone:   RiskBadgeTone(it.Level),
 								Label:  "Risk level " + string(it.Level),
 							})
+							if it.Source == SourceFactoryGate {
+								kit.Badge(kit.BadgeProps{
+									Tokens: t,
+									Text:   localizedFactoryGateBadge(t, it.FactoryGate),
+									Tone:   factoryGateBadgeTone(it.FactoryGate),
+									Label:  "Factory gate type",
+								})
+							}
 							ui.Text(string(it.Action)).Style(
 								kit.ApplyUIFont(t.UIFont),
 								s.FontWeight(s.Medium),
 								s.TextColor(kit.Color(p.TextMain)),
 								s.SingleLine(true),
 							)
-							if it.StepID != "" {
+							if it.StepID != "" && it.StepID != string(it.Action) {
 								ui.Text(it.StepID).Style(
 									kit.MonoMicroAttrs(t, it.StepID),
 									s.TextColor(kit.Color(p.TextSub)),
@@ -413,6 +482,14 @@ func renderPendingQueue(
 								)
 							}
 						})
+						if it.Source == SourceFactoryGate && it.FactoryGate != nil && it.FactoryGate.QuorumRequired > 1 {
+							qText := t.Tf(i18n.KeyApprovalsQuorumProgress, it.FactoryGate.QuorumApproved, it.FactoryGate.QuorumRequired)
+							kit.TabularText(
+								qText,
+								kit.MonoMicroAttrs(t, qText),
+								s.TextColor(kit.Color(p.TextSub)),
+							)
+						}
 						if len(it.InvalidationReasons) > 0 {
 							kit.Badge(kit.BadgeProps{
 								Tokens: t,
@@ -428,10 +505,12 @@ func renderPendingQueue(
 
 func renderSelectedDetail(
 	t kit.Tokens,
+	state *State,
 	item RequestItem,
 	approveLabel, denyLabel string,
 	onApprove func(RequestItem, string),
 	onDeny func(RequestItem),
+	onFactoryDecide func(RequestItem, factoryv1.ApprovalDecision, string),
 ) {
 	r := t.Ruler
 	p := t.Palette
@@ -466,17 +545,32 @@ func renderSelectedDetail(
 						Text:   localizedRiskBadge(t, item.Level),
 						Tone:   RiskBadgeTone(item.Level),
 					})
+					if item.Source == SourceFactoryGate {
+						kit.Badge(kit.BadgeProps{
+							Tokens: t,
+							Text:   localizedFactoryGateBadge(t, item.FactoryGate),
+							Tone:   factoryGateBadgeTone(item.FactoryGate),
+						})
+					}
 					ui.Text(string(item.Action)).Style(
 						kit.ApplyUIFont(t.UIFont),
 						s.FontWeight(s.Semibold),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
 				})
-				kit.TabularText(
-					costText,
-					kit.MonoMicroAttrs(t, costText),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
+				if item.Source == SourceFactoryGate {
+					kit.Badge(kit.BadgeProps{
+						Tokens: t,
+						Text:   t.T(i18n.KeyApprovalsFactoryGate),
+						Tone:   kit.BadgeNeutral,
+					})
+				} else {
+					kit.TabularText(
+						costText,
+						kit.MonoMicroAttrs(t, costText),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
+				}
 			})
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
@@ -485,6 +579,9 @@ func renderSelectedDetail(
 						kit.ApplyUIFont(t.UIFont),
 						s.TextColor(kit.Color(p.TextMain)),
 					)
+				}
+				if item.Source == SourceFactoryGate && item.FactoryGate != nil {
+					renderFactoryGateSection(t, state, item, item.FactoryGate)
 				}
 				renderApprovalMetadataGrid(t, item)
 				if item.Level == policy.LevelL3 {
@@ -509,66 +606,451 @@ func renderSelectedDetail(
 				renderDiffPreview(t, item.DiffPreview)
 			}
 
-			ui.Row().Style(
+			renderDetailActions(t, state, item, approveLabel, denyLabel, onApprove, onDeny, onFactoryDecide)
+		})
+}
+
+func renderDetailActions(
+	t kit.Tokens,
+	state *State,
+	item RequestItem,
+	approveLabel, denyLabel string,
+	onApprove func(RequestItem, string),
+	onDeny func(RequestItem),
+	onFactoryDecide func(RequestItem, factoryv1.ApprovalDecision, string),
+) {
+	r := t.Ruler
+	p := t.Palette
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.End),
+		s.Wrap(true),
+		s.Gap(8),
+		s.Padding(10, 0, 0, 0),
+		s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		if item.Source == SourceFactoryGate {
+			rejectText := t.T(i18n.KeyApprovalsReject)
+			okText := approveLabel
+			if item.FactoryGate != nil {
+				switch item.FactoryGate.GateType {
+				case FactoryGateHuman:
+					rejectText = t.T(i18n.KeyApprovalsChoiceRejectKey)
+					okText = t.T(i18n.KeyApprovalsChoiceApproveKey)
+				case FactoryGateBudgetOverride:
+					okText = t.T(i18n.KeyApprovalsApproveOverride)
+				}
+			}
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    rejectText,
+				Label:   rejectText,
+				Variant: kit.ButtonDanger,
+				OnClick: func() {
+					if onFactoryDecide != nil {
+						onFactoryDecide(item, factoryv1.DecisionReject, state.selectedGateChoicePeek(item))
+					}
+				},
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    okText,
+				Label:   okText,
+				Variant: kit.ButtonPrimary,
+				OnClick: func() {
+					if onFactoryDecide != nil {
+						onFactoryDecide(item, factoryv1.DecisionApprove, state.selectedGateChoicePeek(item))
+					}
+				},
+			})
+			return
+		}
+
+		kit.Button(kit.ButtonProps{
+			Tokens:  t,
+			Text:    denyLabel,
+			Label:   denyLabel,
+			Variant: kit.ButtonDanger,
+			OnClick: func() {
+				if onDeny != nil {
+					onDeny(item)
+				}
+			},
+		})
+		if item.Source == SourceChatPrompt && item.AllowSession {
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    t.T(i18n.KeyShellApprovalScopeSession),
+				Label:   "Approve for session",
+				Variant: kit.ButtonSecondary,
+				OnClick: func() {
+					if onApprove != nil {
+						onApprove(item, "session")
+					}
+				},
+			})
+		}
+		if item.Source == SourceChatPrompt && item.AllowProject {
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    t.T(i18n.KeyShellApprovalScopeProject),
+				Label:   "Approve for project",
+				Variant: kit.ButtonSecondary,
+				OnClick: func() {
+					if onApprove != nil {
+						onApprove(item, "project")
+					}
+				},
+			})
+		}
+		kit.Button(kit.ButtonProps{
+			Tokens:  t,
+			Text:    approveLabel,
+			Label:   approveLabel,
+			Variant: kit.ButtonPrimary,
+			OnClick: func() {
+				if onApprove != nil {
+					onApprove(item, "once")
+				}
+			},
+		})
+	})
+}
+
+func renderFactoryGateSection(t kit.Tokens, state *State, item RequestItem, gate *FactoryGateDetails) {
+	if gate == nil {
+		return
+	}
+	switch gate.GateType {
+	case FactoryGateHuman:
+		renderFactoryHumanGate(t, state, item, gate)
+	case FactoryGateBudgetOverride:
+		renderFactoryBudgetOverride(t, gate)
+	case FactoryGateSafePublish:
+		renderFactorySafePublish(t, gate)
+	case FactoryGateToolConfirm:
+		renderFactoryToolConfirm(t, gate)
+	}
+}
+
+func renderFactoryHumanGate(t kit.Tokens, state *State, item RequestItem, gate *FactoryGateDetails) {
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	if gate.Prompt != "" && gate.Prompt != item.Summary {
+		ui.Text(gate.Prompt).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+	}
+
+	if gate.QuorumRequired > 0 {
+		qText := t.Tf(i18n.KeyApprovalsQuorumProgress, gate.QuorumApproved, gate.QuorumRequired)
+		pct := float32(gate.QuorumApproved) / float32(max(gate.QuorumRequired, 1))
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 1 {
+			pct = 1
+		}
+		barCol := kit.Color(p.UIAccentFill())
+		if gate.QuorumApproved >= gate.QuorumRequired {
+			barCol = kit.Color(p.StatusGreen.Solid())
+		}
+		ui.Column().Role(ui.RoleRegion).Label("RBAC quorum progress").Style(
+			s.Width(s.Fill),
+			s.Gap(6),
+			s.Padding(8, 0, 0, 0),
+			s.BorderWidth(sep, 0, 0, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				kit.TabularText(
+					qText,
+					kit.MonoMicroAttrs(t, qText),
+					s.TextColor(kit.Color(p.TextMain)),
+				)
+			})
+			ui.Box().Style(
 				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Justify(s.End),
-				s.Wrap(true),
-				s.Gap(8),
-				s.Padding(10, 0, 0, 0),
-				s.BorderWidth(float32(r.PanelSeparatorWidth), 0, 0, 0),
-				s.BorderColor(kit.Color(p.Outline)),
+				s.Height(4),
+				s.Radius(kit.RadiusXS),
+				s.Background(kit.Color(p.Surface2)),
+				s.Overflow(s.Clip),
 			).Children(func() {
-				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Text:    denyLabel,
-					Label:   denyLabel,
-					Variant: kit.ButtonDanger,
-					OnClick: func() {
-						if onDeny != nil {
-							onDeny(item)
+				ui.Box().Style(
+					s.Width(s.Percent(pct*100)),
+					s.Height(4),
+					s.Radius(kit.RadiusXS),
+					s.Background(barCol),
+				)
+			})
+		})
+	}
+
+	if len(gate.Options) > 0 {
+		ui.Column().Role(ui.RoleRegion).Label("Factory gate choices").Style(
+			s.Width(s.Fill),
+			s.Gap(6),
+			s.Padding(8, 0, 0, 0),
+			s.BorderWidth(sep, 0, 0, 0),
+			s.BorderColor(kit.Color(p.Outline)),
+		).Children(func() {
+			kit.MicroLabel(t, t.T(i18n.KeyApprovalsGateChoices))
+			ui.Dynamic(func() {
+				selected := state.SelectedGateChoice(item)
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+					for _, opt := range gate.Options {
+						o := opt
+						optVal := cmp.Or(o.Value, o.Key, o.Label)
+						active := optVal == selected
+						bg := kit.Color(p.Surface2)
+						border := kit.Color(p.Outline)
+						fg := kit.Color(p.TextMain)
+						if active {
+							bg = kit.Color(p.UIChatSurfaceHover())
+							border = kit.Color(p.UIAccentFill())
 						}
-					},
-				})
-				if item.Source == SourceChatPrompt && item.AllowSession {
-					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyShellApprovalScopeSession),
-						Label:   "Approve for session",
-						Variant: kit.ButtonSecondary,
-						OnClick: func() {
-							if onApprove != nil {
-								onApprove(item, "session")
-							}
-						},
-					})
-				}
-				if item.Source == SourceChatPrompt && item.AllowProject {
-					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyShellApprovalScopeProject),
-						Label:   "Approve for project",
-						Variant: kit.ButtonSecondary,
-						OnClick: func() {
-							if onApprove != nil {
-								onApprove(item, "project")
-							}
-						},
-					})
-				}
-				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Text:    approveLabel,
-					Label:   approveLabel,
-					Variant: kit.ButtonPrimary,
-					OnClick: func() {
-						if onApprove != nil {
-							onApprove(item, "once")
+						btnLabel := o.Label
+						if o.Key != "" {
+							btnLabel = "[" + o.Key + "] " + o.Label
 						}
-					},
+						ui.Row().
+							Focusable().
+							Role(ui.RoleButton).
+							Label("Select gate choice "+btnLabel).
+							OnClick(func() {
+								state.SelectGateChoice(item.RequestID, optVal)
+							}).
+							Style(
+								s.Align(s.Center),
+								s.Gap(6),
+								s.MinHeight(kit.ControlHeightCompact),
+								s.Padding(4, 10),
+								s.Radius(kit.RadiusSM),
+								s.Background(bg),
+								s.BorderWidth(sep),
+								s.BorderColor(border),
+								s.Cursor(s.CursorPointer),
+								kit.FocusRingShadow(t),
+							).
+							Children(func() {
+								if o.Key != "" {
+									keyText := "[" + o.Key + "]"
+									ui.Box().Style(
+										s.Padding(1, 5),
+										s.Radius(kit.RadiusXS),
+										s.Background(kit.Color(p.Raw.Background)),
+										s.BorderWidth(sep),
+										s.BorderColor(kit.Color(p.Outline)),
+									).Children(func() {
+										kit.TabularText(
+											keyText,
+											kit.MonoMicroAttrs(t, keyText),
+											s.TextColor(fg),
+										)
+									})
+								}
+								ui.Text(o.Label).Style(
+									kit.ApplyUIFont(t.UIFont),
+									s.FontSize(kit.CompactFontSize(t.UIFont)),
+									s.FontWeight(s.Medium),
+									s.TextColor(fg),
+									s.NoWrap(true),
+								)
+							})
+					}
 				})
 			})
 		})
+	}
+}
+
+func renderFactoryBudgetOverride(t kit.Tokens, gate *FactoryGateDetails) {
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	type kv struct {
+		key   string
+		value string
+	}
+	var entries []kv
+	if gate.QuotaScopeType != "" || gate.QuotaScopeID != "" {
+		scopeVal := strings.TrimSpace(gate.QuotaScopeType)
+		if gate.QuotaScopeID != "" {
+			if scopeVal != "" {
+				scopeVal += " · " + gate.QuotaScopeID
+			} else {
+				scopeVal = gate.QuotaScopeID
+			}
+		}
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsQuotaScope), value: scopeVal})
+	}
+	metricLabel := localizedQuotaMetric(t, gate.QuotaMetric)
+	entries = append(entries, kv{key: t.T(i18n.KeyApprovalsQuotaMetric), value: metricLabel})
+	usageVal := FormatCountWithCommas(gate.QuotaObserved) + " / " + FormatCountWithCommas(gate.QuotaLimit)
+	entries = append(entries, kv{key: t.T(i18n.KeyApprovalsQuotaUsage), value: usageVal})
+	if gate.IncreaseWeightedTokens > 0 || gate.IncreaseTurns > 0 {
+		var parts []string
+		if gate.IncreaseWeightedTokens > 0 {
+			parts = append(parts, t.Tf(i18n.KeyApprovalsDeltaTokens, FormatCountWithCommas(gate.IncreaseWeightedTokens)))
+		}
+		if gate.IncreaseTurns > 0 {
+			parts = append(parts, t.Tf(i18n.KeyApprovalsDeltaTurns, FormatCountWithCommas(gate.IncreaseTurns)))
+		}
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsQuotaOverrideDelta), value: strings.Join(parts, " · ")})
+	}
+
+	ui.Column().Role(ui.RoleRegion).Label("Factory quota override details").Style(
+		s.Width(s.Fill),
+		s.Gap(8),
+		s.Padding(8, 0, 0, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(12)).Children(func() {
+			for _, e := range entries {
+				entry := e
+				ui.Column().Style(s.MinWidth(132), s.Grow(1), s.Gap(2)).Children(func() {
+					kit.MicroLabel(t, entry.key, s.FontSize(kit.MicroFontMinSize))
+					kit.TabularText(
+						entry.value,
+						kit.MonoMicroAttrs(t, entry.value),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				})
+			}
+		})
+		usdUsed := MicroCentsToUSD(gate.DisplayUSDUsedMicro)
+		usdText := t.Tf(i18n.KeyApprovalsDisplayUSDUsedOnly, usdUsed)
+		if gate.DisplayUSDBudgetMicro > 0 {
+			usdText = t.Tf(i18n.KeyApprovalsDisplayUSDOnly, usdUsed, MicroCentsToUSD(gate.DisplayUSDBudgetMicro))
+		}
+		kit.TabularText(
+			usdText,
+			kit.MonoMicroAttrs(t, usdText),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+	})
+}
+
+func renderFactorySafePublish(t kit.Tokens, gate *FactoryGateDetails) {
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	type kv struct {
+		key   string
+		value string
+		elide bool
+	}
+	var entries []kv
+	if gate.PublishBranch != "" {
+		entries = append(entries, kv{key: t.T(i18n.KeyCommonBranch), value: gate.PublishBranch})
+	}
+	if prVal := cmp.Or(gate.PublishPRTitle, gate.PublishPRURL); prVal != "" {
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsPullRequest), value: prVal})
+	}
+	if gate.PatchDigest != "" {
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsPatchDigest), value: gate.PatchDigest, elide: true})
+	}
+	if len(entries) == 0 {
+		return
+	}
+	ui.Row().Role(ui.RoleRegion).Label("Safe output publish details").Style(
+		s.Width(s.Fill),
+		s.Wrap(true),
+		s.Gap(12),
+		s.Padding(8, 0, 0, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		for _, e := range entries {
+			entry := e
+			ui.Column().Style(s.MinWidth(132), s.Grow(1), s.Gap(2)).Children(func() {
+				kit.MicroLabel(t, entry.key, s.FontSize(kit.MicroFontMinSize))
+				if entry.elide {
+					ui.Text(entry.value).Style(
+						kit.MonoMicroAttrs(t, entry.value),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextMain)),
+						s.SingleLine(true),
+						s.Ellipsis("\u2026"),
+					)
+				} else {
+					kit.TabularText(
+						entry.value,
+						kit.MonoMicroAttrs(t, entry.value),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextMain)),
+					)
+				}
+			})
+		}
+	})
+}
+
+func renderFactoryToolConfirm(t kit.Tokens, gate *FactoryGateDetails) {
+	if gate.TargetSummary == "" {
+		return
+	}
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	ui.Column().Role(ui.RoleRegion).Label("Factory tool target summary").Style(
+		s.Width(s.Fill),
+		s.Gap(2),
+		s.Padding(8, 0, 0, 0),
+		s.BorderWidth(sep, 0, 0, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	).Children(func() {
+		kit.MicroLabel(t, t.T(i18n.KeyApprovalsTargetSummary), s.FontSize(kit.MicroFontMinSize))
+		ui.Text(gate.TargetSummary).Style(
+			kit.MonoMicroAttrs(t, gate.TargetSummary),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.TextColor(kit.Color(p.TextMain)),
+		)
+	})
+}
+
+func localizedFactoryGateBadge(t kit.Tokens, gate *FactoryGateDetails) string {
+	if gate == nil {
+		return t.T(i18n.KeyApprovalsFactoryGate)
+	}
+	switch gate.GateType {
+	case FactoryGateHuman:
+		return t.T(i18n.KeyApprovalsFactoryHumanGate)
+	case FactoryGateBudgetOverride:
+		return t.T(i18n.KeyApprovalsFactoryBudgetOverride)
+	case FactoryGateSafePublish:
+		return t.T(i18n.KeyApprovalsFactorySafePublish)
+	case FactoryGateToolConfirm:
+		return t.T(i18n.KeyApprovalsFactoryToolConfirm)
+	default:
+		return t.T(i18n.KeyApprovalsFactoryGate)
+	}
+}
+
+func factoryGateBadgeTone(gate *FactoryGateDetails) kit.BadgeTone {
+	if gate == nil {
+		return kit.BadgeNeutral
+	}
+	switch gate.GateType {
+	case FactoryGateHuman:
+		return kit.BadgeWarning
+	case FactoryGateBudgetOverride:
+		return kit.BadgeError
+	case FactoryGateSafePublish:
+		return kit.BadgeAccent
+	default:
+		return kit.BadgeNeutral
+	}
+}
+
+func localizedQuotaMetric(t kit.Tokens, metric string) string {
+	if strings.EqualFold(strings.TrimSpace(metric), "turns") {
+		return t.T(i18n.KeyApprovalsMetricTurns)
+	}
+	return t.T(i18n.KeyApprovalsMetricTokens)
 }
 
 func renderApprovalMetadataGrid(t kit.Tokens, item RequestItem) {
@@ -580,15 +1062,24 @@ func renderApprovalMetadataGrid(t kit.Tokens, item RequestItem) {
 		value string
 		elide bool
 	}
-	entries := []kv{{key: t.T(i18n.KeyApprovalsRun), value: item.RunID}}
+	var entries []kv
+	if item.Source == SourceFactoryGate && item.FactoryGate != nil && item.FactoryGate.FactoryID != "" {
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsFactory), value: item.FactoryGate.FactoryID})
+	}
+	if item.RunID != "" {
+		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsRun), value: item.RunID})
+	}
 	if item.StepID != "" {
 		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsStep), value: item.StepID})
 	}
-	if item.TargetBranch != "" {
+	if item.TargetBranch != "" && (item.FactoryGate == nil || item.FactoryGate.GateType != FactoryGateSafePublish) {
 		entries = append(entries, kv{key: t.T(i18n.KeyCommonBranch), value: item.TargetBranch})
 	}
 	if item.WorktreeRoot != "" {
 		entries = append(entries, kv{key: t.T(i18n.KeyApprovalsWorktree), value: kit.ElidePathStart(item.WorktreeRoot, 48), elide: true})
+	}
+	if len(entries) == 0 {
+		return
 	}
 
 	ui.Row().Style(

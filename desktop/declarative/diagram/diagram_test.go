@@ -402,3 +402,148 @@ func TestViewInlineZoomPanAndHitTestAccuracy(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestDiagramViewPropsSelectNodeStatesActiveEdgesAndReduceMotion(t *testing.T) {
+	spec := DiagramSpec{
+		ID:        "factory-dag",
+		Title:     "Factory Pipeline",
+		Direction: DirectionLR,
+		Nodes: []NodeSpec{
+			{ID: "triage", Label: "Triage", Shape: ShapeRounded},
+			{ID: "implement", Label: "Implement", Shape: ShapeRounded},
+			{ID: "review", Label: "Human Gate", Shape: ShapeDiamond},
+			{ID: "publish", Label: "Publish", Shape: ShapeBox},
+			{ID: "cleanup", Label: "Cleanup", Shape: ShapePill},
+			{ID: "archive", Label: "Archive", Shape: ShapeDatabase},
+		},
+		Edges: []EdgeSpec{
+			{From: "triage", To: "implement", Label: "ok"},
+			{From: "implement", To: "review", Label: "l1 pass"},
+			{From: "review", To: "publish", Label: "approved"},
+			{From: "implement", To: "cleanup", Label: "fail"},
+			{From: "publish", To: "archive", Active: true},
+		},
+	}
+
+	states := map[string]NodeRunState{
+		"triage":    {Status: NodeStatusSucceeded, Badge: "worktree · 1x", Detail: "4.2k tok · 8s"},
+		"implement": {Status: NodeStatusRunning, Badge: "worktree · 2x", Detail: "12.4k tok · 19s"},
+		"review":    {Status: NodeStatusWaitingHuman, Badge: "gate 1/2"},
+		"publish":   {Status: NodeStatusPending},
+		"cleanup":   {Status: NodeStatusFailed, Badge: "exit 1"},
+		"archive":   {Status: NodeStatusCancelled},
+	}
+
+	if got := ParseNodeStatus("queued"); got != NodeStatusPending {
+		t.Fatalf("ParseNodeStatus(queued) = %q, want pending", got)
+	}
+	if got := ParseNodeStatus("waiting_gate"); got != NodeStatusWaitingHuman {
+		t.Fatalf("ParseNodeStatus(waiting_gate) = %q, want waiting_human", got)
+	}
+	if got := StatusTone(NodeStatusWaitingHuman); got != ToneWarning {
+		t.Fatalf("StatusTone(waiting_human) = %q, want warning", got)
+	}
+
+	if got := nodePulseProgress(0, true); got != 0.5 {
+		t.Fatalf("nodePulseProgress(reduceMotion=true) = %v, want 0.5", got)
+	}
+	if got := nodePulseProgress(800, true); got != 0.5 {
+		t.Fatalf("nodePulseProgress(800, reduceMotion=true) = %v, want 0.5", got)
+	}
+	p0 := nodePulseProgress(0, false)
+	pMid := nodePulseProgress(nodePulsePeriodMS/2, false)
+	if math.Abs(float64(p0-pMid)) < 0.5 {
+		t.Fatalf("expected pulse to oscillate when reduceMotion=false: p0=%v pMid=%v", p0, pMid)
+	}
+
+	pal := theme.Campbell().Palette()
+	lay, err := ComputeLayout(spec, pal)
+	if err != nil {
+		t.Fatalf("ComputeLayout: %v", err)
+	}
+	edgeByPair := func(from, to string) EdgeLayout {
+		for _, e := range lay.Edges {
+			if e.From == from && e.To == to {
+				return e
+			}
+		}
+		t.Fatalf("missing edge %s->%s", from, to)
+		return EdgeLayout{}
+	}
+
+	_, swRun, activeRun := resolveEdgeVisual(edgeByPair("triage", "implement"), states, "", lay.Colors, pal)
+	if !activeRun || swRun <= 1.5 {
+		t.Fatalf("triage->implement running edge should be active with thicker stroke, got active=%v sw=%v", activeRun, swRun)
+	}
+	warnCol, swGate, activeGate := resolveEdgeVisual(edgeByPair("implement", "review"), states, "", lay.Colors, pal)
+	if !activeGate || swGate <= 1.5 || warnCol != ResolveToneColors(pal, ToneWarning).AccentBar {
+		t.Fatalf("implement->review waiting_human edge should highlight warning, got active=%v sw=%v", activeGate, swGate)
+	}
+	_, swExplicit, activeExplicit := resolveEdgeVisual(edgeByPair("publish", "archive"), states, "", lay.Colors, pal)
+	if !activeExplicit || swExplicit <= 1.5 {
+		t.Fatalf("explicit EdgeSpec.Active edge should be active, got active=%v sw=%v", activeExplicit, swExplicit)
+	}
+	_, swIdle, activeIdle := resolveEdgeVisual(edgeByPair("review", "publish"), states, "", lay.Colors, pal)
+	if activeIdle || swIdle != 1.5 {
+		t.Fatalf("review->publish pending edge should stay idle (1.5), got active=%v sw=%v", activeIdle, swIdle)
+	}
+
+	for _, dark := range []bool{true, false} {
+		for _, reduce := range []bool{false, true} {
+			st := NewDiagramState(testTokens(dark))
+			if err := st.SetSpec(spec); err != nil {
+				t.Fatalf("SetSpec: %v", err)
+			}
+			var selected []string
+			tt := ui.NewTesterWith(func() {
+				View(DiagramViewProps{
+					State:          st,
+					Label:          "Factory Blueprint DAG",
+					SelectedNodeID: "triage",
+					NodeStates:     states,
+					OnSelectNode:   func(nodeID string) { selected = append(selected, nodeID) },
+				})
+			}, 1100, 680, ui.TesterOptions{Dark: dark, ReduceMotion: reduce})
+			tt.Frame()
+
+			canvasRect, ok := tt.Find("Factory Pipeline Canvas")
+			if !ok {
+				tt.Close()
+				t.Fatalf("missing canvas dark=%v reduce=%v", dark, reduce)
+			}
+			curLay, _ := st.Layout()
+			implNode, _ := curLay.NodeByID("implement")
+			sc := min(float32(1), min(canvasRect.W/curLay.Width, canvasRect.H/curLay.Height))
+			offX := (canvasRect.W - curLay.Width*sc) / 2
+			offY := (canvasRect.H - curLay.Height*sc) / 2
+			target := ui.Point{
+				X: canvasRect.X + offX + (implNode.Rect.X+implNode.Rect.W/2)*sc,
+				Y: canvasRect.Y + offY + (implNode.Rect.Y+implNode.Rect.H/2)*sc,
+			}
+			tt.ClickAt(target)
+			if len(selected) != 1 || selected[0] != "implement" {
+				tt.Close()
+				t.Fatalf("OnSelectNode dark=%v reduce=%v got %v, want [implement]", dark, reduce, selected)
+			}
+			if st.SelectedNodeID() != "implement" {
+				tt.Close()
+				t.Fatalf("SelectedNodeID = %q, want implement", st.SelectedNodeID())
+			}
+
+			updated := map[string]NodeRunState{
+				"triage":    {Status: NodeStatusSucceeded, Badge: "done"},
+				"implement": {Status: NodeStatusSucceeded, Badge: "ok"},
+				"review":    {Status: NodeStatusRunning, Badge: "active", ActiveEdge: true},
+			}
+			st.SetNodeStates(updated)
+			tt.Frame()
+			gotStates := st.NodeStates()
+			if gotStates["review"].Status != NodeStatusRunning || !gotStates["review"].ActiveEdge {
+				tt.Close()
+				t.Fatalf("NodeStates() mismatch after SetNodeStates: %+v", gotStates)
+			}
+			assertReactiveClean(t, tt)
+			tt.Close()
+		}
+	}
+}

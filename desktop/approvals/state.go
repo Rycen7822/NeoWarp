@@ -2,21 +2,78 @@ package approvals
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 	"github.com/egoist/mygo/ui"
 )
 
 type RequestSource string
 
 const (
-	SourcePolicy     RequestSource = "policy"
-	SourceChatPrompt RequestSource = "chat_prompt"
+	SourcePolicy      RequestSource = "policy"
+	SourceChatPrompt  RequestSource = "chat_prompt"
+	SourceFactoryGate RequestSource = "factory_gate"
 )
+
+// FactoryGateType identifies the category of a Factory plugin approval item.
+type FactoryGateType string
+
+const (
+	FactoryGateHuman          FactoryGateType = "blueprint_human_gate"
+	FactoryGateBudgetOverride FactoryGateType = "budget_override_required"
+	FactoryGateSafePublish    FactoryGateType = "safe_output_publish"
+	FactoryGateToolConfirm    FactoryGateType = "tool_confirmation"
+)
+
+// FactoryGateOption represents one selectable choice on a blueprint_human_gate approval.
+type FactoryGateOption struct {
+	Key   string
+	Value string
+	Label string
+}
+
+// FactoryGateDetails holds structured metadata for SourceFactoryGate approval items.
+type FactoryGateDetails struct {
+	FactoryID              string
+	GateType               FactoryGateType
+	GateName               string
+	Prompt                 string
+	Options                []FactoryGateOption
+	DefaultChoice          string
+	SelectedChoice         string
+	QuorumApproved         int
+	QuorumRequired         int
+	QuotaScopeType         string
+	QuotaScopeID           string
+	QuotaMetric            string
+	QuotaObserved          int64
+	QuotaLimit             int64
+	IncreaseWeightedTokens int64
+	IncreaseTurns          int64
+	DisplayUSDUsedMicro    int64
+	DisplayUSDBudgetMicro  int64
+	PublishBranch          string
+	PublishPRTitle         string
+	PublishPRURL           string
+	PatchDigest            string
+	TargetSummary          string
+	PayloadJSON            string
+}
+
+func cloneFactoryGateDetails(src *FactoryGateDetails) *FactoryGateDetails {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Options = append([]FactoryGateOption(nil), src.Options...)
+	return &cp
+}
 
 type RequestItem struct {
 	RequestID           string
@@ -42,6 +99,7 @@ type RequestItem struct {
 	CumulativeCostUSD   float64
 	EstimatedCostUSD    float64
 	RequestedAt         time.Time
+	FactoryGate         *FactoryGateDetails
 }
 
 type PermissionRuleItem struct {
@@ -70,6 +128,7 @@ type State struct {
 	ActiveGrants    *ui.Signal[[]GrantItem]
 	PermissionRules *ui.Signal[[]PermissionRuleItem]
 	SelectedID      *ui.Signal[string]
+	SelectedChoices *ui.Signal[map[string]string]
 	LastNotice      *ui.Signal[string]
 
 	daemonMu      sync.RWMutex
@@ -93,6 +152,7 @@ func NewState() *State {
 		ActiveGrants:    ui.NewSignalFunc([]GrantItem(nil), nil),
 		PermissionRules: ui.NewSignalFunc([]PermissionRuleItem(nil), nil),
 		SelectedID:      ui.NewSignal(""),
+		SelectedChoices: ui.NewSignalFunc(map[string]string(nil), nil),
 		LastNotice:      ui.NewSignal(""),
 	}
 }
@@ -287,12 +347,30 @@ func (s *State) SetPending(items []RequestItem) {
 
 func (s *State) applyPending(items []RequestItem) {
 	cp := make([]RequestItem, len(items))
+	present := make(map[string]struct{}, len(items))
 	for i, it := range items {
 		it.TargetPaths = append([]string(nil), it.TargetPaths...)
 		it.InvalidationReasons = append([]policy.InvalidationReason(nil), it.InvalidationReasons...)
+		it.FactoryGate = cloneFactoryGateDetails(it.FactoryGate)
 		cp[i] = it
+		present[it.RequestID] = struct{}{}
 	}
 	s.Pending.Set(cp)
+
+	if prevChoices := s.SelectedChoices.Peek(); len(prevChoices) > 0 {
+		pruned := make(map[string]string, len(prevChoices))
+		changed := false
+		for id, ch := range prevChoices {
+			if _, ok := present[id]; ok {
+				pruned[id] = ch
+			} else {
+				changed = true
+			}
+		}
+		if changed {
+			s.SelectedChoices.Set(pruned)
+		}
+	}
 
 	cur := s.SelectedID.Peek()
 	if cur != "" {
@@ -340,6 +418,67 @@ func (s *State) SelectRequest(requestID string) {
 	s.runSerialized(func() { s.SelectedID.Set(strings.TrimSpace(requestID)) })
 }
 
+// SelectGateChoice updates the selected option value for a blueprint_human_gate request.
+func (s *State) SelectGateChoice(requestID, choice string) {
+	if s == nil {
+		return
+	}
+	id := strings.TrimSpace(requestID)
+	val := strings.TrimSpace(choice)
+	if id == "" {
+		return
+	}
+	s.runSerialized(func() {
+		prev := s.SelectedChoices.Peek()
+		next := make(map[string]string, len(prev)+1)
+		for k, v := range prev {
+			next[k] = v
+		}
+		next[id] = val
+		s.SelectedChoices.Set(next)
+	})
+}
+
+// SelectedGateChoice returns the active choice for a Factory gate request (reactive read).
+func (s *State) SelectedGateChoice(item RequestItem) string {
+	var cur map[string]string
+	if s != nil && s.SelectedChoices != nil {
+		cur = s.SelectedChoices.Get()
+	}
+	return resolveGateChoice(item, cur)
+}
+
+func (s *State) selectedGateChoicePeek(item RequestItem) string {
+	var cur map[string]string
+	if s != nil && s.SelectedChoices != nil {
+		cur = s.SelectedChoices.Peek()
+	}
+	return resolveGateChoice(item, cur)
+}
+
+func resolveGateChoice(item RequestItem, choices map[string]string) string {
+	if v := strings.TrimSpace(choices[item.RequestID]); v != "" {
+		return v
+	}
+	if item.FactoryGate == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(item.FactoryGate.SelectedChoice); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(item.FactoryGate.DefaultChoice); v != "" {
+		return v
+	}
+	if len(item.FactoryGate.Options) > 0 {
+		opt := item.FactoryGate.Options[0]
+		if v := strings.TrimSpace(opt.Value); v != "" {
+			return v
+		}
+		return strings.TrimSpace(opt.Key)
+	}
+	return ""
+}
+
 func (s *State) SetNotice(msg string) {
 	if s == nil {
 		return
@@ -359,6 +498,7 @@ func (s *State) applyClear() {
 	s.applyPending(nil)
 	s.applyActiveGrants(nil)
 	s.applyPermissionRules(nil)
+	s.SelectedChoices.Set(nil)
 	s.LastNotice.Set("")
 }
 
@@ -491,4 +631,42 @@ func FormatInvalidationWarning(reason policy.InvalidationReason) string {
 
 func FormatCostSummary(cumulativeUSD, estimatedUSD float64) string {
 	return fmt.Sprintf("Spent $%.2f  +  Est. $%.2f", cumulativeUSD, estimatedUSD)
+}
+
+// MicroCentsToUSD converts fixed-point 1e-7 USD micro-cents into display-only USD dollars.
+func MicroCentsToUSD(microCents int64) float64 {
+	return float64(microCents) / float64(factoryv1.UnitsPerUSD)
+}
+
+// FormatCountWithCommas formats an integer quota count with ASCII thousands separators.
+func FormatCountWithCommas(n int64) string {
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	raw := strconv.FormatInt(n, 10)
+	if len(raw) <= 3 {
+		if neg {
+			return "-" + raw
+		}
+		return raw
+	}
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	rem := len(raw) % 3
+	if rem > 0 {
+		b.WriteString(raw[:rem])
+		if rem < len(raw) {
+			b.WriteByte(',')
+		}
+	}
+	for i := rem; i < len(raw); i += 3 {
+		if i > rem {
+			b.WriteByte(',')
+		}
+		b.WriteString(raw[i : i+3])
+	}
+	return b.String()
 }

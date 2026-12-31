@@ -1,0 +1,353 @@
+package factory
+
+import (
+	"math"
+	"strings"
+
+	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// QuotaBarProps configures the Factory top telemetry bar with Token/Turn chart, USD badge, and brake status.
+type QuotaBarProps struct {
+	Tokens  kit.Tokens
+	State   *State
+	Actions Actions
+}
+
+// BuildQuotaChartSpec constructs a horizontal utilization chart with 80% warn and 100% hard-stop thresholds.
+func BuildQuotaChartSpec(scope QuotaScopeView, tokens kit.Tokens) chart.ChartSpec {
+	t := kit.ResolveTokensOrDefault(tokens)
+	tokCommitted := scope.WeightedTokensUsed + scope.WeightedTokensHeld
+	turnCommitted := scope.TurnsUsed + scope.TurnsHeld
+
+	tokPct := utilizationPercent(tokCommitted, scope.WeightedTokensLimit)
+	turnPct := utilizationPercent(turnCommitted, scope.TurnsLimit)
+	axisMin := 0.0
+	axisMax := math.Max(100.0, math.Max(tokPct, turnPct))
+
+	return chart.ChartSpec{
+		ID:    "factory-quota-utilization",
+		Title: t.T(i18n.KeyFactoryQuotaHeading),
+		XAxis: chart.AxisSpec{
+			Label:      "%",
+			Unit:       "%",
+			Scale:      chart.AxisLinear,
+			Min:        &axisMin,
+			Max:        &axisMax,
+			FormatHint: chart.NumberFormatTabular,
+		},
+		YAxis: chart.AxisSpec{
+			Label:      t.T(i18n.KeyFactoryQuotaHeading),
+			Scale:      chart.AxisLinear,
+			Categories: []string{t.T(i18n.KeyFactoryQuotaTokens), t.T(i18n.KeyFactoryQuotaTurns)},
+		},
+		HideAxisSummary: true,
+		Series: []chart.ChartSeries{
+			{
+				ID:         "committed",
+				Label:      t.T(i18n.KeyFactoryQuotaChartTitle),
+				Kind:       chart.SeriesHorizontalBar,
+				Unit:       "%",
+				ColorToken: "accent",
+				Points: []chart.ChartPoint{
+					{X: 0, Y: &tokPct, Label: t.T(i18n.KeyFactoryQuotaTokens), ColorToken: quotaBarColorToken(tokPct)},
+					{X: 1, Y: &turnPct, Label: t.T(i18n.KeyFactoryQuotaTurns), ColorToken: quotaBarColorToken(turnPct)},
+				},
+			},
+		},
+		BaselineMarkers: []chart.BaselineMarker{
+			{ID: "warn-80", Label: t.T(i18n.KeyFactoryQuotaWarn80), Axis: chart.MarkerAxisX, Value: 80, Unit: "%"},
+			{ID: "stop-100", Label: t.T(i18n.KeyFactoryQuotaHard100), Axis: chart.MarkerAxisX, Value: 100, Unit: "%", IsPrimary: true},
+		},
+	}
+}
+
+// RenderQuotaBar renders Token+Turn utilization, USD display-only badge, brake status, and Pin-to-Board trigger.
+func RenderQuotaBar(props QuotaBarProps) ui.Element {
+	t, st := bindState(props.Tokens, props.State)
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	chartState := st.ensureQuotaChartState(t)
+	ui.Watch(func() QuotaScopeView {
+		return selectPrimaryQuotaScope(st.Quotas.Get())
+	}, func(primary, _ QuotaScopeView) {
+		chartState.SetTokens(t)
+		_ = chartState.SetSpec(BuildQuotaChartSpec(primary, t), chart.LayoutOptions{Width: 460, Height: 108})
+	})
+
+	root := ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyFactoryQuotaHeading)).Style(
+		s.Width(s.Fill),
+		s.NoShrink(true),
+		s.Padding(10, 14),
+		s.Gap(8),
+		s.Background(kit.ChatSurface(p)),
+		s.BorderWidth(0, 0, sep, 0),
+		s.BorderColor(kit.Color(p.Outline)),
+	)
+
+	root.Children(func() {
+		ui.Dynamic(func() {
+			scopes := st.Quotas.Get()
+			brake := st.Brake.Get()
+			nowMS := st.NowTick.Get()
+			selFID := st.SelectedFactoryID.Get()
+			primary := selectPrimaryQuotaScope(scopes)
+
+			tokCommitted := primary.WeightedTokensUsed + primary.WeightedTokensHeld
+			turnCommitted := primary.TurnsUsed + primary.TurnsHeld
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Align(s.Center),
+				s.Gap(12),
+			).Children(func() {
+				renderQuotaMetricColumn(
+					t,
+					t.T(i18n.KeyFactoryQuotaTokens),
+					formatCommittedReadout(t, tokCommitted, primary.WeightedTokensLimit, primary.WeightedTokensHeld),
+					utilizationPercent(tokCommitted, primary.WeightedTokensLimit),
+				)
+				renderQuotaMetricColumn(
+					t,
+					t.T(i18n.KeyFactoryQuotaTurns),
+					formatCommittedReadout(t, turnCommitted, primary.TurnsLimit, primary.TurnsHeld),
+					utilizationPercent(turnCommitted, primary.TurnsLimit),
+				)
+
+				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+					kit.Badge(kit.BadgeProps{
+						Tokens:  t,
+						Text:    formatDisplayUSD(t, primary.DisplayUSDUsedMicroCents),
+						Tone:    kit.BadgeNeutral,
+						Tabular: true,
+					})
+					kit.Badge(kit.BadgeProps{
+						Tokens: t,
+						Text:   t.T(i18n.KeyFactoryQuotaUSDDisclaimer),
+						Tone:   kit.BadgeMuted,
+					})
+				})
+
+				if primary.Paused {
+					kit.Badge(kit.BadgeProps{
+						Tokens: t,
+						Text:   t.T(i18n.KeyFactoryQuotaPausedBadge),
+						Tone:   kit.BadgeError,
+					})
+				}
+
+				ui.Spacer()
+
+				renderBrakeStatusControls(t, props.Actions, selFID, brake, nowMS)
+
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyFactoryPinToBoard),
+					Label:   t.T(i18n.KeyFactoryPinToBoard),
+					Tooltip: t.T(i18n.KeyFactoryBoardSummarySubtitle),
+					Icon:    icons.Pin,
+					Variant: kit.ButtonSecondary,
+					Compact: true,
+					OnClick: func() {
+						snap := st.CaptureSnapshot()
+						var item FactoryItem
+						if snap.SelectedFactory != nil {
+							item = *snap.SelectedFactory
+						} else {
+							item.ID = snap.SelectedFactoryID
+						}
+						src := BuildFactoryBoardSummary(BoardSummaryInput{
+							Factory: item,
+							Run:     snap.ActiveRun,
+							Quotas:  snap.Quotas,
+							Brake:   snap.Brake,
+							PRWatch: snap.PRWatch,
+						}, t)
+						title := strings.TrimSpace(item.Name)
+						if title == "" {
+							title = t.T(i18n.KeyFactoryBoardSummaryTitle)
+						}
+						st.Notice.Set(t.T(i18n.KeyFactoryPinnedNotice))
+						if props.Actions.OnPinToBoard != nil {
+							props.Actions.OnPinToBoard(item.ID, title, t.T(i18n.KeyFactoryBoardSummarySubtitle), src)
+						}
+					},
+				})
+			})
+		})
+
+		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.End), s.Gap(12)).Children(func() {
+			ui.Box().Style(s.Width(s.Fill), s.MaxWidth(520)).Children(func() {
+				chart.View(chart.Props{
+					State:     chartState,
+					Label:     t.T(i18n.KeyFactoryQuotaChartTitle),
+					Frameless: true,
+				})
+			})
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
+				kit.Badge(kit.BadgeProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyFactoryQuotaWarn80),
+					Tone:    kit.BadgeWarning,
+					Tabular: true,
+				})
+				kit.Badge(kit.BadgeProps{
+					Tokens:  t,
+					Text:    t.T(i18n.KeyFactoryQuotaHard100),
+					Tone:    kit.BadgeError,
+					Tabular: true,
+				})
+			})
+		})
+	})
+
+	return root
+}
+
+func renderQuotaMetricColumn(t kit.Tokens, label, readout string, pct float64) {
+	p := t.Palette
+	valColor := p.TextMain
+	if pct >= 100 {
+		valColor = p.UIDangerText(p.UIChatSurface())
+	} else if pct >= 80 {
+		valColor = p.StatusWarning
+	}
+	ui.Column().Style(s.Gap(2), s.NoShrink(true)).Children(func() {
+		kit.MicroLabel(t, label)
+		kit.TabularText(
+			readout,
+			kit.MonoMicroAttrs(t, readout),
+			s.TextColor(kit.Color(valColor)),
+		)
+	})
+}
+
+func renderBrakeStatusControls(t kit.Tokens, actions Actions, factoryID string, brake BrakeView, nowMS int64) {
+	state := strings.ToLower(strings.TrimSpace(brake.State))
+	if state == "" {
+		state = "closed"
+	}
+
+	ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+		switch {
+		case brake.EmergencyStopped:
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   t.T(i18n.KeyFactoryStatusEmergencyStopped),
+				Tone:   kit.BadgeError,
+			})
+		case state == "open":
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   t.T(i18n.KeyFactoryBrakeOpen),
+				Tone:   kit.BadgeError,
+			})
+			probeLabel := formatProbeCountdown(t, brake.NextProbeAtMS, nowMS)
+			kit.Badge(kit.BadgeProps{
+				Tokens:  t,
+				Text:    probeLabel,
+				Tone:    kit.BadgeWarning,
+				Tabular: true,
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    t.T(i18n.KeyFactoryBrakeReset),
+				Label:   t.T(i18n.KeyFactoryBrakeReset),
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: func() {
+					fid := firstNonEmpty(brake.FactoryID, factoryID)
+					if actions.OnResetBrake != nil && fid != "" {
+						actions.OnResetBrake(fid)
+					}
+				},
+			})
+		case state == "half_open":
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   t.T(i18n.KeyFactoryBrakeHalfOpen),
+				Tone:   kit.BadgeWarning,
+			})
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    t.T(i18n.KeyFactoryBrakeReset),
+				Label:   t.T(i18n.KeyFactoryBrakeReset),
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: func() {
+					fid := firstNonEmpty(brake.FactoryID, factoryID)
+					if actions.OnResetBrake != nil && fid != "" {
+						actions.OnResetBrake(fid)
+					}
+				},
+			})
+		default:
+			kit.Badge(kit.BadgeProps{
+				Tokens: t,
+				Text:   t.T(i18n.KeyFactoryBrakeClosed),
+				Tone:   kit.BadgeSuccess,
+			})
+		}
+	})
+}
+
+func formatProbeCountdown(t kit.Tokens, nextProbeAtMS, nowMS int64) string {
+	if nextProbeAtMS <= 0 || nowMS <= 0 || nextProbeAtMS <= nowMS {
+		return t.T(i18n.KeyFactoryBrakeProbeReady)
+	}
+	remSec := int((nextProbeAtMS - nowMS + 999) / 1000)
+	if remSec <= 0 {
+		return t.T(i18n.KeyFactoryBrakeProbeReady)
+	}
+	return t.Tf(i18n.KeyFactoryBrakeProbeFmt, remSec)
+}
+
+func formatCommittedReadout(t kit.Tokens, committed, limit, held int64) string {
+	if limit <= 0 {
+		return t.Tf(
+			i18n.KeyFactoryQuotaCommittedFmt,
+			formatCompactInt(committed),
+			t.T(i18n.KeyFactoryQuotaUnlimited),
+			formatCompactInt(held),
+		)
+	}
+	return t.Tf(
+		i18n.KeyFactoryQuotaCommittedFmt,
+		formatCompactInt(committed),
+		formatCompactInt(limit),
+		formatCompactInt(held),
+	)
+}
+
+func utilizationPercent(committed, limit int64) float64 {
+	if limit <= 0 || committed <= 0 {
+		return 0
+	}
+	return float64(committed) * 100.0 / float64(limit)
+}
+
+func quotaBarColorToken(pct float64) string {
+	switch {
+	case pct >= 100:
+		return "error"
+	case pct >= 80:
+		return "warning"
+	default:
+		return "accent"
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if clean := strings.TrimSpace(v); clean != "" {
+			return clean
+		}
+	}
+	return ""
+}

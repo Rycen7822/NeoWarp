@@ -1,0 +1,635 @@
+package factory
+
+import (
+	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
+	"github.com/Rycen7822/NeoWarp/desktop/declarative/diagram"
+	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
+	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func testFactoryTokens(dark bool, locale config.Locale) kit.Tokens {
+	var th theme.Theme = theme.Campbell()
+	if !dark {
+		th = theme.Light()
+	}
+	toks := kit.TokensFromTheme(th, config.FontSpec{}, config.FontSpec{})
+	toks.Locale = locale
+	return toks
+}
+
+func assertFactoryReactiveClean(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked signal reads: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned writes during render/effect: %v", got)
+	}
+	if got := tt.StoreWrites(); len(got) > 0 {
+		t.Errorf("store writes during render/effect: %v", got)
+	}
+	if got := tt.StaticEffects(); len(got) > 0 {
+		t.Errorf("static effects detected: %v", got)
+	}
+}
+
+func sampleFactoryState() *State {
+	st := NewState()
+	st.PluginConnected.Set(true)
+	st.PluginState.Set(factoryv1.StateConnected)
+	st.Factories.Set([]FactoryItem{
+		{
+			ID:                    "fac-core",
+			Name:                  "Core Service",
+			Status:                "active",
+			RootDir:               "D:/repos/core-service",
+			IssuePrefix:           "CORE",
+			SafetyPreset:          factoryv1.SafetyBalanced,
+			EffectiveSafetyPreset: factoryv1.SafetyBalanced,
+			ActiveRuns:            1,
+			PendingApprovals:      2,
+		},
+	})
+	st.SelectedFactoryID.Set("fac-core")
+	st.Runs.Set([]RunSummary{
+		{
+			RunID:           "run-0196abc001",
+			FactoryID:       "fac-core",
+			BlueprintName:   "bugfix-pipeline",
+			BlueprintSHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			Status:          "running",
+			CurrentStageKey: "implement",
+			TotalVisits:     3,
+		},
+	})
+	st.SelectedRunID.Set("run-0196abc001")
+	snapJSON := json.RawMessage(`{
+		"schema_version":"1.0.0",
+		"factory_name":"bugfix-pipeline",
+		"safety_preset":"balanced",
+		"stage_order":["triage","implement","review","gate"],
+		"stages":{
+			"triage":{
+				"key":"triage","display_name":"Triage","kind":"agent",
+				"worker":"triage-bot","workspace_isolation":"readonly_shared",
+				"transitions":[{"stage":"implement","unconditional":true}]
+			},
+			"implement":{
+				"key":"implement","display_name":"Implement","kind":"agent",
+				"worker":"coder","workspace_isolation":"isolated",
+				"transitions":[{"stage":"review","unconditional":true}]
+			},
+			"review":{
+				"key":"review","display_name":"L2 Review","kind":"agent",
+				"worker":"reviewer","workspace_isolation":"readonly_shared",
+				"transitions":[{"stage":"gate","unconditional":true}]
+			},
+			"gate":{
+				"key":"gate","display_name":"Human Gate","kind":"human_gate",
+				"goal_gate":true,"workspace_isolation":"readonly_shared"
+			}
+		}
+	}`)
+	st.ApplyRunDetailSnapshot(st.NextRunGen(), &RunDetail{
+		RunSummary: RunSummary{
+			RunID:           "run-0196abc001",
+			FactoryID:       "fac-core",
+			BlueprintName:   "bugfix-pipeline",
+			BlueprintSHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			Status:          "running",
+			CurrentStageKey: "implement",
+		},
+		BlueprintSnapshotJSON: snapJSON,
+		Stages: []StageRunView{
+			{
+				StageRunID:         "sr-1",
+				StageKey:           "triage",
+				VisitNum:           1,
+				AttemptNum:         1,
+				Status:             "succeeded",
+				Worker:             "triage-bot",
+				WorkspaceIsolation: "readonly_shared",
+				WeightedTokens:     4200,
+				ElapsedMS:          12000,
+				GitCommitSHA:       "1111111111111111111111111111111111111111",
+				CanFork:            true,
+				CanRewind:          true,
+			},
+			{
+				StageRunID:         "sr-2",
+				StageKey:           "implement",
+				VisitNum:           1,
+				AttemptNum:         2,
+				Status:             "running",
+				Worker:             "coder",
+				WorkspaceIsolation: "isolated",
+				ConversationID:     "sess-impl-99",
+				LastDurableSeq:     42,
+				WeightedTokens:     18500,
+				ElapsedMS:          65000,
+				GitCommitSHA:       "2222222222222222222222222222222222222222",
+				DiffFilePath:       "pkg/worker.go",
+				DiffPatch:          "--- a/pkg/worker.go\n+++ b/pkg/worker.go\n@@ -1,2 +1,3 @@\n package pkg\n+const Ready = true\n",
+				L1StderrTail:       "FAIL pkg/worker_test.go:14 expected ready=true\nPASS after retry\n",
+				L2PassedCount:      1,
+				L2TotalCount:       2,
+				L2Verdict:          "blocked",
+				L2Findings: []ReviewFinding{
+					{
+						Reviewer: "claude-opus",
+						Model:    "claude-opus",
+						Severity: "high",
+						File:     "pkg/worker.go",
+						Line:     2,
+						Message:  "guard concurrent ready mutation",
+					},
+				},
+				FinalOutputJSON: `{"status":"ready","files":["pkg/worker.go"]}`,
+				CanFork:         true,
+				CanRewind:       true,
+			},
+		},
+	})
+	st.Quotas.Set([]QuotaScopeView{
+		{
+			ScopeType:                  factoryv1.ScopeFactory,
+			ScopeID:                    "fac-core",
+			WeightedTokensLimit:        100_000,
+			WeightedTokensUsed:         72_000,
+			WeightedTokensHeld:         12_000,
+			TurnsLimit:                 100,
+			TurnsUsed:                  40,
+			TurnsHeld:                  5,
+			DisplayUSDBudgetMicroCents: 20 * factoryv1.UnitsPerUSD,
+			DisplayUSDUsedMicroCents:   425 * factoryv1.UnitsPerUSD / 100,
+		},
+	})
+	nowMS := time.Now().UnixMilli()
+	st.NowTick.Set(nowMS)
+	st.Brake.Set(BrakeView{
+		FactoryID:     "fac-core",
+		State:         "open",
+		Reason:        "failure rate 85%",
+		NextProbeAtMS: nowMS + 42_000,
+	})
+	st.PRWatch.Set(PRWatchSummary{OpenPRs: 3, AttentionCount: 1, FixPushes: 2})
+	return st
+}
+
+func TestNoHardcodedColorsOrForbiddenImportsAST(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir desktop/factory: %v", err)
+	}
+	hexLiteral := regexp.MustCompile(`#[0-9a-fA-F]{3,8}\b`)
+	forbiddenSubstrs := []string{
+		"s.RGB(", "style.RGB(", "s.RGBA(", "style.RGBA(", "theme.RGB(", "theme.RGBA{", ".Hex(", "s.Overflow(s.ScrollX)",
+	}
+	forbiddenImports := []string{
+		"modernc.org/sqlite", "webview", "webkit", "wails", "net/http", "os/exec", "neowarp/plugins/",
+	}
+	checked := 0
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		checked++
+		data, err := os.ReadFile(filepath.Join(".", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		src := string(data)
+		for _, bad := range forbiddenSubstrs {
+			if strings.Contains(src, bad) {
+				t.Errorf("%s contains forbidden pattern %q", name, bad)
+			}
+		}
+		if m := hexLiteral.FindString(src); m != "" {
+			t.Errorf("%s contains hardcoded hex color literal %q", name, m)
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, name, data, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		for _, imp := range file.Imports {
+			p := strings.ToLower(strings.Trim(imp.Path.Value, `"`))
+			for _, bad := range forbiddenImports {
+				if p == bad || strings.Contains(p, bad) {
+					t.Errorf("%s imports forbidden package %s", name, imp.Path.Value)
+				}
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.CompositeLit); ok {
+				if sel, ok := lit.Type.(*ast.SelectorExpr); ok {
+					if id, ok := sel.X.(*ast.Ident); ok && id.Name == "theme" && sel.Sel.Name == "RGBA" {
+						t.Errorf("%s constructs hardcoded theme.RGBA literal", name)
+					}
+				}
+			}
+			return true
+		})
+	}
+	if checked == 0 {
+		t.Fatal("checked zero source files in desktop/factory")
+	}
+}
+
+func TestRenderDarkLightENAndZhCNThemesAndLocales(t *testing.T) {
+	cases := []struct {
+		name   string
+		dark   bool
+		locale config.Locale
+	}{
+		{name: "dark-en", dark: true, locale: config.LocaleEN},
+		{name: "light-en", dark: false, locale: config.LocaleEN},
+		{name: "dark-zh", dark: true, locale: config.LocaleZhCN},
+		{name: "light-zh", dark: false, locale: config.LocaleZhCN},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			toks := testFactoryTokens(tc.dark, tc.locale)
+			st := sampleFactoryState()
+			defer st.Close()
+
+			tt := ui.NewTester(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					ui.Box().Style(s.Width(260), s.Height(s.Fill), s.NoShrink(true)).Children(func() {
+						RenderSidebar(SidebarProps{Tokens: toks, State: st})
+					})
+					ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+						RenderPane(PaneProps{Tokens: toks, State: st})
+					})
+				})
+			}, 1280, 800)
+			defer tt.Close()
+			tt.Frame()
+
+			wantUSDDisclaimer := i18n.T(tc.locale, i18n.KeyFactoryQuotaUSDDisclaimer)
+			wantBrakeOpen := i18n.T(tc.locale, i18n.KeyFactoryBrakeOpen)
+			wantEmergency := i18n.T(tc.locale, i18n.KeyFactoryEmergencyStop)
+			if !tt.HasText("Core Service") || !tt.HasText(wantUSDDisclaimer) ||
+				!tt.HasText(wantBrakeOpen) || !tt.HasText(wantEmergency) {
+				t.Fatalf("missing expected texts for %s: texts=%v", tc.name, tt.Texts())
+			}
+			assertFactoryReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
+	toks := testFactoryTokens(true, config.LocaleEN)
+	st := sampleFactoryState()
+	defer st.Close()
+
+	var openedChat, openedDiff, forkedRun, rewoundRun string
+	actions := Actions{
+		OnOpenStageChat: func(stage StageRunView) { openedChat = stage.ConversationID },
+		OnOpenStageDiff: func(stage StageRunView) { openedDiff = stage.DiffFilePath },
+		OnForkStage:     func(runID, stageRunID, sha string) { forkedRun = runID + ":" + stageRunID + ":" + sha[:8] },
+		OnRewindStage:   func(runID, stageRunID, sha string) { rewoundRun = runID + ":" + stageRunID + ":" + sha[:8] },
+	}
+
+	spec, nodeStates := ProjectBlueprintDAG(st.ActiveRun.Peek(), toks)
+	if len(spec.Nodes) != 4 {
+		t.Fatalf("expected 4 projected DAG nodes, got %d", len(spec.Nodes))
+	}
+	if nodeStates["implement"].Status != diagram.NodeStatusRunning || !nodeStates["implement"].Active {
+		t.Fatalf("expected active running node state for implement, got %+v", nodeStates["implement"])
+	}
+	if !strings.Contains(nodeStates["implement"].Detail, "v1 · r1") ||
+		!strings.Contains(nodeStates["implement"].Detail, "18.5k tok") {
+		t.Fatalf("expected visit/retry and token stats in node detail, got %q", nodeStates["implement"].Detail)
+	}
+	if nodeStates["triage"].Badge != i18n.T(config.LocaleEN, i18n.KeyFactoryIsolationReadOnlyShared) {
+		t.Fatalf("expected readonly isolation badge on triage, got %q", nodeStates["triage"].Badge)
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPane(PaneProps{Tokens: toks, State: st, Actions: actions})
+	}, 1200, 820)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	diagState := st.DiagramState()
+	if diagState == nil {
+		t.Fatal("expected initialized DiagramState")
+	}
+	layout, err := diagState.Layout()
+	if err != nil {
+		t.Fatalf("diagram layout error: %v", err)
+	}
+	var implNode diagram.NodeLayout
+	foundNode := false
+	for _, n := range layout.Nodes {
+		if n.ID == "implement" {
+			implNode = n
+			foundNode = true
+			break
+		}
+	}
+	if !foundNode {
+		t.Fatal("missing implement node in diagram layout")
+	}
+
+	bounds, ok := tt.Find("bugfix-pipeline Canvas")
+	if !ok {
+		t.Fatal("expected diagram canvas element")
+	}
+	scale := float32(1)
+	if layout.Width > 0 && layout.Height > 0 && bounds.W > 0 && bounds.H > 0 {
+		scale = min(float32(1), min(bounds.W/layout.Width, bounds.H/layout.Height))
+	}
+	offX := (bounds.W - layout.Width*scale) / 2
+	offY := (bounds.H - layout.Height*scale) / 2
+	clickX := bounds.X + offX + (implNode.Rect.X+implNode.Rect.W/2)*scale
+	clickY := bounds.Y + offY + (implNode.Rect.Y+implNode.Rect.H/2)*scale
+	tt.ClickAt(ui.Point{X: clickX, Y: clickY})
+	tt.Frame()
+
+	if got := st.SelectedStageKey.Peek(); got != "implement" {
+		t.Fatalf("expected DAG click to select stage implement, got %q", got)
+	}
+	if !tt.HasText("Open Live Chat") || !tt.HasText("sess-impl-99") {
+		t.Fatalf("expected Chat tab with live session CTA, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Open Live Chat"); err != nil {
+		t.Fatalf("click Open Live Chat: %v", err)
+	}
+	if openedChat != "sess-impl-99" {
+		t.Fatalf("OnOpenStageChat got %q, want sess-impl-99", openedChat)
+	}
+
+	if err := tt.Click("Diff"); err != nil {
+		t.Fatalf("switch to Diff tab: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Open Option-C Diff"); err != nil {
+		t.Fatalf("click Open Option-C Diff: %v", err)
+	}
+	if openedDiff != "pkg/worker.go" {
+		t.Fatalf("OnOpenStageDiff got %q, want pkg/worker.go", openedDiff)
+	}
+
+	if err := tt.Click("L1 Logs"); err != nil {
+		t.Fatalf("switch to L1 Logs tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("8 KiB tail") || !tt.HasText("FAIL pkg/worker_test.go:14 expected ready=true\nPASS after retry") {
+		t.Fatalf("expected L1 tail log in inspector, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("L2 Findings"); err != nil {
+		t.Fatalf("switch to L2 Findings tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Quorum 1/2 · blocked") || !tt.HasText("guard concurrent ready mutation") {
+		t.Fatalf("expected L2 quorum findings in inspector, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Output"); err != nil {
+		t.Fatalf("switch to Output tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("{\n  \"status\": \"ready\",\n  \"files\": [\n    \"pkg/worker.go\"\n  ]\n}") {
+		t.Fatalf("expected pretty FinalOutput JSON, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Fork"); err != nil {
+		t.Fatalf("click Fork: %v", err)
+	}
+	if err := tt.Click("Rewind"); err != nil {
+		t.Fatalf("click Rewind: %v", err)
+	}
+	if forkedRun != "run-0196abc001:sr-2:22222222" || rewoundRun != "run-0196abc001:sr-2:22222222" {
+		t.Fatalf("fork/rewind mismatch: fork=%q rewind=%q", forkedRun, rewoundRun)
+	}
+	assertFactoryReactiveClean(t, tt)
+}
+
+func TestEmergencyStopTwoStepConfirmationFlow(t *testing.T) {
+	toks := testFactoryTokens(true, config.LocaleEN)
+	st := sampleFactoryState()
+	defer st.Close()
+
+	var stoppedFID, stoppedReason string
+	stopCalls := 0
+	actions := Actions{
+		OnEmergencyStop: func(factoryID, reason string) {
+			stopCalls++
+			stoppedFID = factoryID
+			stoppedReason = reason
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPane(PaneProps{Tokens: toks, State: st, Actions: actions})
+	}, 1100, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Emergency STOP"); err != nil {
+		t.Fatalf("click Emergency STOP trigger: %v", err)
+	}
+	tt.Frame()
+	if st.EmergencyModal.Peek() == nil {
+		t.Fatal("expected EmergencyModal open after step-1 click")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if st.EmergencyModal.Peek() != nil {
+		t.Fatal("expected Esc dismissal to clear EmergencyModal state")
+	}
+
+	if err := tt.Click("Emergency STOP"); err != nil {
+		t.Fatalf("re-open Emergency STOP trigger: %v", err)
+	}
+	tt.Frame()
+	if stopCalls != 0 {
+		t.Fatalf("step 1 click must open modal without firing Emergency STOP, calls=%d", stopCalls)
+	}
+	if !tt.HasText("Confirm Emergency STOP") {
+		t.Fatalf("expected confirmation modal title, texts=%v", tt.Texts())
+	}
+
+	_ = tt.Click("Execute Emergency STOP")
+	tt.Frame()
+	if stopCalls != 0 {
+		t.Fatalf("execute button must remain disabled before step-2 confirmation checkbox, calls=%d", stopCalls)
+	}
+
+	if err := tt.Focus("Reason (optional) input"); err != nil {
+		t.Fatalf("focus reason input: %v", err)
+	}
+	tt.Type("runaway loop")
+	tt.Frame()
+
+	if err := tt.Click("I confirm in-flight stage runs will be terminated immediately"); err != nil {
+		t.Fatalf("click step-2 confirmation checkbox: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("Execute Emergency STOP"); err != nil {
+		t.Fatalf("click Execute Emergency STOP: %v", err)
+	}
+	tt.Frame()
+
+	if stopCalls != 1 || stoppedFID != "fac-core" || stoppedReason != "runaway loop" {
+		t.Fatalf("unexpected Emergency STOP dispatch: calls=%d fid=%q reason=%q", stopCalls, stoppedFID, stoppedReason)
+	}
+	assertFactoryReactiveClean(t, tt)
+}
+
+func TestQuotaBarBrakeResetAndPinToBoardOpenUI(t *testing.T) {
+	toks := testFactoryTokens(false, config.LocaleEN)
+	st := sampleFactoryState()
+	defer st.Close()
+
+	var resetFID, pinFID, pinTitle, pinSource string
+	actions := Actions{
+		OnResetBrake: func(factoryID string) { resetFID = factoryID },
+		OnPinToBoard: func(factoryID, title, _, openUISource string) {
+			pinFID = factoryID
+			pinTitle = title
+			pinSource = openUISource
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		RenderQuotaBar(QuotaBarProps{Tokens: toks, State: st, Actions: actions})
+	}, 1100, 320)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("~$4.25") || !tt.HasText("Estimated · display-only") {
+		t.Fatalf("expected USD display-only telemetry badge, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("80% Warn") || !tt.HasText("100% Stop") {
+		t.Fatalf("expected 80%%/100%% quota threshold indicators, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("Brake Open") || !tt.HasText("Probe in 42s") {
+		t.Fatalf("expected open brake badge and probe countdown, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Reset Brake"); err != nil {
+		t.Fatalf("click Reset Brake: %v", err)
+	}
+	if resetFID != "fac-core" {
+		t.Fatalf("OnResetBrake got %q, want fac-core", resetFID)
+	}
+
+	if err := tt.Click("Pin to Board"); err != nil {
+		t.Fatalf("click Pin to Board: %v", err)
+	}
+	tt.Frame()
+	if pinFID != "fac-core" || pinTitle != "Core Service" || pinSource == "" {
+		t.Fatalf("unexpected Pin to Board callback: fid=%q title=%q len=%d", pinFID, pinTitle, len(pinSource))
+	}
+
+	doc := openui.ParseBatch(openui.DefaultNeoWarpLibrary(), pinSource)
+	if doc == nil || doc.Root == nil {
+		t.Fatalf("generated Pin-to-Board OpenUI failed to parse:\n%s", pinSource)
+	}
+	if len(doc.Errors) > 0 || len(doc.Unresolved) > 0 {
+		t.Fatalf("generated Pin-to-Board OpenUI has errors=%+v unresolved=%+v:\n%s", doc.Errors, doc.Unresolved, pinSource)
+	}
+	assertFactoryReactiveClean(t, tt)
+}
+
+func TestBoardSummaryEscapesSpecialQuotesAndParsesCleanly(t *testing.T) {
+	toks := testFactoryTokens(true, config.LocaleZhCN)
+	src := BuildFactoryBoardSummary(BoardSummaryInput{
+		Factory: FactoryItem{
+			ID:               "fac-q",
+			Name:             `Core "Alpha" \ Beta`,
+			ActiveRuns:       2,
+			PendingApprovals: 1,
+		},
+		Brake: BrakeView{State: "half_open", Reason: `probe "ok"`},
+		Quotas: []QuotaScopeView{
+			{
+				ScopeType:                factoryv1.ScopeFactory,
+				ScopeID:                  "fac-q",
+				WeightedTokensLimit:      50_000,
+				WeightedTokensUsed:       10_000,
+				TurnsLimit:               20,
+				TurnsUsed:                4,
+				DisplayUSDUsedMicroCents: 150 * factoryv1.UnitsPerUSD / 100,
+			},
+		},
+		PRWatch: PRWatchSummary{OpenPRs: 2, AttentionCount: 1},
+	}, toks)
+
+	doc := openui.ParseBatch(openui.DefaultNeoWarpLibrary(), src)
+	if doc == nil || doc.Root == nil || len(doc.Errors) > 0 || len(doc.Unresolved) > 0 {
+		t.Fatalf("escaped zh-CN OpenUI failed validation (errors=%+v unresolved=%+v):\n%s", doc.Errors, doc.Unresolved, src)
+	}
+}
+
+func TestStateThreadSafeEventQueueAndGenerationGuards(t *testing.T) {
+	st := NewState()
+	defer st.Close()
+
+	gen1 := st.NextFactoryGen()
+	gen2 := st.NextFactoryGen()
+	if st.ApplyFactoriesSnapshot(gen1, []FactoryItem{{ID: "stale"}}) {
+		t.Fatal("stale generation snapshot must be rejected")
+	}
+	if !st.ApplyFactoriesSnapshot(gen2, []FactoryItem{{ID: "fresh", Name: "Fresh"}}) {
+		t.Fatal("current generation snapshot must be applied")
+	}
+	if got := st.Factories.Peek(); len(got) != 1 || got[0].ID != "fresh" {
+		t.Fatalf("unexpected factories after generation guard: %+v", got)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for j := 0; j < 80; j++ {
+				st.EnqueueEvent(factoryv1.FactoryEventNotification{
+					Kind:      factoryv1.EventPluginStatus,
+					State:     factoryv1.StateConnected,
+					FactoryID: "fresh",
+					Summary:   "connected",
+				})
+				st.PostUpdate(func(s *State) {
+					s.Notice.Set("synced")
+				})
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if st.DroppedEvents() == 0 {
+		t.Fatal("expected bounded event queue to drop oldest overflow items above 256")
+	}
+	st.DrainNow()
+	if !st.PluginConnected.Peek() || st.Notice.Peek() != "synced" {
+		t.Fatalf("expected drained UI state updated cleanly: connected=%v notice=%q",
+			st.PluginConnected.Peek(), st.Notice.Peek())
+	}
+}

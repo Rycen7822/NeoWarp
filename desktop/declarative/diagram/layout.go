@@ -79,6 +79,7 @@ type EdgeLayout struct {
 	Label      string
 	Style      EdgeStyle
 	Tone       NodeTone
+	Active     bool
 	IsBackEdge bool
 	IsSelfLoop bool
 	Segments   []CubicSegment
@@ -840,6 +841,7 @@ func routeEdges(
 			Label:      dispLabel,
 			Style:      style,
 			Tone:       ae.spec.Tone,
+			Active:     ae.spec.Active,
 			IsBackEdge: ae.isBack,
 			IsSelfLoop: ae.isSelfLoop,
 			Segments:   segs,

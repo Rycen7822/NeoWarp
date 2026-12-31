@@ -18,7 +18,9 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/egoist/mygo/ui"
 )
@@ -783,6 +785,404 @@ func TestApprovalPanelDaemonSyncResolveAndRuleRevoke(t *testing.T) {
 	if len(eng.PendingApprovals()) != 0 || len(eng.ActiveGrants("run-off")) != 1 {
 		t.Fatalf("offline fallback failed: pending=%d grants=%d",
 			len(eng.PendingApprovals()), len(eng.ActiveGrants("run-off")))
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestApprovalPanelFactoryGateTypesQuorumChoicesAndThemes(t *testing.T) {
+	items := []RequestItem{
+		{
+			RequestID: "fac-human-1",
+			Source:    SourceFactoryGate,
+			RunID:     "run-bp-1",
+			StepID:    "release_gate",
+			Action:    "release_gate",
+			Level:     policy.LevelL3,
+			Summary:   "Approve release candidate for production rollout",
+			FactoryGate: &FactoryGateDetails{
+				FactoryID:      "fac-core",
+				GateType:       FactoryGateHuman,
+				GateName:       "release_gate",
+				Prompt:         "Choose rollout strategy after L2 quorum review.",
+				DefaultChoice:  "ship",
+				QuorumApproved: 1,
+				QuorumRequired: 2,
+				Options: []FactoryGateOption{
+					{Key: "A", Value: "ship", Label: "Ship Release"},
+					{Key: "R", Value: "revise", Label: "Request Revision"},
+					{Key: "S", Value: "skip", Label: "Skip Deploy"},
+				},
+			},
+		},
+		{
+			RequestID: "fac-budget-1",
+			Source:    SourceFactoryGate,
+			RunID:     "run-bp-1",
+			StepID:    "implement",
+			Action:    "budget_override_required",
+			Level:     policy.LevelL3,
+			Summary:   "Monthly weighted token hard cap reached",
+			FactoryGate: &FactoryGateDetails{
+				FactoryID:              "fac-core",
+				GateType:               FactoryGateBudgetOverride,
+				QuotaScopeType:         "factory",
+				QuotaScopeID:           "fac-core",
+				QuotaMetric:            "weighted_tokens",
+				QuotaObserved:          12_500_000,
+				QuotaLimit:             10_000_000,
+				IncreaseWeightedTokens: 2_500_000,
+				IncreaseTurns:          50,
+				DisplayUSDUsedMicro:    124_000_000,
+				DisplayUSDBudgetMicro:  200_000_000,
+			},
+		},
+		{
+			RequestID:    "fac-publish-1",
+			Source:       SourceFactoryGate,
+			RunID:        "run-bp-2",
+			StepID:       "publish",
+			Action:       "safe_output_publish",
+			Level:        policy.LevelL3,
+			TargetBranch: "factory/run/42",
+			Summary:      "Publish verified offline patch to draft PR",
+			DiffPreview:  "+func FactoryGate() {}",
+			FactoryGate: &FactoryGateDetails{
+				FactoryID:      "fac-core",
+				GateType:       FactoryGateSafePublish,
+				PublishBranch:  "factory/run/42",
+				PublishPRTitle: "feat: native factory UI",
+				PatchDigest:    "sha256:9a8b7c6d5e4f",
+			},
+		},
+		{
+			RequestID:      "fac-tool-1",
+			Source:         SourceFactoryGate,
+			RunID:          "run-bp-2",
+			StepID:         "checks",
+			Action:         "tool_confirmation",
+			Level:          policy.LevelL2,
+			Summary:        "Run git status verification inside worktree",
+			CommandPreview: "git status --short",
+			FactoryGate: &FactoryGateDetails{
+				FactoryID:     "fac-core",
+				GateType:      FactoryGateToolConfirm,
+				TargetSummary: "cmd/neowarpd",
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		name  string
+		input theme.ThemeInput
+		loc   i18n.Locale
+	}{
+		{name: "dark-en", input: theme.CampbellInput(), loc: i18n.LocaleEN},
+		{name: "light-zh", input: theme.LightInput(), loc: i18n.LocaleZhCN},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := NewState()
+			st.SetPending(items)
+
+			type decisionRec struct {
+				id       string
+				decision factoryv1.ApprovalDecision
+				choice   string
+			}
+			var gotDecisions []decisionRec
+
+			toks := testTokens(tc.input)
+			toks.Locale = tc.loc
+
+			tt := ui.NewTester(func() {
+				Panel(Props{
+					Tokens:   toks,
+					State:    st,
+					Operator: "reviewer-alice",
+					OnFactoryDecide: func(id string, dec factoryv1.ApprovalDecision, choice string) {
+						gotDecisions = append(gotDecisions, decisionRec{id: id, decision: dec, choice: choice})
+					},
+				})
+			}, 980, 820)
+			defer tt.Close()
+			tt.Frame()
+
+			if !tt.HasText(toks.T(i18n.KeyApprovalsFactoryHumanGate)) ||
+				!tt.HasText(toks.Tf(i18n.KeyApprovalsQuorumProgress, 1, 2)) ||
+				!tt.HasText("Ship Release") || !tt.HasText("Skip Deploy") {
+				t.Fatalf("missing human gate quorum/choices in %s: texts=%v", tc.name, tt.Texts())
+			}
+
+			if err := tt.Click("Select gate choice [S] Skip Deploy"); err != nil {
+				t.Fatalf("click choice [S]: %v", err)
+			}
+			tt.Frame()
+			if err := tt.Click(toks.T(i18n.KeyApprovalsChoiceApproveKey)); err != nil {
+				t.Fatalf("click [A] Approve: %v", err)
+			}
+			if len(gotDecisions) != 1 || gotDecisions[0].id != "fac-human-1" ||
+				gotDecisions[0].decision != factoryv1.DecisionApprove || gotDecisions[0].choice != "skip" {
+				t.Fatalf("unexpected human gate approve decision: %+v", gotDecisions)
+			}
+
+			if err := tt.Click(toks.T(i18n.KeyApprovalsChoiceRejectKey)); err != nil {
+				t.Fatalf("click [R] Reject: %v", err)
+			}
+			if len(gotDecisions) != 2 || gotDecisions[1].decision != factoryv1.DecisionReject {
+				t.Fatalf("unexpected human gate reject decision: %+v", gotDecisions)
+			}
+
+			if err := tt.Click("Select approval fac-budget-1"); err != nil {
+				t.Fatalf("select fac-budget-1: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasText("12,500,000 / 10,000,000") ||
+				!tt.HasText(toks.Tf(i18n.KeyApprovalsDisplayUSDOnly, 12.40, 20.00)) ||
+				!tt.HasText(toks.Tf(i18n.KeyApprovalsDeltaTokens, "2,500,000")+" · "+toks.Tf(i18n.KeyApprovalsDeltaTurns, "50")) {
+				t.Fatalf("missing budget override quota/USD/delta details in %s: texts=%v", tc.name, tt.Texts())
+			}
+			if err := tt.Click(toks.T(i18n.KeyApprovalsApproveOverride)); err != nil {
+				t.Fatalf("click Approve Override: %v", err)
+			}
+			if len(gotDecisions) != 3 || gotDecisions[2].id != "fac-budget-1" ||
+				gotDecisions[2].decision != factoryv1.DecisionApprove {
+				t.Fatalf("unexpected budget override decision: %+v", gotDecisions)
+			}
+
+			if err := tt.Click("Select approval fac-publish-1"); err != nil {
+				t.Fatalf("select fac-publish-1: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasText("factory/run/42") || !tt.HasText("feat: native factory UI") ||
+				!tt.HasText("sha256:9a8b7c6d5e4f") || !tt.HasText("+func FactoryGate() {}") {
+				t.Fatalf("missing safe publish details in %s: texts=%v", tc.name, tt.Texts())
+			}
+
+			if err := tt.Click("Select approval fac-tool-1"); err != nil {
+				t.Fatalf("select fac-tool-1: %v", err)
+			}
+			tt.Frame()
+			if !tt.HasText("cmd/neowarpd") || !tt.HasText("git status --short") {
+				t.Fatalf("missing tool confirmation details in %s: texts=%v", tc.name, tt.Texts())
+			}
+			if err := tt.Click(toks.T(i18n.KeyApprovalsReject)); err != nil {
+				t.Fatalf("click Reject on tool confirm: %v", err)
+			}
+			if len(gotDecisions) != 4 || gotDecisions[3].id != "fac-tool-1" ||
+				gotDecisions[3].decision != factoryv1.DecisionReject {
+				t.Fatalf("unexpected tool confirm reject decision: %+v", gotDecisions)
+			}
+
+			assertReactiveClean(t, tt)
+		})
+	}
+}
+
+func TestApprovalPanelFactoryDaemonSyncAndHumanDesktopDecide(t *testing.T) {
+	ctx := context.Background()
+	var (
+		mu              sync.Mutex
+		factoryDisabled bool
+		factoryPending  = map[string]factoryv1.ApprovalRecord{
+			"fg-human": {
+				ApprovalID:   "fg-human",
+				FactoryID:    "fac-1",
+				RunID:        "run-1",
+				ApprovalType: string(FactoryGateHuman),
+				RiskLevel:    factoryv1.RiskL3,
+				Status:       "pending",
+				Title:        "deploy_gate",
+				Summary:      "Human rollout gate",
+				Payload: json.RawMessage(`{
+					"gate_name":"deploy_gate",
+					"required_quorum":2,
+					"quorum_approved":1,
+					"default_choice":"ship",
+					"options":[
+						{"key":"A","value":"ship","label":"Ship"},
+						{"key":"R","value":"hold","label":"Hold"}
+					]
+				}`),
+			},
+			"fg-budget": {
+				ApprovalID:   "fg-budget",
+				FactoryID:    "fac-1",
+				RunID:        "run-1",
+				ApprovalType: string(FactoryGateBudgetOverride),
+				RiskLevel:    factoryv1.RiskL3,
+				Status:       "pending",
+				Title:        "Quota hard stop",
+				Payload: json.RawMessage(`{
+					"scope_type":"factory",
+					"scope_id":"fac-1",
+					"metric":"weighted_tokens",
+					"amount_observed":10500000,
+					"amount_limit":10000000,
+					"increase_weighted_tokens":5000000,
+					"increase_turns":40,
+					"display_usd_used_micro_cents":85000000
+				}`),
+			},
+			"fg-extra": {
+				ApprovalID:   "fg-extra",
+				FactoryID:    "fac-1",
+				RunID:        "run-2",
+				ApprovalType: string(FactoryGateSafePublish),
+				RiskLevel:    factoryv1.RiskL3,
+				Status:       "pending",
+				Title:        "Publish patch",
+				Payload: json.RawMessage(`{
+					"prompt":"Publish verified patch",
+					"extra":{
+						"stage_id":"publish_stage",
+						"branch":"factory/run/extra",
+						"pr_title":"fix: extra payload metadata",
+						"patch_digest":"sha256:abcdef012345",
+						"diff_preview":"+extra line",
+						"increase_weighted_tokens":999999,
+						"increase_turns":9
+					}
+				}`),
+			},
+		}
+		decisions []factoryv1.ApprovalDecideParams
+	)
+
+	srv := ipc.NewServer(ipc.ServerConfig{ServerName: "approvals-factory-test"})
+	srv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"approvals": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"prompts": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPermissionRulesList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"rules": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if factoryDisabled {
+			return nil, &rpcv1.Error{Code: rpcv1.CodeUnsupportedCapability, Message: "factory plugin is disabled"}
+		}
+		out := make([]factoryv1.ApprovalRecord, 0, len(factoryPending))
+		for _, id := range []string{"fg-human", "fg-budget", "fg-extra"} {
+			if rec, ok := factoryPending[id]; ok {
+				out = append(out, rec)
+			}
+		}
+		return factoryv1.ApprovalListResult{Approvals: out}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryApprovalDecide, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p factoryv1.ApprovalDecideParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		decisions = append(decisions, p)
+		delete(factoryPending, p.ApprovalID)
+		mu.Unlock()
+		return factoryv1.ApprovalDecideResult{OK: true, ApprovalID: p.ApprovalID, Status: "approved"}, nil
+	})
+	defer srv.CloseConnections()
+
+	c1, c2 := net.Pipe()
+	go func() { _ = srv.ServeConn(ctx, c2) }()
+	client := ipc.NewClient(c1, ipc.ClientConfig{})
+	defer func() { _ = client.Close() }()
+
+	st := NewState()
+	st.SetDaemonClient(client, "d:/dev/neowarp")
+	if err := st.SyncFromDaemon(ctx, client); err != nil {
+		t.Fatalf("SyncFromDaemon: %v", err)
+	}
+	if len(st.Pending.Peek()) != 3 {
+		t.Fatalf("expected 3 factory gate items synced, got %d", len(st.Pending.Peek()))
+	}
+	extraItem := st.Pending.Peek()[2]
+	if extraItem.StepID != "publish_stage" || extraItem.FactoryGate == nil ||
+		extraItem.FactoryGate.PublishBranch != "factory/run/extra" ||
+		extraItem.FactoryGate.PublishPRTitle != "fix: extra payload metadata" ||
+		extraItem.FactoryGate.PatchDigest != "sha256:abcdef012345" ||
+		extraItem.DiffPreview != "+extra line" {
+		t.Fatalf("payload.extra metadata failed to decode: %+v gate=%+v", extraItem, extraItem.FactoryGate)
+	}
+
+	tt := ui.NewTester(func() {
+		Panel(Props{
+			Tokens:   testTokens(theme.CampbellInput()),
+			State:    st,
+			Operator: "reviewer-bob",
+		})
+	}, 980, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	waitFrame := func(pred func() bool) bool {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if pred() {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		tt.Frame()
+		return pred()
+	}
+
+	if err := tt.Click("Select gate choice [R] Hold"); err != nil {
+		t.Fatalf("select choice [R] Hold: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("[A] Approve"); err != nil {
+		t.Fatalf("click [A] Approve: %v", err)
+	}
+	if !waitFrame(func() bool { return len(st.Pending.Peek()) == 2 }) {
+		t.Fatalf("expected fg-human resolved via daemon, pending=%+v", st.Pending.Peek())
+	}
+
+	if err := tt.Click("Approve Override"); err != nil {
+		t.Fatalf("click Approve Override: %v", err)
+	}
+	if !waitFrame(func() bool { return len(st.Pending.Peek()) == 1 }) {
+		t.Fatalf("expected fg-budget resolved via daemon, pending=%+v", st.Pending.Peek())
+	}
+
+	if err := tt.Click("Reject"); err != nil {
+		t.Fatalf("click Reject on fg-extra: %v", err)
+	}
+	if !waitFrame(func() bool { return len(st.Pending.Peek()) == 0 }) {
+		t.Fatalf("expected fg-extra rejected via daemon, pending=%+v", st.Pending.Peek())
+	}
+
+	mu.Lock()
+	if len(decisions) != 3 {
+		mu.Unlock()
+		t.Fatalf("expected 3 factory.approval.decide RPC calls, got %d", len(decisions))
+	}
+	d0, d1, d2 := decisions[0], decisions[1], decisions[2]
+	mu.Unlock()
+
+	if d0.ApprovalID != "fg-human" || d0.Decision != factoryv1.DecisionApprove ||
+		d0.CallerKind != factoryv1.CallerHumanDesktop || d0.RiskLevel != factoryv1.RiskL3 ||
+		d0.Actor != "reviewer-bob" || d0.Comment != "hold" {
+		t.Fatalf("unexpected human gate RPC payload: %+v", d0)
+	}
+	if d1.ApprovalID != "fg-budget" || d1.Decision != factoryv1.DecisionApprove ||
+		d1.CallerKind != factoryv1.CallerHumanDesktop || d1.RiskLevel != factoryv1.RiskL3 ||
+		d1.IncreaseWeightedTokens != 5_000_000 || d1.IncreaseTurns != 40 {
+		t.Fatalf("unexpected budget override RPC payload: %+v", d1)
+	}
+	if d2.ApprovalID != "fg-extra" || d2.Decision != factoryv1.DecisionReject ||
+		d2.CallerKind != factoryv1.CallerHumanDesktop ||
+		d2.IncreaseWeightedTokens != 0 || d2.IncreaseTurns != 0 {
+		t.Fatalf("reject must not carry override deltas: %+v", d2)
+	}
+
+	mu.Lock()
+	factoryDisabled = true
+	mu.Unlock()
+	if err := st.SyncFromDaemon(ctx, client); err != nil {
+		t.Fatalf("disabled factory plugin must not error SyncFromDaemon, got %v", err)
 	}
 	assertReactiveClean(t, tt)
 }

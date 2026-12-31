@@ -101,6 +101,63 @@ const (
 	EdgeDashed EdgeStyle = "dashed"
 )
 
+// NodeStatus enumerates live execution states rendered on interactive diagram nodes.
+type NodeStatus string
+
+const (
+	NodeStatusPending      NodeStatus = "pending"
+	NodeStatusRunning      NodeStatus = "running"
+	NodeStatusWaitingHuman NodeStatus = "waiting_human"
+	NodeStatusSucceeded    NodeStatus = "succeeded"
+	NodeStatusFailed       NodeStatus = "failed"
+	NodeStatusCancelled    NodeStatus = "cancelled"
+)
+
+// ParseNodeStatus normalizes raw stage or node status strings into a canonical NodeStatus.
+func ParseNodeStatus(raw string) NodeStatus {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pending", "queued", "scheduled_retry", "idle":
+		return NodeStatusPending
+	case "running", "active", "pausing", "in_progress":
+		return NodeStatusRunning
+	case "waiting_human", "waiting_gate", "waiting", "approval":
+		return NodeStatusWaitingHuman
+	case "succeeded", "success", "completed", "done":
+		return NodeStatusSucceeded
+	case "failed", "error", "timed_out", "interrupted":
+		return NodeStatusFailed
+	case "cancelled", "canceled", "skipped":
+		return NodeStatusCancelled
+	default:
+		return ""
+	}
+}
+
+// StatusTone maps a NodeStatus to the semantic diagram tone resolved from theme.DerivedPalette.
+func StatusTone(status NodeStatus) NodeTone {
+	switch status {
+	case NodeStatusRunning:
+		return ToneAccent
+	case NodeStatusWaitingHuman:
+		return ToneWarning
+	case NodeStatusSucceeded:
+		return ToneSuccess
+	case NodeStatusFailed:
+		return ToneError
+	default:
+		return ToneNeutral
+	}
+}
+
+// NodeRunState holds live per-node status, badge override, and active-edge highlighting state.
+type NodeRunState struct {
+	Status     NodeStatus
+	Badge      string
+	Detail     string
+	Active     bool
+	ActiveEdge bool
+}
+
 func ParseEdgeStyle(raw string) EdgeStyle {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "dashed", "dotted", "async", "back":
@@ -121,11 +178,12 @@ type NodeSpec struct {
 }
 
 type EdgeSpec struct {
-	From  string
-	To    string
-	Label string
-	Style EdgeStyle
-	Tone  NodeTone
+	From   string
+	To     string
+	Label  string
+	Style  EdgeStyle
+	Tone   NodeTone
+	Active bool
 }
 
 type GroupSpec struct {

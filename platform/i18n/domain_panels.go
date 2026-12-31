@@ -4,23 +4,48 @@ const (
 	KeyApprovalsActiveApprovalGrants                      Key = "approvals.active_approval_grants"
 	KeyApprovalsApprovals                                 Key = "approvals.approvals"
 	KeyApprovalsApproveFailed                             Key = "approvals.approve_failed"
+	KeyApprovalsApproveOverride                           Key = "approvals.approve_override"
 	KeyApprovalsApprovedSS                                Key = "approvals.approved_s_s"
+	KeyApprovalsChoiceApproveKey                          Key = "approvals.choice_approve_key"
+	KeyApprovalsChoiceRejectKey                           Key = "approvals.choice_reject_key"
 	KeyApprovalsCommandPreview                            Key = "approvals.command_preview"
 	KeyApprovalsDGrants                                   Key = "approvals.d_grants"
 	KeyApprovalsDPending                                  Key = "approvals.d_pending"
+	KeyApprovalsDeltaTokens                               Key = "approvals.delta_tokens"
+	KeyApprovalsDeltaTurns                                Key = "approvals.delta_turns"
 	KeyApprovalsDeniedS                                   Key = "approvals.denied_s"
 	KeyApprovalsDenyFailed                                Key = "approvals.deny_failed"
 	KeyApprovalsDiffPreview                               Key = "approvals.diff_preview"
+	KeyApprovalsDisplayUSDOnly                            Key = "approvals.display_usd_only"
+	KeyApprovalsDisplayUSDUsedOnly                        Key = "approvals.display_usd_used_only"
+	KeyApprovalsFactory                                   Key = "approvals.factory"
+	KeyApprovalsFactoryBudgetOverride                     Key = "approvals.factory_budget_override"
+	KeyApprovalsFactoryGate                               Key = "approvals.factory_gate"
+	KeyApprovalsFactoryHumanGate                          Key = "approvals.factory_human_gate"
+	KeyApprovalsFactorySafePublish                        Key = "approvals.factory_safe_publish"
+	KeyApprovalsFactoryToolConfirm                        Key = "approvals.factory_tool_confirm"
+	KeyApprovalsGateChoices                               Key = "approvals.gate_choices"
 	KeyApprovalsL3ActionsRequireExplicitSingle            Key = "approvals.l3_actions_require_explicit_single"
+	KeyApprovalsMetricTokens                              Key = "approvals.metric_tokens"
+	KeyApprovalsMetricTurns                               Key = "approvals.metric_turns"
 	KeyApprovalsNoPendingApprovalRequests                 Key = "approvals.no_pending_approval_requests"
+	KeyApprovalsPatchDigest                               Key = "approvals.patch_digest"
 	KeyApprovalsPriorApprovalGrantInvalidated             Key = "approvals.prior_approval_grant_invalidated"
+	KeyApprovalsPullRequest                               Key = "approvals.pull_request"
+	KeyApprovalsQuotaMetric                               Key = "approvals.quota_metric"
+	KeyApprovalsQuotaOverrideDelta                        Key = "approvals.quota_override_delta"
+	KeyApprovalsQuotaScope                                Key = "approvals.quota_scope"
+	KeyApprovalsQuotaUsage                                Key = "approvals.quota_usage"
+	KeyApprovalsQuorumProgress                            Key = "approvals.quorum_progress"
 	KeyApprovalsReApproval                                Key = "approvals.re_approval"
+	KeyApprovalsReject                                    Key = "approvals.reject"
 	KeyApprovalsRevoke                                    Key = "approvals.revoke"
 	KeyApprovalsRevokeFailed                              Key = "approvals.revoke_failed"
 	KeyApprovalsRevokedS                                  Key = "approvals.revoked_s"
 	KeyApprovalsRun                                       Key = "approvals.run"
 	KeyApprovalsSingleUse                                 Key = "approvals.single_use"
 	KeyApprovalsStep                                      Key = "approvals.step"
+	KeyApprovalsTargetSummary                             Key = "approvals.target_summary"
 	KeyApprovalsUsesD                                     Key = "approvals.uses_d"
 	KeyApprovalsWorktree                                  Key = "approvals.worktree"
 	KeyDeclarativeApplyRemote                             Key = "declarative.apply_remote"
@@ -247,23 +272,48 @@ func init() {
 		KeyApprovalsActiveApprovalGrants:                      {en: "Active Approval Grants", zh: "有效审批授权"},
 		KeyApprovalsApprovals:                                 {en: "Approvals", zh: "审批"},
 		KeyApprovalsApproveFailed:                             {en: "Approve failed: ", zh: "批准失败："},
+		KeyApprovalsApproveOverride:                           {en: "Approve Override", zh: "批准解锁"},
 		KeyApprovalsApprovedSS:                                {en: "Approved %s (%s)", zh: "已批准 %s（%s）"},
+		KeyApprovalsChoiceApproveKey:                          {en: "[A] Approve", zh: "[A] 批准"},
+		KeyApprovalsChoiceRejectKey:                           {en: "[R] Reject", zh: "[R] 驳回"},
 		KeyApprovalsCommandPreview:                            {en: "Command Preview", zh: "命令预览"},
 		KeyApprovalsDGrants:                                   {en: "%d grants", zh: "%d 已授权"},
 		KeyApprovalsDPending:                                  {en: "%d pending", zh: "%d 待审批"},
+		KeyApprovalsDeltaTokens:                               {en: "+%s tok", zh: "+%s Token"},
+		KeyApprovalsDeltaTurns:                                {en: "+%s turns", zh: "+%s 轮"},
 		KeyApprovalsDeniedS:                                   {en: "Denied %s", zh: "已拒绝 %s"},
 		KeyApprovalsDenyFailed:                                {en: "Deny failed: ", zh: "拒绝失败："},
 		KeyApprovalsDiffPreview:                               {en: "Diff Preview", zh: "Diff 预览"},
+		KeyApprovalsDisplayUSDOnly:                            {en: "Est. $%.2f / $%.2f (display only)", zh: "估算 $%.2f / $%.2f（仅供参考）"},
+		KeyApprovalsDisplayUSDUsedOnly:                        {en: "Est. $%.2f (display only)", zh: "估算 $%.2f（仅供参考）"},
+		KeyApprovalsFactory:                                   {en: "Factory", zh: "工厂"},
+		KeyApprovalsFactoryBudgetOverride:                     {en: "Quota Override", zh: "配额解锁"},
+		KeyApprovalsFactoryGate:                               {en: "Factory Gate", zh: "工厂门禁"},
+		KeyApprovalsFactoryHumanGate:                          {en: "Human Gate", zh: "人工门禁"},
+		KeyApprovalsFactorySafePublish:                        {en: "Safe Publish", zh: "安全发布"},
+		KeyApprovalsFactoryToolConfirm:                        {en: "Tool Confirmation", zh: "工具确认"},
+		KeyApprovalsGateChoices:                               {en: "Choices", zh: "可选决定"},
 		KeyApprovalsL3ActionsRequireExplicitSingle:            {en: "L3 actions require explicit single-use human approval.", zh: "L3 高风险操作需要单次明确的人工批准。"},
+		KeyApprovalsMetricTokens:                              {en: "Weighted Tokens", zh: "加权 Token"},
+		KeyApprovalsMetricTurns:                               {en: "Turns", zh: "轮次"},
 		KeyApprovalsNoPendingApprovalRequests:                 {en: "No pending approval requests.", zh: "当前没有待处理的审批请求。"},
+		KeyApprovalsPatchDigest:                               {en: "Patch Digest", zh: "补丁摘要"},
 		KeyApprovalsPriorApprovalGrantInvalidated:             {en: "Prior Approval Grant Invalidated", zh: "原有审批授权已失效"},
+		KeyApprovalsPullRequest:                               {en: "Pull Request", zh: "拉取请求"},
+		KeyApprovalsQuotaMetric:                               {en: "Metric", zh: "配额指标"},
+		KeyApprovalsQuotaOverrideDelta:                        {en: "Override Delta", zh: "提额增量"},
+		KeyApprovalsQuotaScope:                                {en: "Scope", zh: "作用域"},
+		KeyApprovalsQuotaUsage:                                {en: "Observed / Limit", zh: "已用 / 上限"},
+		KeyApprovalsQuorumProgress:                            {en: "Quorum %d / %d", zh: "法定人数 %d / %d"},
 		KeyApprovalsReApproval:                                {en: "Re-approval", zh: "需重新审批"},
+		KeyApprovalsReject:                                    {en: "Reject", zh: "驳回"},
 		KeyApprovalsRevoke:                                    {en: "Revoke", zh: "撤销授权"},
 		KeyApprovalsRevokeFailed:                              {en: "Revoke failed: ", zh: "撤销授权失败："},
 		KeyApprovalsRevokedS:                                  {en: "Revoked %s", zh: "已撤销授权 %s"},
 		KeyApprovalsRun:                                       {en: "Run", zh: "运行"},
 		KeyApprovalsSingleUse:                                 {en: "Single-use", zh: "单次有效"},
 		KeyApprovalsStep:                                      {en: "Step", zh: "步骤"},
+		KeyApprovalsTargetSummary:                             {en: "Target", zh: "作用目标"},
 		KeyApprovalsUsesD:                                     {en: "uses:%d", zh: "已用:%d"},
 		KeyApprovalsWorktree:                                  {en: "Worktree", zh: "工作树"},
 		KeyDeclarativeApplyRemote:                             {en: "Apply Remote", zh: "应用远程"},
