@@ -87,6 +87,11 @@ type liveTurnOrderEntry struct {
 	tool    *liveToolState
 }
 
+type liveSubagentMeta struct {
+	aliasID string
+	name    string
+}
+
 type liveTurnState struct {
 	mu                  sync.Mutex
 	toolEmitMu          sync.Mutex
@@ -101,6 +106,7 @@ type liveTurnState struct {
 	order               []liveTurnOrderEntry
 	activeText          map[string]*liveTextSegment
 	tools               map[string]*liveToolState
+	subagentMeta        map[string]liveSubagentMeta
 	speed               adapters.StreamSpeedTracker
 	stepSpeedCalibrated bool
 	lastUsage           *adapters.TokenUsage
@@ -123,6 +129,8 @@ type liveSessionEntry struct {
 	model                  string
 	effort                 string
 	contextWindow          int64
+	subagentMetaMu         sync.Mutex
+	subagentMeta           map[string]liveSubagentMeta
 	instructionsTokens     int64
 	lastTotalTokens        int64
 	lastUsageJSON          string
@@ -1796,6 +1804,28 @@ func (s *Service) handleLiveSubagentCompleted(
 	s.handleLiveSubagentStatus(ctx, sessionID, turn, ev, subStatus, lifecycle)
 }
 
+func mergeLiveSubagentMeta(
+	store *map[string]liveSubagentMeta,
+	prodID, aliasID, name string,
+) (string, string) {
+	if *store == nil {
+		*store = make(map[string]liveSubagentMeta)
+	}
+	meta := (*store)[prodID]
+	if aliasID != "" {
+		meta.aliasID = aliasID
+	} else {
+		aliasID = meta.aliasID
+	}
+	if name != "" {
+		meta.name = name
+	} else {
+		name = meta.name
+	}
+	(*store)[prodID] = meta
+	return aliasID, name
+}
+
 func (s *Service) handleLiveSubagentStatus(
 	ctx context.Context,
 	sessionID string,
@@ -1808,26 +1838,40 @@ func (s *Service) handleLiveSubagentStatus(
 	if prodID == "" || ctx.Err() != nil || s.isSessionClosed(sessionID) {
 		return
 	}
+	aliasID := strings.TrimSpace(ev.ItemID)
+	if aliasID == prodID {
+		aliasID = ""
+	}
+	name := strings.TrimSpace(ev.Detail)
+	turn.mu.Lock()
+	epoch := turn.epoch
+	running := turn.active && !turn.finished
+	turnClearGen := turn.clearGen
+	tid := turn.turnID
+	entry := turn.entry
+	if entry == nil {
+		aliasID, name = mergeLiveSubagentMeta(&turn.subagentMeta, prodID, aliasID, name)
+	}
+	turn.mu.Unlock()
+	if entry != nil {
+		entry.subagentMetaMu.Lock()
+		aliasID, name = mergeLiveSubagentMeta(&entry.subagentMeta, prodID, aliasID, name)
+		entry.subagentMetaMu.Unlock()
+	}
 	payload := map[string]any{
 		"subagent_status": subStatus,
 	}
 	if reason := strings.TrimSpace(ev.StopReason); reason != "" {
 		payload["stop_reason"] = strings.ToLower(reason)
 	}
-	if aliasID := strings.TrimSpace(ev.ItemID); aliasID != "" && aliasID != prodID {
+	if aliasID != "" {
 		payload["alias_id"] = aliasID
 	}
-	if name := strings.TrimSpace(ev.Detail); name != "" {
+	if name != "" {
 		payload["name"] = name
 	}
 	payloadRaw, _ := json.Marshal(payload)
 	payloadJSON := string(payloadRaw)
-	turn.mu.Lock()
-	epoch := turn.epoch
-	running := turn.active && !turn.finished
-	turnClearGen := turn.clearGen
-	tid := turn.turnID
-	turn.mu.Unlock()
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}

@@ -2477,6 +2477,7 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 		row, inv, ok := mapWireItemToChatRowWithSubagent(wire, decodeThumbs)
 		if inv != nil {
 			inv.promptEpoch = promptEpoch
+			inv.turnID = strings.TrimSpace(wire.TurnItemID)
 			batch.subagentInvokes = append(batch.subagentInvokes, *inv)
 		}
 		if !ok || row == nil {

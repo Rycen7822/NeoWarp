@@ -15,6 +15,7 @@ import (
 type subagentInvocation struct {
 	workerID    string
 	aliasID     string
+	turnID      string
 	name        string
 	prompt      string
 	summary     string
@@ -829,10 +830,88 @@ func reconcileSubagentKillRow(sess *chatui.SessionState, row *chatui.MessageRow)
 	}
 }
 
+func reconcileLegacyHistorySubagents(batch *mappedHistoryBatch) {
+	if batch == nil || len(batch.subagentInvokes) == 0 || len(batch.subagentItems) == 0 {
+		return
+	}
+	linkedAliases := make(map[string]bool)
+	explicitWorkerIDs := make(map[string]bool)
+	namedProducers := make(map[string]bool)
+	statusProducers := make(map[string]bool)
+	for _, inv := range batch.subagentInvokes {
+		if id := strings.TrimSpace(inv.workerID); id != "" && id != strings.TrimSpace(inv.aliasID) {
+			explicitWorkerIDs[id] = true
+		}
+	}
+	prodOrderByEpoch := make(map[int][]string)
+	seenProdEpoch := make(map[string]bool)
+	for _, item := range batch.subagentItems {
+		prodID := strings.TrimSpace(item.wire.ProducerAgentID)
+		if prodID == "" {
+			continue
+		}
+		if item.wire.Kind == journal.ItemKindStatus {
+			statusProducers[prodID] = true
+			_, aliasID, statusName := parseSubagentStatusMeta(item.wire.PayloadJSON, item.wire.LifecycleState)
+			if aliasID != "" {
+				linkedAliases[aliasID] = true
+				namedProducers[prodID] = true
+			}
+			if statusName != "" && statusName != prodID {
+				namedProducers[prodID] = true
+			}
+		}
+		ek := fmt.Sprintf("%d:%s", item.promptEpoch, prodID)
+		if !seenProdEpoch[ek] {
+			seenProdEpoch[ek] = true
+			prodOrderByEpoch[item.promptEpoch] = append(prodOrderByEpoch[item.promptEpoch], prodID)
+		}
+	}
+
+	orphanInvIdxByEpoch := make(map[int][]int)
+	for i, inv := range batch.subagentInvokes {
+		wid := strings.TrimSpace(inv.workerID)
+		aid := strings.TrimSpace(inv.aliasID)
+		if wid == "" || wid != aid || inv.status != "running" || linkedAliases[aid] {
+			continue
+		}
+		orphanInvIdxByEpoch[inv.promptEpoch] = append(orphanInvIdxByEpoch[inv.promptEpoch], i)
+	}
+	cloned := false
+	for ep, invIdxs := range orphanInvIdxByEpoch {
+		var orphanProds []string
+		for _, prodID := range prodOrderByEpoch[ep] {
+			if !statusProducers[prodID] || explicitWorkerIDs[prodID] || namedProducers[prodID] {
+				continue
+			}
+			orphanProds = append(orphanProds, prodID)
+		}
+		n := min(len(invIdxs), len(orphanProds))
+		if n > 0 && !cloned {
+			batch.subagentInvokes = slices.Clone(batch.subagentInvokes)
+			cloned = true
+		}
+		for k := 0; k < n; k++ {
+			batch.subagentInvokes[invIdxs[k]].workerID = orphanProds[k]
+		}
+	}
+}
+
 func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHistoryBatch, olderHistory bool) {
 	if sess == nil {
 		return
 	}
+	reconcileLegacyHistorySubagents(&batch)
+
+	settledTurnOrder := make(map[string]int, len(batch.settledTurns))
+	for i, tid := range batch.settledTurns {
+		if tid = strings.TrimSpace(tid); tid != "" {
+			settledTurnOrder[tid] = i
+		}
+	}
+	lastSettledIdx := len(batch.settledTurns) - 1
+	sessionIdle := !sess.Busy.Peek()
+
 	maxEpochByID := make(map[string]int, len(batch.subagentInvokes)+len(batch.subagentItems))
 	recordEpoch := func(id string, ep int) {
 		id = strings.TrimSpace(id)
@@ -863,7 +942,13 @@ func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHisto
 		return ep < batch.latestPromptEpoch
 	}
 	for _, inv := range batch.subagentInvokes {
-		syncSubagentFromInvocationWithDock(sess, inv, true, isDismissed(inv.workerID, inv.aliasID), olderHistory)
+		dismissed := isDismissed(inv.workerID, inv.aliasID)
+		if !dismissed && sessionIdle && inv.status == "running" && inv.workerID == inv.aliasID {
+			if idx, ok := settledTurnOrder[inv.turnID]; ok && idx < lastSettledIdx {
+				inv.status = "done"
+			}
+		}
+		syncSubagentFromInvocationWithDock(sess, inv, true, dismissed, olderHistory)
 	}
 	for _, item := range batch.subagentItems {
 		applySubagentWireItemWithDock(sess, item.wire, true, isDismissed(item.wire.ProducerAgentID, ""), olderHistory)

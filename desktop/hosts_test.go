@@ -6551,6 +6551,150 @@ func TestSubagentDockClearedOnNewPromptAndHistoryReplay(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
+func TestHistorySubagentsReconcileLegacyOrphanInvocations(t *testing.T) {
+	t.Run("legacy_wiped_status_reconciles_three_completed_subagents", func(t *testing.T) {
+		sess := chatui.NewSessionState("legacy-sub", "Legacy")
+		batch := mapHistoryItemsToBatch([]chatHistoryItem{
+			{
+				ItemID:         "u-1",
+				Kind:           journal.ItemKindMessage,
+				Role:           "user",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"text":"Simplify and push"}`,
+			},
+			{
+				ItemID:         "call-1",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"Core Edge Plugins Simplifier","Prompt":"Simplify core"}}`,
+			},
+			{
+				ItemID:         "call-2",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"Desktop Pollers DX11 Simplifier","Prompt":"Simplify desktop"}}`,
+			},
+			{
+				ItemID:         "call-3",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"UI Bloub Shimmer Simplifier","Prompt":"Simplify UI"}}`,
+			},
+			{
+				ItemID:          "sub-status:286fc3b8-56d2-4d71-ab9a-2fd24b0e4e24",
+				Kind:            journal.ItemKindStatus,
+				Role:            "system",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "completed",
+				ProducerAgentID: "286fc3b8-56d2-4d71-ab9a-2fd24b0e4e24",
+				PayloadJSON:     `{"subagent_status":"done","stop_reason":"done"}`,
+			},
+			{
+				ItemID:          "sub-status:6b9bcc49-1dd9-4ae3-a12e-85bef6bdbe3a",
+				Kind:            journal.ItemKindStatus,
+				Role:            "system",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "completed",
+				ProducerAgentID: "6b9bcc49-1dd9-4ae3-a12e-85bef6bdbe3a",
+				PayloadJSON:     `{"subagent_status":"done","stop_reason":"done"}`,
+			},
+			{
+				ItemID:          "sub-status:ee042d64-1032-4236-9927-3e7cd6ee4318",
+				Kind:            journal.ItemKindStatus,
+				Role:            "system",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "completed",
+				ProducerAgentID: "ee042d64-1032-4236-9927-3e7cd6ee4318",
+				PayloadJSON:     `{"subagent_status":"done","stop_reason":"done"}`,
+			},
+			{
+				ItemID:          "child-msg-1",
+				Kind:            journal.ItemKindMessage,
+				Role:            "assistant",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "completed",
+				ProducerAgentID: "ee042d64-1032-4236-9927-3e7cd6ee4318",
+				PayloadJSON:     `{"text":"Simplification complete and verified"}`,
+			},
+		}, false)
+
+		applyHistorySubagentsToSession(sess, batch, false)
+		workers := sess.Workers.Peek()
+		if len(workers) != 3 {
+			t.Fatalf("expected 3 reconciled workers (no duplicates), got %d: %+v", len(workers), workers)
+		}
+		want := []struct {
+			id   string
+			name string
+		}{
+			{"286fc3b8-56d2-4d71-ab9a-2fd24b0e4e24", "Core Edge Plugins Simplifier"},
+			{"6b9bcc49-1dd9-4ae3-a12e-85bef6bdbe3a", "Desktop Pollers DX11 Simplifier"},
+			{"ee042d64-1032-4236-9927-3e7cd6ee4318", "UI Bloub Shimmer Simplifier"},
+		}
+		for i, w := range workers {
+			if w.ID != want[i].id || w.Name != want[i].name || w.Status != "done" {
+				t.Fatalf("worker[%d] = {id:%q name:%q status:%q}, want {id:%q name:%q status:done}",
+					i, w.ID, w.Name, w.Status, want[i].id, want[i].name)
+			}
+			if w.Transcript != nil && w.Transcript.Busy.Peek() {
+				t.Fatalf("worker[%d] transcript should not be busy", i)
+			}
+		}
+	})
+
+	t.Run("active_background_subagent_stays_running_on_idle_parent", func(t *testing.T) {
+		sess := chatui.NewSessionState("bg-sub", "BG")
+		batch := mapHistoryItemsToBatch([]chatHistoryItem{
+			{
+				ItemID:         "u-1",
+				Kind:           journal.ItemKindMessage,
+				Role:           "user",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"text":"Run background check"}`,
+			},
+			{
+				ItemID:         "call-bg-1",
+				Kind:           journal.ItemKindToolCall,
+				Role:           "tool",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"BG Worker","Prompt":"Work"}}`,
+			},
+			{
+				ItemID:          "sub-status:uuid-bg-1",
+				Kind:            journal.ItemKindStatus,
+				Role:            "system",
+				TurnItemID:      "turn-1",
+				LifecycleState:  "running",
+				ProducerAgentID: "uuid-bg-1",
+				PayloadJSON:     `{"subagent_status":"running","alias_id":"call-bg-1","name":"BG Worker"}`,
+			},
+			{
+				ItemID:         "turn-1",
+				Kind:           journal.ItemKindTurn,
+				Role:           "system",
+				TurnItemID:     "turn-1",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"duration_ms":1200}`,
+			},
+		}, false)
+
+		applyHistorySubagentsToSession(sess, batch, false)
+		workers := sess.Workers.Peek()
+		if len(workers) != 1 || workers[0].ID != "uuid-bg-1" || workers[0].Name != "BG Worker" || workers[0].Status != "running" {
+			t.Fatalf("expected active background subagent to stay running, got %+v", workers)
+		}
+	})
+}
+
 func TestAsyncSubagentLaunchStaysRunningUntilCompletedAndCoexistsWithSwarmTab(t *testing.T) {
 	loadGhosttyForTest(t)
 

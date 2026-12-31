@@ -6650,3 +6650,66 @@ func TestStreamEvictionCleansCommittedMetaAndPreservesConcurrentDelta(t *testing
 		t.Fatal("expected committed eviction to delete st.meta for item-1")
 	}
 }
+
+func TestLiveSubagentStatusPreservesAliasAndNameOnCompletion(t *testing.T) {
+	ctx := context.Background()
+	db := openChatTestDB(t)
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-sub-meta",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "agy",
+		Epoch:        "ep-1",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	entry := &liveSessionEntry{}
+	turn1 := &liveTurnState{entry: entry, epoch: "ep-1", turnID: "turn-1", active: true}
+	turn2 := &liveTurnState{entry: entry, epoch: "ep-1", turnID: "turn-2", active: false, finished: true}
+	prodID := "286fc3b8-56d2-4d71-ab9a-2fd24b0e4e24"
+
+	svc.handleLiveSubagentStatus(ctx, "s-sub-meta", turn1, adapters.SessionEvent{
+		Kind:            adapters.EventTurnStarted,
+		ItemID:          "call-sub-1",
+		ProducerAgentID: prodID,
+		Detail:          "Core Edge Plugins Simplifier",
+	}, "running", "running")
+
+	svc.handleLiveSubagentCompleted(ctx, "s-sub-meta", turn2, adapters.SessionEvent{
+		Kind:            adapters.EventTurnCompleted,
+		ProducerAgentID: prodID,
+		StopReason:      "done",
+	})
+
+	page, err := svc.journal.ReadHistoryPage(ctx, "s-sub-meta", chatjournal.HistoryPageRequest{Epoch: "ep-1", Limit: 50})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage: %v", err)
+	}
+	var gotPayload string
+	for _, it := range page.Items {
+		if it.ItemID == "sub-status:"+prodID {
+			gotPayload = it.PayloadJSON
+		}
+	}
+	if gotPayload == "" {
+		t.Fatal("missing persisted sub-status item")
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(gotPayload), &parsed); err != nil {
+		t.Fatalf("unmarshal payload %q: %v", gotPayload, err)
+	}
+	if parsed["subagent_status"] != "done" ||
+		parsed["alias_id"] != "call-sub-1" ||
+		parsed["name"] != "Core Edge Plugins Simplifier" {
+		t.Fatalf("unexpected persisted sub-status payload: %+v", parsed)
+	}
+}

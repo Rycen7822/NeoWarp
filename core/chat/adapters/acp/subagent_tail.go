@@ -34,6 +34,11 @@ type acpPendingSubagentLaunch struct {
 	prompt     string
 }
 
+type acpSubagentMeta struct {
+	aliasID string
+	name    string
+}
+
 type acpSubagentTailer struct {
 	watcher      *adapters.SubagentWatcher
 	wslDistro    string
@@ -50,6 +55,7 @@ type acpSubagentTailer struct {
 	pendingLaunches []acpPendingSubagentLaunch
 	trackedAgents   map[string]bool
 	completedAgents map[string]bool
+	agentMeta       map[string]acpSubagentMeta
 }
 
 func newACPSubagentTailer(
@@ -65,6 +71,7 @@ func newACPSubagentTailer(
 		parentWakeCh:    make(chan struct{}, 1),
 		trackedAgents:   make(map[string]bool),
 		completedAgents: make(map[string]bool),
+		agentMeta:       make(map[string]acpSubagentMeta),
 	}
 }
 
@@ -251,19 +258,33 @@ func (t *acpSubagentTailer) sessionID() string {
 }
 
 func (t *acpSubagentTailer) emitSubagentRunning(agentID, aliasID, name string) {
-	if t == nil || t.emit == nil || strings.TrimSpace(agentID) == "" {
+	cleanID := strings.TrimSpace(agentID)
+	if t == nil || t.emit == nil || cleanID == "" {
 		return
 	}
+	cleanAlias := strings.TrimSpace(aliasID)
+	cleanName := strings.TrimSpace(name)
 	t.mu.Lock()
-	delete(t.completedAgents, agentID)
-	t.trackedAgents[agentID] = true
+	delete(t.completedAgents, cleanID)
+	t.trackedAgents[cleanID] = true
+	if t.agentMeta == nil {
+		t.agentMeta = make(map[string]acpSubagentMeta)
+	}
+	meta := t.agentMeta[cleanID]
+	if cleanAlias != "" && cleanAlias != cleanID {
+		meta.aliasID = cleanAlias
+	}
+	if cleanName != "" {
+		meta.name = cleanName
+	}
+	t.agentMeta[cleanID] = meta
 	t.mu.Unlock()
 	t.emit(adapters.SessionEvent{
 		Kind:            adapters.EventTurnStarted,
 		SessionID:       t.sessionID(),
-		ItemID:          strings.TrimSpace(aliasID),
-		ProducerAgentID: strings.TrimSpace(agentID),
-		Detail:          strings.TrimSpace(name),
+		ItemID:          meta.aliasID,
+		ProducerAgentID: cleanID,
+		Detail:          meta.name,
 	})
 }
 
@@ -278,6 +299,7 @@ func (t *acpSubagentTailer) emitSubagentCompleted(agentID, stopReason string) {
 		return
 	}
 	t.completedAgents[cleanID] = true
+	meta := t.agentMeta[cleanID]
 	t.mu.Unlock()
 	if strings.TrimSpace(stopReason) == "" {
 		stopReason = "done"
@@ -285,7 +307,9 @@ func (t *acpSubagentTailer) emitSubagentCompleted(agentID, stopReason string) {
 	t.emit(adapters.SessionEvent{
 		Kind:            adapters.EventTurnCompleted,
 		SessionID:       t.sessionID(),
+		ItemID:          meta.aliasID,
 		ProducerAgentID: cleanID,
+		Detail:          meta.name,
 		StopReason:      stopReason,
 	})
 }

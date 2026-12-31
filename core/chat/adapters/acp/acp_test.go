@@ -4324,3 +4324,26 @@ func TestACPSubagentTailerAdaptiveBackoffAndReset(t *testing.T) {
 		t.Fatal("timed out waiting for second delta after backoff")
 	}
 }
+
+func TestACPSubagentTailerPreservesAliasAndNameOnCompletion(t *testing.T) {
+	var events []adapters.SessionEvent
+	tailer := newACPSubagentTailer("", func() string { return "p-meta" }, func(ev adapters.SessionEvent) {
+		events = append(events, ev)
+	})
+	defer tailer.stopAll()
+
+	tailer.emitSubagentRunning("286fc3b8-56d2-4d71-ab9a-2fd24b0e4e24", "call-sub-1", "Core Edge Plugins Simplifier")
+	tailer.emitSubagentCompleted("286fc3b8-56d2-4d71-ab9a-2fd24b0e4e24", "done")
+
+	if len(events) != 2 {
+		t.Fatalf("events count = %d, want 2: %+v", len(events), events)
+	}
+	doneEv := events[1]
+	if doneEv.Kind != adapters.EventTurnCompleted ||
+		doneEv.ProducerAgentID != "286fc3b8-56d2-4d71-ab9a-2fd24b0e4e24" ||
+		doneEv.ItemID != "call-sub-1" ||
+		doneEv.Detail != "Core Edge Plugins Simplifier" ||
+		doneEv.StopReason != "done" {
+		t.Fatalf("unexpected completion event: %+v", doneEv)
+	}
+}
