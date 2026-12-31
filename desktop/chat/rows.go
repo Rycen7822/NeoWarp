@@ -3139,10 +3139,11 @@ func renderSingleToolBlock(
 			fileText = baseName(linkPath)
 			rangeSuffix = formatFileLineRange(linkLine, linkEndLine)
 		}
-		rangeInk := ct.BodyInk
+		textInk := ct.BodyInk
 		if live {
-			rangeInk = ct.MutedInk
+			textInk = ct.MutedInk
 		}
+		rangeInk := ct.MutedInk
 		cleanLinkPath := normalizeChatFilePath(linkPath)
 		if actions != nil && cleanLinkPath != "" {
 			geminiDoc := isGeminiArtifactPath(cleanLinkPath)
@@ -3180,7 +3181,7 @@ func renderSingleToolBlock(
 				applyStaticTextShimmer(pathEl, live, ct)
 				if rangeSuffix != "" {
 					rangeEl := ui.Text(rangeSuffix).Style(
-						ct.tabularSansStyle(ct.BodySize, s.Regular),
+						ct.tabularSansStyle(ct.CaptionSize, s.Regular),
 						s.TextColor(rangeInk),
 						s.NoWrap(true),
 						s.NoShrink(true),
@@ -3190,15 +3191,31 @@ func renderSingleToolBlock(
 			})
 			return
 		}
-		pathEl := ui.Text(fileText+rangeSuffix).Style(
-			ct.sansStyle(ct.BodySize, s.Regular),
-			s.TextColor(rangeInk),
-			s.SingleLine(true),
+		ui.Row().Style(
+			s.Align(s.Center),
 			s.MinWidth(0),
 			s.Shrink(1),
 			s.Overflow(s.Clip),
-		)
-		applyStaticTextShimmer(pathEl, live, ct)
+		).Children(func() {
+			pathEl := ui.Text(fileText).Style(
+				ct.sansStyle(ct.BodySize, s.Regular),
+				s.TextColor(textInk),
+				s.SingleLine(true),
+				s.MinWidth(0),
+				s.Shrink(1),
+				s.Overflow(s.Clip),
+			)
+			applyStaticTextShimmer(pathEl, live, ct)
+			if rangeSuffix != "" {
+				rangeEl := ui.Text(rangeSuffix).Style(
+					ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+					s.TextColor(rangeInk),
+					s.NoWrap(true),
+					s.NoShrink(true),
+				)
+				applyStaticTextShimmer(rangeEl, live, ct)
+			}
+		})
 	}
 
 	triggerLabel := func() string {
