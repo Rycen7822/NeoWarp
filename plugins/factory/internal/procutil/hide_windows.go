@@ -1,6 +1,6 @@
 //go:build windows
 
-package safeoutputs
+package procutil
 
 import (
 	"os/exec"
@@ -9,7 +9,8 @@ import (
 
 const winCreateNoWindow uint32 = 0x08000000
 
-func hideSubprocessWindow(cmd *exec.Cmd) {
+// HideWindow configures cmd to run without creating a visible console window on Windows.
+func HideWindow(cmd *exec.Cmd) {
 	if cmd == nil {
 		return
 	}

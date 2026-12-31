@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/plugins/factory/blueprint"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 )
 
 // Sentinel errors returned by fail-closed skill scanning and default-branch policy loading.
@@ -471,7 +472,7 @@ func LoadDefaultBranchPolicyFile(ctx context.Context, repoDir, defaultBranch, re
 		fmt.Sprintf("refs/heads/%s:%s", def, cleanRel),
 	)
 	cmd.Env = append(cmd.Environ(), "GIT_ALLOW_PROTOCOL=", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
-	hideSubprocessWindow(cmd)
+	procutil.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

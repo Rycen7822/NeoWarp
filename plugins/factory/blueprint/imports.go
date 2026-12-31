@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 )
 
@@ -190,28 +191,7 @@ type resolvedImportAlias struct {
 }
 
 func loadImportsDir(rootDir string, dst map[string]*rawImportDoc) error {
-	base := filepath.Join(rootDir, "imports")
-	entries, exists, err := readDirNoSymlink(rootDir, base)
-	if err != nil || !exists {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() || !isYAMLFile(e.Name()) {
-			continue
-		}
-		alias := trimYAMLExt(e.Name())
-		p := filepath.Join(base, e.Name())
-		raw, err := readFileNoSymlink(rootDir, p)
-		if err != nil {
-			return err
-		}
-		doc, err := parseImportYAML(alias, p, raw)
-		if err != nil {
-			return err
-		}
-		dst[alias] = doc
-	}
-	return nil
+	return loadYAMLFilesDir(rootDir, "imports", false, dst, parseImportYAML)
 }
 
 func parseImportYAML(alias, path string, raw []byte) (*rawImportDoc, error) {
@@ -929,7 +909,7 @@ func runGitOutput(ctx context.Context, dir string, args ...string) (string, erro
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LFS_SKIP_SMUDGE=1")
-	configureSubprocess(cmd)
+	procutil.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -360,14 +360,12 @@ func pollRunDetailUntil(
 	return last
 }
 
-func readAllStageLogEvents(
-	t *testing.T,
+func tryReadAllStageLogEvents(
 	ctx context.Context,
 	h *factoryhost.Host,
 	factoryID string,
 	stageRunID string,
-) []e2eStreamEvent {
-	t.Helper()
+) ([]e2eStreamEvent, error) {
 	var (
 		offset int64
 		buf    strings.Builder
@@ -380,7 +378,7 @@ func readAllStageLogEvents(
 			"offset":       offset,
 			"max_bytes":    64 * 1024,
 		}, &chunk); err != nil {
-			t.Fatalf("factory.stage.logs: %v", err)
+			return nil, fmt.Errorf("factory.stage.logs: %w", err)
 		}
 		buf.WriteString(chunk.Data)
 		if chunk.EOF || chunk.NextOffset <= offset {
@@ -396,9 +394,24 @@ func readAllStageLogEvents(
 		}
 		var ev e2eStreamEvent
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			t.Fatalf("unmarshal stage log line %q: %v", line, err)
+			return nil, fmt.Errorf("unmarshal stage log line %q: %w", line, err)
 		}
 		events = append(events, ev)
+	}
+	return events, nil
+}
+
+func readAllStageLogEvents(
+	t *testing.T,
+	ctx context.Context,
+	h *factoryhost.Host,
+	factoryID string,
+	stageRunID string,
+) []e2eStreamEvent {
+	t.Helper()
+	events, err := tryReadAllStageLogEvents(ctx, h, factoryID, stageRunID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return events
 }
@@ -1223,8 +1236,8 @@ blueprint:
 		if err := h1.Call(ctx, "factory", factoryv1.MethodFactoryRunGet, map[string]any{"run_id": startRes.RunID}, &det); err == nil {
 			for _, st := range det.Stages {
 				if st.StageKey == "implement" && st.ConversationID != "" {
-					evs := readAllStageLogEvents(t, ctx, h1, "fac-sxs", st.StageRunID)
-					if len(evs) >= 3 {
+					evs, err := tryReadAllStageLogEvents(ctx, h1, "fac-sxs", st.StageRunID)
+					if err == nil && len(evs) >= 3 {
 						implStageID = st.StageRunID
 						break
 					}

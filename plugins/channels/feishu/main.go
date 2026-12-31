@@ -245,129 +245,113 @@ func newSurfaceRefResult(ref ExternalRef, rolledOver bool) SurfaceRefResult {
 	}
 }
 
-func (p *Plugin) handleSurfacePublish(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
-	var params SurfacePublishParams
+func withCardKitReq[Req any](
+	p *Plugin,
+	method string,
+	raw json.RawMessage,
+	fn func(ck *CardKitService, params Req) (any, *RPCError),
+) (any, *RPCError) {
+	var params Req
 	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, &RPCError{Code: -32602, Message: "invalid surface.publish params: " + err.Error()}
+		return nil, &RPCError{Code: -32602, Message: "invalid " + method + " params: " + err.Error()}
 	}
 	ck, rpcErr := p.requireCardKit()
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if params.Snapshot.SurfaceID == "" {
-		params.Snapshot.SurfaceID = params.SurfaceID
-	}
+	return fn(ck, params)
+}
 
-	var ref ExternalRef
-	compiled, err := CompileSurface(ctx, params.Snapshot, CompileOptions{
-		MaxChartPoints: DefaultMaxChartPoints,
-		ImageResolver:  p.makeImageResolver(ck, params.Snapshot.SurfaceID, &ref),
+func (p *Plugin) handleSurfacePublish(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
+	return withCardKitReq(p, "surface.publish", raw, func(ck *CardKitService, params SurfacePublishParams) (any, *RPCError) {
+		if params.Snapshot.SurfaceID == "" {
+			params.Snapshot.SurfaceID = params.SurfaceID
+		}
+		var ref ExternalRef
+		compiled, err := CompileSurface(ctx, params.Snapshot, CompileOptions{
+			MaxChartPoints: DefaultMaxChartPoints,
+			ImageResolver:  p.makeImageResolver(ck, params.Snapshot.SurfaceID, &ref),
+		})
+		if err != nil {
+			return nil, &RPCError{Code: -32001, Message: err.Error()}
+		}
+		published, err := ck.PublishCard(ctx, params.TargetThread(), params.ReceiveIDType, compiled.JSON, ref)
+		if err != nil {
+			return nil, &RPCError{Code: -32002, Message: err.Error()}
+		}
+		return newSurfaceRefResult(published, false), nil
 	})
-	if err != nil {
-		return nil, &RPCError{Code: -32001, Message: err.Error()}
-	}
-	published, err := ck.PublishCard(ctx, params.TargetThread(), params.ReceiveIDType, compiled.JSON, ref)
-	if err != nil {
-		return nil, &RPCError{Code: -32002, Message: err.Error()}
-	}
-	return newSurfaceRefResult(published, false), nil
 }
 
 func (p *Plugin) handleSurfaceUpdate(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
-	var params SurfaceUpdateParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, &RPCError{Code: -32602, Message: "invalid surface.update params: " + err.Error()}
-	}
-	ck, rpcErr := p.requireCardKit()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	if params.Snapshot.SurfaceID == "" {
-		params.Snapshot.SurfaceID = params.SurfaceID
-	}
-
-	ref := ParseExternalRef(params.RawExternalRef())
-	compiled, err := CompileSurface(ctx, params.Snapshot, CompileOptions{
-		MaxChartPoints: DefaultMaxChartPoints,
-		ImageResolver:  p.makeImageResolver(ck, params.Snapshot.SurfaceID, &ref),
+	return withCardKitReq(p, "surface.update", raw, func(ck *CardKitService, params SurfaceUpdateParams) (any, *RPCError) {
+		if params.Snapshot.SurfaceID == "" {
+			params.Snapshot.SurfaceID = params.SurfaceID
+		}
+		ref := ParseExternalRef(params.RawExternalRef())
+		compiled, err := CompileSurface(ctx, params.Snapshot, CompileOptions{
+			MaxChartPoints: DefaultMaxChartPoints,
+			ImageResolver:  p.makeImageResolver(ck, params.Snapshot.SurfaceID, &ref),
+		})
+		if err != nil {
+			return nil, &RPCError{Code: -32001, Message: err.Error()}
+		}
+		updated, rolledOver, err := ck.UpdateSurfaceCard(ctx, params.TargetThread(), params.ReceiveIDType, compiled.JSON, ref)
+		if err != nil {
+			return nil, &RPCError{Code: -32002, Message: err.Error()}
+		}
+		return newSurfaceRefResult(updated, rolledOver), nil
 	})
-	if err != nil {
-		return nil, &RPCError{Code: -32001, Message: err.Error()}
-	}
-
-	updated, rolledOver, err := ck.UpdateSurfaceCard(ctx, params.TargetThread(), params.ReceiveIDType, compiled.JSON, ref)
-	if err != nil {
-		return nil, &RPCError{Code: -32002, Message: err.Error()}
-	}
-	return newSurfaceRefResult(updated, rolledOver), nil
 }
 
 func (p *Plugin) handleSurfaceAlert(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
-	var params SurfaceAlertParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, &RPCError{Code: -32602, Message: "invalid surface.alert params: " + err.Error()}
-	}
-	ck, rpcErr := p.requireCardKit()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	cardJSON, err := CompileAlertCard(params)
-	if err != nil {
-		return nil, &RPCError{Code: -32001, Message: err.Error()}
-	}
-	published, err := ck.PublishCard(ctx, params.TargetThread(), params.ReceiveIDType, cardJSON, ExternalRef{})
-	if err != nil {
-		return nil, &RPCError{Code: -32002, Message: err.Error()}
-	}
-	rawRef := published.MarshalJSONString()
-	return SurfaceAlertResult{
-		Delivered:   true,
-		CardID:      published.CardID,
-		MessageID:   published.MessageID,
-		ExternalRef: json.RawMessage(rawRef),
-	}, nil
+	return withCardKitReq(p, "surface.alert", raw, func(ck *CardKitService, params SurfaceAlertParams) (any, *RPCError) {
+		cardJSON, err := CompileAlertCard(params)
+		if err != nil {
+			return nil, &RPCError{Code: -32001, Message: err.Error()}
+		}
+		published, err := ck.PublishCard(ctx, params.TargetThread(), params.ReceiveIDType, cardJSON, ExternalRef{})
+		if err != nil {
+			return nil, &RPCError{Code: -32002, Message: err.Error()}
+		}
+		rawRef := published.MarshalJSONString()
+		return SurfaceAlertResult{
+			Delivered:   true,
+			CardID:      published.CardID,
+			MessageID:   published.MessageID,
+			ExternalRef: json.RawMessage(rawRef),
+		}, nil
+	})
 }
 
 func (p *Plugin) handleChatReply(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
-	var params ChatReplyParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, &RPCError{Code: -32602, Message: "invalid chat.reply params: " + err.Error()}
-	}
-	ck, rpcErr := p.requireCardKit()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	res, err := ck.HandleChatReply(ctx, params)
-	if err != nil {
-		return nil, &RPCError{Code: -32002, Message: err.Error()}
-	}
-	return res, nil
+	return withCardKitReq(p, "chat.reply", raw, func(ck *CardKitService, params ChatReplyParams) (any, *RPCError) {
+		res, err := ck.HandleChatReply(ctx, params)
+		if err != nil {
+			return nil, &RPCError{Code: -32002, Message: err.Error()}
+		}
+		return res, nil
+	})
 }
 
 func (p *Plugin) handleApprovalPrompt(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
-	var params ApprovalPromptParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, &RPCError{Code: -32602, Message: "invalid approval.prompt params: " + err.Error()}
-	}
-	ck, rpcErr := p.requireCardKit()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	cardJSON, err := CompileApprovalCard(params)
-	if err != nil {
-		return nil, &RPCError{Code: -32001, Message: err.Error()}
-	}
-	published, err := ck.PublishCard(ctx, params.TargetThread(), params.ReceiveIDType, cardJSON, ExternalRef{})
-	if err != nil {
-		return nil, &RPCError{Code: -32002, Message: err.Error()}
-	}
-	rawRef := published.MarshalJSONString()
-	return ApprovalPromptResult{
-		CardID:          published.CardID,
-		MessageID:       published.MessageID,
-		ExternalRefJSON: rawRef,
-		ExternalRef:     json.RawMessage(rawRef),
-	}, nil
+	return withCardKitReq(p, "approval.prompt", raw, func(ck *CardKitService, params ApprovalPromptParams) (any, *RPCError) {
+		cardJSON, err := CompileApprovalCard(params)
+		if err != nil {
+			return nil, &RPCError{Code: -32001, Message: err.Error()}
+		}
+		published, err := ck.PublishCard(ctx, params.TargetThread(), params.ReceiveIDType, cardJSON, ExternalRef{})
+		if err != nil {
+			return nil, &RPCError{Code: -32002, Message: err.Error()}
+		}
+		rawRef := published.MarshalJSONString()
+		return ApprovalPromptResult{
+			CardID:          published.CardID,
+			MessageID:       published.MessageID,
+			ExternalRefJSON: rawRef,
+			ExternalRef:     json.RawMessage(rawRef),
+		}, nil
+	})
 }
 
 func (p *Plugin) handleShutdown(ctx context.Context, raw json.RawMessage) (any, *RPCError) {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/store"
 )
@@ -456,7 +457,7 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "git", args...)
 	cmd.Dir = dir
-	hideSubprocessWindow(cmd)
+	procutil.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

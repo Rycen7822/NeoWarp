@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 )
 
@@ -385,7 +386,7 @@ func initSafeRepo(t *testing.T) string {
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	hideSubprocessWindow(cmd)
+	procutil.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))

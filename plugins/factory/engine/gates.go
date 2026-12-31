@@ -297,11 +297,11 @@ func (s *Service) DecideApproval(ctx context.Context, req ApprovalDecideRequest)
 	if req.ApprovalID == "" || req.Actor == "" {
 		return ApprovalDecideResult{}, fmt.Errorf("%w: approval_id and actor are required", store.ErrInvalidArgument)
 	}
-	decision, ok := parseGateDecision(req.Decision)
+	decision, ok := model.ParseApprovalDecision(req.Decision)
 	if !ok {
 		return ApprovalDecideResult{}, fmt.Errorf("%w: invalid approval decision %q", store.ErrInvalidArgument, req.Decision)
 	}
-	channel, ok := callerChannel(req.CallerKind)
+	channel, ok := model.CallerDecisionChannel(req.CallerKind)
 	if !ok {
 		return ApprovalDecideResult{}, &control.ForbiddenError{
 			Code:       "invalid_caller_kind",
@@ -1224,28 +1224,4 @@ func containsFold(list []string, target string) bool {
 	return slices.ContainsFunc(list, func(item string) bool {
 		return strings.ToLower(strings.TrimSpace(item)) == want
 	})
-}
-
-func parseGateDecision(raw string) (model.ApprovalStatus, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "approve", "approved":
-		return model.ApprovalApproved, true
-	case "reject", "rejected":
-		return model.ApprovalRejected, true
-	default:
-		return "", false
-	}
-}
-
-func callerChannel(kind model.CallerKind) (model.DecisionChannel, bool) {
-	switch kind {
-	case model.CallerHumanDesktop:
-		return model.DecisionChannelDesktop, true
-	case model.CallerHumanChannel:
-		return model.DecisionChannelFeishu, true
-	case model.CallerBot:
-		return model.DecisionChannelBot, true
-	default:
-		return "", false
-	}
 }

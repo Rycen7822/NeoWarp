@@ -330,33 +330,23 @@ func NewBotMCPHTTPBridge(loadOptions func(context.Context) BotSupervisorOptions)
 }
 
 // Invalidate closes all pooled Factory stdio MCP child processes after config or enablement changes.
-func (b *BotMCPHTTPBridge) Invalidate() {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	list := make([]*factoryMCPProc, 0, len(b.procs))
-	for k, p := range b.procs {
-		list = append(list, p)
-		delete(b.procs, k)
-	}
-	b.mu.Unlock()
-	for _, p := range list {
-		p.close()
-	}
-}
+func (b *BotMCPHTTPBridge) Invalidate() { b.drainProcs(false) }
 
 // Close marks the bridge closed and terminates every pooled Factory stdio MCP child process.
-func (b *BotMCPHTTPBridge) Close() {
+func (b *BotMCPHTTPBridge) Close() { b.drainProcs(true) }
+
+func (b *BotMCPHTTPBridge) drainProcs(markClosed bool) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
+	if markClosed {
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		b.closed = true
 	}
-	b.closed = true
 	list := make([]*factoryMCPProc, 0, len(b.procs))
 	for k, p := range b.procs {
 		list = append(list, p)

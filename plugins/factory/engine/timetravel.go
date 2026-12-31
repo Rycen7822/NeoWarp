@@ -38,15 +38,7 @@ type ForkRunRequest struct {
 }
 
 // RewindRunRequest forks a terminal run from a checkpoint and marks the source run superseded.
-type RewindRunRequest struct {
-	SourceRunID  string
-	CheckpointID string
-	RerunLast    bool
-	WorkDir      string
-	WorktreeDir  string
-	Actor        string
-	ExecuteSync  bool
-}
+type RewindRunRequest = ForkRunRequest
 
 // ForkRunResult reports the forked or rewound blueprint run and fidelity downgrade status.
 type ForkRunResult struct {
@@ -69,15 +61,7 @@ func (s *Service) ForkRun(ctx context.Context, req ForkRunRequest) (ForkRunResul
 
 // RewindRun forks a terminal blueprint run and atomically sets superseded_by_run_id on the source.
 func (s *Service) RewindRun(ctx context.Context, req RewindRunRequest) (ForkRunResult, error) {
-	return s.forkOrRewind(ctx, ForkRunRequest{
-		SourceRunID:  req.SourceRunID,
-		CheckpointID: req.CheckpointID,
-		RerunLast:    req.RerunLast,
-		WorkDir:      req.WorkDir,
-		WorktreeDir:  req.WorktreeDir,
-		Actor:        req.Actor,
-		ExecuteSync:  req.ExecuteSync,
-	}, true)
+	return s.forkOrRewind(ctx, req, true)
 }
 
 type forkCheckpointInfo struct {

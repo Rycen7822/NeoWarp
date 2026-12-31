@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/plugins/factory/blueprint"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/runnerhost"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/wire"
@@ -725,7 +726,7 @@ func runEngineGit(ctx context.Context, dir string, args ...string) (string, erro
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "git", args...)
 	cmd.Dir = dir
-	hideEngineSubprocess(cmd)
+	procutil.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

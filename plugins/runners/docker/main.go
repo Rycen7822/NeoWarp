@@ -38,6 +38,24 @@ func (p *Plugin) AttachServer(srv *RPCServer) {
 	p.server.Store(srv)
 }
 
+func dispatchTyped[Req, Res any](
+	ctx context.Context,
+	raw json.RawMessage,
+	name string,
+	errCode int,
+	fn func(context.Context, Req) (Res, error),
+) (any, *RPCError) {
+	var params Req
+	if err := json.Unmarshal(raw, &params); err != nil {
+		return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "invalid " + name + " params: " + err.Error()}
+	}
+	res, err := fn(ctx, params)
+	if err != nil {
+		return nil, &RPCError{Code: errCode, Message: err.Error()}
+	}
+	return res, nil
+}
+
 // HandleRPC dispatches one factoryrunner.v1 JSON-RPC 2.0 request.
 func (p *Plugin) HandleRPC(ctx context.Context, method string, raw json.RawMessage) (any, *RPCError) {
 	switch method {
@@ -49,65 +67,18 @@ func (p *Plugin) HandleRPC(ctx context.Context, method string, raw json.RawMessa
 			}
 		}
 		return p.runner.Initialize(ctx, params), nil
-
 	case MethodRunnerPrepareEnv:
-		var params PrepareEnvParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "invalid prepare_env params: " + err.Error()}
-		}
-		res, err := p.runner.PrepareEnv(ctx, params)
-		if err != nil {
-			return nil, &RPCError{Code: ErrCodeInvalidParams, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, raw, "prepare_env", ErrCodeInvalidParams, p.runner.PrepareEnv)
 	case MethodRunnerExecStage:
-		var params ExecStageParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "invalid exec_stage params: " + err.Error()}
-		}
-		res, err := p.runner.ExecStage(ctx, params)
-		if err != nil {
-			return nil, &RPCError{Code: ErrCodeInternal, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, raw, "exec_stage", ErrCodeInternal, p.runner.ExecStage)
 	case MethodRunnerExecShell:
-		var params ExecShellParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "invalid exec_shell params: " + err.Error()}
-		}
-		res, err := p.runner.ExecShell(ctx, params)
-		if err != nil {
-			return nil, &RPCError{Code: ErrCodeInternal, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, raw, "exec_shell", ErrCodeInternal, p.runner.ExecShell)
 	case MethodRunnerPause, MethodRunnerResume:
 		return nil, &RPCError{Code: ErrCodeUnsupported, Message: "docker runner does not support pause/resume"}
-
 	case MethodRunnerExportPatch:
-		var params ExportPatchParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "invalid export_patch params: " + err.Error()}
-		}
-		res, err := p.runner.ExportPatch(ctx, params)
-		if err != nil {
-			return nil, &RPCError{Code: ErrCodeInternal, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, raw, "export_patch", ErrCodeInternal, p.runner.ExportPatch)
 	case MethodRunnerDestroy:
-		var params DestroyParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, &RPCError{Code: ErrCodeInvalidParams, Message: "invalid destroy params: " + err.Error()}
-		}
-		res, err := p.runner.Destroy(ctx, params)
-		if err != nil {
-			return nil, &RPCError{Code: ErrCodeInternal, Message: err.Error()}
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, raw, "destroy", ErrCodeInternal, p.runner.Destroy)
 	case MethodRunnerShutdown:
 		var params ShutdownParams
 		if len(raw) > 0 {
@@ -122,7 +93,6 @@ func (p *Plugin) HandleRPC(ctx context.Context, method string, raw json.RawMessa
 		cancel()
 		p.stopOnce.Do(func() { close(p.shutdownCh) })
 		return ShutdownResult{OK: true}, nil
-
 	default:
 		return nil, &RPCError{Code: ErrCodeMethodNotFound, Message: "method not found: " + method}
 	}

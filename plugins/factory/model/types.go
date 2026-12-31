@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 )
@@ -215,6 +216,32 @@ const (
 	CallerBot          CallerKind = "bot"
 )
 
+// ParseApprovalDecision normalizes approve/reject input strings to ApprovalStatus.
+func ParseApprovalDecision(raw string) (ApprovalStatus, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "approve", "approved":
+		return ApprovalApproved, true
+	case "reject", "rejected":
+		return ApprovalRejected, true
+	default:
+		return "", false
+	}
+}
+
+// CallerDecisionChannel maps a verified CallerKind to its approval decision channel.
+func CallerDecisionChannel(kind CallerKind) (DecisionChannel, bool) {
+	switch kind {
+	case CallerHumanDesktop:
+		return DecisionChannelDesktop, true
+	case CallerHumanChannel:
+		return DecisionChannelFeishu, true
+	case CallerBot:
+		return DecisionChannelBot, true
+	default:
+		return "", false
+	}
+}
+
 // SafetyPreset defines the three monotonically tighten-only factory safety levels.
 type SafetyPreset string
 
@@ -242,11 +269,12 @@ func safetyRank(p SafetyPreset) int {
 	}
 }
 
-// TightenSafetyPreset returns the strictest preset across all non-empty inputs.
+// TightenSafetyPreset returns the strictest preset across all non-empty inputs (unknown fails closed to strict).
 func TightenSafetyPreset(presets ...SafetyPreset) SafetyPreset {
 	best := SafetyPreset("")
 	bestRank := 0
-	for _, p := range presets {
+	for _, raw := range presets {
+		p := SafetyPreset(strings.ToLower(strings.TrimSpace(string(raw))))
 		if p == "" {
 			continue
 		}

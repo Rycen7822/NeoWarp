@@ -123,10 +123,6 @@ func (c *fakeWSServerConn) writeFrame(opcode byte, payload []byte) error {
 	return nil
 }
 
-func (c *fakeWSServerConn) close() {
-	_ = c.conn.Close()
-}
-
 func newFakeOpenHandsServer(t *testing.T, version, apiKey string) *fakeOpenHandsServer {
 	t.Helper()
 	f := &fakeOpenHandsServer{

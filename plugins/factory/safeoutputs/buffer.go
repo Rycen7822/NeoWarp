@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 )
 
@@ -397,7 +398,7 @@ func runOfflineGit(ctx context.Context, workDir string, extraConfig []string, gi
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = OfflineGitEnv(os.Environ())
-	hideSubprocessWindow(cmd)
+	procutil.HideWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 )
 
 const (
@@ -22,7 +24,7 @@ const (
 	// DefaultMaxLineBytes bounds a single inbound NDJSON frame (16 MiB).
 	DefaultMaxLineBytes = 16 << 20
 	// UnitsPerUSD scales USD display values to fixed-point 1e-7 USD micro-cents.
-	UnitsPerUSD int64 = 10_000_000
+	UnitsPerUSD int64 = model.UnitsPerUSD
 
 	// ErrCodeForbidden signals caller authorization or L3 human-redline denial.
 	ErrCodeForbidden = 403
@@ -105,57 +107,35 @@ const (
 var ErrClosed = errors.New("factory wire: peer closed")
 
 // SafetyPreset defines the three monotonically ordered factory security tiers.
-type SafetyPreset string
+type SafetyPreset = model.SafetyPreset
 
 const (
-	SafetyStrict     SafetyPreset = "strict"
-	SafetyBalanced   SafetyPreset = "balanced"
-	SafetyPermissive SafetyPreset = "permissive"
+	SafetyStrict     SafetyPreset = model.SafetyStrict
+	SafetyBalanced   SafetyPreset = model.SafetyBalanced
+	SafetyPermissive SafetyPreset = model.SafetyPermissive
 )
 
 // TightenSafetyPreset returns the strictest preset across inputs (unknown fails closed to strict).
 func TightenSafetyPreset(presets ...SafetyPreset) SafetyPreset {
-	bestRank := 0
-	best := SafetyBalanced
-	for _, raw := range presets {
-		norm := SafetyPreset(strings.ToLower(strings.TrimSpace(string(raw))))
-		if norm == "" {
-			continue
-		}
-		var rank int
-		var resolved SafetyPreset
-		switch norm {
-		case SafetyPermissive:
-			rank, resolved = 1, SafetyPermissive
-		case SafetyBalanced:
-			rank, resolved = 2, SafetyBalanced
-		default:
-			rank, resolved = 3, SafetyStrict
-		}
-		if rank > bestRank {
-			bestRank = rank
-			best = resolved
-		}
-	}
-	return best
+	return model.TightenSafetyPreset(presets...)
 }
 
 // CallerKind identifies the verified origin of an approval or control-plane call.
-type CallerKind string
+type CallerKind = model.CallerKind
 
 const (
-	CallerHumanDesktop CallerKind = "human_desktop"
-	CallerHumanChannel CallerKind = "human_channel"
-	CallerBot          CallerKind = "bot"
+	CallerHumanDesktop CallerKind = model.CallerHumanDesktop
+	CallerHumanChannel CallerKind = model.CallerHumanChannel
+	CallerBot          CallerKind = model.CallerBot
 )
 
 // RiskLevel classifies approval sensitivity where L3 strictly requires a human caller.
-type RiskLevel string
+type RiskLevel = model.RiskLevel
 
 const (
-	RiskL1 RiskLevel = "L1"
-	RiskL2 RiskLevel = "L2"
-	RiskL3 RiskLevel = "L3"
+	RiskL1 RiskLevel = model.RiskL1
+	RiskL2 RiskLevel = model.RiskL2
+	RiskL3 RiskLevel = model.RiskL3
 )
 
 // ConnectionState reports the live lifecycle state of the factory plugin.
@@ -178,12 +158,12 @@ const (
 )
 
 // QuotaScopeType identifies one tier of the three-tier Token+Turn budget hierarchy.
-type QuotaScopeType string
+type QuotaScopeType = model.BudgetScopeType
 
 const (
-	ScopeFactory QuotaScopeType = "factory"
-	ScopeProject QuotaScopeType = "project"
-	ScopeAgent   QuotaScopeType = "agent"
+	ScopeFactory QuotaScopeType = model.BudgetScopeFactory
+	ScopeProject QuotaScopeType = model.BudgetScopeProject
+	ScopeAgent   QuotaScopeType = model.BudgetScopeAgent
 )
 
 // EventKind classifies plugin-to-host factory.event notifications.

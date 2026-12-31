@@ -595,11 +595,11 @@ func DecideApproval(ctx context.Context, st *store.Store, req ApprovalDecideRequ
 	if req.ApprovalID == "" || req.Actor == "" {
 		return ApprovalDecideResult{}, fmt.Errorf("%w: approval_id and actor are required", store.ErrInvalidArgument)
 	}
-	decision, ok := parseApprovalDecision(req.Decision)
+	decision, ok := model.ParseApprovalDecision(req.Decision)
 	if !ok {
 		return ApprovalDecideResult{}, fmt.Errorf("%w: invalid approval decision %q", store.ErrInvalidArgument, req.Decision)
 	}
-	channel, ok := callerDecisionChannel(req.CallerKind)
+	channel, ok := model.CallerDecisionChannel(req.CallerKind)
 	if !ok {
 		return ApprovalDecideResult{}, &ForbiddenError{
 			Code:       "invalid_caller_kind",
@@ -1419,30 +1419,6 @@ func validBudgetWindow(w model.BudgetWindowKind) bool {
 
 func validCostStatus(s model.CostStatus) bool {
 	return s == model.CostStatusExact || s == model.CostStatusEstimated || s == model.CostStatusUnpriced
-}
-
-func parseApprovalDecision(raw string) (model.ApprovalStatus, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "approve", "approved":
-		return model.ApprovalApproved, true
-	case "reject", "rejected":
-		return model.ApprovalRejected, true
-	default:
-		return "", false
-	}
-}
-
-func callerDecisionChannel(kind model.CallerKind) (model.DecisionChannel, bool) {
-	switch kind {
-	case model.CallerHumanDesktop:
-		return model.DecisionChannelDesktop, true
-	case model.CallerHumanChannel:
-		return model.DecisionChannelFeishu, true
-	case model.CallerBot:
-		return model.DecisionChannelBot, true
-	default:
-		return "", false
-	}
 }
 
 func clampNonNegative(v int64) int64 {

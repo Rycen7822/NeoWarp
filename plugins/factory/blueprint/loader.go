@@ -674,8 +674,12 @@ func extractSkillName(content []byte, fallback string) string {
 	return fallback
 }
 
-func loadWorkersDir(rootDir string, dst map[string]*rawWorkerDoc) error {
-	base := filepath.Join(rootDir, "workers")
+func loadNamedSubdirs[T any](
+	rootDir, subDir string,
+	dst map[string]T,
+	load func(name, dir string) (T, error),
+) error {
+	base := filepath.Join(rootDir, subDir)
 	entries, exists, err := readDirNoSymlink(rootDir, base)
 	if err != nil || !exists {
 		return err
@@ -686,32 +690,86 @@ func loadWorkersDir(rootDir string, dst map[string]*rawWorkerDoc) error {
 		}
 		if strings.HasPrefix(e.Name(), "@") {
 			aliasDir := filepath.Join(base, e.Name())
-			subEntries, _, err := readDirNoSymlink(rootDir, aliasDir)
+			subs, _, err := readDirNoSymlink(rootDir, aliasDir)
 			if err != nil {
 				return err
 			}
-			for _, se := range subEntries {
+			for _, se := range subs {
 				if !se.IsDir() {
 					continue
 				}
 				name := e.Name() + "/" + se.Name()
-				wDir := filepath.Join(aliasDir, se.Name())
-				wDoc, err := loadSingleWorker(rootDir, name, wDir)
+				val, err := load(name, filepath.Join(aliasDir, se.Name()))
 				if err != nil {
 					return err
 				}
-				dst[name] = wDoc
+				dst[name] = val
 			}
 			continue
 		}
-		wDir := filepath.Join(base, e.Name())
-		wDoc, err := loadSingleWorker(rootDir, e.Name(), wDir)
+		val, err := load(e.Name(), filepath.Join(base, e.Name()))
 		if err != nil {
 			return err
 		}
-		dst[e.Name()] = wDoc
+		dst[e.Name()] = val
 	}
 	return nil
+}
+
+func loadYAMLFilesDir[T any](
+	rootDir, subDir string,
+	allowAtPrefix bool,
+	dst map[string]T,
+	parse func(name, path string, raw []byte) (T, error),
+) error {
+	base := filepath.Join(rootDir, subDir)
+	entries, exists, err := readDirNoSymlink(rootDir, base)
+	if err != nil || !exists {
+		return err
+	}
+	loadOne := func(name, p string) error {
+		raw, err := readFileNoSymlink(rootDir, p)
+		if err != nil {
+			return err
+		}
+		val, err := parse(name, p, raw)
+		if err != nil {
+			return err
+		}
+		dst[name] = val
+		return nil
+	}
+	for _, e := range entries {
+		if allowAtPrefix && e.IsDir() && strings.HasPrefix(e.Name(), "@") {
+			aliasDir := filepath.Join(base, e.Name())
+			subs, _, err := readDirNoSymlink(rootDir, aliasDir)
+			if err != nil {
+				return err
+			}
+			for _, se := range subs {
+				if se.IsDir() || !isYAMLFile(se.Name()) {
+					continue
+				}
+				if err := loadOne(e.Name()+"/"+trimYAMLExt(se.Name()), filepath.Join(aliasDir, se.Name())); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if e.IsDir() || !isYAMLFile(e.Name()) {
+			continue
+		}
+		if err := loadOne(trimYAMLExt(e.Name()), filepath.Join(base, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func loadWorkersDir(rootDir string, dst map[string]*rawWorkerDoc) error {
+	return loadNamedSubdirs(rootDir, "workers", dst, func(name, dir string) (*rawWorkerDoc, error) {
+		return loadSingleWorker(rootDir, name, dir)
+	})
 }
 
 func loadSingleWorker(rootDir, name, wDir string) (*rawWorkerDoc, error) {
@@ -733,227 +791,47 @@ func loadSingleWorker(rootDir, name, wDir string) (*rawWorkerDoc, error) {
 }
 
 func loadRunnersDir(rootDir string, dst map[string]*rawRunnerDoc) error {
-	base := filepath.Join(rootDir, "runners")
-	entries, exists, err := readDirNoSymlink(rootDir, base)
-	if err != nil || !exists {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "@") {
-			subDir := filepath.Join(base, e.Name())
-			subs, _, err := readDirNoSymlink(rootDir, subDir)
-			if err != nil {
-				return err
-			}
-			for _, se := range subs {
-				if se.IsDir() || !isYAMLFile(se.Name()) {
-					continue
-				}
-				name := e.Name() + "/" + trimYAMLExt(se.Name())
-				p := filepath.Join(subDir, se.Name())
-				raw, err := readFileNoSymlink(rootDir, p)
-				if err != nil {
-					return err
-				}
-				r, err := parseRunnerYAML(name, p, raw)
-				if err != nil {
-					return err
-				}
-				dst[name] = r
-			}
-			continue
-		}
-		if e.IsDir() || !isYAMLFile(e.Name()) {
-			continue
-		}
-		name := trimYAMLExt(e.Name())
-		p := filepath.Join(base, e.Name())
-		raw, err := readFileNoSymlink(rootDir, p)
-		if err != nil {
-			return err
-		}
-		r, err := parseRunnerYAML(name, p, raw)
-		if err != nil {
-			return err
-		}
-		dst[name] = r
-	}
-	return nil
+	return loadYAMLFilesDir(rootDir, "runners", true, dst, parseRunnerYAML)
 }
 
 func loadAutomationsDir(rootDir string, dst map[string]*rawAutomationDoc) error {
-	base := filepath.Join(rootDir, "automations")
-	entries, exists, err := readDirNoSymlink(rootDir, base)
-	if err != nil || !exists {
-		return err
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if strings.HasPrefix(e.Name(), "@") {
-			subDir := filepath.Join(base, e.Name())
-			subs, _, err := readDirNoSymlink(rootDir, subDir)
-			if err != nil {
-				return err
-			}
-			for _, se := range subs {
-				if !se.IsDir() {
-					continue
-				}
-				name := e.Name() + "/" + se.Name()
-				p := filepath.Join(subDir, se.Name(), "automation.md")
-				raw, err := readFileNoSymlink(rootDir, p)
-				if err != nil {
-					return err
-				}
-				a, err := parseAutomationMD(name, p, raw)
-				if err != nil {
-					return err
-				}
-				dst[name] = a
-			}
-			continue
-		}
-		p := filepath.Join(base, e.Name(), "automation.md")
+	return loadNamedSubdirs(rootDir, "automations", dst, func(name, dir string) (*rawAutomationDoc, error) {
+		p := filepath.Join(dir, "automation.md")
 		raw, err := readFileNoSymlink(rootDir, p)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		a, err := parseAutomationMD(e.Name(), p, raw)
-		if err != nil {
-			return err
-		}
-		dst[e.Name()] = a
-	}
-	return nil
+		return parseAutomationMD(name, p, raw)
+	})
 }
 
 func loadWebhooksDir(rootDir string, dst map[string]*rawWebhookDoc) error {
-	base := filepath.Join(rootDir, "webhooks")
-	entries, exists, err := readDirNoSymlink(rootDir, base)
-	if err != nil || !exists {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() || !isYAMLFile(e.Name()) {
-			continue
-		}
-		name := trimYAMLExt(e.Name())
-		p := filepath.Join(base, e.Name())
-		raw, err := readFileNoSymlink(rootDir, p)
-		if err != nil {
-			return err
-		}
-		w, err := parseWebhookYAML(name, p, raw)
-		if err != nil {
-			return err
-		}
-		dst[name] = w
-	}
-	return nil
+	return loadYAMLFilesDir(rootDir, "webhooks", false, dst, parseWebhookYAML)
 }
 
 func loadScorersDir(rootDir string, dst map[string]*rawScorerDoc) error {
-	base := filepath.Join(rootDir, "scorers")
-	entries, exists, err := readDirNoSymlink(rootDir, base)
-	if err != nil || !exists {
-		return err
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if strings.HasPrefix(e.Name(), "@") {
-			subDir := filepath.Join(base, e.Name())
-			subs, _, err := readDirNoSymlink(rootDir, subDir)
-			if err != nil {
-				return err
-			}
-			for _, se := range subs {
-				if !se.IsDir() {
-					continue
-				}
-				slug := e.Name() + "/" + se.Name()
-				p := filepath.Join(subDir, se.Name(), "scorer.md")
-				raw, err := readFileNoSymlink(rootDir, p)
-				if err != nil {
-					return err
-				}
-				s, err := parseScorerMD(slug, p, raw)
-				if err != nil {
-					return err
-				}
-				dst[slug] = s
-			}
-			continue
-		}
-		p := filepath.Join(base, e.Name(), "scorer.md")
+	return loadNamedSubdirs(rootDir, "scorers", dst, func(slug, dir string) (*rawScorerDoc, error) {
+		p := filepath.Join(dir, "scorer.md")
 		raw, err := readFileNoSymlink(rootDir, p)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		s, err := parseScorerMD(e.Name(), p, raw)
-		if err != nil {
-			return err
-		}
-		dst[e.Name()] = s
-	}
-	return nil
+		return parseScorerMD(slug, p, raw)
+	})
 }
 
 func loadSettingsDir(rootDir string, dst map[string]*rawSettingsDoc) error {
-	base := filepath.Join(rootDir, "settings")
-	entries, exists, err := readDirNoSymlink(rootDir, base)
-	if err != nil || !exists {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() || !isYAMLFile(e.Name()) {
-			continue
-		}
-		name := trimYAMLExt(e.Name())
-		p := filepath.Join(base, e.Name())
-		raw, err := readFileNoSymlink(rootDir, p)
-		if err != nil {
-			return err
-		}
-		sd, err := parseSettingsYAML(name, p, raw)
-		if err != nil {
-			return err
-		}
-		dst[name] = sd
-	}
-	return nil
+	return loadYAMLFilesDir(rootDir, "settings", false, dst, parseSettingsYAML)
 }
 
 func loadSharedBlueprintsDir(rootDir string, dst map[string]*rawBlueprintDoc) error {
-	base := filepath.Join(rootDir, "blueprints")
-	entries, exists, err := readDirNoSymlink(rootDir, base)
-	if err != nil || !exists {
-		return err
-	}
-	for _, e := range entries {
-		if e.IsDir() || !isYAMLFile(e.Name()) {
-			continue
-		}
-		name := trimYAMLExt(e.Name())
-		p := filepath.Join(base, e.Name())
-		raw, err := readFileNoSymlink(rootDir, p)
-		if err != nil {
-			return err
-		}
+	return loadYAMLFilesDir(rootDir, "blueprints", false, dst, func(_, p string, raw []byte) (*rawBlueprintDoc, error) {
 		root, err := parseStrictYAMLMapping(raw, p)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		bp, err := decodeBlueprintNode(root, p)
-		if err != nil {
-			return err
-		}
-		dst[name] = bp
-	}
-	return nil
+		return decodeBlueprintNode(root, p)
+	})
 }
 
 func isYAMLFile(name string) bool {

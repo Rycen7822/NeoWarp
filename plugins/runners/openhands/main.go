@@ -50,6 +50,22 @@ func (s *Server) AttachPeer(peer *Peer) {
 	})
 }
 
+func dispatchTyped[Req, Res any](
+	ctx context.Context,
+	params json.RawMessage,
+	fn func(context.Context, Req) (Res, error),
+) (any, *RPCError) {
+	var req Req
+	if err := decodeParams(params, &req); err != nil {
+		return nil, invalidParamsErr(err)
+	}
+	res, err := fn(ctx, req)
+	if err != nil {
+		return nil, internalErr(err)
+	}
+	return res, nil
+}
+
 // Handle dispatches a single factoryrunner.v1 JSON-RPC 2.0 request.
 func (s *Server) Handle(ctx context.Context, method string, params json.RawMessage) (any, *RPCError) {
 	switch method {
@@ -59,84 +75,20 @@ func (s *Server) Handle(ctx context.Context, method string, params json.RawMessa
 			return nil, invalidParamsErr(err)
 		}
 		return s.client.Initialize(ctx, req), nil
-
 	case MethodRunnerPrepareEnv:
-		var req PrepareEnvParams
-		if err := decodeParams(params, &req); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-		res, err := s.client.PrepareEnv(ctx, req)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, params, s.client.PrepareEnv)
 	case MethodRunnerExecStage:
-		var req ExecStageParams
-		if err := decodeParams(params, &req); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-		res, err := s.client.ExecStage(ctx, req)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, params, s.client.ExecStage)
 	case MethodRunnerExecShell:
-		var req ExecShellParams
-		if err := decodeParams(params, &req); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-		res, err := s.client.ExecShell(ctx, req)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, params, s.client.ExecShell)
 	case MethodRunnerPause:
-		var req PauseParams
-		if err := decodeParams(params, &req); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-		res, err := s.client.Pause(ctx, req)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, params, s.client.Pause)
 	case MethodRunnerResume:
-		var req ResumeParams
-		if err := decodeParams(params, &req); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-		res, err := s.client.Resume(ctx, req)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, params, s.client.Resume)
 	case MethodRunnerExportPatch:
-		var req ExportPatchParams
-		if err := decodeParams(params, &req); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-		res, err := s.client.ExportPatch(ctx, req)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, params, s.client.ExportPatch)
 	case MethodRunnerDestroy:
-		var req DestroyParams
-		if err := decodeParams(params, &req); err != nil {
-			return nil, invalidParamsErr(err)
-		}
-		res, err := s.client.Destroy(ctx, req)
-		if err != nil {
-			return nil, internalErr(err)
-		}
-		return res, nil
-
+		return dispatchTyped(ctx, params, s.client.Destroy)
 	case MethodRunnerShutdown:
 		var req ShutdownParams
 		if len(params) > 0 {
@@ -150,7 +102,6 @@ func (s *Server) Handle(ctx context.Context, method string, params json.RawMessa
 		}
 		s.stopOnce.Do(func() { close(s.shutdownCh) })
 		return res, nil
-
 	default:
 		return nil, &RPCError{Code: ErrCodeMethodNotFound, Message: "method not found: " + method}
 	}

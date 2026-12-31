@@ -419,9 +419,6 @@ func (h *Host) AllStatuses() []RuntimeStatus {
 // Drain executes an ordered SxS drain shutdown across all running factory plugins.
 func (h *Host) Drain(ctx context.Context) error { return h.Shutdown(ctx, "sxs_drain") }
 
-// ShutdownAll gracefully drains and stops every running factory plugin.
-func (h *Host) ShutdownAll(ctx context.Context) error { return h.Shutdown(ctx, "sxs_drain") }
-
 // Shutdown marks the host closed and stops all running factory plugins with reason.
 func (h *Host) Shutdown(ctx context.Context, reason string) error {
 	if strings.TrimSpace(reason) == "" {

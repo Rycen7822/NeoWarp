@@ -149,6 +149,55 @@ func withStoreReq[T any](
 	return res, nil
 }
 
+func withEngineReq[T any](
+	p *Plugin,
+	method string,
+	raw json.RawMessage,
+	allowEmpty bool,
+	fn func(eng *engine.Service, params T) (any, error),
+) (any, *wire.RPCError) {
+	params, rpcErr := decodeReq[T](method, raw, allowEmpty)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	eng, rpcErr := p.ensureEngineStarted()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	res, err := fn(eng, params)
+	if err != nil {
+		return nil, mapControlError(err)
+	}
+	return res, nil
+}
+
+const factorySelectSQL = `SELECT f.id, f.name, f.status, f.issue_prefix, f.safety_preset_override,
+	        f.allow_worker_approvals, f.control_epoch, COALESCE(f.pause_reason, ''),
+	        (SELECT COUNT(*) FROM blueprint_runs br
+	         WHERE br.factory_id = f.id AND br.status IN ('queued', 'running', 'waiting_human', 'waiting_gate')),
+	        (SELECT COUNT(*) FROM approvals a
+	         WHERE a.factory_id = f.id AND a.status = 'pending')
+	 FROM factories f`
+
+func scanFactoryRecord(scan func(...any) error, globalSafety model.SafetyPreset) (factoryRecord, error) {
+	var (
+		rec         factoryRecord
+		allowInt    int
+		pauseReason string
+	)
+	if err := scan(
+		&rec.FactoryID, &rec.Name, &rec.Status, &rec.IssuePrefix,
+		&rec.SafetyPresetOverride, &allowInt, &rec.ControlEpoch,
+		&pauseReason, &rec.ActiveRuns, &rec.PendingApprovals,
+	); err != nil {
+		return rec, err
+	}
+	rec.AllowWorkerApprovals = allowInt == 1
+	rec.EmergencyStopped = pauseReason == "emergency_stop"
+	rec.EffectiveSafetyPreset = string(model.TightenSafetyPreset(globalSafety, model.SafetyPreset(rec.SafetyPresetOverride)))
+	return rec, nil
+}
+
 type factoryRegisterParams struct {
 	FactoryID            string            `json:"factory_id"`
 	Name                 string            `json:"name,omitempty"`
@@ -217,34 +266,16 @@ func (p *Plugin) handleFactoryList(ctx context.Context) (any, *wire.RPCError) {
 	globalSafety := p.currentSafetyPreset()
 	var items []factoryRecord
 	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-		rows, err := tx.QueryContext(
-			rctx,
-			`SELECT f.id, f.name, f.status, f.issue_prefix, f.safety_preset_override,
-			        f.allow_worker_approvals, f.control_epoch, COALESCE(f.pause_reason, ''),
-			        (SELECT COUNT(*) FROM blueprint_runs br
-			         WHERE br.factory_id = f.id AND br.status IN ('queued', 'running', 'waiting_human', 'waiting_gate')),
-			        (SELECT COUNT(*) FROM approvals a
-			         WHERE a.factory_id = f.id AND a.status = 'pending')
-			 FROM factories f ORDER BY f.created_at_ms ASC, f.id ASC`,
-		)
+		rows, err := tx.QueryContext(rctx, factorySelectSQL+` ORDER BY f.created_at_ms ASC, f.id ASC`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var rec factoryRecord
-			var allowInt int
-			var pauseReason string
-			if err := rows.Scan(
-				&rec.FactoryID, &rec.Name, &rec.Status, &rec.IssuePrefix,
-				&rec.SafetyPresetOverride, &allowInt, &rec.ControlEpoch,
-				&pauseReason, &rec.ActiveRuns, &rec.PendingApprovals,
-			); err != nil {
+			rec, err := scanFactoryRecord(rows.Scan, globalSafety)
+			if err != nil {
 				return err
 			}
-			rec.AllowWorkerApprovals = allowInt == 1
-			rec.EmergencyStopped = pauseReason == "emergency_stop"
-			rec.EffectiveSafetyPreset = string(model.TightenSafetyPreset(globalSafety, model.SafetyPreset(rec.SafetyPresetOverride)))
 			items = append(items, rec)
 		}
 		return rows.Err()
@@ -267,29 +298,11 @@ func (p *Plugin) handleFactoryGet(ctx context.Context, raw json.RawMessage) (any
 		globalSafety := p.currentSafetyPreset()
 		var rec factoryRecord
 		err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-			var allowInt int
-			var pauseReason string
-			qErr := tx.QueryRowContext(
-				rctx,
-				`SELECT f.id, f.name, f.status, f.issue_prefix, f.safety_preset_override,
-				        f.allow_worker_approvals, f.control_epoch, COALESCE(f.pause_reason, ''),
-				        (SELECT COUNT(*) FROM blueprint_runs br
-				         WHERE br.factory_id = f.id AND br.status IN ('queued', 'running', 'waiting_human', 'waiting_gate')),
-				        (SELECT COUNT(*) FROM approvals a
-				         WHERE a.factory_id = f.id AND a.status = 'pending')
-				 FROM factories f WHERE f.id = ?`,
-				fid,
-			).Scan(
-				&rec.FactoryID, &rec.Name, &rec.Status, &rec.IssuePrefix,
-				&rec.SafetyPresetOverride, &allowInt, &rec.ControlEpoch,
-				&pauseReason, &rec.ActiveRuns, &rec.PendingApprovals,
-			)
+			var qErr error
+			rec, qErr = scanFactoryRecord(tx.QueryRowContext(rctx, factorySelectSQL+` WHERE f.id = ?`, fid).Scan, globalSafety)
 			if errors.Is(qErr, sql.ErrNoRows) {
 				return store.ErrNotFound
 			}
-			rec.AllowWorkerApprovals = allowInt == 1
-			rec.EmergencyStopped = pauseReason == "emergency_stop"
-			rec.EffectiveSafetyPreset = string(model.TightenSafetyPreset(globalSafety, model.SafetyPreset(rec.SafetyPresetOverride)))
 			return qErr
 		})
 		return rec, err
@@ -524,22 +537,16 @@ func (p *Plugin) handleRunList(ctx context.Context, raw json.RawMessage) (any, *
 		Status    string `json:"status,omitempty"`
 		Limit     int    `json:"limit,omitempty"`
 	}
-	params, rpcErr := decodeReq[listReq]("run.list", raw, true)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	eng, rpcErr := p.ensureEngineStarted()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	runs, err := eng.ListRuns(
-		ctx, strings.TrimSpace(params.FactoryID),
-		model.BlueprintRunStatus(strings.TrimSpace(params.Status)), params.Limit,
-	)
-	if err != nil {
-		return nil, mapControlError(err)
-	}
-	return map[string]any{"runs": runs}, nil
+	return withEngineReq(p, "run.list", raw, true, func(eng *engine.Service, params listReq) (any, error) {
+		runs, err := eng.ListRuns(
+			ctx, strings.TrimSpace(params.FactoryID),
+			model.BlueprintRunStatus(strings.TrimSpace(params.Status)), params.Limit,
+		)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"runs": runs}, nil
+	})
 }
 
 type runDetailResponse struct {
@@ -551,32 +558,26 @@ func (p *Plugin) handleRunGet(ctx context.Context, raw json.RawMessage) (any, *w
 	type getReq struct {
 		RunID string `json:"run_id"`
 	}
-	params, rpcErr := decodeReq[getReq]("run.get", raw, false)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	eng, rpcErr := p.ensureEngineStarted()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	rid := strings.TrimSpace(params.RunID)
-	detail, err := eng.GetRun(ctx, rid)
-	if err != nil {
-		return nil, mapControlError(err)
-	}
-	out := runDetailResponse{BlueprintRunDetail: detail}
-	if st, sErr := p.requireStore(); sErr == nil {
-		var snapJSON string
-		_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-			return tx.QueryRowContext(
-				rctx, `SELECT json(blueprint_snapshot_jsonb) FROM blueprint_runs WHERE id = ?`, rid,
-			).Scan(&snapJSON)
-		})
-		if trimmed := strings.TrimSpace(snapJSON); trimmed != "" && trimmed != "{}" {
-			out.BlueprintSnapshotJSON = json.RawMessage(trimmed)
+	return withEngineReq(p, "run.get", raw, false, func(eng *engine.Service, params getReq) (any, error) {
+		rid := strings.TrimSpace(params.RunID)
+		detail, err := eng.GetRun(ctx, rid)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return out, nil
+		out := runDetailResponse{BlueprintRunDetail: detail}
+		if st, sErr := p.requireStore(); sErr == nil {
+			var snapJSON string
+			_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+				return tx.QueryRowContext(
+					rctx, `SELECT json(blueprint_snapshot_jsonb) FROM blueprint_runs WHERE id = ?`, rid,
+				).Scan(&snapJSON)
+			})
+			if trimmed := strings.TrimSpace(snapJSON); trimmed != "" && trimmed != "{}" {
+				out.BlueprintSnapshotJSON = json.RawMessage(trimmed)
+			}
+		}
+		return out, nil
+	})
 }
 
 func (p *Plugin) handleRunPause(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
@@ -584,38 +585,26 @@ func (p *Plugin) handleRunPause(ctx context.Context, raw json.RawMessage) (any, 
 		RunID  string `json:"run_id"`
 		Reason string `json:"reason,omitempty"`
 	}
-	params, rpcErr := decodeReq[pauseReq]("run.pause", raw, false)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	eng, rpcErr := p.ensureEngineStarted()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	rid := strings.TrimSpace(params.RunID)
-	if err := eng.PauseRun(ctx, rid, strings.TrimSpace(params.Reason)); err != nil {
-		return nil, mapControlError(err)
-	}
-	return map[string]any{"ok": true, "run_id": rid}, nil
+	return withEngineReq(p, "run.pause", raw, false, func(eng *engine.Service, params pauseReq) (any, error) {
+		rid := strings.TrimSpace(params.RunID)
+		if err := eng.PauseRun(ctx, rid, strings.TrimSpace(params.Reason)); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "run_id": rid}, nil
+	})
 }
 
 func (p *Plugin) handleRunResume(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
 	type resumeReq struct {
 		RunID string `json:"run_id"`
 	}
-	params, rpcErr := decodeReq[resumeReq]("run.resume", raw, false)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	eng, rpcErr := p.ensureEngineStarted()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	rid := strings.TrimSpace(params.RunID)
-	if err := eng.ResumeRun(ctx, rid); err != nil {
-		return nil, mapControlError(err)
-	}
-	return map[string]any{"ok": true, "run_id": rid}, nil
+	return withEngineReq(p, "run.resume", raw, false, func(eng *engine.Service, params resumeReq) (any, error) {
+		rid := strings.TrimSpace(params.RunID)
+		if err := eng.ResumeRun(ctx, rid); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "run_id": rid}, nil
+	})
 }
 
 type runForkOrRewindReq struct {
@@ -667,35 +656,19 @@ func (p *Plugin) resolveForkTargets(ctx context.Context, req runForkOrRewindReq)
 }
 
 func (p *Plugin) handleRunFork(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
-	params, rpcErr := decodeReq[runForkOrRewindReq]("run.fork", raw, false)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	srcRunID, cpID, rpcErr := p.resolveForkTargets(ctx, params)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	eng, rpcErr := p.ensureEngineStarted()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	res, err := eng.ForkRun(ctx, engine.ForkRunRequest{
-		SourceRunID:  srcRunID,
-		CheckpointID: cpID,
-		RerunLast:    params.RerunLast,
-		WorkDir:      strings.TrimSpace(params.WorkDir),
-		WorktreeDir:  strings.TrimSpace(params.WorktreeDir),
-		Actor:        strings.TrimSpace(params.Actor),
-		ExecuteSync:  params.ExecuteSync,
-	})
-	if err != nil {
-		return nil, mapControlError(err)
-	}
-	return res, nil
+	return p.handleRunForkOrRewind(ctx, raw, false)
 }
 
 func (p *Plugin) handleRunRewind(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
-	params, rpcErr := decodeReq[runForkOrRewindReq]("run.rewind", raw, false)
+	return p.handleRunForkOrRewind(ctx, raw, true)
+}
+
+func (p *Plugin) handleRunForkOrRewind(ctx context.Context, raw json.RawMessage, rewind bool) (any, *wire.RPCError) {
+	method := "run.fork"
+	if rewind {
+		method = "run.rewind"
+	}
+	params, rpcErr := decodeReq[runForkOrRewindReq](method, raw, false)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -707,7 +680,7 @@ func (p *Plugin) handleRunRewind(ctx context.Context, raw json.RawMessage) (any,
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	res, err := eng.RewindRun(ctx, engine.RewindRunRequest{
+	req := engine.ForkRunRequest{
 		SourceRunID:  srcRunID,
 		CheckpointID: cpID,
 		RerunLast:    params.RerunLast,
@@ -715,7 +688,16 @@ func (p *Plugin) handleRunRewind(ctx context.Context, raw json.RawMessage) (any,
 		WorktreeDir:  strings.TrimSpace(params.WorktreeDir),
 		Actor:        strings.TrimSpace(params.Actor),
 		ExecuteSync:  params.ExecuteSync,
-	})
+	}
+	var (
+		res engine.ForkRunResult
+		err error
+	)
+	if rewind {
+		res, err = eng.RewindRun(ctx, req)
+	} else {
+		res, err = eng.ForkRun(ctx, req)
+	}
 	if err != nil {
 		return nil, mapControlError(err)
 	}
@@ -859,24 +841,14 @@ func (p *Plugin) handleStageLogs(_ context.Context, raw json.RawMessage) (any, *
 		Offset     int64  `json:"offset,omitempty"`
 		MaxBytes   int    `json:"max_bytes,omitempty"`
 	}
-	params, rpcErr := decodeReq[logsReq]("stage.logs", raw, false)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	eng, rpcErr := p.ensureEngineStarted()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	chunk, err := eng.TailStageLogs(
-		strings.TrimSpace(params.FactoryID),
-		firstString(params.StageRunID, params.RunID),
-		params.Offset,
-		params.MaxBytes,
-	)
-	if err != nil {
-		return nil, mapControlError(err)
-	}
-	return chunk, nil
+	return withEngineReq(p, "stage.logs", raw, false, func(eng *engine.Service, params logsReq) (any, error) {
+		return eng.TailStageLogs(
+			strings.TrimSpace(params.FactoryID),
+			firstString(params.StageRunID, params.RunID),
+			params.Offset,
+			params.MaxBytes,
+		)
+	})
 }
 
 func (p *Plugin) handleBenchmarkRun(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
@@ -983,25 +955,19 @@ func (p *Plugin) handleScorerList(ctx context.Context, raw json.RawMessage) (any
 		ScorerSlug     string `json:"scorer_slug,omitempty"`
 		Limit          int    `json:"limit,omitempty"`
 	}
-	params, rpcErr := decodeReq[listReq]("scorer.list", raw, true)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	eng, rpcErr := p.ensureEngineStarted()
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	evals, err := eng.ListScorerEvaluations(
-		ctx,
-		strings.TrimSpace(params.FactoryID),
-		firstString(params.BlueprintRunID, params.RunID),
-		strings.TrimSpace(params.ScorerSlug),
-		params.Limit,
-	)
-	if err != nil {
-		return nil, mapControlError(err)
-	}
-	return map[string]any{"evaluations": evals}, nil
+	return withEngineReq(p, "scorer.list", raw, true, func(eng *engine.Service, params listReq) (any, error) {
+		evals, err := eng.ListScorerEvaluations(
+			ctx,
+			strings.TrimSpace(params.FactoryID),
+			firstString(params.BlueprintRunID, params.RunID),
+			strings.TrimSpace(params.ScorerSlug),
+			params.Limit,
+		)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"evaluations": evals}, nil
+	})
 }
 
 func (p *Plugin) handleIssueCreate(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {

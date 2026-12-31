@@ -22,11 +22,8 @@ import (
 	"github.com/Rycen7822/NeoWarp/plugins/factory/handoff"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/policy"
-	"github.com/Rycen7822/NeoWarp/plugins/factory/prwatch"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/runnerhost"
-	"github.com/Rycen7822/NeoWarp/plugins/factory/safeoutputs"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/store"
-	"github.com/Rycen7822/NeoWarp/plugins/factory/triggers"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/wire"
 )
 
@@ -42,49 +39,37 @@ type Plugin struct {
 	peer        *wire.Peer
 	lifecycleMu sync.Mutex
 
-	mu                           sync.Mutex
-	shuttingDown                 bool
-	st                           *store.Store
-	logs                         *store.LogStore
-	cas                          *store.CASStore
-	lease                        *control.ControllerLease
-	leaseCancel                  context.CancelFunc
-	leaseDone                    chan struct{}
-	leaseRenewInterval           time.Duration
-	runners                      *runnerhost.Manager
-	eng                          *engine.Service
-	engCtx                       context.Context
-	engCancel                    context.CancelCauseFunc
-	skillScanner                 *policy.SkillScanner
-	signer                       *policy.PromptSigner
-	toolInspector                *policy.ToolInspectionManager
-	permInspector                *policy.PermissionInspector
-	repInspector                 *policy.RepetitionInspector
-	hookDispatcher               *policy.HookDispatcher
-	hookServer                   *policy.HookServer
-	hookEndpointPath             string
-	mcpProxy                     *policy.SessionMCPProxy
-	controlSrv                   *localControlServer
-	publisher                    *safeoutputs.Publisher
-	unattendedLimiter            *control.UnattendedWorkLimiter
-	brakeCtrl                    *control.AutomaticBrakeController
-	rewakeThrottler              *control.IssueRewakeThrottler
-	silenceWatchdog              *control.SilenceWatchdogService
-	prWatchRepo                  *prwatch.Repository
-	triggerDisp                  *triggers.Dispatcher
-	dataDir                      string
-	strictDurability             bool
-	litestreamMode               bool
-	safetyPreset                 wire.SafetyPreset
-	factorySafetyOverrides       map[string]wire.SafetyPreset
-	allowWorkerApprovals         bool
-	allowFeishuL3Approval        bool
-	defaultMaxConcurrent         int
-	defaultMonthlyWeightedTokens int64
-	defaultMonthlyTurns          int64
-	pricing                      *control.PricingTable
-	cleanup                      control.EmergencyStopCleanup
-	extensions                   map[string]wire.RequestHandler
+	mu                     sync.Mutex
+	shuttingDown           bool
+	st                     *store.Store
+	logs                   *store.LogStore
+	cas                    *store.CASStore
+	lease                  *control.ControllerLease
+	leaseCancel            context.CancelFunc
+	leaseDone              chan struct{}
+	leaseRenewInterval     time.Duration
+	runners                *runnerhost.Manager
+	eng                    *engine.Service
+	engCtx                 context.Context
+	engCancel              context.CancelCauseFunc
+	skillScanner           *policy.SkillScanner
+	signer                 *policy.PromptSigner
+	toolInspector          *policy.ToolInspectionManager
+	hookServer             *policy.HookServer
+	hookEndpointPath       string
+	controlSrv             *localControlServer
+	brakeCtrl              *control.AutomaticBrakeController
+	silenceWatchdog        *control.SilenceWatchdogService
+	dataDir                string
+	strictDurability       bool
+	litestreamMode         bool
+	safetyPreset           wire.SafetyPreset
+	factorySafetyOverrides map[string]wire.SafetyPreset
+	allowWorkerApprovals   bool
+	allowFeishuL3Approval  bool
+	pricing                *control.PricingTable
+	cleanup                control.EmergencyStopCleanup
+	extensions             map[string]wire.RequestHandler
 
 	eventSeq   atomic.Int64
 	shutdownCh chan struct{}
@@ -251,9 +236,6 @@ func (p *Plugin) handleConfigure(ctx context.Context, raw json.RawMessage) (any,
 	p.factorySafetyOverrides = overrides
 	p.allowWorkerApprovals = params.AllowWorkerApprovals
 	p.allowFeishuL3Approval = params.AllowFeishuL3Approval
-	p.defaultMaxConcurrent = params.DefaultMaxConcurrent
-	p.defaultMonthlyWeightedTokens = params.DefaultMonthlyWeightedTokens
-	p.defaultMonthlyTurns = params.DefaultMonthlyTurns
 	p.pricing = pricing
 	runners := p.runners
 	p.mu.Unlock()
@@ -398,15 +380,8 @@ func (p *Plugin) ensureStore(
 	p.leaseCancel = leaseCancel
 	p.leaseDone = leaseDone
 	p.leaseRenewInterval = targetInterval
-	p.unattendedLimiter = control.NewUnattendedWorkLimiter(st, nil)
 	p.brakeCtrl = control.NewAutomaticBrakeController(st, nil)
-	p.rewakeThrottler = control.NewIssueRewakeThrottler(st, nil)
 	p.silenceWatchdog = control.NewSilenceWatchdog(st, control.SilenceWatchdogConfig{}, nil)
-	p.prWatchRepo = prwatch.NewRepository(st)
-	p.triggerDisp = triggers.NewDispatcher(st, triggers.DispatcherOptions{
-		Secrets: p.lookupTriggerSecret,
-		Handler: p.handleTriggerDispatch,
-	})
 	p.dataDir = trimmed
 	p.strictDurability = strict
 	p.litestreamMode = litestream
@@ -431,9 +406,7 @@ func (p *Plugin) ensureRuntimeServices(effectiveSafety wire.SafetyPreset, safety
 	st := p.st
 	signer := p.signer
 	hookSrv := p.hookServer
-	mcpProxy := p.mcpProxy
 	controlSrv := p.controlSrv
-	publisher := p.publisher
 	p.mu.Unlock()
 
 	factoryDir := st.DataDir()
@@ -450,19 +423,16 @@ func (p *Plugin) ensureRuntimeServices(effectiveSafety wire.SafetyPreset, safety
 
 	var (
 		newToolMgr  *policy.ToolInspectionManager
-		newPerm     *policy.PermissionInspector
-		newRep      *policy.RepetitionInspector
-		newHookDisp *policy.HookDispatcher
 		newHookSrv  *policy.HookServer
 		newHookFile string
 	)
 	if hookSrv == nil || safetyChanged {
-		newToolMgr, newPerm, newRep = policy.NewDefaultToolInspectionManager(policy.DefaultInspectorConfig{
+		var newRep *policy.RepetitionInspector
+		newToolMgr, _, newRep = policy.NewDefaultToolInspectionManager(policy.DefaultInspectorConfig{
 			SafetyPreset: model.SafetyPreset(effectiveSafety),
 			Signer:       signer,
 		})
-		newHookDisp = policy.NewHookDispatcher(newToolMgr, newRep)
-		hs, err := policy.StartHookServer(newHookDisp, policy.HookServerOptions{})
+		hs, err := policy.StartHookServer(policy.NewHookDispatcher(newToolMgr, newRep), policy.HookServerOptions{})
 		if err != nil {
 			return fmt.Errorf("start policy hook server: %w", err)
 		}
@@ -475,14 +445,6 @@ func (p *Plugin) ensureRuntimeServices(effectiveSafety wire.SafetyPreset, safety
 		newHookFile = fp
 	}
 
-	if mcpProxy == nil {
-		mcpProxy = policy.NewSessionMCPProxy(0)
-	}
-	if publisher == nil {
-		publisher = safeoutputs.NewPublisher(safeoutputs.PublisherConfig{
-			SecretLookup: p.lookupHostSecret,
-		})
-	}
 	if controlSrv == nil {
 		cs, err := startLocalControlServer(p, factoryDir)
 		if err != nil {
@@ -498,15 +460,10 @@ func (p *Plugin) ensureRuntimeServices(effectiveSafety wire.SafetyPreset, safety
 	var oldHookSrv *policy.HookServer
 	p.mu.Lock()
 	p.signer = signer
-	p.mcpProxy = mcpProxy
-	p.publisher = publisher
 	p.controlSrv = controlSrv
 	if newHookSrv != nil {
 		oldHookSrv = p.hookServer
 		p.toolInspector = newToolMgr
-		p.permInspector = newPerm
-		p.repInspector = newRep
-		p.hookDispatcher = newHookDisp
 		p.hookServer = newHookSrv
 		p.hookEndpointPath = newHookFile
 	}
@@ -624,7 +581,6 @@ func (p *Plugin) closeStoreLocked(ctx context.Context, drain bool) error {
 	controlSrv := p.controlSrv
 	hookSrv := p.hookServer
 	hookPath := p.hookEndpointPath
-	mcpProxy := p.mcpProxy
 	p.st = nil
 	p.logs = nil
 	p.cas = nil
@@ -636,20 +592,11 @@ func (p *Plugin) closeStoreLocked(ctx context.Context, drain bool) error {
 	p.engCancel = nil
 	p.signer = nil
 	p.toolInspector = nil
-	p.permInspector = nil
-	p.repInspector = nil
-	p.hookDispatcher = nil
 	p.hookServer = nil
 	p.hookEndpointPath = ""
-	p.mcpProxy = nil
 	p.controlSrv = nil
-	p.publisher = nil
-	p.unattendedLimiter = nil
 	p.brakeCtrl = nil
-	p.rewakeThrottler = nil
 	p.silenceWatchdog = nil
-	p.prWatchRepo = nil
-	p.triggerDisp = nil
 	p.mu.Unlock()
 
 	var errs []error
@@ -665,9 +612,6 @@ func (p *Plugin) closeStoreLocked(ctx context.Context, drain bool) error {
 		if err := hookSrv.Close(); err != nil {
 			errs = append(errs, err)
 		}
-	}
-	if mcpProxy != nil {
-		mcpProxy.Close()
 	}
 	if engCancel != nil {
 		engCancel(runnerhost.ErrDetaching)
@@ -736,58 +680,6 @@ func (p *Plugin) currentSafetyPreset() model.SafetyPreset {
 	preset := p.safetyPreset
 	p.mu.Unlock()
 	return model.TightenSafetyPreset(model.SafetyPreset(preset))
-}
-
-func (p *Plugin) lookupHostSecret(ctx context.Context, scope, key, purpose string) (string, bool, error) {
-	p.mu.Lock()
-	peer := p.peer
-	p.mu.Unlock()
-	if peer == nil {
-		return "", false, errors.New("host peer unavailable for secret lookup")
-	}
-	callCtx, cancel := context.WithTimeout(ctxOrBg(ctx), 10*time.Second)
-	defer cancel()
-	var res wire.HostSecretLookupResult
-	if err := peer.Call(callCtx, wire.MethodHostSecretLookup, wire.HostSecretLookupParams{
-		Scope:   scope,
-		Key:     key,
-		Purpose: purpose,
-	}, &res); err != nil {
-		return "", false, err
-	}
-	return res.Value, res.Found, nil
-}
-
-func (p *Plugin) lookupTriggerSecret(ctx context.Context, factoryID, secretName string) ([]byte, error) {
-	val, found, err := p.lookupHostSecret(ctx, "webhook:"+factoryID, secretName, "webhook_hmac")
-	if err != nil {
-		return nil, err
-	}
-	if !found || strings.TrimSpace(val) == "" {
-		return nil, triggers.ErrSecretUnavailable
-	}
-	return []byte(val), nil
-}
-
-func (p *Plugin) handleTriggerDispatch(ctx context.Context, ev triggers.DispatchEvent) error {
-	st, rpcErr := p.requireStore()
-	if rpcErr != nil {
-		return errors.New(rpcErr.Message)
-	}
-	agentID := firstString(ev.Worker, "default")
-	if err := ensureAgentIfFactoryExists(ctx, st, ev.FactoryID, agentID, model.NowMS()); err != nil {
-		return err
-	}
-	payloadBytes, _ := json.Marshal(ev)
-	_, err := control.EnqueueWakeup(ctx, st, control.WakeupRequest{
-		FactoryID:      ev.FactoryID,
-		AgentID:        agentID,
-		Source:         ev.Kind,
-		Reason:         firstString(ev.TriggerName, ev.Kind),
-		IdempotencyKey: ev.ClaimKey,
-		PayloadJSON:    string(payloadBytes),
-	})
-	return err
 }
 
 func (p *Plugin) onEngineEvent(eventType string, payload any) {

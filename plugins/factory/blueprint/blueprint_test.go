@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/store"
 )
@@ -37,7 +38,7 @@ func runGitTest(t *testing.T, dir string, args ...string) string {
 		"GIT_COMMITTER_EMAIL=test@example.com",
 		"GIT_TERMINAL_PROMPT=0",
 	)
-	configureSubprocess(cmd)
+	procutil.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
@@ -440,7 +441,7 @@ Foreman.
 		createdLink = true
 	} else if runtime.GOOS == "windows" {
 		cmd := exec.Command("cmd", "/c", "mklink", "/J", linkPath, outsideDir)
-		configureSubprocess(cmd)
+		procutil.HideWindow(cmd)
 		if out, jErr := cmd.CombinedOutput(); jErr == nil {
 			createdLink = true
 		} else {
