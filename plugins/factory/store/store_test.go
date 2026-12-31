@@ -983,3 +983,67 @@ func TestOpenStandaloneDBLocalOnlyReadOnlyAndWindowsClose(t *testing.T) {
 		t.Fatalf("immediate remove after standalone Close failed: %v", err)
 	}
 }
+
+func TestReopenExistingV1BackfillsSecondaryIndexes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s1, err := Open(ctx, OpenOptions{DataDir: dir, LitestreamMode: true})
+	if err != nil {
+		t.Fatalf("initial Open: %v", err)
+	}
+	dropIndexes := []string{
+		"idx_blueprint_runs_factory_created",
+		"idx_stage_runs_blueprint_ordinal",
+		"idx_stage_runs_agent_started",
+		"idx_approvals_factory_created",
+		"idx_approvals_blueprint_pending",
+		"idx_budget_incidents_approval",
+		"idx_stage_checkpoints_stage",
+	}
+	err = s1.InWriteTx(ctx, func(wctx context.Context, tx *WriteTx) error {
+		for _, idx := range dropIndexes {
+			if _, err := tx.ExecContext(wctx, "DROP INDEX IF EXISTS "+idx+";"); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		_ = s1.Close()
+		t.Fatalf("drop secondary indexes: %v", err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("close s1: %v", err)
+	}
+
+	s2, err := Open(ctx, OpenOptions{DataDir: dir, LitestreamMode: true})
+	if err != nil {
+		t.Fatalf("reopen v1 db: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	found := make(map[string]bool)
+	err = s2.InReadTx(ctx, func(rctx context.Context, tx *ReadTx) error {
+		rows, err := tx.QueryContext(rctx, `SELECT name FROM sqlite_master WHERE type = 'index'`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return err
+			}
+			found[name] = true
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatalf("query sqlite_master: %v", err)
+	}
+	for _, idx := range dropIndexes {
+		if !found[idx] {
+			t.Errorf("expected secondary index %q to be backfilled on reopen", idx)
+		}
+	}
+}

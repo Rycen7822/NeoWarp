@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/diagram"
@@ -631,5 +632,26 @@ func TestStateThreadSafeEventQueueAndGenerationGuards(t *testing.T) {
 	if !st.PluginConnected.Peek() || st.Notice.Peek() != "synced" {
 		t.Fatalf("expected drained UI state updated cleanly: connected=%v notice=%q",
 			st.PluginConnected.Peek(), st.Notice.Peek())
+	}
+}
+
+func TestApplyStageLogsUTF8TailBoundary(t *testing.T) {
+	st := NewState()
+	defer st.Close()
+
+	gen := st.NextStageGen()
+	raw := "a" + strings.Repeat("中文日志测试行\n", 4000)
+	if !st.ApplyStageLogs(gen, "stage-utf8", raw) {
+		t.Fatal("ApplyStageLogs returned false")
+	}
+	got := st.StageLogsCache.Peek()["stage-utf8"]
+	if len(got) > maxStageLogCacheBytes || len(got) == 0 {
+		t.Fatalf("unexpected truncated log length: %d", len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncated stage log broke UTF-8 boundary (first bytes=%x)", got[:min(8, len(got))])
+	}
+	if !strings.HasSuffix(got, "中文日志测试行\n") {
+		t.Fatal("truncated stage log did not preserve tail suffix")
 	}
 }

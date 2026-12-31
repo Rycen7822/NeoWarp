@@ -400,7 +400,7 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("acquire writer conn: %w", err)
 	}
-	if err := configureWriterConn(ctx, writerConn, busyMs, syncMode, mmapSize); err != nil {
+	if err := configureWriterConn(ctx, writerConn); err != nil {
 		return nil, err
 	}
 	if _, err := migrations.Apply(ctx, writerConn); err != nil {
@@ -1093,24 +1093,7 @@ func defaultMmapSizeBytes() int64 {
 	return DefaultPOSIXMmapSizeBytes
 }
 
-func configureWriterConn(ctx context.Context, conn *sql.Conn, busyMs int, syncMode string, mmapSize int64) error {
-	basePragmas := []string{
-		fmt.Sprintf("PRAGMA busy_timeout = %d;", busyMs),
-		"PRAGMA foreign_keys = ON;",
-		"PRAGMA trusted_schema = OFF;",
-		"PRAGMA checkpoint_fullfsync = ON;",
-		"PRAGMA wal_autocheckpoint = 0;",
-		fmt.Sprintf("PRAGMA journal_size_limit = %d;", DefaultJournalSizeLimit),
-		fmt.Sprintf("PRAGMA cache_size = %d;", DefaultWriterCacheSizeKiB),
-		"PRAGMA temp_store = MEMORY;",
-		fmt.Sprintf("PRAGMA mmap_size = %d;", mmapSize),
-	}
-	for _, stmt := range basePragmas {
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("writer %s: %w", stmt, err)
-		}
-	}
-
+func configureWriterConn(ctx context.Context, conn *sql.Conn) error {
 	var tableCount int
 	if err := conn.QueryRowContext(
 		ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
@@ -1133,16 +1116,10 @@ func configureWriterConn(ctx context.Context, conn *sql.Conn, busyMs int, syncMo
 	if !strings.EqualFold(mode, "wal") {
 		return fmt.Errorf("expected journal_mode=wal, got %q", mode)
 	}
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA synchronous = %s;", syncMode)); err != nil {
-		return fmt.Errorf("set synchronous=%s: %w", syncMode, err)
-	}
 	return nil
 }
 
 func verifyReaderPool(ctx context.Context, reader *sql.DB) error {
-	if err := reader.PingContext(ctx); err != nil {
-		return fmt.Errorf("ping reader pool: %w", err)
-	}
 	var queryOnly int
 	if err := reader.QueryRowContext(ctx, "PRAGMA query_only;").Scan(&queryOnly); err != nil {
 		return fmt.Errorf("verify reader query_only: %w", err)

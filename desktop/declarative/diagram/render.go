@@ -89,7 +89,6 @@ type diagramRenderCache struct {
 	tones           [6]ToneColors
 	edgeCurves      []*ui.Path
 	edgeArrows      []*ui.Path
-	edgePills       []*ui.Path
 	nodeOutlines    []*ui.Path
 	nodeDBCaps      []*ui.Path
 	draws           []edgeDraw
@@ -992,7 +991,6 @@ func (rc *diagramRenderCache) sync(layout DiagramLayout, layoutGen uint64, t kit
 
 	rc.edgeCurves = make([]*ui.Path, len(layout.Edges))
 	rc.edgeArrows = make([]*ui.Path, len(layout.Edges))
-	rc.edgePills = make([]*ui.Path, len(layout.Edges))
 	for i, e := range layout.Edges {
 		if len(e.Segments) > 0 {
 			curve := &ui.Path{}
@@ -1012,12 +1010,6 @@ func (rc *diagramRenderCache) sync(layout DiagramLayout, layoutGen uint64, t kit
 			arrow.LineTo(e.Arrow[2].X, e.Arrow[2].Y)
 			arrow.Close()
 			rc.edgeArrows[i] = arrow
-		}
-		if e.Label != "" && e.LabelRect.W > 0 {
-			lr := ui.Rect{X: e.LabelRect.X, Y: e.LabelRect.Y, W: e.LabelRect.W, H: e.LabelRect.H}
-			pill := &ui.Path{}
-			addRoundedRectPath(pill, lr, lr.H/2)
-			rc.edgePills[i] = pill
 		}
 	}
 
@@ -1052,18 +1044,6 @@ func (rc *diagramRenderCache) sync(layout DiagramLayout, layoutGen uint64, t kit
 			capEl := &ui.Path{}
 			addEllipsePath(capEl, cx, topY, rx, ry)
 			rc.nodeDBCaps[i] = capEl
-		case ShapePill:
-			outline := &ui.Path{}
-			addRoundedRectPath(outline, r, r.H/2)
-			rc.nodeOutlines[i] = outline
-		case ShapeBox:
-			outline := &ui.Path{}
-			addRoundedRectPath(outline, r, 2)
-			rc.nodeOutlines[i] = outline
-		default:
-			outline := &ui.Path{}
-			addRoundedRectPath(outline, r, 6)
-			rc.nodeOutlines[i] = outline
 		}
 	}
 }
@@ -1238,7 +1218,7 @@ func paintDiagram(
 	}
 	for _, d := range draws {
 		if d.edge.Label != "" && d.edge.LabelRect.W > 0 {
-			paintEdgeLabelPill(p, ox, oy, rc, layout.Colors, d.edgeIdx, d.edge, d.active || d.hovered)
+			paintEdgeLabelPill(p, ox, oy, rc, layout.Colors, d.edge, d.active || d.hovered)
 		}
 	}
 	for i, n := range layout.Nodes {
@@ -1298,7 +1278,6 @@ func paintEdgeLabelPill(
 	ox, oy float32,
 	rc *diagramRenderCache,
 	colors DiagramColors,
-	edgeIdx int,
 	e EdgeLayout,
 	highlighted bool,
 ) {
@@ -1308,9 +1287,7 @@ func paintEdgeLabelPill(
 	if highlighted {
 		borderCol = kit.Color(colors.EdgeHighlight)
 	}
-	if pill := rc.edgePills[edgeIdx]; pill != nil {
-		p.StrokePath(pill, 1, borderCol)
-	}
+	p.Border(ui.Rect{X: lr.X - 0.5, Y: lr.Y - 0.5, W: lr.W + 1, H: lr.H + 1}, borderCol, 1, lr.H/2+0.5)
 
 	tl := rc.shapeText(p, 2, e.Label, rc.edgeLabelStyle, max(lr.W-8, 20))
 	if tl != nil {
@@ -1370,6 +1347,8 @@ func paintNode(
 		paintNodePulseRing(p, r, n.Shape, kit.Color(n.Colors.AccentBar), pulse, reduceMotion)
 	}
 
+	hw := strokeW / 2
+	borderRect := ui.Rect{X: r.X - hw, Y: r.Y - hw, W: r.W + strokeW, H: r.H + strokeW}
 	outline := rc.nodeOutlines[nodeIdx]
 	switch n.Shape {
 	case ShapeDiamond:
@@ -1384,14 +1363,14 @@ func paintNode(
 		}
 	case ShapePill:
 		p.Fill(r, fillCol, r.H/2)
-		p.StrokePath(outline, strokeW, borderCol)
+		p.Border(borderRect, borderCol, strokeW, r.H/2+hw)
 	case ShapeBox:
 		p.Fill(r, fillCol, 2)
-		p.StrokePath(outline, strokeW, borderCol)
+		p.Border(borderRect, borderCol, strokeW, 2+hw)
 		paintNodeAccentBar(p, r, kit.Color(n.Colors.AccentBar))
 	default:
 		p.Fill(r, fillCol, 6)
-		p.StrokePath(outline, strokeW, borderCol)
+		p.Border(borderRect, borderCol, strokeW, 6+hw)
 		paintNodeAccentBar(p, r, kit.Color(n.Colors.AccentBar))
 	}
 
@@ -1411,23 +1390,28 @@ func paintNodePulseRing(p *ui.Painter, r ui.Rect, shape NodeShape, accent s.Colo
 	}
 	outer := ui.Rect{X: r.X - pad, Y: r.Y - pad, W: r.W + pad*2, H: r.H + pad*2}
 	ringCol := accent.Alpha(alpha)
-	var path ui.Path
-	switch shape {
-	case ShapeDiamond:
+	if shape == ShapeDiamond {
 		cx, cy := outer.X+outer.W/2, outer.Y+outer.H/2
-		path.MoveTo(cx, outer.Y)
-		path.LineTo(outer.X+outer.W, cy)
-		path.LineTo(cx, outer.Y+outer.H)
-		path.LineTo(outer.X, cy)
-		path.Close()
-	case ShapePill:
-		addRoundedRectPath(&path, outer, outer.H/2)
-	case ShapeBox:
-		addRoundedRectPath(&path, outer, 3)
-	default:
-		addRoundedRectPath(&path, outer, 6)
+		topX, topY := cx, outer.Y
+		rightX, rightY := outer.X+outer.W, cy
+		botX, botY := cx, outer.Y+outer.H
+		leftX, leftY := outer.X, cy
+		paintLineSegment(p, topX, topY, rightX, rightY, 1.25, ringCol)
+		paintLineSegment(p, rightX, rightY, botX, botY, 1.25, ringCol)
+		paintLineSegment(p, botX, botY, leftX, leftY, 1.25, ringCol)
+		paintLineSegment(p, leftX, leftY, topX, topY, 1.25, ringCol)
+		return
 	}
-	p.StrokePath(&path, 1.25, ringCol)
+	const ringW float32 = 1.25
+	const hw float32 = ringW / 2
+	var rad float32 = 6
+	switch shape {
+	case ShapePill:
+		rad = outer.H / 2
+	case ShapeBox:
+		rad = 3
+	}
+	p.Border(ui.Rect{X: outer.X - hw, Y: outer.Y - hw, W: outer.W + ringW, H: outer.H + ringW}, ringCol, ringW, rad+hw)
 }
 
 func paintNodeStatusDot(
@@ -1449,9 +1433,8 @@ func paintNodeStatusDot(
 	}
 	rad := float32(3)
 	if status == NodeStatusPending {
-		var ring ui.Path
-		addEllipsePath(&ring, cx, cy, rad, rad)
-		p.StrokePath(&ring, 1.2, kit.Color(t.Palette.TextHint))
+		outerR := rad + 0.6
+		p.Border(ui.Rect{X: cx - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}, kit.Color(t.Palette.TextHint), 1.2, outerR)
 		return
 	}
 	dotCol := kit.Color(n.Colors.AccentBar)
@@ -1460,9 +1443,8 @@ func paintNodeStatusDot(
 	}
 	if !reduceMotion && (status == NodeStatusRunning || status == NodeStatusWaitingHuman) {
 		haloRad := rad + 1.5 + pulse*2.5
-		var halo ui.Path
-		addEllipsePath(&halo, cx, cy, haloRad, haloRad)
-		p.StrokePath(&halo, 1.0, dotCol.Alpha(0.50-pulse*0.35))
+		outerR := haloRad + 0.5
+		p.Border(ui.Rect{X: cx - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}, dotCol.Alpha(0.50-pulse*0.35), 1.0, outerR)
 	}
 	p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, dotCol, rad)
 }
@@ -1538,29 +1520,18 @@ func paintNodeTextAndBadge(p *ui.Painter, r ui.Rect, t kit.Tokens, rc *diagramRe
 	}
 }
 
-func addRoundedRectPath(path *ui.Path, r ui.Rect, radius float32) {
-	rad := min(radius, min(r.W/2, r.H/2))
-	if rad <= 0 {
-		path.MoveTo(r.X, r.Y)
-		path.LineTo(r.X+r.W, r.Y)
-		path.LineTo(r.X+r.W, r.Y+r.H)
-		path.LineTo(r.X, r.Y+r.H)
-		path.Close()
+func paintLineSegment(p *ui.Painter, ax, ay, bx, by, width float32, col s.Color) {
+	dx, dy := bx-ax, by-ay
+	length := float32(math.Hypot(float64(dx), float64(dy)))
+	if length <= 0 {
 		return
 	}
-	c := rad * bezierKappa
-	x0, y0 := r.X, r.Y
-	x1, y1 := r.X+r.W, r.Y+r.H
-	path.MoveTo(x0+rad, y0)
-	path.LineTo(x1-rad, y0)
-	path.CubeTo(x1-rad+c, y0, x1, y0+rad-c, x1, y0+rad)
-	path.LineTo(x1, y1-rad)
-	path.CubeTo(x1, y1-rad+c, x1-rad+c, y1, x1-rad, y1)
-	path.LineTo(x0+rad, y1)
-	path.CubeTo(x0+rad-c, y1, x0, y1-rad+c, x0, y1-rad)
-	path.LineTo(x0, y0+rad)
-	path.CubeTo(x0, y0+rad-c, x0+rad-c, y0, x0+rad, y0)
-	path.Close()
+	ux, uy := dx/length, dy/length
+	hw := width / 2
+	m := ui.Matrix{A: ux, B: uy, C: -uy, D: ux, X: ax, Y: ay}
+	p.Transform(m, func() {
+		p.Fill(ui.Rect{X: 0, Y: -hw, W: length, H: width}, col, 0)
+	})
 }
 
 func addEllipsePath(path *ui.Path, cx, cy, rx, ry float32) {

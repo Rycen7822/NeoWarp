@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/diagram"
@@ -619,7 +620,11 @@ func (st *State) ApplyStageLogs(gen uint64, stageRunID, text string) bool {
 		return false
 	}
 	if len(text) > maxStageLogCacheBytes {
-		text = text[len(text)-maxStageLogCacheBytes:]
+		start := len(text) - maxStageLogCacheBytes
+		for start < len(text) && !utf8.RuneStart(text[start]) {
+			start++
+		}
+		text = text[start:]
 	}
 	cur := st.StageLogsCache.Peek()
 	if prev, ok := cur[stageRunID]; ok && prev == text {
