@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
@@ -548,6 +549,18 @@ func (sh *Shell) refreshFactoryDetailAsync(factoryID string) {
 	sh.refreshFactoryDetailWithClientAsync(cli, factoryID, gen)
 }
 
+func (sh *Shell) isFactorySurfaceVisible() bool {
+	if sh == nil || sh.closed.Load() {
+		return false
+	}
+	if sh.mode != nil && sh.mode.Peek() == ModeSplit &&
+		sh.inspector != nil && sh.inspector.Peek() == PaneFactory {
+		return true
+	}
+	return sh.wb != nil && sh.wb.leftSidebar != nil && sh.wb.leftSidebar.IsOpen() &&
+		sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftFactories
+}
+
 func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, factoryID string, gen uint64) {
 	fid := strings.TrimSpace(factoryID)
 	if sh == nil || sh.closed.Load() || cli == nil || fid == "" {
@@ -557,10 +570,35 @@ func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, fact
 	go func() {
 		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
 		defer cancel()
-		runs, rErr := cli.ListRuns(ctx, fid, "", 30)
-		scopes, qErr := cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: fid})
-		brake, bErr := cli.BrakeStatus(ctx, fid)
-		prSummary, pErr := cli.ListPRWatchSummary(ctx, fid)
+		var (
+			runs      []factoryui.RunSummary
+			rErr      error
+			scopes    []factoryv1.QuotaScopeUsage
+			qErr      error
+			brake     factoryui.BrakeView
+			bErr      error
+			prSummary factoryui.PRWatchSummary
+			pErr      error
+		)
+		var wg sync.WaitGroup
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			runs, rErr = cli.ListRuns(ctx, fid, "", 30)
+		}()
+		go func() {
+			defer wg.Done()
+			scopes, qErr = cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: fid})
+		}()
+		go func() {
+			defer wg.Done()
+			brake, bErr = cli.BrakeStatus(ctx, fid)
+		}()
+		go func() {
+			defer wg.Done()
+			prSummary, pErr = cli.ListPRWatchSummary(ctx, fid)
+		}()
+		wg.Wait()
 		st.PostUpdate(func(s *factoryui.State) {
 			if !s.IsFactoryGenCurrent(gen) {
 				return
@@ -617,6 +655,13 @@ func (sh *Shell) refreshFactoryListOnlyWithClientAsync(cli *FactoryRPCClient) {
 }
 
 func (sh *Shell) refreshFactoryRunEventAsync(factoryID, runID string) {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	if sh.windowPausedAtomic.Load() {
+		sh.factoryRefreshDirty.Store(true)
+		return
+	}
 	cli := sh.factoryRPCClient()
 	if cli == nil {
 		return
@@ -628,6 +673,13 @@ func (sh *Shell) refreshFactoryRunEventAsync(factoryID, runID string) {
 	evFID := strings.TrimSpace(factoryID)
 	evRunID := strings.TrimSpace(runID)
 	st.PostUpdate(func(s *factoryui.State) {
+		if sh.windowPausedAtomic.Load() {
+			sh.factoryRefreshDirty.Store(true)
+			return
+		}
+		if !sh.isFactorySurfaceVisible() {
+			return
+		}
 		selFID := strings.TrimSpace(s.SelectedFactoryID.Peek())
 		selRunID := strings.TrimSpace(s.SelectedRunID.Peek())
 		if evFID != "" && selFID != "" && evFID != selFID {
@@ -638,13 +690,20 @@ func (sh *Shell) refreshFactoryRunEventAsync(factoryID, runID string) {
 		if targetFID != "" {
 			sh.refreshFactoryDetailAsync(targetFID)
 		}
-		if evRunID != "" && (selRunID == "" || evRunID == selRunID) {
+		if evRunID != "" && (selRunID == "" || (targetFID == "" && evRunID == selRunID)) {
 			sh.loadFactoryRunDetailWithClientAsync(cli, evRunID)
 		}
 	})
 }
 
 func (sh *Shell) refreshFactoryTelemetryAsync(factoryID string) {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	if sh.windowPausedAtomic.Load() {
+		sh.factoryRefreshDirty.Store(true)
+		return
+	}
 	cli := sh.factoryRPCClient()
 	evFID := strings.TrimSpace(factoryID)
 	if cli == nil || evFID == "" {
@@ -655,6 +714,13 @@ func (sh *Shell) refreshFactoryTelemetryAsync(factoryID string) {
 		return
 	}
 	st.PostUpdate(func(s *factoryui.State) {
+		if sh.windowPausedAtomic.Load() {
+			sh.factoryRefreshDirty.Store(true)
+			return
+		}
+		if !sh.isFactorySurfaceVisible() {
+			return
+		}
 		selFID := strings.TrimSpace(s.SelectedFactoryID.Peek())
 		if selFID != "" && selFID != evFID {
 			sh.refreshFactoryListOnlyWithClientAsync(cli)
@@ -664,8 +730,23 @@ func (sh *Shell) refreshFactoryTelemetryAsync(factoryID string) {
 		go func() {
 			ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
 			defer cancel()
-			scopes, qErr := cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: evFID})
-			brake, bErr := cli.BrakeStatus(ctx, evFID)
+			var (
+				scopes []factoryv1.QuotaScopeUsage
+				qErr   error
+				brake  factoryui.BrakeView
+				bErr   error
+			)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				scopes, qErr = cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: evFID})
+			}()
+			go func() {
+				defer wg.Done()
+				brake, bErr = cli.BrakeStatus(ctx, evFID)
+			}()
+			wg.Wait()
 			st.PostUpdate(func(cur *factoryui.State) {
 				if curSel := strings.TrimSpace(cur.SelectedFactoryID.Peek()); curSel != "" && curSel != evFID {
 					return

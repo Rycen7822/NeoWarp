@@ -23,6 +23,7 @@ const (
 // Switching tabs unmounts hidden views; focus/OSC 133 overlays repaint without remounting.
 func (w *Workspace) View() {
 	ui.OnCleanup(w.uiCtx.Bind(ui.Current()))
+	w.uiCtx.Post(w.FlushPendingUI)
 	if w.overlayDirty.Load() {
 		w.bumpOverlayAsync()
 	}
@@ -46,7 +47,7 @@ func (w *Workspace) View() {
 func (w *Workspace) renderActiveTab() {
 	pal := w.Palette()
 	ruler := w.Ruler()
-	uiTheme := BuildWorkspaceUITheme(pal)
+	uiTheme := w.workspaceUITheme()
 
 	ui.Themed(uiTheme).Style(
 		s.Width(s.Fill),
@@ -67,8 +68,7 @@ func (w *Workspace) renderActiveTab() {
 			return
 		}
 		w.pruneSplitSignals(tab.Root)
-		keep := w.collectLivePaneIDs()
-		w.prunePaneInputs(keep)
+		w.pruneStalePaneInputs()
 		multiPane := !tab.Root.IsLeaf()
 		w.renderNode(tab.Root, multiPane, pal, ruler)
 	})
@@ -353,7 +353,17 @@ func (w *Workspace) splitSignalFor(nodeID string, ratio float32) *ui.Signal[floa
 }
 
 func (w *Workspace) pruneSplitSignals(root *terminal.PaneNode) {
-	keep := make(map[string]struct{})
+	w.splitMu.Lock()
+	if len(w.splitSignals) == 0 {
+		w.splitMu.Unlock()
+		return
+	}
+	if root == nil || root.IsLeaf() {
+		clear(w.splitSignals)
+		w.splitMu.Unlock()
+		return
+	}
+	keep := make(map[string]struct{}, len(w.splitSignals))
 	var collect func(*terminal.PaneNode)
 	collect = func(n *terminal.PaneNode) {
 		if n == nil || n.IsLeaf() {
@@ -365,7 +375,6 @@ func (w *Workspace) pruneSplitSignals(root *terminal.PaneNode) {
 	}
 	collect(root)
 
-	w.splitMu.Lock()
 	for id := range w.splitSignals {
 		if _, ok := keep[id]; !ok {
 			delete(w.splitSignals, id)

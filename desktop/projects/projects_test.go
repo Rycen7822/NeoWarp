@@ -1324,3 +1324,25 @@ func TestProjectsRenameSessionDialogAndContextMenu(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestRunningSpinnerPausesAndResumesOnWindowPaused(t *testing.T) {
+	toks := testTokens()
+	paused := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Size(40)).Children(func() {
+			renderRunningSpinner(16, kit.AccentFill(toks.Palette), paused)
+		})
+	}, 40, 40)
+	defer tt.Close()
+	tt.Frame()
+	if tt.Timers() != 0 || tt.FrameRequested() {
+		t.Fatalf("expected spinner idle while WindowPaused=true: timers=%d frameReq=%v", tt.Timers(), tt.FrameRequested())
+	}
+	paused.Set(false)
+	tt.Frame()
+	if tt.Timers() == 0 && !tt.FrameRequested() {
+		t.Fatalf("expected spinner to resume animation timer after WindowPaused=false: timers=%d frameReq=%v",
+			tt.Timers(), tt.FrameRequested())
+	}
+	assertReactiveClean(t, tt)
+}

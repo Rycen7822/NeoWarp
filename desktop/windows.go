@@ -165,6 +165,8 @@ func (wm *WindowManager) newSecondaryShell(anchor *Shell) (*Shell, error) {
 	if anchor != nil {
 		st := anchor.Settings()
 		cfg.Settings = &st
+		cfg.initialCustomThemes = anchor.CustomThemes()
+		cfg.initialCustomThemesReady = true
 		if cfg.ConfigStore == nil {
 			cfg.ConfigStore = anchor.store
 		}
@@ -263,7 +265,7 @@ func (wm *WindowManager) OpenNewWindow(anchor *Shell, pos *mygo.Point) (*Shell, 
 	if tab, oerr := dst.workspace.OpenTab(context.Background(), spec); oerr == nil {
 		dst.insertTabInOrder(tab.ID, "")
 		dst.syncActiveContextFromCurrentTab(false)
-		dst.syncActiveTabMetadata()
+		dst.syncActiveTabMetadataMode(false)
 		dst.bumpTabs()
 	} else {
 		dst.OpenBlankTab()
@@ -627,13 +629,23 @@ func (sh *Shell) extractTransferTab(tabID string, allowEmpty bool) (*transferred
 
 		var sess *chatui.SessionState
 		daemonLive := false
+		detachedSession := false
 		if sh.wb != nil && sh.wb.ade != nil {
 			daemonLive = sh.wb.ade.DaemonClient() != nil
 			if !sh.isChatSessionReferencedLocked(entry.SessionID) {
 				sess = sh.wb.ade.ExtractChatSession(entry.SessionID)
+				detachedSession = true
 			} else {
 				sess = sh.wb.ade.ChatSession(entry.SessionID)
 			}
+		}
+		if detachedSession {
+			if sess != nil {
+				pendingChatUI.drop(sess)
+			}
+			sh.detachChatSwarmLocal(entry.SessionID)
+			sh.deleteCanvasGens(entry.SessionID)
+			sh.deleteSlashIndexForSession(entry.SessionID)
 		}
 		binding, hasBinding := sh.chatSessionBinding(entry.SessionID)
 		sh.deleteChatSessionBinding(entry.SessionID)
@@ -661,9 +673,16 @@ func (sh *Shell) extractTransferTab(tabID string, allowEmpty bool) (*transferred
 	if sh.workspace == nil {
 		return nil, fmt.Errorf("desktop: workspace unavailable")
 	}
+	var extractedPaneIDs []string
+	if tab, exists := sh.workspace.Manager().Tab(tabID); exists {
+		extractedPaneIDs = collectPaneIDs(tab.Root)
+	}
 	termTab, err := sh.workspace.ExtractTab(tabID)
 	if err != nil {
 		return nil, err
+	}
+	for _, pid := range extractedPaneIDs {
+		sh.stopPaneSwarm(pid)
 	}
 	binding, hasBinding := sh.terminalTabBinding(tabID)
 	sh.deleteTerminalTabBinding(tabID)
@@ -675,7 +694,7 @@ func (sh *Shell) extractTransferTab(tabID string, allowEmpty bool) (*transferred
 			}
 		}
 		sh.syncActiveContextFromCurrentTab(false)
-		sh.syncActiveTabMetadata()
+		sh.syncActiveTabMetadataMode(false)
 		sh.syncFindActivePane()
 		sh.bumpTabs()
 		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
@@ -775,7 +794,7 @@ func (sh *Shell) adoptTransferTab(tr *transferredTab, targetIndex int, targetGro
 			sh.MoveTab(tab.ID, targetIndex, targetGroupID)
 		}
 		sh.syncActiveContextFromCurrentTab(false)
-		sh.syncActiveTabMetadata()
+		sh.syncActiveTabMetadataMode(false)
 		sh.syncFindActivePane()
 		sh.bumpTabs()
 		sh.postUI(sh.focusActiveTerminal)

@@ -103,17 +103,19 @@ type ShellConfig struct {
 	DiffOld         string
 	DiffNew         string
 
-	DeclarativeCallbacks declarative.HostCallbacks
-	PolicyEngine         *policy.Engine
-	DaemonDialer         DaemonDialFunc
-	DaemonSpawner        DaemonSpawnFunc
-	DaemonClientConfig   ipc.ClientConfig
-	EdgeManager          *edge.Manager
-	EdgeBinaryPath       string
-	EdgeEndpoint         *ipc.Endpoint
-	WSLProbe             coreprojects.WSLDistroLister
-	BotsActions          botsui.BotActions
-	SecondaryWindow      bool
+	DeclarativeCallbacks     declarative.HostCallbacks
+	PolicyEngine             *policy.Engine
+	DaemonDialer             DaemonDialFunc
+	DaemonSpawner            DaemonSpawnFunc
+	DaemonClientConfig       ipc.ClientConfig
+	EdgeManager              *edge.Manager
+	EdgeBinaryPath           string
+	EdgeEndpoint             *ipc.Endpoint
+	WSLProbe                 coreprojects.WSLDistroLister
+	BotsActions              botsui.BotActions
+	SecondaryWindow          bool
+	initialCustomThemes      []theme.CustomThemeEntry
+	initialCustomThemesReady bool
 
 	incomingSwap *incomingHotSwap
 }
@@ -154,53 +156,54 @@ type Shell struct {
 	uiZoomSig    *ui.Signal[float32]
 	motionSig    *ui.Signal[ui.MotionSetting]
 
-	findState          *kit.FindBarState
-	findOwnerMu        sync.Mutex
-	findOwnerSessionID string
-	findOwnerTerm      weak.Pointer[terminal.Terminal]
-	paletteState       *kit.CommandPaletteState
-	newMenuOpen        *ui.Signal[bool]
-	settingsState      *settingsui.State
-	confirmCloseOpen   *ui.Signal[bool]
-	gitDiffRev         *ui.Signal[uint64]
-	activeCWD          *ui.Signal[string]
-	chatTabs           *ui.Signal[[]chatTabEntry]
-	activeChatTab      *ui.Signal[string]
-	blankTabs          *ui.Signal[[]blankTabEntry]
-	activeBlankTab     *ui.Signal[string]
-	newTabScope        *ui.Signal[string]
-	wslProbe           coreprojects.WSLDistroLister
-	wslUseShared       bool
-	localWSLEnvs       *ui.Signal[[]rpcv1.Environment]
-	wslProbeMu         sync.Mutex
-	wslProbeInFly      bool
-	wslProbeAt         time.Time
-	wslProbeValid      bool
-	splitChatID        string
-	tabWorkspace       map[string]tabWorkspaceBinding
-	chatBindings       map[string]tabWorkspaceBinding
-	tabOrder           []string
-	lastGroupCtx       newTabGroupContext
-	botsEnabledSig     *ui.Signal[bool]
-	botsRev            *ui.Signal[uint64]
-	factoryEnabledSig  *ui.Signal[bool]
-	factoryOnlineSig   *ui.Signal[bool]
-	factoryOnline      atomic.Bool
-	factoryDeactivated atomic.Bool
-	factoryMu          sync.Mutex
-	factoryState       *factoryui.State
-	blankSeq           atomic.Uint64
-	botMetaMu          sync.RWMutex
-	botMeta            map[string]rpcv1.BotRecord
-	sessionCanvasMu    sync.Mutex
-	sessionCanvas      map[string]*sessionCanvasGens
-	fileIndex          workspaceFileIndex
-	slashIndex         slashCommandIndex
-	uiCtx              kit.ContextBinder
-	toasts             *kit.ToastHost
-	statusPills        *kit.StatusPillStore
-	bridge             *DesktopBridge
-	selfControlSyncMu  sync.Mutex
+	findState           *kit.FindBarState
+	findOwnerMu         sync.Mutex
+	findOwnerSessionID  string
+	findOwnerTerm       weak.Pointer[terminal.Terminal]
+	paletteState        *kit.CommandPaletteState
+	newMenuOpen         *ui.Signal[bool]
+	settingsState       *settingsui.State
+	confirmCloseOpen    *ui.Signal[bool]
+	gitDiffRev          *ui.Signal[uint64]
+	activeCWD           *ui.Signal[string]
+	chatTabs            *ui.Signal[[]chatTabEntry]
+	activeChatTab       *ui.Signal[string]
+	blankTabs           *ui.Signal[[]blankTabEntry]
+	activeBlankTab      *ui.Signal[string]
+	newTabScope         *ui.Signal[string]
+	wslProbe            coreprojects.WSLDistroLister
+	wslUseShared        bool
+	localWSLEnvs        *ui.Signal[[]rpcv1.Environment]
+	wslProbeMu          sync.Mutex
+	wslProbeInFly       bool
+	wslProbeAt          time.Time
+	wslProbeValid       bool
+	splitChatID         string
+	tabWorkspace        map[string]tabWorkspaceBinding
+	chatBindings        map[string]tabWorkspaceBinding
+	tabOrder            []string
+	lastGroupCtx        newTabGroupContext
+	botsEnabledSig      *ui.Signal[bool]
+	botsRev             *ui.Signal[uint64]
+	factoryEnabledSig   *ui.Signal[bool]
+	factoryOnlineSig    *ui.Signal[bool]
+	factoryOnline       atomic.Bool
+	factoryDeactivated  atomic.Bool
+	factoryRefreshDirty atomic.Bool
+	factoryMu           sync.Mutex
+	factoryState        *factoryui.State
+	blankSeq            atomic.Uint64
+	botMetaMu           sync.RWMutex
+	botMeta             map[string]rpcv1.BotRecord
+	sessionCanvasMu     sync.Mutex
+	sessionCanvas       map[string]*sessionCanvasGens
+	fileIndex           workspaceFileIndex
+	slashIndex          slashCommandIndex
+	uiCtx               kit.ContextBinder
+	toasts              *kit.ToastHost
+	statusPills         *kit.StatusPillStore
+	bridge              *DesktopBridge
+	selfControlSyncMu   sync.Mutex
 
 	livestreamMu        sync.Mutex
 	livestreamReg       *livestream.Registry
@@ -404,7 +407,9 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	cfg.BootstrapDir = absIfSet(cfg.BootstrapDir)
 	cfg.TerminalDir = absIfSet(cfg.TerminalDir)
 	var customThemes []theme.CustomThemeEntry
-	if cfg.DataDir != "" {
+	if cfg.initialCustomThemesReady {
+		customThemes = cfg.initialCustomThemes
+	} else if cfg.DataDir != "" {
 		_, _ = i18n.LoadOverlays(cfg.DataDir)
 		termshell.SetBootstrapOverlayDir(cfg.DataDir)
 		customThemes, _ = theme.DiscoverCustomThemes(cfg.DataDir)
@@ -430,7 +435,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		km, _ = config.NewKeymap(nil)
 	}
 
-	resolvedTheme, _, _ := ResolveThemeWithDataDir(settings.Theme, cfg.DataDir)
+	resolvedTheme, _, _ := theme.ResolveWithCustomThemes(settings.Theme.ID, settings.Theme.CustomPath, customThemes)
 	tb := buildThemeBundle(resolvedTheme, settings)
 
 	mode := cfg.InitialMode
@@ -1262,9 +1267,32 @@ func (sh *Shell) Close() error {
 			sh.saveLayoutSnapshot(context.Background())
 		}
 		sh.closeAllPaneSwarms()
+		sh.swarmMu.Lock()
+		clear(sh.swarmStates)
+		clear(sh.swarmWatched)
+		clear(sh.swarmWorkerGen)
+		clear(sh.swarmAutoOpened)
+		sh.swarmMu.Unlock()
 		sh.sessionCanvasMu.Lock()
 		clear(sh.sessionCanvas)
 		sh.sessionCanvasMu.Unlock()
+		sh.fileIndex.mu.Lock()
+		sh.fileIndex.entries = nil
+		sh.fileIndex.mu.Unlock()
+		sh.slashIndex.mu.Lock()
+		sh.slashIndex.entries = nil
+		sh.slashIndex.localSkills = nil
+		sh.slashIndex.mu.Unlock()
+		sh.botMetaMu.Lock()
+		sh.botMeta = nil
+		sh.botMetaMu.Unlock()
+		sh.clearFeedLeaseEntries()
+		sh.clearFeedStatesCache()
+		sh.mu.Lock()
+		sh.tabWorkspace = nil
+		sh.chatBindings = nil
+		sh.tabOrder = nil
+		sh.mu.Unlock()
 		sh.closeWorkbench()
 		if sh.workspace != nil {
 			if sh.closingForHotSwap.Load() {
@@ -1732,7 +1760,7 @@ func (sh *Shell) finishRemovedTerminalTab(tabID string, focusTerminal bool) {
 	sh.deleteTerminalTabBinding(tabID)
 	sh.removeTabFromOrder(tabID)
 	sh.scheduleMemoryReclaim()
-	sh.syncActiveTabMetadata()
+	sh.syncActiveTabMetadataMode(false)
 	sh.syncFindActivePane()
 	if len(sh.workspace.Tabs()) == 0 {
 		if sh.isSplitTerminalVisible() {
@@ -1942,7 +1970,7 @@ func (sh *Shell) splitPaneByID(
 	if err != nil {
 		return termcontract.TabState{}, err
 	}
-	sh.syncActiveTabMetadata()
+	sh.syncActiveTabMetadataMode(false)
 	sh.syncFindActivePane()
 	sh.bumpTabs()
 	return updated, nil
@@ -1987,7 +2015,7 @@ func (sh *Shell) closeTerminalPane(paneID string, focusTerminal bool) error {
 			return closeErr
 		}
 	}
-	sh.syncActiveTabMetadata()
+	sh.syncActiveTabMetadataMode(false)
 	sh.syncFindActivePane()
 	sh.bumpTabs()
 	if focusTerminal {

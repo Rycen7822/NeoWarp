@@ -172,6 +172,81 @@ func DiscoverCustomThemes(dataDir string) ([]CustomThemeEntry, error) {
 	return out, errors.Join(errs...)
 }
 
+type themeHeaderProbe struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+}
+
+func probeCustomThemeID(data []byte, sourceName string) (string, bool) {
+	trimmed := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	trimmed = bytes.TrimSpace(trimmed)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", false
+	}
+	var hdr themeHeaderProbe
+	if err := json.Unmarshal(trimmed, &hdr); err != nil {
+		return "", false
+	}
+	if id := strings.TrimSpace(hdr.ID); id != "" {
+		return normalizeThemeID(id), true
+	}
+	name := strings.TrimSpace(hdr.Name)
+	if name == "" {
+		name = strings.TrimSpace(hdr.DisplayName)
+	}
+	if name == "" {
+		name = deriveThemeNameFromSource(sourceName)
+	}
+	return slugifyThemeID(name), true
+}
+
+func findCustomThemeByID(dataDir, targetID string) (CustomThemeEntry, bool) {
+	trimmed := strings.TrimSpace(dataDir)
+	if trimmed == "" || targetID == "" {
+		return CustomThemeEntry{}, false
+	}
+	themesDir := filepath.Join(trimmed, "themes")
+	entries, err := os.ReadDir(themesDir)
+	if err != nil {
+		return CustomThemeEntry{}, false
+	}
+	var matched CustomThemeEntry
+	found := false
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+			continue
+		}
+		fullPath := filepath.Join(themesDir, entry.Name())
+		info, lerr := os.Lstat(fullPath)
+		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		data, rerr := os.ReadFile(fullPath)
+		if rerr != nil {
+			continue
+		}
+		if cid, ok := probeCustomThemeID(data, entry.Name()); ok && cid != targetID {
+			continue
+		}
+		res, ierr := ImportTheme(data, entry.Name())
+		if ierr != nil || res.Input.ID != targetID {
+			continue
+		}
+		matched = CustomThemeEntry{
+			ID:       res.Input.ID,
+			Name:     res.Input.Name,
+			Path:     fullPath,
+			IsLight:  res.Input.IsLight,
+			Input:    res.Input,
+			Palette:  res.Palette,
+			Warnings: res.Warnings,
+		}
+		found = true
+	}
+	return matched, found
+}
+
 // ImportTheme parses JSON or simple YAML custom solid themes without external dependencies.
 // Unsupported background image, blur, or transparency keys are ignored with warnings.
 func ImportTheme(data []byte, sourceName string) (ImportResult, error) {

@@ -2,10 +2,11 @@ package projects
 
 import (
 	"errors"
-	"fmt"
 	"path"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -163,7 +164,7 @@ type State struct {
 func NewState() *State {
 	return &State{
 		Catalog:                ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
-		OpenChats:              ui.NewSignalFunc([]rpcv1.ChatSessionSummary(nil), nil),
+		OpenChats:              ui.NewSignalFunc([]rpcv1.ChatSessionSummary(nil), slices.Equal),
 		SSHCandidates:          ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
 		DefaultAgent:           ui.NewSignal(""),
 		ActiveProjectID:        ui.NewSignal(""),
@@ -937,6 +938,30 @@ func CompactPathTail(dir string) string {
 	return parent + "/" + base
 }
 
+var (
+	relMinLabels = func() [60]string {
+		var t [60]string
+		for i := range t {
+			t[i] = strconv.Itoa(i) + "m"
+		}
+		return t
+	}()
+	relHourLabels = func() [24]string {
+		var t [24]string
+		for i := range t {
+			t[i] = strconv.Itoa(i) + "h"
+		}
+		return t
+	}()
+	relDayLabels = func() [32]string {
+		var t [32]string
+		for i := range t {
+			t[i] = strconv.Itoa(i) + "d"
+		}
+		return t
+	}()
+)
+
 func RelativeTime(t, now time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -950,11 +975,15 @@ func RelativeTime(t, now time.Time) string {
 	case mins < 1:
 		return "now"
 	case mins < 60:
-		return fmt.Sprintf("%dm", mins)
+		return relMinLabels[mins]
 	case mins < 1440:
-		return fmt.Sprintf("%dh", mins/60)
+		return relHourLabels[mins/60]
 	default:
-		return fmt.Sprintf("%dd", mins/1440)
+		days := mins / 1440
+		if days < len(relDayLabels) {
+			return relDayLabels[days]
+		}
+		return strconv.Itoa(days) + "d"
 	}
 }
 
@@ -1227,28 +1256,99 @@ func sortProjects(list []rpcv1.Project, mode string, latest map[string]time.Time
 }
 
 func sortWorkspaces(list []rpcv1.Workspace) {
-	sort.SliceStable(list, func(i, j int) bool {
-		a, b := list[i], list[j]
-		if a.Pinned != b.Pinned {
-			return a.Pinned
+	if len(list) <= 1 {
+		return
+	}
+	type indexedWS struct {
+		ws rpcv1.Workspace
+		ts time.Time
+	}
+	buf := make([]indexedWS, len(list))
+	for i, ws := range list {
+		buf[i] = indexedWS{ws: ws, ts: parseTimestamp(ws.LastActivityAt)}
+	}
+	slices.SortStableFunc(buf, func(a, b indexedWS) int {
+		if a.ws.Pinned != b.ws.Pinned {
+			if a.ws.Pinned {
+				return -1
+			}
+			return 1
 		}
-		if a.IsMain != b.IsMain {
-			return a.IsMain
+		if a.ws.IsMain != b.ws.IsMain {
+			if a.ws.IsMain {
+				return -1
+			}
+			return 1
 		}
-		ta, tb := parseTimestamp(a.LastActivityAt), parseTimestamp(b.LastActivityAt)
-		if !ta.Equal(tb) {
-			return ta.After(tb)
+		if !a.ts.Equal(b.ts) {
+			if a.ts.After(b.ts) {
+				return -1
+			}
+			return 1
 		}
-		return a.ID < b.ID
+		return strings.Compare(a.ws.ID, b.ws.ID)
 	})
+	for i := range buf {
+		list[i] = buf[i].ws
+	}
 }
 
 func isProjectHidden(p rpcv1.Project) bool {
 	return p.HiddenAt != nil && strings.TrimSpace(*p.HiddenAt) != ""
 }
 
+func parseDigits2(s string, off int) (int, bool) {
+	a, b := s[off]-'0', s[off+1]-'0'
+	if a > 9 || b > 9 {
+		return 0, false
+	}
+	return int(a)*10 + int(b), true
+}
+
 func parseTimestamp(raw string) time.Time {
 	s := strings.TrimSpace(raw)
+	if len(s) >= 20 && s[4] == '-' && s[7] == '-' && (s[10] == 'T' || s[10] == 't') &&
+		s[13] == ':' && s[16] == ':' && (s[len(s)-1] == 'Z' || s[len(s)-1] == 'z') {
+		y1, ok1 := parseDigits2(s, 0)
+		y2, ok2 := parseDigits2(s, 2)
+		mon, ok3 := parseDigits2(s, 5)
+		day, ok4 := parseDigits2(s, 8)
+		hr, ok5 := parseDigits2(s, 11)
+		mn, ok6 := parseDigits2(s, 14)
+		sec, ok7 := parseDigits2(s, 17)
+		if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 &&
+			mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hr <= 23 && mn <= 59 && sec <= 59 {
+			nsec := 0
+			validFrac := true
+			if len(s) > 20 {
+				if s[19] != '.' || len(s) == 21 {
+					validFrac = false
+				} else {
+					frac := s[20 : len(s)-1]
+					if len(frac) > 9 {
+						validFrac = false
+					} else {
+						mult := 100000000
+						for i := 0; i < len(frac); i++ {
+							d := frac[i] - '0'
+							if d > 9 {
+								validFrac = false
+								break
+							}
+							nsec += int(d) * mult
+							mult /= 10
+						}
+					}
+				}
+			}
+			if validFrac {
+				t := time.Date(y1*100+y2, time.Month(mon), day, hr, mn, sec, nsec, time.UTC)
+				if int(t.Month()) == mon && t.Day() == day {
+					return t
+				}
+			}
+		}
+	}
 	if s == "" {
 		return time.Time{}
 	}

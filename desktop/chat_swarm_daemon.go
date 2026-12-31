@@ -363,6 +363,20 @@ func (sh *Shell) ensureSwarmWatchAsync(sessionID string) {
 	}()
 }
 
+func (sh *Shell) detachChatSwarmLocal(sessionID string) {
+	sid := strings.TrimSpace(sessionID)
+	if sh == nil || sid == "" {
+		return
+	}
+	sh.swarmMu.Lock()
+	delete(sh.swarmStates, sid)
+	delete(sh.swarmWatched, sid)
+	delete(sh.swarmWorkerGen, sid)
+	delete(sh.swarmAutoOpened, sid)
+	sh.swarmMu.Unlock()
+	sh.bumpSwarmHint()
+}
+
 func (sh *Shell) releaseChatSwarm(sessionID string) {
 	sid := strings.TrimSpace(sessionID)
 	if sh == nil || sid == "" {

@@ -188,7 +188,10 @@ func (w *Workspace) inputStateFor(paneID string) *paneInputState {
 }
 
 func buildWarpInputEditorTheme(pal theme.DerivedPalette) *editor.Theme {
-	uiTh := BuildWorkspaceUITheme(pal)
+	return buildWarpInputEditorThemeWithUI(pal, BuildWorkspaceUITheme(pal))
+}
+
+func buildWarpInputEditorThemeWithUI(pal theme.DerivedPalette, uiTh *ui.Theme) *editor.Theme {
 	edTh := theme.ToEditorTheme(pal, uiTh)
 	edTh.Background = ToStyleColor(pal.Raw.Background)
 	edTh.ActiveLine = s.Transparent
@@ -199,8 +202,8 @@ func buildWarpInputEditorTheme(pal theme.DerivedPalette) *editor.Theme {
 	return edTh
 }
 
-func (w *Workspace) newPaneInputEditor(paneID string, pal theme.DerivedPalette) *editor.State {
-	edTh := buildWarpInputEditorTheme(pal)
+func (w *Workspace) newPaneInputEditor(paneID string, _ theme.DerivedPalette) *editor.State {
+	edTh := w.warpInputEditorTheme()
 
 	f := w.terminalFontSpec()
 	buf := editor.NewBuffer("")
@@ -291,9 +294,24 @@ func (w *Workspace) restorePaneInput(paneID, draft string, history []string) {
 	}
 }
 
+func (w *Workspace) pruneStalePaneInputs() {
+	w.inputMu.Lock()
+	n := len(w.paneInputs)
+	w.inputMu.Unlock()
+	if n == 0 {
+		return
+	}
+	keep := w.collectLivePaneIDs()
+	w.prunePaneInputs(keep)
+}
+
 func (w *Workspace) prunePaneInputs(keep map[string]struct{}) {
 	var stale []*paneInputState
 	w.inputMu.Lock()
+	if len(w.paneInputs) == 0 {
+		w.inputMu.Unlock()
+		return
+	}
 	for id, st := range w.paneInputs {
 		if _, ok := keep[id]; !ok {
 			stale = append(stale, st)
@@ -1639,7 +1657,7 @@ func (w *Workspace) renderWarpInputDock(
 		iconSz := kit.IconSizeMicro
 		lineH := max(tf.Size*tf.LineHeight, 22)
 
-		st.ed.Theme = buildWarpInputEditorTheme(pal)
+		st.ed.Theme = w.warpInputEditorTheme()
 		st.ed.Font = editor.Font{Family: tf.Family, Size: tf.Size, Weight: tf.Weight}
 		st.ed.LineHeight = tf.LineHeight
 

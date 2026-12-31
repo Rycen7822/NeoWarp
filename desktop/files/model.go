@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -468,7 +469,8 @@ func (m *TreeModel) SetFilter(query string) {
 		return
 	}
 	m.filterQuery = trimmed
-	snap := m.rebuildSnapshotLocked()
+	m.rebuildFlatOnlyLocked()
+	snap := m.snapshotLocked()
 	m.mu.Unlock()
 	m.publishSnapshot(snap)
 }
@@ -1185,12 +1187,98 @@ func (m *TreeModel) wouldChangeLoadedDirs(listings map[string][]DirEntry) bool {
 		if node == nil || !node.isDir {
 			continue
 		}
-		next := m.mergeChildNodes(node.path, node.fullPath, entries, node.children)
-		if !treeNodeSlicesEqual(node.children, next) {
+		if !dirEntriesMatchNodes(entries, node.children) {
 			return true
 		}
 	}
 	return false
+}
+
+func compareNodeOrder(aIsDir bool, aName string, bIsDir bool, bName string) int {
+	if aIsDir != bIsDir {
+		if aIsDir {
+			return -1
+		}
+		return 1
+	}
+	if cmp := compareFoldName(aName, bName); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(aName, bName)
+}
+
+func findSortedNode(nodes []*treeNode, isDir bool, name string) int {
+	lo, hi := 0, len(nodes)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		cmp := compareNodeOrder(nodes[mid].isDir, nodes[mid].name, isDir, name)
+		if cmp < 0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(nodes) && nodes[lo].isDir == isDir && nodes[lo].name == name {
+		return lo
+	}
+	return -1
+}
+
+func dirEntriesMatchNodes(entries []DirEntry, prev []*treeNode) bool {
+	validCount := 0
+	for _, ent := range entries {
+		name := strings.TrimSpace(ent.Name)
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		validCount++
+	}
+	if validCount != len(prev) {
+		return false
+	}
+	if validCount == 0 {
+		return true
+	}
+	numDirs := 0
+	for numDirs < len(prev) && prev[numDirs].isDir {
+		numDirs++
+	}
+	var stackSeen [512]bool
+	var seen []bool
+	if len(prev) <= len(stackSeen) {
+		seen = stackSeen[:len(prev)]
+	} else {
+		seen = make([]bool, len(prev))
+	}
+	dirCursor := 0
+	fileCursor := numDirs
+	for _, ent := range entries {
+		name := strings.TrimSpace(ent.Name)
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		idx := -1
+		if ent.IsDir {
+			if dirCursor < numDirs && prev[dirCursor].name == name && !seen[dirCursor] {
+				idx = dirCursor
+				dirCursor++
+			} else {
+				idx = findSortedNode(prev[:numDirs], true, name)
+			}
+		} else {
+			if fileCursor < len(prev) && prev[fileCursor].name == name && !seen[fileCursor] {
+				idx = fileCursor
+				fileCursor++
+			} else if relIdx := findSortedNode(prev[numDirs:], false, name); relIdx >= 0 {
+				idx = numDirs + relIdx
+			}
+		}
+		if idx < 0 || seen[idx] {
+			return false
+		}
+		seen[idx] = true
+	}
+	return true
 }
 
 func hasChildDir(entries []DirEntry, name string) bool {
@@ -1915,6 +2003,19 @@ func (m *TreeModel) Stats() RefreshStats {
 
 func (m *TreeModel) Close() error {
 	m.stopWatcher()
+	m.mu.Lock()
+	m.rootGen++
+	m.rootPath = ""
+	m.rootPending = false
+	m.cwd = ""
+	m.root = nil
+	clear(m.byPath)
+	clear(m.loadingDirs)
+	m.refreshing = false
+	m.flat = nil
+	m.selected = ""
+	m.filterQuery = ""
+	m.mu.Unlock()
 	return nil
 }
 
@@ -1980,12 +2081,30 @@ func (m *TreeModel) rebuildIndexAndFlatLocked() {
 		return
 	}
 	m.byPath[""] = m.root
+	m.walkAndBuildLocked(true)
+}
+
+func (m *TreeModel) rebuildFlatOnlyLocked() {
+	m.flat = m.flat[:0]
+	if m.root == nil {
+		return
+	}
+	if m.byPath == nil {
+		m.byPath = make(map[string]*treeNode, 16)
+		m.byPath[""] = m.root
+	}
+	m.walkAndBuildLocked(false)
+}
+
+func (m *TreeModel) walkAndBuildLocked(indexAll bool) {
 	queryLower := strings.ToLower(m.filterQuery)
 	if queryLower == "" {
 		var walk func(nodes []*treeNode, depth int)
 		walk = func(nodes []*treeNode, depth int) {
 			for _, n := range nodes {
-				m.byPath[n.path] = n
+				if indexAll {
+					m.byPath[n.path] = n
+				}
 				m.flat = append(m.flat, VisibleRow{
 					Path:        n.path,
 					FullPath:    n.fullPath,
@@ -2005,13 +2124,17 @@ func (m *TreeModel) rebuildIndexAndFlatLocked() {
 		walk(m.root.children, 0)
 		return
 	}
+	queryASCII := isASCII(queryLower)
 	var walkFiltered func(nodes []*treeNode, depth int) bool
 	walkFiltered = func(nodes []*treeNode, depth int) bool {
 		anyMatch := false
 		for _, n := range nodes {
-			m.byPath[n.path] = n
-			selfMatch := strings.Contains(strings.ToLower(n.name), queryLower) ||
-				strings.Contains(strings.ToLower(n.path), queryLower)
+			if indexAll {
+				m.byPath[n.path] = n
+			} else if _, ok := m.byPath[n.path]; !ok {
+				m.byPath[n.path] = n
+			}
+			selfMatch := containsFold(n.path, queryLower, queryASCII)
 			insertAt := len(m.flat)
 			m.flat = append(m.flat, VisibleRow{
 				Path:        n.path,
@@ -2037,6 +2160,57 @@ func (m *TreeModel) rebuildIndexAndFlatLocked() {
 		return anyMatch
 	}
 	walkFiltered(m.root.children, 0)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func containsFold(s, lowerNeedle string, needleASCII bool) bool {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if !needleASCII {
+		if strings.Contains(s, lowerNeedle) {
+			return true
+		}
+		return strings.Contains(strings.ToLower(s), lowerNeedle)
+	}
+	if len(s) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *TreeModel) syncSignals(snap treeSnapshot) {
@@ -2087,14 +2261,8 @@ func (m *TreeModel) normalizeHostPath(raw string) (string, error) {
 }
 
 func sortTreeNodes(nodes []*treeNode) {
-	sort.Slice(nodes, func(i, j int) bool {
-		if nodes[i].isDir != nodes[j].isDir {
-			return nodes[i].isDir
-		}
-		if cmp := compareFoldName(nodes[i].name, nodes[j].name); cmp != 0 {
-			return cmp < 0
-		}
-		return nodes[i].name < nodes[j].name
+	slices.SortFunc(nodes, func(a, b *treeNode) int {
+		return compareNodeOrder(a.isDir, a.name, b.isDir, b.name)
 	})
 }
 

@@ -3988,3 +3988,69 @@ func TestChatTabTitleBarIconTracksHarness(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestTearOutTabCleansSourceSwarmAndSessionMaps(t *testing.T) {
+	cfg := ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	}
+	src, err := NewShell(cfg)
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	wm := NewWindowManager(cfg)
+	wm.openWindowFn = func(_ *Shell, _ *mygo.Point, _ *mygo.Size) (*mygo.Window, error) { return nil, nil }
+	wm.RegisterPrimary(src)
+	defer func() {
+		for _, sh := range wm.Shells() {
+			_ = sh.Close()
+			wm.Unregister(sh)
+		}
+	}()
+
+	tab2, err := src.NewTab(context.Background())
+	if err != nil {
+		t.Fatalf("NewTab: %v", err)
+	}
+	src.swarmStateFor(paneSwarmKey(tab2.ActivePaneID))
+	dstTerm, err := wm.TearOutTab(src, tab2.ID, 0, false)
+	if err != nil {
+		t.Fatalf("TearOutTab terminal: %v", err)
+	}
+	if src.swarmStateIfExists(paneSwarmKey(tab2.ActivePaneID)) != nil {
+		t.Fatal("TearOutTab leaked pane swarm state in source shell")
+	}
+
+	chatTabID := src.OpenChatTab("Transfer Chat")
+	chatSess := src.ChatSessionForTab(chatTabID)
+	src.nextCanvasListSeq(chatSess.SessionID)
+	src.swarmStateFor(chatSess.SessionID)
+	dstChat, err := wm.TearOutTab(src, chatTabID, 0, false)
+	if err != nil {
+		t.Fatalf("TearOutTab chat: %v", err)
+	}
+	if src.swarmStateIfExists(chatSess.SessionID) != nil {
+		t.Fatal("TearOutTab leaked chat swarm state in source shell")
+	}
+	if src.canvasListSeq(chatSess.SessionID) != 0 {
+		t.Fatal("TearOutTab leaked sessionCanvas state in source shell")
+	}
+	if pendingChatUI.isClosed(chatSess) {
+		t.Fatal("TearOutTab must not permanently close pendingChatUI for transferred session")
+	}
+
+	_ = dstTerm.Close()
+	wm.Unregister(dstTerm)
+	_ = dstChat.Close()
+	wm.Unregister(dstChat)
+	if err := src.Close(); err != nil {
+		t.Fatalf("src.Close: %v", err)
+	}
+	src.mu.RLock()
+	leakedTabs := len(src.tabWorkspace) + len(src.chatBindings) + len(src.tabOrder)
+	src.mu.RUnlock()
+	if leakedTabs != 0 {
+		t.Fatalf("src.Close leaked tab maps/order: %d", leakedTabs)
+	}
+}

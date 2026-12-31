@@ -1186,7 +1186,6 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 
 func renderAgentStatusGlyph(t kit.Tokens, row Row, windowPaused *ui.Signal[bool]) {
 	p := t.Palette
-	greenFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastNonText)
 	ui.Row().Style(
 		s.Width(20),
 		s.Height(18),
@@ -1206,6 +1205,7 @@ func renderAgentStatusGlyph(t kit.Tokens, row Row, windowPaused *ui.Signal[bool]
 			ui.Box().Style(s.Size(7), s.Radius(3.5), s.Background(kit.Color(p.StatusError)))
 		case "completed":
 			if row.Unread {
+				greenFg := theme.ForegroundColorWithMinimumContrast(p.StatusGreen, p.Surface1, theme.MinContrastNonText)
 				ui.Box().Style(s.Size(5), s.Radius(2.5), s.Background(kit.Color(greenFg)))
 				ui.Box().Style(s.TextColor(kit.Color(greenFg))).Children(func() {
 					icons.Render(icons.Check, 13)

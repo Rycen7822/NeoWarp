@@ -159,15 +159,17 @@ type Workspace struct {
 	budget *session.BudgetManager
 	mgr    *session.TabManager
 
-	mu            sync.RWMutex
-	palette       theme.DerivedPalette
-	ruler         theme.LayoutRuler
-	termTheme     *mygoterm.Theme
-	termFont      mygoterm.Font
-	uiFont        config.FontSpec
-	locale        config.Locale
-	showIndicator bool
-	prefs         TerminalPrefs
+	mu              sync.RWMutex
+	palette         theme.DerivedPalette
+	ruler           theme.LayoutRuler
+	uiTheme         *ui.Theme
+	warpEditorTheme *editor.Theme
+	termTheme       *mygoterm.Theme
+	termFont        mygoterm.Font
+	uiFont          config.FontSpec
+	locale          config.Locale
+	showIndicator   bool
+	prefs           TerminalPrefs
 
 	splitMu      sync.Mutex
 	splitSignals map[string]*ui.Signal[float32]
@@ -179,6 +181,7 @@ type Workspace struct {
 	overlayRev     *ui.Signal[uint64]
 	treeSeq        atomic.Uint64
 	overlaySeq     atomic.Uint64
+	suppressTree   atomic.Bool
 	uiCtx          kit.ContextBinder
 	overlayPosted  atomic.Bool
 	overlayDirty   atomic.Bool
@@ -215,22 +218,25 @@ func New(cfg Config) *Workspace {
 	if cfg.Prefs != nil {
 		prefs = normalizeTerminalPrefs(*cfg.Prefs)
 	}
+	uiTh := BuildWorkspaceUITheme(pal)
 	w := &Workspace{
-		cfg:           cfg,
-		palette:       pal,
-		ruler:         ruler,
-		termTheme:     theme.ToTerminalTheme(pal),
-		termFont:      cfg.TerminalFont,
-		uiFont:        cfg.UIFont,
-		locale:        cfg.Locale,
-		showIndicator: showInd,
-		prefs:         prefs,
-		splitSignals:  make(map[string]*ui.Signal[float32]),
-		paneInputs:    make(map[string]*paneInputState),
-		inputMode:     ui.NewSignal(mode),
-		treeRev:       ui.NewSignal[uint64](0),
-		overlayRev:    ui.NewSignal[uint64](0),
-		startTime:     time.Now(),
+		cfg:             cfg,
+		palette:         pal,
+		ruler:           ruler,
+		uiTheme:         uiTh,
+		warpEditorTheme: buildWarpInputEditorThemeWithUI(pal, uiTh),
+		termTheme:       theme.ToTerminalTheme(pal),
+		termFont:        cfg.TerminalFont,
+		uiFont:          cfg.UIFont,
+		locale:          cfg.Locale,
+		showIndicator:   showInd,
+		prefs:           prefs,
+		splitSignals:    make(map[string]*ui.Signal[float32]),
+		paneInputs:      make(map[string]*paneInputState),
+		inputMode:       ui.NewSignal(mode),
+		treeRev:         ui.NewSignal[uint64](0),
+		overlayRev:      ui.NewSignal[uint64](0),
+		startTime:       time.Now(),
 	}
 
 	bm := cfg.Budget
@@ -661,6 +667,7 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 		}
 	}
 	if len(materializeIDs) > 0 {
+		w.suppressTree.Store(true)
 		var wg sync.WaitGroup
 		wg.Add(len(materializeIDs) + 1)
 		var activeErr error
@@ -676,6 +683,8 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 			}()
 		}
 		wg.Wait()
+		w.suppressTree.Store(false)
+		w.bumpTree()
 		if activeErr != nil {
 			return activeErr
 		}
@@ -1268,9 +1277,13 @@ func toCoreTheme(tt *mygoterm.Theme) core.Theme {
 func (w *Workspace) SetTheme(th theme.Theme) {
 	pal, ruler := ResolvePaletteAndRuler(th)
 	tt := theme.ToTerminalTheme(pal)
+	uiTh := BuildWorkspaceUITheme(pal)
+	edTh := buildWarpInputEditorThemeWithUI(pal, uiTh)
 	w.mu.Lock()
 	w.palette = pal
 	w.ruler = ruler
+	w.uiTheme = uiTh
+	w.warpEditorTheme = edTh
 	w.termTheme = tt
 	w.mu.Unlock()
 
@@ -1280,6 +1293,26 @@ func (w *Workspace) SetTheme(th theme.Theme) {
 		sess.SetTheme(coreTh)
 	})
 	w.bumpTree()
+}
+
+func (w *Workspace) workspaceUITheme() *ui.Theme {
+	w.mu.RLock()
+	th := w.uiTheme
+	w.mu.RUnlock()
+	if th != nil {
+		return th
+	}
+	return BuildWorkspaceUITheme(w.Palette())
+}
+
+func (w *Workspace) warpInputEditorTheme() *editor.Theme {
+	w.mu.RLock()
+	th := w.warpEditorTheme
+	w.mu.RUnlock()
+	if th != nil {
+		return th
+	}
+	return buildWarpInputEditorTheme(w.Palette())
 }
 
 func (w *Workspace) SetShowPromptIndicator(show bool) {
@@ -1795,6 +1828,9 @@ func (w *Workspace) onManagerChange(kind session.ChangeKind) {
 }
 
 func (w *Workspace) bumpTree() {
+	if w.suppressTree.Load() {
+		return
+	}
 	w.treeRev.Set(w.treeSeq.Add(1))
 }
 
@@ -1953,22 +1989,16 @@ func (w *Workspace) postUI(fn func()) {
 	if w.uiCtx.Post(wrapped) {
 		return
 	}
-	if w.cfg.PostUI != nil {
-		if w.cfg.PostUI(wrapped) {
-			return
-		}
-		w.pendingUIMu.Lock()
-		if len(w.pendingUI) >= 64 {
-			w.pendingUI = append(w.pendingUI[1:], fn)
-		} else {
-			w.pendingUI = append(w.pendingUI, fn)
-		}
-		w.pendingUIMu.Unlock()
+	if w.cfg.PostUI != nil && w.cfg.PostUI(wrapped) {
 		return
 	}
-	if !w.uiCtx.Mounted() {
-		fn()
+	w.pendingUIMu.Lock()
+	if len(w.pendingUI) >= 64 {
+		w.pendingUI = append(w.pendingUI[1:], fn)
+	} else {
+		w.pendingUI = append(w.pendingUI, fn)
 	}
+	w.pendingUIMu.Unlock()
 }
 
 func (w *Workspace) focusMountedPane(paneID string) {

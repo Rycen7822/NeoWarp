@@ -1808,6 +1808,7 @@ func TestWarpPromptChipEnvSwitchersCondaAndNode(t *testing.T) {
 	st := ws.inputStateFor(paneID)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
+		ws.FlushPendingUI()
 		if len(st.condaChoices.Peek()) >= 3 && len(st.nodeChoices.Peek().Versions) >= 3 {
 			break
 		}

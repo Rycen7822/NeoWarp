@@ -92,10 +92,7 @@ func renderSidebarIcon(name string, size float32) ui.Element {
 	return el
 }
 
-const (
-	runningSpinnerActiveFPS = 30
-	runningSpinnerPausedFPS = 2
-)
+const runningSpinnerActiveFPS = 30
 
 func renderRunningSpinner(size float32, color s.Color, paused *ui.Signal[bool]) {
 	const sweepStep = (math.Pi * 1.45) / 3.0
@@ -103,7 +100,7 @@ func renderRunningSpinner(size float32, color s.Color, paused *ui.Signal[bool]) 
 	sinStep := math.Sin(sweepStep)
 	kFactor := (4.0 / 3.0) * math.Tan(sweepStep/4.0)
 	var arc ui.Path
-	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+	box := ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H/2
 		rad := min(r.W, r.H)/2 - 2
@@ -112,16 +109,10 @@ func renderRunningSpinner(size float32, color s.Color, paused *ui.Signal[bool]) 
 		}
 		isPaused := paused != nil && paused.Peek()
 		startAngle := -math.Pi / 2
-		if !p.ReduceMotion() {
-			if isPaused {
-				phase := float64(p.Now().UnixMilli()%2000) / 2000.0
-				startAngle += phase * 2 * math.Pi
-				p.AnimationFrameRate(runningSpinnerPausedFPS)
-			} else {
-				phase := float64(p.Now().UnixMilli()%1000) / 1000.0
-				startAngle += phase * 2 * math.Pi
-				p.AnimationFrameRate(runningSpinnerActiveFPS)
-			}
+		if !p.ReduceMotion() && !isPaused {
+			phase := float64(p.Now().UnixMilli()%1000) / 1000.0
+			startAngle += phase * 2 * math.Pi
+			p.AnimationFrameRate(runningSpinnerActiveFPS)
 		}
 		rf := float64(rad)
 		c0, s0 := math.Cos(startAngle), math.Sin(startAngle)
@@ -141,6 +132,13 @@ func renderRunningSpinner(size float32, color s.Color, paused *ui.Signal[bool]) 
 		}
 		p.StrokePath(&arc, 1.5, color)
 	})
+	if paused != nil {
+		ui.Watch(paused.Get, func(cur, prev bool) {
+			if cur != prev {
+				box.Repaint()
+			}
+		})
+	}
 }
 
 func projectBadgeColor(raw string) s.Color {

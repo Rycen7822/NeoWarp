@@ -460,7 +460,7 @@ func (sh *Shell) openAndActivateTerminalTab(
 		sh.activeBlankTab.Set("")
 	}
 	sh.syncActiveContextFromCurrentTab(false)
-	sh.syncActiveTabMetadata()
+	sh.syncActiveTabMetadataMode(false)
 	sh.bumpTabs()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab.ID, nil
@@ -481,7 +481,7 @@ func (sh *Shell) openTerminalTabInSplit(
 	sh.settingsState.Active.Set(false)
 	sh.openInspectorPane(PaneTerminal)
 	sh.syncActiveContextFromCurrentTab(false)
-	sh.syncActiveTabMetadata()
+	sh.syncActiveTabMetadataMode(false)
 	sh.bumpTabs()
 	sh.postUI(sh.focusActiveTerminal)
 	return tab.ID, nil

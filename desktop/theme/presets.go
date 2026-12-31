@@ -111,13 +111,19 @@ func LightInput() ThemeInput {
 	}
 }
 
-func Campbell() *ResolvedTheme { return NewTheme(CampbellInput()) }
+var (
+	campbellResolved = NewTheme(CampbellInput())
+	darkResolved     = NewTheme(DarkInput())
+	lightResolved    = NewTheme(LightInput())
+)
 
-func Dark() *ResolvedTheme { return NewTheme(DarkInput()) }
+func Campbell() *ResolvedTheme { return campbellResolved }
 
-func Light() *ResolvedTheme { return NewTheme(LightInput()) }
+func Dark() *ResolvedTheme { return darkResolved }
 
-func Default() *ResolvedTheme { return Campbell() }
+func Light() *ResolvedTheme { return lightResolved }
+
+func Default() *ResolvedTheme { return campbellResolved }
 
 func Builtins() []ThemeInput {
 	return []ThemeInput{
@@ -150,11 +156,16 @@ func LookupBuiltin(id string) (ThemeInput, bool) {
 
 // ResolveBuiltin returns the built-in theme for id, falling back to FallbackThemeID when unknown.
 func ResolveBuiltin(id string) *ResolvedTheme {
-	if in, ok := LookupBuiltin(id); ok {
-		return NewTheme(in)
+	switch normalizeThemeID(id) {
+	case CampbellThemeID, "campbell":
+		return campbellResolved
+	case DarkThemeID:
+		return darkResolved
+	case LightThemeID:
+		return lightResolved
+	default:
+		return campbellResolved
 	}
-	fallback, _ := LookupBuiltin(FallbackThemeID)
-	return NewTheme(fallback)
 }
 
 // Resolve loads customPath when non-empty, or resolves a built-in theme by id.
@@ -171,6 +182,28 @@ func Resolve(id, customPath string) (*ResolvedTheme, []string, error) {
 	return ResolveBuiltin(id), nil, nil
 }
 
+func ResolveWithCustomThemes(id, customPath string, customThemes []CustomThemeEntry) (*ResolvedTheme, []string, error) {
+	if strings.TrimSpace(customPath) != "" {
+		return Resolve(id, customPath)
+	}
+	normID := normalizeThemeID(id)
+	if normID != "" {
+		for i := range customThemes {
+			if customThemes[i].ID == normID {
+				pal := customThemes[i].Palette
+				if pal.Raw.Background.A == 0 {
+					pal = Derive(customThemes[i].Input)
+				}
+				return &ResolvedTheme{
+					palette: pal,
+					ruler:   DefaultLayoutRuler(),
+				}, customThemes[i].Warnings, nil
+			}
+		}
+	}
+	return ResolveBuiltin(id), nil, nil
+}
+
 // ResolveWithDataDir resolves customPath, a discovered theme in <dataDir>/themes/*.json, or a built-in theme.
 func ResolveWithDataDir(id, customPath, dataDir string) (*ResolvedTheme, []string, error) {
 	if strings.TrimSpace(customPath) != "" {
@@ -178,11 +211,11 @@ func ResolveWithDataDir(id, customPath, dataDir string) (*ResolvedTheme, []strin
 	}
 	normID := normalizeThemeID(id)
 	if normID != "" && strings.TrimSpace(dataDir) != "" {
-		entries, _ := DiscoverCustomThemes(dataDir)
-		for _, entry := range entries {
-			if entry.ID == normID {
-				return NewTheme(entry.Input), entry.Warnings, nil
-			}
+		if entry, ok := findCustomThemeByID(dataDir, normID); ok {
+			return &ResolvedTheme{
+				palette: entry.Palette,
+				ruler:   DefaultLayoutRuler(),
+			}, entry.Warnings, nil
 		}
 	}
 	return ResolveBuiltin(id), nil, nil

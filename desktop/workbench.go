@@ -2732,8 +2732,7 @@ func (sh *Shell) flushPendingSurfaceUI() {
 	sh.pendingSurfaceMu.Unlock()
 
 	if hasWinPaused && sh.windowPaused != nil && !sh.closed.Load() {
-		sh.windowPausedAtomic.Store(winPaused)
-		sh.windowPaused.Set(winPaused)
+		sh.applyWindowPausedUI(winPaused)
 	}
 	if hasPol && sh.liveUIPolicy != nil && !sh.closed.Load() && sh.livePolicySeq.Load() == polSeq {
 		sh.liveUIPolicy.Set(pol)
@@ -2818,6 +2817,14 @@ func (sh *Shell) postLivePolicyUI(policy openui.LivePolicy) {
 	sh.uiCtx.Post(sh.flushPendingSurfaceUI)
 }
 
+func (sh *Shell) applyWindowPausedUI(paused bool) {
+	sh.windowPausedAtomic.Store(paused)
+	sh.windowPaused.Set(paused)
+	if !paused && sh.factoryRefreshDirty.Swap(false) && sh.isFactorySurfaceVisible() {
+		sh.refreshFactoriesIfConnectedAsync()
+	}
+}
+
 func (sh *Shell) postWindowPausedUI(paused bool) {
 	if sh == nil || sh.closed.Load() || sh.windowPaused == nil {
 		return
@@ -2825,8 +2832,7 @@ func (sh *Shell) postWindowPausedUI(paused bool) {
 	sh.windowPausedAtomic.Store(paused)
 	if sh.uiCtx.Post(func() {
 		if !sh.closed.Load() && sh.windowPaused != nil {
-			sh.windowPausedAtomic.Store(paused)
-			sh.windowPaused.Set(paused)
+			sh.applyWindowPausedUI(paused)
 		}
 	}) {
 		return

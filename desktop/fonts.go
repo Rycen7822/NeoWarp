@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,6 +16,10 @@ var (
 	warmBundledFontsOnce sync.Once
 	bundledFontsOnce     sync.Once
 	bundledFontsErr      error
+
+	fontFamiliesOnce sync.Once
+	allFontFamilies  []string
+	monoFontFamilies []string
 )
 
 // WarmBundledFonts starts bundled Hack font registration asynchronously once.
@@ -54,37 +59,51 @@ func RegisterBundledFonts() error {
 	return bundledFontsErr
 }
 
+func loadSortedFontFamilies() {
+	fontFamiliesOnce.Do(func() {
+		_ = RegisterBundledFonts()
+		families := ui.FontFamilies()
+		seenAll := make(map[string]struct{}, len(families)+1)
+		seenMono := make(map[string]struct{}, len(families)/4+1)
+		allOut := make([]string, 0, len(families)+1)
+		monoOut := make([]string, 0, len(families)/4+1)
+
+		add := func(seen map[string]struct{}, dst *[]string, name string) {
+			trimmed := strings.TrimSpace(name)
+			if trimmed == "" {
+				return
+			}
+			key := strings.ToLower(trimmed)
+			if _, ok := seen[key]; ok {
+				return
+			}
+			seen[key] = struct{}{}
+			*dst = append(*dst, trimmed)
+		}
+
+		for _, f := range families {
+			add(seenAll, &allOut, f.Name)
+			if f.Monospaced || strings.EqualFold(f.Name, config.DefaultTerminalFontFamily) {
+				add(seenMono, &monoOut, f.Name)
+			}
+		}
+		add(seenMono, &monoOut, config.DefaultTerminalFontFamily)
+		sort.Slice(allOut, func(i, j int) bool {
+			return strings.ToLower(allOut[i]) < strings.ToLower(allOut[j])
+		})
+		sort.Slice(monoOut, func(i, j int) bool {
+			return strings.ToLower(monoOut[i]) < strings.ToLower(monoOut[j])
+		})
+		allFontFamilies = allOut
+		monoFontFamilies = monoOut
+	})
+}
+
 // AvailableFontFamilies returns sorted unique font families, always including bundled Hack when monospacedOnly.
 func AvailableFontFamilies(monospacedOnly bool) []string {
-	_ = RegisterBundledFonts()
-	families := ui.FontFamilies()
-	seen := make(map[string]struct{}, len(families)+1)
-	out := make([]string, 0, len(families)+1)
-
-	add := func(name string) {
-		trimmed := strings.TrimSpace(name)
-		if trimmed == "" {
-			return
-		}
-		key := strings.ToLower(trimmed)
-		if _, ok := seen[key]; ok {
-			return
-		}
-		seen[key] = struct{}{}
-		out = append(out, trimmed)
-	}
-
-	for _, f := range families {
-		if monospacedOnly && !f.Monospaced && !strings.EqualFold(f.Name, config.DefaultTerminalFontFamily) {
-			continue
-		}
-		add(f.Name)
-	}
+	loadSortedFontFamilies()
 	if monospacedOnly {
-		add(config.DefaultTerminalFontFamily)
+		return slices.Clone(monoFontFamilies)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return strings.ToLower(out[i]) < strings.ToLower(out[j])
-	})
-	return out
+	return slices.Clone(allFontFamilies)
 }

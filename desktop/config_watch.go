@@ -460,7 +460,7 @@ func (sh *Shell) reloadThemeDirFromDisk(dataDir string) {
 	}
 	entries, _ := theme.DiscoverCustomThemes(dataDir)
 	ref := sh.Settings().Theme
-	resolved, _, _ := ResolveThemeWithDataDir(ref, dataDir)
+	resolved, _, _ := theme.ResolveWithCustomThemes(ref.ID, ref.CustomPath, entries)
 	sh.postSurfaceUI(func() {
 		if sh.closed.Load() {
 			return

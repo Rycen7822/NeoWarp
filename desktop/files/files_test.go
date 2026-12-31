@@ -1246,3 +1246,24 @@ func TestTreeModelSetRootDeferredSkipsWalkUntilLoaded(t *testing.T) {
 			reads.Load(), model.HasPendingRoot(), len(model.VisibleRows()))
 	}
 }
+
+func TestTreeModelCloseReleasesTreeState(t *testing.T) {
+	model := NewTreeModel(TreeConfig{})
+	if err := model.LoadStaticNodes(t.TempDir(), []StaticNode{
+		{Name: "src", IsDir: true, Expanded: true, Children: []StaticNode{{Name: "main.go"}}},
+	}); err != nil {
+		t.Fatalf("LoadStaticNodes: %v", err)
+	}
+	if model.VisibleCount() != 2 {
+		t.Fatalf("VisibleCount before Close = %d, want 2", model.VisibleCount())
+	}
+	if err := model.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if model.VisibleCount() != 0 || model.Root() != "" {
+		t.Fatalf("after Close: count=%d root=%q", model.VisibleCount(), model.Root())
+	}
+	if _, ok := model.RowByPath("src/main.go"); ok {
+		t.Fatal("expected RowByPath empty after Close")
+	}
+}

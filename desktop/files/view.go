@@ -361,6 +361,7 @@ func Panel(props PanelProps) ui.Element {
 		if p.Raw.IsLight {
 			listSelBg = kit.Color(p.TextMain).Alpha(0.085)
 		}
+		dimCol := dimmedEntryColor(p)
 		list := ui.List(
 			model.rowsSig,
 			func(row VisibleRow) string { return row.Path },
@@ -368,7 +369,7 @@ func Panel(props PanelProps) ui.Element {
 				if props.OnRowMounted != nil {
 					props.OnRowMounted(row)
 				}
-				renderTreeRow(t, model, row, rowH, gapS, gapM, props.OnOpenFile, buildContextMenu(row, false))
+				renderTreeRow(t, model, row, rowH, gapS, gapM, dimCol, props.OnOpenFile, buildContextMenu(row, false))
 			},
 		).
 			RowHeight(rowH).
@@ -472,6 +473,7 @@ func renderTreeRow(
 	model *TreeModel,
 	row VisibleRow,
 	rowH, gapS, gapM float32,
+	dimCol theme.RGBA,
 	onOpen func(VisibleRow),
 	contextMenu func(*ui.Menu),
 ) {
@@ -485,9 +487,8 @@ func renderTreeRow(
 		weight = s.Medium
 	}
 	if hidden {
-		dim := dimmedEntryColor(p)
-		chevCol = dim
-		textCol = dim
+		chevCol = dimCol
+		textCol = dimCol
 		weight = s.Regular
 	}
 
@@ -515,7 +516,7 @@ func renderTreeRow(
 			col := chevCol
 			if row.Loading {
 				chevName = icons.Refresh
-				col = dimmedEntryColor(p)
+				col = dimCol
 			} else if row.Expanded {
 				chevName = icons.ChevronDown
 			}

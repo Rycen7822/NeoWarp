@@ -29,12 +29,63 @@ type navEntry struct {
 	subLabelKey i18n.Key
 }
 
+func containsFoldLower(s, lowerQ string) bool {
+	n := len(lowerQ)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	asciiQ := true
+	for i := 0; i < n; i++ {
+		if lowerQ[i] >= 0x80 {
+			asciiQ = false
+			break
+		}
+	}
+	if !asciiQ {
+		if strings.Contains(s, lowerQ) {
+			return true
+		}
+		return strings.Contains(strings.ToLower(s), lowerQ)
+	}
+	first := lowerQ[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != lowerQ[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+var supportedLocalesCache = i18n.SupportedLocales()
+
 func matchesLocalizedKey(key i18n.Key, q string) bool {
 	if key == "" {
 		return false
 	}
-	for _, loc := range i18n.SupportedLocales() {
-		if strings.Contains(strings.ToLower(i18n.T(loc, key)), q) {
+	for _, loc := range supportedLocalesCache {
+		if containsFoldLower(i18n.T(loc, key), q) {
 			return true
 		}
 	}

@@ -1,7 +1,6 @@
 package files
 
 import (
-	"path"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -41,7 +40,52 @@ func ClassifyFile(name string, isDir bool) FileCategory {
 	if isDir {
 		return CategoryFolder
 	}
-	base := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(name), `\`, "/")))
+	trimmed := strings.TrimSpace(name)
+	end := len(trimmed)
+	for end > 0 && (trimmed[end-1] == '/' || trimmed[end-1] == '\\') {
+		end--
+	}
+	var baseRaw string
+	if end == 0 {
+		if len(trimmed) == 0 {
+			baseRaw = "."
+		} else {
+			baseRaw = "/"
+		}
+	} else {
+		start := end - 1
+		for start >= 0 && trimmed[start] != '/' && trimmed[start] != '\\' {
+			start--
+		}
+		baseRaw = trimmed[start+1 : end]
+	}
+
+	var stackBuf [64]byte
+	base := baseRaw
+	hasUpper := false
+	nonASCII := false
+	for i := 0; i < len(baseRaw); i++ {
+		c := baseRaw[i]
+		if c >= 0x80 {
+			nonASCII = true
+			break
+		}
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if nonASCII || (hasUpper && len(baseRaw) > len(stackBuf)) {
+		base = strings.ToLower(baseRaw)
+	} else if hasUpper {
+		for i := 0; i < len(baseRaw); i++ {
+			c := baseRaw[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			stackBuf[i] = c
+		}
+		base = string(stackBuf[:len(baseRaw)])
+	}
 	switch base {
 	case "dockerfile", "makefile", "justfile", "cmakelists.txt",
 		"go.mod", "go.sum", "go.work", "package.json", "package-lock.json",
@@ -51,7 +95,10 @@ func ClassifyFile(name string, isDir bool) FileCategory {
 		return CategoryConfig
 	}
 
-	ext := strings.ToLower(path.Ext(base))
+	ext := ""
+	if dot := strings.LastIndexByte(base, '.'); dot >= 0 {
+		ext = base[dot:]
+	}
 	switch ext {
 	case ".go", ".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
 		".py", ".pyi", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp",

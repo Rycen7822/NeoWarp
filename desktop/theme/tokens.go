@@ -1,7 +1,7 @@
 // Package theme defines design-system color palettes, layout rulers, and MyGo theme adapters.
 package theme
 
-import "fmt"
+const hexDigits = "0123456789ABCDEF"
 
 const (
 	DefaultDarkThemeID  = "windows_terminal_campbell"
@@ -36,13 +36,26 @@ func (c RGBA) WithAlpha(a uint8) RGBA {
 
 func (c RGBA) Hex() string {
 	if c.A == 255 {
-		return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
+		buf := [7]byte{
+			'#',
+			hexDigits[c.R>>4], hexDigits[c.R&0xF],
+			hexDigits[c.G>>4], hexDigits[c.G&0xF],
+			hexDigits[c.B>>4], hexDigits[c.B&0xF],
+		}
+		return string(buf[:])
 	}
 	return c.HexRGBA()
 }
 
 func (c RGBA) HexRGBA() string {
-	return fmt.Sprintf("#%02X%02X%02X%02X", c.R, c.G, c.B, c.A)
+	buf := [9]byte{
+		'#',
+		hexDigits[c.R>>4], hexDigits[c.R&0xF],
+		hexDigits[c.G>>4], hexDigits[c.G&0xF],
+		hexDigits[c.B>>4], hexDigits[c.B&0xF],
+		hexDigits[c.A>>4], hexDigits[c.A&0xF],
+	}
+	return string(buf[:])
 }
 
 type Ansi8 struct {

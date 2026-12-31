@@ -50,19 +50,22 @@ func splitShortcutChord(chord string) []string {
 	if trimmed == "" {
 		return nil
 	}
-	var keys []string
-	var cur strings.Builder
+	parts := 1
 	for i := 0; i < len(trimmed); i++ {
-		ch := trimmed[i]
-		if ch == '+' && cur.Len() > 0 {
-			keys = append(keys, cur.String())
-			cur.Reset()
-			continue
+		if trimmed[i] == '+' {
+			parts++
 		}
-		cur.WriteByte(ch)
 	}
-	if cur.Len() > 0 {
-		keys = append(keys, cur.String())
+	keys := make([]string, 0, parts)
+	start := 0
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] == '+' && i > start {
+			keys = append(keys, trimmed[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(trimmed) {
+		keys = append(keys, trimmed[start:])
 	}
 	return keys
 }
@@ -203,8 +206,8 @@ func (v viewRenderer) renderKeybindingsSection(tokens kit.Tokens) {
 				chord := shortcutFromKeymap(km, desc.action)
 				if q != "" &&
 					!matchesLocalizedKey(desc.labelKey, q) &&
-					!strings.Contains(strings.ToLower(desc.action), q) &&
-					!strings.Contains(strings.ToLower(chord), q) {
+					!containsFoldLower(desc.action, q) &&
+					!containsFoldLower(chord, q) {
 					continue
 				}
 				filtered = append(filtered, desc)

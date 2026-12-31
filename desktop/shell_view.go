@@ -897,11 +897,14 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	if sh.blankTabs != nil {
 		blankEntries = sh.blankTabs.Get()
 	}
-	projectByID := make(map[string]struct{ name, color string })
+	var projectByID map[string]struct{ name, color string }
 	if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsState.Catalog != nil {
 		snap := sh.wb.projectsState.Catalog.Get()
-		for _, p := range snap.Projects {
-			projectByID[p.ID] = struct{ name, color string }{name: p.DisplayName, color: p.BadgeColor}
+		if len(snap.Projects) > 0 {
+			projectByID = make(map[string]struct{ name, color string }, len(snap.Projects))
+			for _, p := range snap.Projects {
+				projectByID[p.ID] = struct{ name, color string }{name: p.DisplayName, color: p.BadgeColor}
+			}
 		}
 	}
 	groupForProject := func(projectID string) (string, string, string) {
@@ -926,11 +929,11 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 	}
 	canCloseBlank := totalTabs > 1
 
-	byID := make(map[string]kit.TabItem, totalTabs)
-	present := make([]string, 0, totalTabs)
+	rawItems := make([]kit.TabItem, 0, totalTabs)
+	byIdx := make(map[string]int, totalTabs)
 	addItem := func(it kit.TabItem) {
-		byID[it.ID] = it
-		present = append(present, it.ID)
+		byIdx[it.ID] = len(rawItems)
+		rawItems = append(rawItems, it)
 	}
 
 	if sh.workspace == nil {
@@ -940,14 +943,18 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			Closable: false,
 		})
 	} else {
+		sh.mu.RLock()
+		hasBindings := len(sh.tabWorkspace) > 0
 		for i, tab := range raw {
 			title := strings.TrimSpace(tab.Title)
 			if isGenericShellTitle(title) {
 				title = sh.fallbackTabTitle(i, tab.CWD)
 			}
 			var gid, glabel, gcolor string
-			if b, ok := sh.terminalTabBinding(tab.ID); ok && b.ProjectID != "" {
-				gid, glabel, gcolor = groupForProject(b.ProjectID)
+			if hasBindings {
+				if b, ok := sh.tabWorkspace[tab.ID]; ok && b.ProjectID != "" {
+					gid, glabel, gcolor = groupForProject(b.ProjectID)
+				}
 			}
 			addItem(kit.TabItem{
 				ID:         tab.ID,
@@ -958,7 +965,10 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 				GroupColor: gcolor,
 			})
 		}
+		sh.mu.RUnlock()
 	}
+	var defaultChatAgent string
+	var defaultChatAgentLoaded bool
 	for _, c := range chatEntries {
 		gid, glabel, gcolor := groupForProject(c.ProjectID)
 		if isBotChatSessionID(c.SessionID) && glabel == "" {
@@ -971,7 +981,13 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			}
 		}
 		if strings.TrimSpace(agentID) == "" {
-			agentID = sh.Settings().EffectiveChatDefaultAgent()
+			if !defaultChatAgentLoaded {
+				sh.mu.RLock()
+				defaultChatAgent = sh.settings.EffectiveChatDefaultAgent()
+				sh.mu.RUnlock()
+				defaultChatAgentLoaded = true
+			}
+			agentID = defaultChatAgent
 		}
 		addItem(kit.TabItem{
 			ID:         c.ID,
@@ -995,18 +1011,46 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		})
 	}
 
+	items := make([]kit.TabItem, 0, len(rawItems)+1)
 	sh.mu.Lock()
-	orderedIDs := sh.syncTabOrderLocked(present, func(id string) string {
-		return byID[id].GroupID
-	})
-	sh.mu.Unlock()
-
-	items := make([]kit.TabItem, 0, len(orderedIDs)+1)
-	for _, id := range orderedIDs {
-		if it, ok := byID[id]; ok {
-			items = append(items, it)
+	orderMatches := len(sh.tabOrder) == len(rawItems)
+	if orderMatches && len(rawItems) > 0 {
+		var stackSeen [32]bool
+		var seen []bool
+		if len(rawItems) <= len(stackSeen) {
+			seen = stackSeen[:len(rawItems)]
+		} else {
+			seen = make([]bool, len(rawItems))
+		}
+		for _, id := range sh.tabOrder {
+			idx, ok := byIdx[id]
+			if !ok || seen[idx] {
+				orderMatches = false
+				break
+			}
+			seen[idx] = true
+			items = append(items, rawItems[idx])
 		}
 	}
+	if !orderMatches {
+		items = items[:0]
+		present := make([]string, len(rawItems))
+		for i := range rawItems {
+			present[i] = rawItems[i].ID
+		}
+		orderedIDs := sh.syncTabOrderLocked(present, func(id string) string {
+			if idx, ok := byIdx[id]; ok {
+				return rawItems[idx].GroupID
+			}
+			return ""
+		})
+		for _, id := range orderedIDs {
+			if idx, ok := byIdx[id]; ok {
+				items = append(items, rawItems[idx])
+			}
+		}
+	}
+	sh.mu.Unlock()
 	if settingsOpen {
 		items = append(items, kit.TabItem{
 			ID:       settingsui.TabID,
