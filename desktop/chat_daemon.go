@@ -1097,6 +1097,7 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 			}
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta, batch.rows...)
 			applyHistorySubagentsToSession(sess, batch, false)
+			applyHistoryQuestionQAsToSession(sess, batch)
 			if sess.History != nil {
 				for _, prompt := range batch.userPrompts {
 					sess.History.Push(prompt)
@@ -1182,6 +1183,7 @@ func (sh *Shell) loadOlderChatHistoryAsync(sess *chatui.SessionState, cursor str
 			sess.PrependHistory(batch.rows, page.HasMoreBefore, nextCursor)
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta, batch.rows...)
 			applyHistorySubagentsToSession(sess, batch, true)
+			applyHistoryQuestionQAsToSession(sess, batch)
 		})
 		if len(batch.rows) > 0 {
 			sh.decodeRowAttachmentThumbsAsync(sess, batch.rows)
@@ -1269,6 +1271,7 @@ func (sh *Shell) jumpToOutlineAsync(sess *chatui.SessionState, entry chatui.Outl
 			sess.PrependHistory(batch.rows, lastHasMore, lastCursor)
 			reconcileHistoryTurnSummaries(sess, batch.settledMeta, batch.rows...)
 			applyHistorySubagentsToSession(sess, batch, true)
+			applyHistoryQuestionQAsToSession(sess, batch)
 			if found {
 				sess.RevealRow(entry.MessageID)
 			}

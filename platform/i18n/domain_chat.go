@@ -231,6 +231,7 @@ const (
 	KeyChatPickerExtensions         Key = "chat.picker_extensions"
 	KeyChatPickerPrompts            Key = "chat.picker_prompts"
 	KeyChatPickerSkills             Key = "chat.picker_skills"
+	KeyChatQuestionCount            Key = "chat.question_count"
 	KeyChatExtension                Key = "chat.extension"
 	KeyChatPromptTemplate           Key = "chat.prompt_template"
 	KeyChatPlainText                Key = "chat.plain_text"
@@ -246,6 +247,8 @@ const (
 	KeyChatStopAction               Key = "chat.stop_action"
 	KeyChatToolArguments            Key = "chat.tool_arguments"
 	KeyChatToolOutput               Key = "chat.tool_output"
+	KeyChatToolRunAskSingular       Key = "chat.tool_run_ask_singular"
+	KeyChatToolRunAsks              Key = "chat.tool_run_asks"
 	KeyChatToolRunEditSingular      Key = "chat.tool_run_edit_singular"
 	KeyChatToolRunEdits             Key = "chat.tool_run_edits"
 	KeyChatToolRunFetchSingular     Key = "chat.tool_run_fetch_singular"
@@ -263,6 +266,8 @@ const (
 	KeyChatToolRunThoughts          Key = "chat.tool_run_thoughts"
 	KeyChatTopLoadErrEarlier        Key = "chat.top_load_err_earlier"
 	KeyChatTurnFoldTip              Key = "chat.turn_fold_tip"
+	KeyChatVerbAsked                Key = "chat.verb_asked"
+	KeyChatVerbAsking               Key = "chat.verb_asking"
 	KeyChatVerbEdited               Key = "chat.verb_edited"
 	KeyChatVerbEditing              Key = "chat.verb_editing"
 	KeyChatVerbFetched              Key = "chat.verb_fetched"
@@ -658,6 +663,7 @@ func init() {
 		KeyChatPickerExtensions:           {en: "Extensions", zh: "扩展命令"},
 		KeyChatPickerPrompts:              {en: "Prompts", zh: "提示词模板"},
 		KeyChatPickerSkills:               {en: "Skills", zh: "技能"},
+		KeyChatQuestionCount:              {en: "%d questions", zh: "%d 个问题"},
 		KeyChatExtension:                  {en: "Extension", zh: "扩展"},
 		KeyChatPromptTemplate:             {en: "Prompt", zh: "模板"},
 		KeyChatPlainText:                  {en: "Plain text", zh: "纯文本"},
@@ -673,6 +679,8 @@ func init() {
 		KeyChatStopAction:                 {en: "Stop", zh: "停止"},
 		KeyChatToolArguments:              {en: "Arguments", zh: "参数"},
 		KeyChatToolOutput:                 {en: "Output", zh: "输出"},
+		KeyChatToolRunAskSingular:         {en: "Asked 1 question", zh: "提问 1 次"},
+		KeyChatToolRunAsks:                {en: "Asked %d questions", zh: "提问 %d 次"},
 		KeyChatToolRunEditSingular:        {en: "Edited 1 file", zh: "编辑 1 个文件"},
 		KeyChatToolRunEdits:               {en: "Edited %d files", zh: "编辑 %d 个文件"},
 		KeyChatToolRunFetchSingular:       {en: "Fetched 1 page", zh: "获取 1 个页面"},
@@ -690,6 +698,8 @@ func init() {
 		KeyChatToolRunThoughts:            {en: "%d thoughts", zh: "%d 次思考"},
 		KeyChatTopLoadErrEarlier:          {en: "Couldn't load earlier messages.", zh: "无法加载更早的消息。"},
 		KeyChatTurnFoldTip:                {en: "%s (%s)", zh: "%s（%s）"},
+		KeyChatVerbAsked:                  {en: "Asked", zh: "已提问"},
+		KeyChatVerbAsking:                 {en: "Asking", zh: "正在提问"},
 		KeyChatVerbEdited:                 {en: "Edited", zh: "已编辑"},
 		KeyChatVerbEditing:                {en: "Editing", zh: "正在编辑"},
 		KeyChatVerbFetched:                {en: "Fetched", zh: "已获取"},

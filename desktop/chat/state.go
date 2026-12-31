@@ -251,6 +251,8 @@ type ToolBlock struct {
 	Deletions        int
 	ActiveThinking   bool
 	IsQuestion       bool
+	QuestionCount    int
+	QuestionResolved bool
 	IsSubagent       bool
 	SubagentID       string
 	IsBackgroundTask bool
@@ -273,6 +275,13 @@ type TurnSummary struct {
 	Files          []DiffFileSummary
 	TotalAdditions int
 	TotalDeletions int
+}
+
+type QuestionPromptQA struct {
+	Count    int
+	Summary  string
+	Output   string
+	Resolved bool
 }
 
 type ResolutionReceipt struct {
@@ -1336,6 +1345,7 @@ type SessionState struct {
 	promptMu                sync.Mutex
 	promptCard              *PromptCardState
 	pendingPromptDraft      *PromptDraftSnapshot
+	questionAnswers         map[string]QuestionPromptQA
 	promptEpoch             atomic.Uint64
 	unmountedMu             sync.Mutex
 	rowSeq                  atomic.Int64
@@ -2404,6 +2414,9 @@ func (s *SessionState) Clear() {
 			s.SwarmActive.Set(false)
 		}
 		s.ClearTrayNotices()
+		s.promptMu.Lock()
+		clear(s.questionAnswers)
+		s.promptMu.Unlock()
 		s.promptEpoch.Add(1)
 		s.pruneFindAndOutline(removedIDs, true)
 	})
@@ -2459,6 +2472,49 @@ func (s *SessionState) PushTrayNotice(level, text string) {
 		next = next[:maxTrayNotices]
 	}
 	s.TrayNotices.Set(next)
+}
+
+func (s *SessionState) RememberQuestionQA(toolID string, qa QuestionPromptQA) {
+	if s == nil {
+		return
+	}
+	id := strings.TrimSpace(toolID)
+	if id == "" || (qa.Count <= 0 && strings.TrimSpace(qa.Summary) == "" && strings.TrimSpace(qa.Output) == "") {
+		return
+	}
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if s.questionAnswers == nil {
+		s.questionAnswers = make(map[string]QuestionPromptQA)
+	}
+	prev, ok := s.questionAnswers[id]
+	if ok && prev.Resolved && !qa.Resolved {
+		return
+	}
+	if qa.Count <= 0 {
+		qa.Count = prev.Count
+	}
+	if strings.TrimSpace(qa.Summary) == "" {
+		qa.Summary = prev.Summary
+	}
+	if strings.TrimSpace(qa.Output) == "" {
+		qa.Output = prev.Output
+	}
+	s.questionAnswers[id] = qa
+}
+
+func (s *SessionState) LookupQuestionQA(toolID string) (QuestionPromptQA, bool) {
+	if s == nil {
+		return QuestionPromptQA{}, false
+	}
+	id := strings.TrimSpace(toolID)
+	if id == "" {
+		return QuestionPromptQA{}, false
+	}
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	qa, ok := s.questionAnswers[id]
+	return qa, ok
 }
 
 func (s *SessionState) ClearTrayNotices() {

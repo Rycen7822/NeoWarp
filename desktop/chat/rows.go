@@ -3044,6 +3044,15 @@ type toolBlockPresentation struct {
 	thenRunStatus string
 }
 
+func askQuestionStepTargetParts(t kit.Tokens, blk ToolBlock, verb, displayVerb string) (target, detail string) {
+	cleaned := stripRedundantToolPrefix(blk.Summary, blk.Name, verb, displayVerb)
+	if blk.QuestionCount > 1 {
+		countLabel := fmt.Sprintf(t.T(i18n.KeyChatQuestionCount), blk.QuestionCount)
+		return countLabel, cleaned
+	}
+	return cleaned, ""
+}
+
 func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresentation {
 	tr := parseThenRunBlock(blk)
 	mutationStatus := blk.Status
@@ -3059,6 +3068,8 @@ func resolveToolBlockPresentation(t kit.Tokens, blk ToolBlock) toolBlockPresenta
 		argSum := mcpBlockArgSummary(blk, mcpName)
 		target = mcpName
 		targetDetail = argSum
+	} else if IsAskQuestionToolName(blk.Name) {
+		target, targetDetail = askQuestionStepTargetParts(t, blk, verb, displayVerb)
 	}
 	linkPath := blk.Path
 	linkLine := blk.Line

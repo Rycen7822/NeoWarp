@@ -3553,3 +3553,82 @@ func TestPromptCardElicitationOptionsWhenRequiredSecretAndEmptyFallback(t *testi
 	}
 	assertReactiveClean(t, ttURL)
 }
+
+func TestAskQuestionToolBlockDisplayStatsAndDrawer(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = config.LocaleZhCN
+	enToks := testChatTokens()
+	enToks.Locale = config.LocaleEN
+
+	multiBlk := ToolBlock{
+		ID:               "ask-1",
+		Kind:             "tool",
+		Name:             "ask_question",
+		Summary:          "1. 产品定位：工厂和 Bots 怎么配合？",
+		QuestionCount:    4,
+		QuestionResolved: true,
+		Output:           "Q1: 1. 产品定位：工厂和 Bots 怎么配合？\nA1: 独立模块，Bots 充当值班厂长",
+		Status:           ToolStatusDone,
+	}
+	pZH := resolveToolBlockPresentation(zhToks, multiBlk)
+	if pZH.displayVerb != "已提问" || pZH.target != "4 个问题" ||
+		pZH.targetDetail != "1. 产品定位：工厂和 Bots 怎么配合？" || pZH.iconName != icons.ShieldQuestion {
+		t.Fatalf("zh multi ask presentation = %+v", pZH)
+	}
+	pEN := resolveToolBlockPresentation(enToks, multiBlk)
+	if pEN.displayVerb != "Asked" || pEN.target != "4 questions" ||
+		pEN.targetDetail != "1. 产品定位：工厂和 Bots 怎么配合？" {
+		t.Fatalf("en multi ask presentation = %+v", pEN)
+	}
+
+	singleBlk := ToolBlock{
+		ID:            "ask-2",
+		Kind:          "tool",
+		Name:          "AskUserQuestion",
+		Summary:       "Confirm release target?",
+		QuestionCount: 1,
+		Output:        "Q1: Confirm release target?",
+		Status:        ToolStatusRunning,
+	}
+	if lbl, ic := formatLiveStepStatus(zhToks, singleBlk); lbl != "正在提问 Confirm release target?" || ic != icons.ShieldQuestion {
+		t.Fatalf("zh live single ask = (%q, %q)", lbl, ic)
+	}
+	if lbl, ic := formatLiveStepStatus(enToks, singleBlk); lbl != "Asking Confirm release target?" || ic != icons.ShieldQuestion {
+		t.Fatalf("en live single ask = (%q, %q)", lbl, ic)
+	}
+
+	statsZH := localizedToolRunStatsSummary(zhToks, []ToolBlock{multiBlk, singleBlk})
+	if statsZH != "提问 2 次" {
+		t.Fatalf("zh ask stats = %q, want %q", statsZH, "提问 2 次")
+	}
+	statsEN := localizedToolRunStatsSummary(enToks, []ToolBlock{multiBlk, singleBlk})
+	if statsEN != "Asked 2 questions" {
+		t.Fatalf("en ask stats = %q, want %q", statsEN, "Asked 2 questions")
+	}
+
+	st := NewSessionState("s-ask", "Ask")
+	row := NewMessageRow("m-ask", "t1", RoleTool, "", false)
+	row.SetTools([]ToolBlock{multiBlk})
+	st.AppendRow(row)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: zhToks, State: st, Actions: &CallbackActions{}})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("已提问") || !tt.HasText("4 个问题") || !tt.HasText("1. 产品定位：工厂和 Bots 怎么配合？") {
+		t.Fatalf("expected collapsed ask_question row to show verb, count, and summary, texts=%v", tt.Texts())
+	}
+	if tt.HasText("A1: 独立模块，Bots 充当值班厂长") {
+		t.Fatalf("expected ask_question drawer initially collapsed, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("4 个问题"); err != nil {
+		t.Fatalf("click ask_question row to expand: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("A1: 独立模块，Bots 充当值班厂长") {
+		t.Fatalf("expected expanded ask_question drawer to show Q&A output, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}

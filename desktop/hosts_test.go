@@ -9880,3 +9880,72 @@ func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 			sh.Inspector(), sh.FactoryVisible())
 	}
 }
+
+func TestAskQuestionWireHistoryAndLiveAnswerMerge(t *testing.T) {
+	toolPayload := `{"text":"ask_question","tool_name":"ask_question","raw_input":{"questions":[` +
+		`{"question":"1. 产品定位：工厂和 Bots 怎么配合？","options":["独立模块","嵌入 Bots"]},` +
+		`{"question":"2. 执行底座如何选择？","options":["原生工具链","外部容器"]}` +
+		`]},"status":"completed","lifecycle_state":"completed"}`
+	promptPayload := `{"text":"elicitation/create","prompt":{"prompt_id":"prm-ask-1","tool_use_id":"call-ask-1",` +
+		`"tool_name":"elicitation/create","kind":"form","status":"answered","questions":[` +
+		`{"id":"q1","prompt":"1. 产品定位：工厂和 Bots 怎么配合？","options":[{"id":"1","label":"独立模块"},{"id":"2","label":"嵌入 Bots"}]},` +
+		`{"id":"q2","prompt":"2. 执行底座如何选择？","options":[{"id":"1","label":"原生工具链"},{"id":"2","label":"外部容器"}]}],` +
+		`"resolution":{"decision":"approve","answers":{"q1":["1"]},"custom_answers":{"q2":"原生 + 可选 Docker 插件"}}}}`
+
+	batch := mapHistoryItemsToBatch([]chatHistoryItem{
+		{ItemID: "prm-ask-1", Kind: journal.ItemKindQuestion, Role: "system", LifecycleState: "answered", PayloadJSON: promptPayload},
+		{ItemID: "call-ask-1", Kind: journal.ItemKindToolCall, Role: "tool", LifecycleState: "completed", PayloadJSON: toolPayload},
+	}, false)
+	if len(batch.rows) != 1 {
+		t.Fatalf("history batch rows = %d, want 1", len(batch.rows))
+	}
+	tools := batch.rows[0].Tools.Peek()
+	if len(tools) != 1 {
+		t.Fatalf("history tool count = %d, want 1", len(tools))
+	}
+	blk := tools[0]
+	if blk.QuestionCount != 2 || !blk.QuestionResolved || blk.Summary != "1. 产品定位：工厂和 Bots 怎么配合？" {
+		t.Fatalf("history ask_question block = %+v", blk)
+	}
+	if !strings.Contains(blk.Output, "A1: 独立模块") || !strings.Contains(blk.Output, "A2: 原生 + 可选 Docker 插件") {
+		t.Fatalf("history ask_question output missing resolved answers: %q", blk.Output)
+	}
+
+	sess := chatui.NewSessionState("s-live-ask", "Live Ask")
+	applyWireItemToChatSession(sess, journal.WireItem{
+		ItemID:         "call-ask-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		LifecycleState: "running",
+		PayloadJSON:    strings.ReplaceAll(toolPayload, `"completed"`, `"running"`),
+	})
+	row := sess.Row("call-ask-1")
+	if row == nil || len(row.Tools.Peek()) != 1 {
+		t.Fatalf("live ask_question row missing")
+	}
+	if initBlk := row.Tools.Peek()[0]; initBlk.QuestionCount != 2 || !strings.Contains(initBlk.Output, "Q1: 1. 产品定位：工厂和 Bots 怎么配合？") {
+		t.Fatalf("initial live ask_question block = %+v", initBlk)
+	}
+
+	applyWireItemToChatSession(sess, journal.WireItem{
+		ItemID:         "prm-ask-1",
+		Kind:           journal.ItemKindQuestion,
+		Role:           "system",
+		LifecycleState: "answered",
+		PayloadJSON:    promptPayload,
+	})
+	applyWireItemToChatSession(sess, journal.WireItem{
+		ItemID:         "call-ask-1",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		LifecycleState: "completed",
+		PayloadJSON:    toolPayload,
+	})
+	finalBlk := sess.Row("call-ask-1").Tools.Peek()[0]
+	if finalBlk.Status != chatui.ToolStatusDone || !finalBlk.QuestionResolved {
+		t.Fatalf("final live ask_question block lost resolved state: %+v", finalBlk)
+	}
+	if !strings.Contains(finalBlk.Output, "A1: 独立模块") || !strings.Contains(finalBlk.Output, "A2: 原生 + 可选 Docker 插件") {
+		t.Fatalf("final live tool_call completion overwrote resolved answers: %q", finalBlk.Output)
+	}
+}

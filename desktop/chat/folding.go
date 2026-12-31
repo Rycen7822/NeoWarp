@@ -200,6 +200,17 @@ func isBackgroundTaskManagerToolName(name string) bool {
 	}
 }
 
+func IsAskQuestionToolName(name string) bool {
+	switch stripToolNamespace(name) {
+	case "ask_question", "askuserquestion", "ask_user_question",
+		"request_user_input", "requestuserinput",
+		"elicitation/create", "elicitation":
+		return true
+	default:
+		return false
+	}
+}
+
 func toolBlockIcon(b ToolBlock) string {
 	if b.Status == ToolStatusFailed {
 		return icons.AlertTriangle
@@ -224,6 +235,9 @@ func toolBlockIcon(b ToolBlock) string {
 	}
 	if isMCPToolBlock(b) {
 		return icons.StepMCP
+	}
+	if IsAskQuestionToolName(b.Name) {
+		return icons.ShieldQuestion
 	}
 	lower := strings.ToLower(strings.TrimSpace(b.Name + " " + b.Kind))
 	switch {
@@ -381,6 +395,8 @@ func ToolVerb(name string, status ToolStatus) string {
 		return pickVerb(live, "Checking task", "Task")
 	case IsMCPToolName(name):
 		return pickVerb(live, "Running MCP", "Ran MCP")
+	case IsAskQuestionToolName(name):
+		return pickVerb(live, "Asking", "Asked")
 	case base == "swarm_status":
 		return pickVerb(live, "Getting swarm status", "Got swarm status")
 	case base == "read_board":
@@ -434,6 +450,8 @@ var toolVerbKeys = map[string]i18n.Key{
 	"Posted to board":      i18n.KeyChatVerbPostedBoard,
 	"Waiting on swarm":     i18n.KeyChatVerbWaitingSwarm,
 	"Waited on swarm":      i18n.KeyChatVerbWaitedSwarm,
+	"Asking":               i18n.KeyChatVerbAsking,
+	"Asked":                i18n.KeyChatVerbAsked,
 	"Editing":              i18n.KeyChatVerbEditing,
 	"Edited":               i18n.KeyChatVerbEdited,
 	"Searching":            i18n.KeyChatVerbSearching,
@@ -482,6 +500,13 @@ func resolveToolStepVerbAndTarget(t kit.Tokens, b ToolBlock, status ToolStatus) 
 		target = strings.TrimSpace(mcpName + " " + argSum)
 		return verb, dispVerb, target, false
 	}
+	if IsAskQuestionToolName(b.Name) {
+		verb = pickVerb(status == ToolStatusRunning, "Asking", "Asked")
+		dispVerb = localizedVerbString(t, verb)
+		qTarget, qDetail := askQuestionStepTargetParts(t, b, verb, dispVerb)
+		target = strings.TrimSpace(qTarget + " " + qDetail)
+		return verb, dispVerb, target, false
+	}
 	verb = ToolVerb(b.Name, status)
 	dispVerb = localizedVerbString(t, verb)
 	target, useFileLink = formatToolTarget(verb, dispVerb, b)
@@ -496,7 +521,7 @@ func localizedToolRunStatsSummary(t kit.Tokens, blocks []ToolBlock) string {
 	if len(blocks) == 0 {
 		return ""
 	}
-	var reads, edits, searches, runs, thoughts, fetches, other int
+	var reads, edits, searches, runs, asks, thoughts, fetches, other int
 	for _, b := range blocks {
 		if isReasoningBlock(b) {
 			thoughts++
@@ -518,6 +543,8 @@ func localizedToolRunStatsSummary(t kit.Tokens, blocks []ToolBlock) string {
 			searches++
 		case "Fetched":
 			fetches++
+		case "Asked":
+			asks++
 		case "Ran":
 			runs++
 		default:
@@ -539,6 +566,9 @@ func localizedToolRunStatsSummary(t kit.Tokens, blocks []ToolBlock) string {
 	}
 	if edits > 0 {
 		parts = append(parts, t.Plural(edits, i18n.KeyChatToolRunEditSingular, i18n.KeyChatToolRunEdits))
+	}
+	if asks > 0 {
+		parts = append(parts, t.Plural(asks, i18n.KeyChatToolRunAskSingular, i18n.KeyChatToolRunAsks))
 	}
 	if runs > 0 {
 		parts = append(parts, t.Plural(runs, i18n.KeyChatToolRunRunSingular, i18n.KeyChatToolRunRuns))

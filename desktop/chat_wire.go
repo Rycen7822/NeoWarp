@@ -166,21 +166,31 @@ type wirePromptQuestion struct {
 	When         []wireWhenCondition `json:"when,omitempty"`
 }
 
+type wirePromptResolution struct {
+	Decision      string              `json:"decision,omitempty"`
+	Feedback      string              `json:"feedback,omitempty"`
+	Answers       map[string][]string `json:"answers,omitempty"`
+	CustomAnswers map[string]string   `json:"custom_answers,omitempty"`
+	FormResponse  map[string]any      `json:"form_response,omitempty"`
+}
+
 type wirePendingPrompt struct {
-	PromptID        string               `json:"prompt_id"`
-	RequestID       string               `json:"request_id,omitempty"`
-	Kind            string               `json:"kind,omitempty"`
-	Status          string               `json:"status,omitempty"`
-	RiskLevel       string               `json:"risk_level,omitempty"`
-	Title           string               `json:"title,omitempty"`
-	ToolName        string               `json:"tool_name,omitempty"`
-	Summary         string               `json:"summary,omitempty"`
-	CommandPreview  string               `json:"command_preview,omitempty"`
-	DiffPreview     string               `json:"diff_preview,omitempty"`
-	SecurityWarning string               `json:"security_warning,omitempty"`
-	AllowSession    bool                 `json:"allow_session,omitempty"`
-	AllowProject    bool                 `json:"allow_project,omitempty"`
-	Questions       []wirePromptQuestion `json:"questions,omitempty"`
+	PromptID        string                `json:"prompt_id"`
+	RequestID       string                `json:"request_id,omitempty"`
+	ToolUseID       string                `json:"tool_use_id,omitempty"`
+	Kind            string                `json:"kind,omitempty"`
+	Status          string                `json:"status,omitempty"`
+	RiskLevel       string                `json:"risk_level,omitempty"`
+	Title           string                `json:"title,omitempty"`
+	ToolName        string                `json:"tool_name,omitempty"`
+	Summary         string                `json:"summary,omitempty"`
+	CommandPreview  string                `json:"command_preview,omitempty"`
+	DiffPreview     string                `json:"diff_preview,omitempty"`
+	SecurityWarning string                `json:"security_warning,omitempty"`
+	AllowSession    bool                  `json:"allow_session,omitempty"`
+	AllowProject    bool                  `json:"allow_project,omitempty"`
+	Questions       []wirePromptQuestion  `json:"questions,omitempty"`
+	Resolution      *wirePromptResolution `json:"resolution,omitempty"`
 }
 
 func firstJSONString(m map[string]any, keys ...string) string {
@@ -602,6 +612,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 	output := firstNonEmptyString(it.OutputHead, tp.Output, formatRawToolOutput(rawOut))
 
 	var command, summary, thenRunCmd, thenRunStatus, todoStepsJSON string
+	var questionCount int
 	var inMap map[string]any
 	if len(rawIn) > 0 {
 		if json.Unmarshal(rawIn, &inMap) == nil {
@@ -685,6 +696,14 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		}
 	} else if taskSum := formatWireManageTaskSummary(name, inMap); taskSum != "" {
 		summary = taskSum
+	} else if qCount, qSum, qOut, isAsk := extractWireAskQuestionDisplay(name, inMap, output); isAsk {
+		questionCount = qCount
+		if qSum != "" {
+			summary = qSum
+		}
+		if qOut != "" {
+			output = qOut
+		}
 	}
 	isErr := it.IsError || tp.IsError || tp.IsErrorCC ||
 		strings.EqualFold(lifecycle, "failed") ||
@@ -763,6 +782,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		ThenRunCommand:  thenRunCmd,
 		ThenRunStatus:   thenRunStatus,
 		Status:          st,
+		QuestionCount:   questionCount,
 		DiffPatch:       diffPatch,
 		Additions:       added,
 		Deletions:       removed,
@@ -1701,6 +1721,309 @@ func formatWireManageTaskSummary(name string, inMap map[string]any) string {
 	return firstNonEmptyString(taskID, action)
 }
 
+func collapseInlineText(raw string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+}
+
+type wireAskQuestionEntry struct {
+	question string
+	options  []string
+}
+
+func decodeWireAskQuestionEntries(inMap map[string]any) []wireAskQuestionEntry {
+	if inMap == nil {
+		return nil
+	}
+	var rawList []any
+	switch v := inMap["questions"].(type) {
+	case []any:
+		rawList = v
+	case string:
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			_ = json.Unmarshal([]byte(trimmed), &rawList)
+		}
+	}
+	out := make([]wireAskQuestionEntry, 0, len(rawList))
+	for _, item := range rawList {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		qText := firstJSONString(m, "question", "prompt", "text", "title", "header")
+		if qText == "" {
+			continue
+		}
+		var opts []string
+		if rawOpts, ok := m["options"].([]any); ok {
+			for _, rawOpt := range rawOpts {
+				switch ov := rawOpt.(type) {
+				case string:
+					if lbl := collapseInlineText(ov); lbl != "" {
+						opts = append(opts, lbl)
+					}
+				case map[string]any:
+					if lbl := collapseInlineText(firstJSONString(ov, "label", "title", "value", "id")); lbl != "" {
+						opts = append(opts, lbl)
+					}
+				}
+			}
+		}
+		out = append(out, wireAskQuestionEntry{question: qText, options: opts})
+	}
+	if len(out) == 0 {
+		if single := firstJSONString(inMap, "question", "prompt", "message", "text"); single != "" {
+			out = append(out, wireAskQuestionEntry{question: single})
+		}
+	}
+	return out
+}
+
+func formatWireAskQuestionLines(entries []wireAskQuestionEntry) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, e := range entries {
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "Q%d: %s", i+1, strings.TrimSpace(e.question))
+		for _, opt := range e.options {
+			b.WriteString("\n  - ")
+			b.WriteString(opt)
+		}
+	}
+	return b.String()
+}
+
+func extractWireAskQuestionDisplay(name string, inMap map[string]any, existingOutput string) (int, string, string, bool) {
+	if !chatui.IsAskQuestionToolName(name) {
+		return 0, "", "", false
+	}
+	entries := decodeWireAskQuestionEntries(inMap)
+	if len(entries) == 0 {
+		return 0, "", strings.TrimSpace(existingOutput), true
+	}
+	firstSummary := collapseInlineText(entries[0].question)
+	formatted := formatWireAskQuestionLines(entries)
+	curOut := strings.TrimSpace(existingOutput)
+	if curOut == "" {
+		return len(entries), firstSummary, formatted, true
+	}
+	if formatted != "" && !strings.Contains(curOut, strings.TrimSpace(entries[0].question)) {
+		return len(entries), firstSummary, formatted + "\n\n" + curOut, true
+	}
+	return len(entries), firstSummary, curOut, true
+}
+
+func formatWireFormResponseValue(v any) string {
+	switch tv := v.(type) {
+	case string:
+		return strings.TrimSpace(tv)
+	case []any:
+		parts := make([]string, 0, len(tv))
+		for _, item := range tv {
+			if s := formatWireFormResponseValue(item); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, "; ")
+	case bool:
+		if tv {
+			return "true"
+		}
+		return "false"
+	case float64:
+		if tv == float64(int64(tv)) {
+			return strconv.FormatInt(int64(tv), 10)
+		}
+		return strconv.FormatFloat(tv, 'f', -1, 64)
+	default:
+		return ""
+	}
+}
+
+func collectWireQuestionAnswer(q wirePromptQuestion, res *wirePromptResolution) string {
+	if res == nil {
+		return ""
+	}
+	optLabels := make(map[string]string, len(q.Options))
+	for _, o := range q.Options {
+		if id := strings.TrimSpace(o.ID); id != "" {
+			optLabels[id] = firstNonEmptyString(collapseInlineText(o.Label), id)
+		}
+	}
+	var parts []string
+	seen := make(map[string]struct{})
+	addPart := func(raw string) {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			return
+		}
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		seen[clean] = struct{}{}
+		parts = append(parts, clean)
+	}
+	for _, rawVal := range res.Answers[q.ID] {
+		val := strings.TrimSpace(rawVal)
+		if lbl, ok := optLabels[val]; ok && lbl != "" {
+			addPart(lbl)
+		} else {
+			addPart(val)
+		}
+	}
+	addPart(res.CustomAnswers[q.ID])
+	if q.OtherFieldID != "" {
+		addPart(res.CustomAnswers[q.OtherFieldID])
+	}
+	if len(parts) == 0 && len(res.FormResponse) > 0 {
+		addPart(formatWireFormResponseValue(res.FormResponse[q.ID]))
+		if q.OtherFieldID != "" {
+			addPart(formatWireFormResponseValue(res.FormResponse[q.OtherFieldID]))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func extractWireQuestionPromptQA(it journal.WireItem) (string, chatui.QuestionPromptQA, bool) {
+	if it.Kind != journal.ItemKindQuestion {
+		return "", chatui.QuestionPromptQA{}, false
+	}
+	var wp wirePendingPrompt
+	if raw := strings.TrimSpace(it.PayloadJSON); raw != "" {
+		var wrapped struct {
+			Prompt *wirePendingPrompt `json:"prompt"`
+		}
+		if json.Unmarshal([]byte(raw), &wrapped) == nil && wrapped.Prompt != nil {
+			wp = *wrapped.Prompt
+		} else if json.Unmarshal([]byte(raw), &wp) != nil {
+			return "", chatui.QuestionPromptQA{}, false
+		}
+	}
+	toolUseID := strings.TrimSpace(wp.ToolUseID)
+	if toolUseID == "" {
+		return "", chatui.QuestionPromptQA{}, false
+	}
+	status := strings.ToLower(strings.TrimSpace(firstNonEmptyString(it.LifecycleState, wp.Status)))
+	resolved := status == "answered" || status == "rejected" || status == "cancelled" || wp.Resolution != nil
+	if len(wp.Questions) == 0 && wp.Resolution == nil {
+		return "", chatui.QuestionPromptQA{}, false
+	}
+	var firstQ string
+	var b strings.Builder
+	answeredAny := false
+	for i, q := range wp.Questions {
+		qText := firstNonEmptyString(strings.TrimSpace(q.Prompt), strings.TrimSpace(q.Header))
+		if qText == "" {
+			continue
+		}
+		if firstQ == "" {
+			firstQ = collapseInlineText(qText)
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		fmt.Fprintf(&b, "Q%d: %s", i+1, qText)
+		if ans := collectWireQuestionAnswer(q, wp.Resolution); ans != "" {
+			answeredAny = true
+			fmt.Fprintf(&b, "\nA%d: %s", i+1, ans)
+		} else if !resolved {
+			for _, o := range q.Options {
+				if lbl := collapseInlineText(o.Label); lbl != "" {
+					b.WriteString("\n  - ")
+					b.WriteString(lbl)
+				}
+			}
+		}
+	}
+	if wp.Resolution != nil {
+		if fb := strings.TrimSpace(wp.Resolution.Feedback); fb != "" {
+			if b.Len() > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString(fb)
+			answeredAny = true
+		} else if !answeredAny {
+			dec := strings.ToLower(strings.TrimSpace(wp.Resolution.Decision))
+			if dec != "" && dec != "approve" {
+				if b.Len() > 0 {
+					b.WriteString("\n\n")
+				}
+				b.WriteString(dec)
+				answeredAny = true
+			}
+		}
+	}
+	return toolUseID, chatui.QuestionPromptQA{
+		Count:    len(wp.Questions),
+		Summary:  firstQ,
+		Output:   b.String(),
+		Resolved: resolved && (answeredAny || status != "pending"),
+	}, true
+}
+
+func applyQuestionQAToToolBlock(blk *chatui.ToolBlock, qa chatui.QuestionPromptQA) bool {
+	if blk == nil || !chatui.IsAskQuestionToolName(blk.Name) {
+		return false
+	}
+	changed := false
+	if qa.Count > 0 && (blk.QuestionCount == 0 || qa.Resolved) && blk.QuestionCount != qa.Count {
+		blk.QuestionCount = qa.Count
+		changed = true
+	}
+	if qa.Summary != "" &&
+		(blk.Summary == "" || strings.EqualFold(strings.TrimSpace(blk.Summary), strings.TrimSpace(blk.Name))) &&
+		blk.Summary != qa.Summary {
+		blk.Summary = qa.Summary
+		changed = true
+	}
+	if qa.Output != "" && (qa.Resolved || (!blk.QuestionResolved && blk.Output == "")) {
+		if blk.Output != qa.Output || blk.QuestionResolved != qa.Resolved {
+			blk.Output = qa.Output
+			blk.OutputTruncated = false
+			blk.QuestionResolved = qa.Resolved
+			changed = true
+		}
+	}
+	return changed
+}
+
+func applyQuestionQAToSessionRow(sess *chatui.SessionState, toolUseID string, qa chatui.QuestionPromptQA) {
+	if sess == nil || strings.TrimSpace(toolUseID) == "" {
+		return
+	}
+	sess.RememberQuestionQA(toolUseID, qa)
+	row := sess.Row(toolUseID)
+	if row == nil {
+		return
+	}
+	tools := row.Tools.Peek()
+	if len(tools) == 0 {
+		return
+	}
+	next := slices.Clone(tools)
+	changed := false
+	for i := range next {
+		if next[i].ID == toolUseID && applyQuestionQAToToolBlock(&next[i], qa) {
+			changed = true
+		}
+	}
+	if changed {
+		row.SetTools(next)
+	}
+}
+
+func applyHistoryQuestionQAsToSession(sess *chatui.SessionState, batch mappedHistoryBatch) {
+	if sess == nil || len(batch.questionQAs) == 0 {
+		return
+	}
+	for toolUseID, qa := range batch.questionQAs {
+		applyQuestionQAToSessionRow(sess, toolUseID, qa)
+	}
+}
+
 func parseWirePlanSteps(raw string) ([]chatui.PlanStep, bool) {
 	clean := strings.TrimSpace(raw)
 	if clean == "" {
@@ -1800,9 +2123,19 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 		if inc.Output == "" && prev.Output != "" {
 			inc.Output = prev.Output
 			inc.OutputTruncated = prev.OutputTruncated
+		} else if prev.QuestionResolved && !inc.QuestionResolved && prev.Output != "" {
+			inc.Output = prev.Output
+			inc.OutputTruncated = prev.OutputTruncated
+			inc.QuestionResolved = true
 		} else if prev.Output != "" && !prev.OutputTruncated && inc.OutputTruncated && len(prev.Output) > len(inc.Output) {
 			inc.Output = prev.Output
 			inc.OutputTruncated = false
+		}
+		if inc.QuestionCount == 0 && prev.QuestionCount > 0 {
+			inc.QuestionCount = prev.QuestionCount
+		}
+		if prev.QuestionResolved && !inc.QuestionResolved {
+			inc.QuestionResolved = true
 		}
 		if inc.TodoStepsJSON == "" && prev.TodoStepsJSON != "" {
 			inc.TodoStepsJSON = prev.TodoStepsJSON
@@ -1863,6 +2196,9 @@ func updateExistingChatRowFromWire(
 			}
 			if streaming {
 				sess.MarkPatchFenceLive(existing.ID)
+			}
+			if qa, ok := sess.LookupQuestionQA(blk.ID); ok {
+				applyQuestionQAToToolBlock(&blk, qa)
 			}
 			incTools := []chatui.ToolBlock{blk}
 			if prevTools := existing.Tools.Peek(); len(prevTools) > 0 {
@@ -1986,6 +2322,9 @@ func applyWireItemToChatSessionWithTool(
 				sess.ActivePrompt.Set(nil)
 			}
 		}
+		if toolUseID, qa, ok := extractWireQuestionPromptQA(it); ok {
+			applyQuestionQAToSessionRow(sess, toolUseID, qa)
+		}
 		return
 	}
 	if it.Kind == journal.ItemKindTurn {
@@ -2013,6 +2352,18 @@ func applyWireItemToChatSessionWithTool(
 	}
 	if !ok || row == nil {
 		return
+	}
+	if tools := row.Tools.Peek(); len(tools) > 0 {
+		nextTools := slices.Clone(tools)
+		changed := false
+		for i := range nextTools {
+			if qa, found := sess.LookupQuestionQA(nextTools[i].ID); found && applyQuestionQAToToolBlock(&nextTools[i], qa) {
+				changed = true
+			}
+		}
+		if changed {
+			row.SetTools(nextTools)
+		}
 	}
 	if row.NoticeKind == "notice" {
 		if msg := strings.TrimSpace(firstNonEmptyString(row.Text.Peek(), row.NoticeDetail)); msg != "" {
@@ -2051,6 +2402,7 @@ type mappedHistoryBatch struct {
 	settledTurns      []string
 	settledMeta       []pendingTurnSummary
 	pendingPrompt     *chatui.PromptRequest
+	questionQAs       map[string]chatui.QuestionPromptQA
 	userPrompts       []string
 	trayNotices       []string
 	subagentInvokes   []subagentInvocation
@@ -2101,6 +2453,15 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 					batch.pendingPrompt = nil
 				}
 			}
+			if toolUseID, qa, ok := extractWireQuestionPromptQA(wire); ok {
+				if batch.questionQAs == nil {
+					batch.questionQAs = make(map[string]chatui.QuestionPromptQA)
+				}
+				prev, exists := batch.questionQAs[toolUseID]
+				if !exists || !prev.Resolved || qa.Resolved {
+					batch.questionQAs[toolUseID] = qa
+				}
+			}
 			continue
 		}
 		if wire.Kind == journal.ItemKindTurn {
@@ -2142,6 +2503,28 @@ func mapHistoryItemsToBatch(items []chatHistoryItem, decodeThumbs bool) mappedHi
 		}
 	}
 	batch.latestPromptEpoch = promptEpoch
+
+	if len(batch.questionQAs) > 0 {
+		for _, row := range batch.rows {
+			if row == nil {
+				continue
+			}
+			tools := row.Tools.Peek()
+			if len(tools) == 0 {
+				continue
+			}
+			next := slices.Clone(tools)
+			changed := false
+			for i := range next {
+				if qa, ok := batch.questionQAs[next[i].ID]; ok && applyQuestionQAToToolBlock(&next[i], qa) {
+					changed = true
+				}
+			}
+			if changed {
+				row.SetTools(next)
+			}
+		}
+	}
 
 	for _, st := range batch.settledMeta {
 		sum := buildTurnSummaryFromRows(batch.rows, st.turnID, st.durMs, st.added, st.removed, st.files)
@@ -2425,6 +2808,7 @@ func (h *ADEHost) resyncChatSessionFromHistoryAtGen(
 				sess.SetHistoryOutline(buildWireOutlineEntries(page.Outline))
 			}
 			applyHistorySubagentsToSession(sess, batch, false)
+			applyHistoryQuestionQAsToSession(sess, batch)
 			for _, note := range batch.trayNotices {
 				sess.PushTrayNotice("", note)
 			}
