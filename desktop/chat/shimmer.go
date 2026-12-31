@@ -2,27 +2,132 @@ package chat
 
 import (
 	"math"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
 )
 
 const (
-	textShimmerCycleMS = int64(1600)
-	textShimmerSweepMS = int64(1350)
-	textShimmerFPS     = float32(30)
+	textShimmerCycleMS   = int64(1600)
+	textShimmerSweepMS   = int64(1350)
+	textShimmerFPS       = float32(30)
+	textShimmerShaderSrc = `package main
+
+var Center float
+var Band float
+var Intensity float
+var Highlight vec4
+
+func ColorEffect(pos vec2, col vec4) vec4 {
+	if col.a <= 0.001 || Intensity <= 0.001 {
+		return col
+	}
+	d := abs(pos.x - Center)
+	u := clamp(1.0-d/Band, 0.0, 1.0)
+	k := u * u * (3.0 - 2.0*u) * Intensity
+	return vec4(mix(col.rgb, Highlight.rgb*col.a, k), col.a)
+}
+`
 )
+
+type textShimmerShaderPack struct {
+	sh         *shader.Shader
+	uCenter    shader.Uniform
+	uBand      shader.Uniform
+	uIntensity shader.Uniform
+	uHighlight shader.Uniform
+}
+
+var (
+	textShimmerShaderOnce sync.Once
+	textShimmerShader     textShimmerShaderPack
+)
+
+func compiledTextShimmerShader() *textShimmerShaderPack {
+	textShimmerShaderOnce.Do(func() {
+		sh := shader.MustCompile(textShimmerShaderSrc)
+		textShimmerShader = textShimmerShaderPack{
+			sh:         sh,
+			uCenter:    sh.Uniform("Center"),
+			uBand:      sh.Uniform("Band"),
+			uIntensity: sh.Uniform("Intensity"),
+			uHighlight: sh.Uniform("Highlight"),
+		}
+	})
+	return &textShimmerShader
+}
 
 func shimmerHighlightForTokens(ct chatTokens) (s.Color, float32) {
 	if ct.IsLight {
-		return ct.CanvasBG, 0.56
+		return ct.StrongInk, 0.85
 	}
-	return ct.CanvasBG, 0.48
+	return ct.StrongInk, 0.96
 }
 
-func paintTextShimmerSweep(p *ui.Painter, r ui.Rect, tint s.Color, intensity float32) {
-	if r.W <= 0 || r.H <= 0 || intensity <= 0.001 || p.ReduceMotion() {
+type textShimmerEffect struct {
+	pack       *textShimmerShaderPack
+	vals       *shader.Values
+	hidden     ui.Reader[bool]
+	activePeek func() bool
+	highlight  func() (s.Color, float32)
+}
+
+func newTextShimmerEffect(
+	hidden ui.Reader[bool],
+	activePeek func() bool,
+	highlight func() (s.Color, float32),
+) *textShimmerEffect {
+	pack := compiledTextShimmerShader()
+	return &textShimmerEffect{
+		pack:       pack,
+		vals:       pack.sh.NewValues(),
+		hidden:     hidden,
+		activePeek: activePeek,
+		highlight:  highlight,
+	}
+}
+
+func (fx *textShimmerEffect) EffectMargin() ui.Point { return ui.Point{} }
+
+func (fx *textShimmerEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap, inset ui.Point) {
+	if content == nil {
+		return
+	}
+	drawPlain := func() {
+		sc := p.Scale()
+		if sc <= 0 {
+			sc = 1
+		}
+		w, h := content.Size()
+		area := ui.Rect{
+			X: box.X - inset.X/sc,
+			Y: box.Y - inset.Y/sc,
+			W: float32(w) / sc,
+			H: float32(h) / sc,
+		}
+		p.Image(content, area, ui.Contain)
+	}
+	if box.W <= 0 || box.H <= 0 || p.ReduceMotion() {
+		drawPlain()
+		return
+	}
+	if fx.activePeek != nil && !fx.activePeek() {
+		drawPlain()
+		return
+	}
+	if !canScheduleAnimFrame(p, box, fx.hidden) {
+		drawPlain()
+		return
+	}
+	hi, intensity := s.Color{}, float32(0)
+	if fx.highlight != nil {
+		hi, intensity = fx.highlight()
+	}
+	if intensity <= 0.001 {
+		drawPlain()
 		return
 	}
 	ms := p.Now().UnixMilli() % textShimmerCycleMS
@@ -32,42 +137,19 @@ func paintTextShimmerSweep(p *ui.Painter, r ui.Rect, tint s.Color, intensity flo
 	if ms >= textShimmerSweepMS {
 		dwellMS := max(textShimmerCycleMS-ms, int64(50))
 		p.AnimationFrameRate(1000.0 / float32(dwellMS))
+		drawPlain()
 		return
 	}
 	p.AnimationFrameRate(textShimmerFPS)
 	phase := float32(ms) / float32(textShimmerSweepMS)
-	w := max(r.W, float32(48))
+	w := max(box.W, float32(48))
 	band := min(max(w*0.30, float32(32)), float32(110))
-	center := r.X - band + phase*(w+2*band)
-	x0 := max(r.X, center-band)
-	x1 := min(r.X+r.W, center+band)
-	if x1 <= x0 {
-		return
-	}
-	span := x1 - x0
-	midAt := (center - x0) / span
-	edgeAlpha := func(x float32) float32 {
-		d := x - center
-		if d < 0 {
-			d = -d
-		}
-		u := 1 - d/band
-		if u <= 0 {
-			return 0
-		}
-		return u * u * (3 - 2*u) * intensity
-	}
-	var stopsBuf [3]ui.GradientStop
-	stops := stopsBuf[:0]
-	stops = append(stops, ui.GradientStop{Color: tint.Alpha(edgeAlpha(x0)), At: 0})
-	if midAt > 0.02 && midAt < 0.98 {
-		stops = append(stops, ui.GradientStop{Color: tint.Alpha(intensity), At: midAt})
-	}
-	stops = append(stops, ui.GradientStop{Color: tint.Alpha(edgeAlpha(x1)), At: 1})
-	p.FillGradient(ui.Rect{X: x0, Y: r.Y, W: span, H: r.H}, ui.LinearGradient{
-		Angle: 90,
-		Stops: stops,
-	}, 0)
+	center := -band + phase*(w+2*band)
+	fx.vals.Float(fx.pack.uCenter, center)
+	fx.vals.Float(fx.pack.uBand, band)
+	fx.vals.Float(fx.pack.uIntensity, intensity)
+	fx.vals.Vec4(fx.pack.uHighlight, float32(hi.R)/255, float32(hi.G)/255, float32(hi.B)/255, 1)
+	fx.pack.sh.Effect(shader.Options{Values: fx.vals}).PaintEffect(p, box, content, inset)
 }
 
 func bindWindowHiddenRepaint(el ui.Element) ui.Reader[bool] {
@@ -117,23 +199,19 @@ func bindTextShimmer(
 	highlight func() (s.Color, float32),
 ) ui.Element {
 	hidden := bindWindowHiddenRepaint(el)
-	el.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if activePeek == nil || !activePeek() {
-			return
-		}
-		if !canScheduleAnimFrame(p, r, hidden) {
-			return
-		}
-		hi, intensity := s.Color{}, float32(0)
-		if highlight != nil {
-			hi, intensity = highlight()
-		}
-		paintTextShimmerSweep(p, r, hi, intensity)
-	})
+	fx := newTextShimmerEffect(hidden, activePeek, highlight)
+	if activePeek != nil && activePeek() {
+		el.Effect(fx)
+	}
 	if active != nil {
 		ui.Watch(active, func(on, prev bool) {
-			if on != prev {
-				el.Repaint()
+			if on == prev {
+				return
+			}
+			if on {
+				el.Effect(fx)
+			} else {
+				el.Effect(nil)
 			}
 		})
 	}
@@ -146,12 +224,10 @@ func applyStaticTextShimmer(el ui.Element, active bool, ct chatTokens) ui.Elemen
 	}
 	hi, intensity := shimmerHighlightForTokens(ct)
 	hidden := bindWindowHiddenRepaint(el)
-	el.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if !canScheduleAnimFrame(p, r, hidden) {
-			return
-		}
-		paintTextShimmerSweep(p, r, hi, intensity)
+	fx := newTextShimmerEffect(hidden, nil, func() (s.Color, float32) {
+		return hi, intensity
 	})
+	el.Effect(fx)
 	return el
 }
 

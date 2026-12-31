@@ -3655,3 +3655,72 @@ func TestIdleActivityLineAndHiddenWindowStopAnimFrames(t *testing.T) {
 	tt.Frame()
 	assertReactiveClean(t, tt)
 }
+
+func TestTextShimmerHighlightsGlyphsWhiteWithZeroBackgroundBox(t *testing.T) {
+	darkCT := resolveChatTokens(testChatTokens(), DefaultFontScale)
+	darkCT.IsLight = false
+	cardBG := s.RGB(0x24, 0x24, 0x24)
+	mutedText := s.RGB(130, 130, 130)
+
+	var ctx *ui.Context
+	tt := ui.NewTester(func() {
+		ctx = ui.Current()
+		ui.Box().Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(cardBG),
+			s.Padding(12),
+		).Children(func() {
+			el := ui.Text("MMMMMM Processing...").Style(
+				darkCT.sansStyle(14, s.Medium),
+				s.TextColor(mutedText),
+				s.NoWrap(true),
+			)
+			applyStaticTextShimmer(el, true, darkCT)
+		})
+	}, 260, 56)
+	defer tt.Close()
+	tt.Frame()
+
+	rect, ok := tt.Find("MMMMMM Processing...")
+	if !ok {
+		t.Fatal("expected shimmering text element")
+	}
+	cur := ctx.Now().UnixMilli() % textShimmerCycleMS
+	if cur < 0 {
+		cur += textShimmerCycleMS
+	}
+	d := int64(520) - cur
+	if d <= 0 {
+		d += textShimmerCycleMS
+	}
+	tt.Advance(time.Duration(d) * time.Millisecond)
+	tt.Frame()
+	img := tt.Image()
+
+	x0, y0 := max(int(rect.X), 0), max(int(rect.Y), 0)
+	x1, y1 := min(int(rect.X+rect.W), img.Bounds().Max.X), min(int(rect.Y+rect.H), img.Bounds().Max.Y)
+	maxLuma := uint8(0)
+	bgExact := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			o := img.PixOffset(x, y)
+			r, g, b := img.Pix[o], img.Pix[o+1], img.Pix[o+2]
+			if r < 0x24 || g < 0x24 || b < 0x24 {
+				t.Fatalf("dark box artifact at (%d,%d): rgb=(%d,%d,%d) darker than card bg #242424", x, y, r, g, b)
+			}
+			if r == 0x24 && g == 0x24 && b == 0x24 {
+				bgExact++
+			}
+			if r > maxLuma {
+				maxLuma = r
+			}
+		}
+	}
+	if bgExact < 50 {
+		t.Fatalf("expected untouched #242424 background pixels inside text box (no translucent rect), got only %d", bgExact)
+	}
+	if maxLuma < 200 {
+		t.Fatalf("expected shimmering text glyphs to highlight white (>=200), got maxLuma=%d", maxLuma)
+	}
+}
