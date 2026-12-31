@@ -5631,11 +5631,20 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 	if limMid := ExpandHeightLimitsFor(ExpandHeights{
 		Steps:      "340",
 		Thinking:   "440",
-		ToolOutput: "388",
+		ToolOutput: "568",
 		InlineDiff: "416",
 	}); limMid.WorkRunLive != 340 || limMid.Reasoning != 440 || limMid.ReasoningLive != 234 ||
-		limMid.ToolOutput != 388 || limMid.DetailsDisclosure != 300 || limMid.InlineDiff != 416 {
+		limMid.ToolOutput != 568 || limMid.DetailsDisclosure != 420 || limMid.InlineDiff != 416 {
 		t.Fatalf("unexpected numeric ExpandHeightLimitsFor: %+v", limMid)
+	}
+	if limMax := ExpandHeightLimitsFor(ExpandHeights{
+		Steps:      "800",
+		Thinking:   "560",
+		ToolOutput: "880",
+		InlineDiff: "960",
+	}); limMax.WorkRunLive != 800 || limMax.ToolOutput != 880 ||
+		limMax.DetailsDisclosure != DetailsDisclosureLargeMaxHeightPX || limMax.InlineDiff != 960 {
+		t.Fatalf("unexpected expanded max ExpandHeightLimitsFor: %+v", limMax)
 	}
 
 	if got := NormalizeBoundedExpandHeight(ExpandHeightFull); got != ExpandHeightLarge {

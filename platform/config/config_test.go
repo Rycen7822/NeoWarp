@@ -799,7 +799,7 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 	clampSettings.ChatStepsExpandHeight = "100"
 	clampSettings.ChatThinkingExpandHeight = "999"
 	clampSettings.ChatToolOutputExpandHeight = "10"
-	clampSettings.ChatInlineDiffExpandHeight = "900"
+	clampSettings.ChatInlineDiffExpandHeight = "1200"
 	if err := store.Save(ctx, clampSettings); err != nil {
 		t.Fatalf("Save clamped chat sizes: %v", err)
 	}
@@ -811,8 +811,20 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 		loadedClamp.EffectiveChatStepsExpandHeight() != "220" ||
 		loadedClamp.EffectiveChatThinkingExpandHeight() != "560" ||
 		loadedClamp.EffectiveChatToolOutputExpandHeight() != "256" ||
-		loadedClamp.EffectiveChatInlineDiffExpandHeight() != "560" {
+		loadedClamp.EffectiveChatInlineDiffExpandHeight() != "960" {
 		t.Fatalf("clamped chat sizes mismatch: %+v", loadedClamp)
+	}
+	if px, full := ResolveChatExpandHeightPX(ChatExpandHeightLarge, ChatStepsExpandSpec); px != 480 || full {
+		t.Fatalf("large steps height = (%d, %v), want (480, false)", px, full)
+	}
+	if px, full := ResolveChatExpandHeightPX(ChatExpandHeightLarge, ChatToolOutputExpandSpec); px != 520 || full {
+		t.Fatalf("large tool output height = (%d, %v), want (520, false)", px, full)
+	}
+	if px, full := ResolveChatExpandHeightPX(ChatExpandHeightLarge, ChatInlineDiffExpandSpec); px != 560 || full {
+		t.Fatalf("large inline diff height = (%d, %v), want (560, false)", px, full)
+	}
+	if px, full := ResolveChatContentWidthPX(ChatContentWidthDefault); px != 700 || full {
+		t.Fatalf("default content width = (%d, %v), want (700, false)", px, full)
 	}
 }
 

@@ -39,23 +39,26 @@ const (
 	ChatContentWidthDefault                = "default"
 	ChatContentWidthWide                   = "wide"
 	ChatContentWidthFull                   = "full"
-	ChatContentWidthMinPX                  = 736
+	ChatContentWidthMinPX                  = 700
 	ChatContentWidthMaxPX                  = 960
-	ChatContentWidthStepPX                 = 16
+	ChatContentWidthStepPX                 = 20
 	ChatExpandHeightCompact                = "compact"
 	ChatExpandHeightLarge                  = "large"
 	ChatExpandHeightFull                   = "full"
 	ChatStepsExpandMinPX                   = 220
-	ChatStepsExpandMaxPX                   = 480
+	ChatStepsExpandDefaultPX               = 480
+	ChatStepsExpandMaxPX                   = 800
 	ChatStepsExpandStepPX                  = 20
 	ChatThinkingExpandMinPX                = 320
 	ChatThinkingExpandMaxPX                = 560
 	ChatThinkingExpandStepPX               = 20
 	ChatToolOutputExpandMinPX              = 256
-	ChatToolOutputExpandMaxPX              = 520
+	ChatToolOutputExpandDefaultPX          = 520
+	ChatToolOutputExpandMaxPX              = 880
 	ChatToolOutputExpandStepPX             = 24
 	ChatInlineDiffExpandMinPX              = 288
-	ChatInlineDiffExpandMaxPX              = 560
+	ChatInlineDiffExpandDefaultPX          = 560
+	ChatInlineDiffExpandMaxPX              = 960
 	ChatInlineDiffExpandStepPX             = 16
 	DefaultChatFontScale                   = 100
 	MinChatFontScale                       = 85
@@ -918,7 +921,7 @@ var (
 	}
 	ChatStepsExpandSpec = ChatSizeSpec{
 		MinPX: ChatStepsExpandMinPX, MaxPX: ChatStepsExpandMaxPX, StepPX: ChatStepsExpandStepPX,
-		DefaultPX: ChatStepsExpandMaxPX, AllowFull: true,
+		DefaultPX: ChatStepsExpandDefaultPX, AllowFull: true,
 	}
 	ChatThinkingExpandSpec = ChatSizeSpec{
 		MinPX: ChatThinkingExpandMinPX, MaxPX: ChatThinkingExpandMaxPX, StepPX: ChatThinkingExpandStepPX,
@@ -926,11 +929,11 @@ var (
 	}
 	ChatToolOutputExpandSpec = ChatSizeSpec{
 		MinPX: ChatToolOutputExpandMinPX, MaxPX: ChatToolOutputExpandMaxPX, StepPX: ChatToolOutputExpandStepPX,
-		DefaultPX: ChatToolOutputExpandMaxPX, AllowFull: true,
+		DefaultPX: ChatToolOutputExpandDefaultPX, AllowFull: true,
 	}
 	ChatInlineDiffExpandSpec = ChatSizeSpec{
 		MinPX: ChatInlineDiffExpandMinPX, MaxPX: ChatInlineDiffExpandMaxPX, StepPX: ChatInlineDiffExpandStepPX,
-		DefaultPX: ChatInlineDiffExpandMaxPX, AllowFull: false,
+		DefaultPX: ChatInlineDiffExpandDefaultPX, AllowFull: false,
 	}
 )
 
@@ -1055,12 +1058,12 @@ func ResolveChatExpandHeightPX(raw string, spec ChatSizeSpec) (px int, full bool
 	case ChatExpandHeightCompact:
 		return spec.MinPX, false
 	case ChatExpandHeightLarge, "":
-		return spec.MaxPX, false
+		return spec.DefaultPX, false
 	case ChatExpandHeightFull:
 		if spec.AllowFull {
 			return 0, true
 		}
-		return spec.MaxPX, false
+		return spec.DefaultPX, false
 	}
 	if v, ok := parseChatSizePX(raw); ok {
 		return spec.ClampPX(v), false

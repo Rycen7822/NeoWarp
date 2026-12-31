@@ -27,12 +27,12 @@ const (
 	ReasoningLiveMaxHeightPX          float32 = 148
 	ReasoningMaxHeightPX              float32 = config.ChatThinkingExpandMinPX
 	DetailsDisclosureMaxHeightPX      float32 = 200
-	InlineDiffLargeMaxHeightPX        float32 = config.ChatInlineDiffExpandMaxPX
-	ToolOutputLargeMaxHeightPX        float32 = config.ChatToolOutputExpandMaxPX
-	WorkRunLiveLargeMaxHeightPX       float32 = config.ChatStepsExpandMaxPX
+	InlineDiffLargeMaxHeightPX        float32 = config.ChatInlineDiffExpandDefaultPX
+	ToolOutputLargeMaxHeightPX        float32 = config.ChatToolOutputExpandDefaultPX
+	WorkRunLiveLargeMaxHeightPX       float32 = config.ChatStepsExpandDefaultPX
 	ReasoningLiveLargeMaxHeightPX     float32 = 320
 	ReasoningLargeMaxHeightPX         float32 = config.ChatThinkingExpandMaxPX
-	DetailsDisclosureLargeMaxHeightPX float32 = 400
+	DetailsDisclosureLargeMaxHeightPX float32 = 640
 )
 
 type ExpandHeightLimits struct {

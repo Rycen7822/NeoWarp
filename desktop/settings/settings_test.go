@@ -603,8 +603,8 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 			}
 			tt.Key(0, ui.KeyRight)
 			tt.Frame()
-			if host.st.EffectiveChatContentWidth() != "752" {
-				t.Fatalf("width after KeyRight = %q, want %q", host.st.EffectiveChatContentWidth(), "752")
+			if host.st.EffectiveChatContentWidth() != "720" {
+				t.Fatalf("width after KeyRight = %q, want %q", host.st.EffectiveChatContentWidth(), "720")
 			}
 			tt.Key(0, ui.KeyEnd)
 			tt.Frame()
@@ -618,8 +618,8 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 			}
 			tt.Key(0, ui.KeyHome)
 			tt.Frame()
-			if host.st.EffectiveChatContentWidth() != "736" {
-				t.Fatalf("width after KeyHome = %q, want %q", host.st.EffectiveChatContentWidth(), "736")
+			if host.st.EffectiveChatContentWidth() != "700" {
+				t.Fatalf("width after KeyHome = %q, want %q", host.st.EffectiveChatContentWidth(), "700")
 			}
 
 			if err := tt.Focus("Agent steps height slider"); err != nil {
@@ -677,8 +677,8 @@ func TestSettingsAgentSelfControlPluginCardAndLocales(t *testing.T) {
 			}
 			tt.Key(0, ui.KeyEnd)
 			tt.Frame()
-			if host.st.EffectiveChatInlineDiffExpandHeight() != "560" {
-				t.Fatalf("inline diff max must remain bounded at 560, got %q", host.st.EffectiveChatInlineDiffExpandHeight())
+			if host.st.EffectiveChatInlineDiffExpandHeight() != "960" {
+				t.Fatalf("inline diff max must remain bounded at 960, got %q", host.st.EffectiveChatInlineDiffExpandHeight())
 			}
 			tt.Key(0, ui.KeyHome)
 			tt.Frame()
