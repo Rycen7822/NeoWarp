@@ -21,6 +21,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/diag"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
@@ -48,6 +49,7 @@ func (sh *Shell) OpenSettings() {
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.refreshChannelsPassiveAsync()
 	sh.refreshBotPluginsPassiveAsync()
+	sh.refreshFactoryPluginPassiveAsync()
 	sh.bumpTabs()
 }
 
@@ -1207,6 +1209,165 @@ func (h shellSettingsHost) CopyChannelText(text string) {
 	if strings.TrimSpace(text) != "" {
 		h.copyToClipboard(text)
 	}
+}
+
+func (h shellSettingsHost) RefreshFactoryPlugin() {
+	h.refreshFactoryPluginAsync(true)
+}
+
+func (h shellSettingsHost) UpdateFactoryPluginConfig(cfg config.FactoryPluginConfig) {
+	norm := cfg.Normalized()
+	h.mutateSettings(func(s *config.Settings) {
+		s.FactoryPlugin = norm
+	})
+	if h.settingsState != nil {
+		if h.settingsState.FactoryPricingPath != nil {
+			h.settingsState.FactoryPricingPath.Set(norm.PricingTablePath)
+		}
+		h.settingsState.SetFactoryFeedback("", false)
+	}
+	h.SyncFactoryConfigVisibility(norm.Enabled)
+	h.applyFactoryPluginConfigAsync(norm)
+}
+
+func (sh *Shell) refreshFactoryPluginPassiveAsync() {
+	if ade := sh.activeADEHost(); ade != nil && ade.DaemonClient() != nil {
+		sh.refreshFactoryPluginAsync(false)
+	}
+}
+
+func toSettingsFactoryStatus(res rpcv1.FactoryStatusResult) settingsui.FactoryPluginStatus {
+	state := strings.TrimSpace(res.State)
+	if !res.Installed && state == "" {
+		state = "not_installed"
+	}
+	return settingsui.FactoryPluginStatus{
+		Installed:             res.Installed,
+		Enabled:               res.Enabled,
+		Running:               res.Running,
+		State:                 state,
+		PluginVersion:         strings.TrimSpace(res.PluginVersion),
+		EffectiveSafetyPreset: string(res.EffectiveSafetyPreset),
+		LastError:             strings.TrimSpace(res.LastError),
+		Details:               strings.TrimSpace(res.Details),
+	}
+}
+
+func (sh *Shell) refreshFactoryPluginAsync(allowSpawn bool) {
+	if sh.activeADEHost() == nil || sh.settingsState == nil {
+		return
+	}
+	seq := sh.settingsState.NextFactorySeq()
+	sh.runADEAsync(8*time.Second, func(ctx context.Context, ade *ADEHost) {
+		cli, err := ade.daemonClientOrSpawn(ctx, allowSpawn)
+		if err != nil {
+			if allowSpawn && !sh.closed.Load() {
+				sh.postSurfaceUI(func() {
+					if sh.settingsState != nil && sh.settingsState.IsFactorySeqCurrent(seq) {
+						sh.settingsState.SyncFactoryStatus(settingsui.FactoryPluginStatus{
+							State:     "error",
+							LastError: err.Error(),
+						})
+					}
+				})
+			}
+			return
+		}
+		var res rpcv1.FactoryStatusResult
+		err = cli.Call(ctx, rpcv1.MethodFactoryStatus, map[string]any{}, &res)
+		if sh.closed.Load() {
+			return
+		}
+		sh.postSurfaceUI(func() {
+			if sh.settingsState == nil || !sh.settingsState.IsFactorySeqCurrent(seq) {
+				return
+			}
+			if err != nil {
+				if allowSpawn {
+					sh.settingsState.SyncFactoryStatus(settingsui.FactoryPluginStatus{
+						State:     "error",
+						LastError: err.Error(),
+					})
+				}
+				return
+			}
+			sh.settingsState.SyncFactoryStatus(toSettingsFactoryStatus(res))
+			sh.SyncFactoryOnline(res.Running)
+		})
+	})
+}
+
+func (sh *Shell) applyFactoryPluginConfigAsync(cfg config.FactoryPluginConfig) {
+	var seq uint64
+	if sh.settingsState != nil {
+		seq = sh.settingsState.NextFactorySeq()
+	}
+	ade := sh.activeADEHost()
+	if ade == nil || (!cfg.Enabled && ade.DaemonClient() == nil) {
+		if sh.settingsState != nil {
+			sh.settingsState.SetFactoryBusy(false)
+			sh.settingsState.SetFactoryFeedback(sh.T(i18n.KeySettingsFactorySaved), false)
+		}
+		if !cfg.Enabled {
+			sh.SyncFactoryOnline(false)
+		}
+		return
+	}
+	if sh.settingsState != nil {
+		sh.settingsState.SetFactoryBusy(true)
+	}
+	go func() {
+		unlock := sh.settingsState.LockFactorySync()
+		defer unlock()
+		if sh.closed.Load() || (sh.settingsState != nil && !sh.settingsState.IsFactorySeqCurrent(seq)) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		enabled := cfg.Enabled
+		preset := factoryv1.SafetyPreset(cfg.EffectiveSafetyPreset())
+		allowWorker := cfg.AllowWorkerApprovals
+		allowFeishu := cfg.AllowFeishuL3Approval
+		strictDur := cfg.StrictDurability
+		litestream := cfg.LitestreamMode
+		maxConc := cfg.EffectiveMaxConcurrent()
+		monthlyTok := cfg.EffectiveMonthlyWeightedTokens()
+		monthlyTurns := cfg.EffectiveMonthlyTurns()
+		pricingPath := cfg.PricingTablePath
+
+		var res rpcv1.FactoryConfigureResult
+		cli, err := ade.daemonClientOrSpawn(ctx, cfg.Enabled)
+		if err == nil {
+			err = cli.Call(ctx, rpcv1.MethodFactoryConfigure, rpcv1.FactoryConfigureParams{
+				Enabled:                      &enabled,
+				SafetyPreset:                 &preset,
+				AllowWorkerApprovals:         &allowWorker,
+				AllowFeishuL3Approval:        &allowFeishu,
+				StrictDurability:             &strictDur,
+				LitestreamMode:               &litestream,
+				DefaultMaxConcurrent:         &maxConc,
+				DefaultMonthlyWeightedTokens: &monthlyTok,
+				DefaultMonthlyTurns:          &monthlyTurns,
+				PricingTablePath:             &pricingPath,
+			}, &res)
+		}
+		if sh.closed.Load() {
+			return
+		}
+		sh.postSurfaceUI(func() {
+			if sh.settingsState == nil || !sh.settingsState.IsFactorySeqCurrent(seq) {
+				return
+			}
+			sh.settingsState.SetFactoryBusy(false)
+			if err != nil {
+				sh.settingsState.SetFactoryFeedback(sh.Tf(i18n.KeySettingsFactorySaveFailed, err.Error()), true)
+				return
+			}
+			sh.settingsState.SyncFactoryStatus(toSettingsFactoryStatus(res.Status))
+			sh.SyncFactoryOnline(res.Status.Running)
+			sh.settingsState.SetFactoryFeedback(sh.T(i18n.KeySettingsFactorySaved), false)
+		})
+	}()
 }
 
 func (h shellSettingsHost) ToggleSecretRedaction() {

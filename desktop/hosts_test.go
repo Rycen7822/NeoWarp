@@ -31,8 +31,10 @@ import (
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	wsgit "github.com/Rycen7822/NeoWarp/core/workspace/git"
+	"github.com/Rycen7822/NeoWarp/desktop/approvals"
 	botsui "github.com/Rycen7822/NeoWarp/desktop/bots"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
+	factoryui "github.com/Rycen7822/NeoWarp/desktop/factory"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
@@ -42,6 +44,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/runtime/edge"
 	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
@@ -9433,5 +9436,447 @@ func TestChatSessionTitleWireRenameAndCreatePlaceholder(t *testing.T) {
 	case <-catalogReadyCh:
 	case <-time.After(3 * time.Second):
 		t.Fatal("expected RenameChatSession to trigger projects catalog refresh")
+	}
+}
+
+func TestFactoryShellHiddenBasicModeCleanAndConditionalVisibility(t *testing.T) {
+	openTrue := true
+	sh, err := NewShell(ShellConfig{
+		DataDir:         t.TempDir(),
+		TerminalDir:     t.TempDir(),
+		LeftSidebarOpen: &openTrue,
+		ConnFactory:     pipeConnFactory,
+		InitialMode:     ModeTerminal,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	if sh.FactoryEnabled() || sh.FactoryVisible() || sh.FactoryState() != nil {
+		t.Fatalf("default shell must hide Factory: enabled=%v visible=%v state=%v",
+			sh.FactoryEnabled(), sh.FactoryVisible(), sh.FactoryState() != nil)
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean || d.OptionalProcesses != 0 || d.DaemonConnected {
+		t.Fatalf("cold startup with Factory disabled must keep BasicModeClean=true, got %+v", d)
+	}
+
+	sh.OpenLeftPane(LeftFactories)
+	if sh.LeftPane() == LeftFactories {
+		t.Fatal("OpenLeftPane(LeftFactories) must be ignored when Factory is disabled")
+	}
+	if got := sh.OpenFactoryPane("fac-1"); got != nil || sh.Inspector() == PaneFactory {
+		t.Fatalf("OpenFactoryPane must be ignored when Factory is disabled: got=%v insp=%q", got != nil, sh.Inspector())
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, ok := tt.Find("Sidebar Factories"); ok {
+		t.Fatal("Sidebar Factories tab must not render when FactoryPlugin.Enabled is false")
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean || d.OptionalProcesses != 0 {
+		t.Fatalf("rendering sidebar with Factory disabled must keep BasicModeClean=true, got %+v", d)
+	}
+
+	sh.SetFactoryPluginEnabled(true)
+	tt.Frame()
+	if !sh.FactoryEnabled() || !sh.FactoryVisible() {
+		t.Fatal("expected FactoryEnabled and FactoryVisible true after SetFactoryPluginEnabled(true)")
+	}
+	if _, ok := tt.Find("Sidebar Factories"); !ok {
+		t.Fatal("expected Sidebar Factories tab to appear after enabling Factory")
+	}
+	if err := tt.Click("Sidebar Factories"); err != nil {
+		t.Fatalf("click Sidebar Factories: %v", err)
+	}
+	tt.Frame()
+	if sh.LeftPane() != LeftFactories {
+		t.Fatalf("LeftPane = %q, want %q", sh.LeftPane(), LeftFactories)
+	}
+
+	sh.SetFactoryPluginEnabled(false)
+	tt.Frame()
+	if sh.FactoryVisible() || sh.LeftPane() == LeftFactories || sh.Inspector() == PaneFactory {
+		t.Fatalf("disabling Factory must dismiss LeftFactories/PaneFactory: vis=%v left=%q insp=%q",
+			sh.FactoryVisible(), sh.LeftPane(), sh.Inspector())
+	}
+	if _, ok := tt.Find("Sidebar Factories"); ok {
+		t.Fatal("Sidebar Factories tab must disappear after disabling Factory")
+	}
+}
+
+func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
+	ctx := context.Background()
+	wsDir := t.TempDir()
+
+	var (
+		mu               sync.Mutex
+		pinnedReq        BoardPinRequest
+		emergencyStopped bool
+		stopCalls        []factoryv1.EmergencyStopParams
+		resumeCalls      []factoryv1.EmergencyResumeParams
+		forkReqs         []FactoryForkRewindRequest
+		serverConnReady  = make(chan struct{})
+		srv              = ipc.NewServer(ipc.ServerConfig{ServerName: "factory-shell-test"})
+	)
+	defer srv.CloseConnections()
+
+	snapJSON := json.RawMessage(`{
+		"schema_version":"1.0",
+		"factory_name":"Core Factory",
+		"safety_preset":"balanced",
+		"stage_order":["triage","implement"],
+		"stages":{
+			"triage":{"key":"triage","display_name":"Triage","workspace_isolation":"worktree","transitions":[{"stage":"implement","label":"ok"}]},
+			"implement":{"key":"implement","display_name":"Implement","workspace_isolation":"worktree"}
+		}
+	}`)
+
+	srv.Register(rpcv1.MethodFactoryStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.FactoryStatusResult{
+			Installed: true, Enabled: true, Running: true,
+			PluginID: "factory", State: string(factoryv1.StateConnected),
+			SafetyPreset: factoryv1.SafetyBalanced,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		stopped := emergencyStopped
+		mu.Unlock()
+		st := "active"
+		if stopped {
+			st = "paused"
+		}
+		return map[string]any{
+			"factories": []factoryui.FactoryItem{{
+				ID: "fac-core", Name: "Core Factory", Status: st,
+				RootDir: wsDir, SafetyPreset: factoryv1.SafetyBalanced,
+				ActiveRuns: 1, PendingApprovals: 1, EmergencyStopped: stopped,
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryRunList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{
+			"runs": []factoryui.RunSummary{{
+				RunID: "run-42", FactoryID: "fac-core", BlueprintName: "Core Factory",
+				Status: "running", CurrentStageKey: "implement",
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryRunGet, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			RunID string `json:"run_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		rid := firstNonEmptyString(p.RunID, "run-42")
+		return factoryui.RunDetail{
+			RunSummary: factoryui.RunSummary{
+				RunID: rid, FactoryID: "fac-core", BlueprintName: "Core Factory",
+				Status: "running", CurrentStageKey: "implement",
+			},
+			BlueprintSnapshotJSON: snapJSON,
+			Stages: []factoryui.StageRunView{
+				{StageRunID: "sr-1", StageKey: "triage", Status: "succeeded", VisitNum: 1, AttemptNum: 1},
+				{
+					StageRunID: "sr-2", StageKey: "implement", Status: "running",
+					VisitNum: 1, AttemptNum: 1, ConversationID: "stage-sess-42",
+					GitCommitSHA: "abcdef1234567890abcdef1234567890abcdef12",
+				},
+			},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryRunFork, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req FactoryForkRewindRequest
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		forkReqs = append(forkReqs, req)
+		mu.Unlock()
+		return FactoryForkRewindResult{
+			NewRunID:     "run-fork-99",
+			SourceRunID:  req.SourceRunID,
+			CheckpointID: "cp-sr-2",
+			Status:       "queued",
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryQuotaSummary, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return factoryv1.QuotaSummaryResult{
+			Scopes: []factoryv1.QuotaScopeUsage{{
+				ScopeType: factoryv1.ScopeFactory, ScopeID: "fac-core",
+				WeightedTokensLimit: 10_000_000, WeightedTokensUsed: 4_000_000,
+				TurnsLimit: 200, TurnsUsed: 40,
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryBrakeStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		stopped := emergencyStopped
+		mu.Unlock()
+		return factoryui.BrakeView{FactoryID: "fac-core", State: "closed", EmergencyStopped: stopped}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryPRWatchList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"open_prs": 2, "attention_count": 1, "fix_pushes": 1}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryEmergencyStop, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p factoryv1.EmergencyStopParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		emergencyStopped = true
+		stopCalls = append(stopCalls, p)
+		mu.Unlock()
+		return factoryv1.EmergencyStopResult{OK: true, FactoryID: p.FactoryID, VerifiedStopped: true}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryEmergencyResume, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p factoryv1.EmergencyResumeParams
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		emergencyStopped = false
+		resumeCalls = append(resumeCalls, p)
+		mu.Unlock()
+		return factoryv1.EmergencyResumeResult{OK: true, FactoryID: p.FactoryID}, nil
+	})
+	srv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"approvals": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"prompts": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPermissionRulesList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"rules": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return factoryv1.ApprovalListResult{
+			Approvals: []factoryv1.ApprovalRecord{{
+				ApprovalID:   "fac-app-1",
+				FactoryID:    "fac-core",
+				RunID:        "run-42",
+				ApprovalType: string(approvals.FactoryGateHuman),
+				RiskLevel:    factoryv1.RiskL3,
+				Status:       "pending",
+				Title:        "release_gate",
+				Summary:      "Approve release candidate",
+			}},
+		}, nil
+	})
+	srv.Register(rpcv1.MethodBoardPin, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var req BoardPinRequest
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		pinnedReq = req
+		mu.Unlock()
+		return bothome.BoardRecord{
+			ID:           req.ID,
+			Title:        req.Title,
+			Subtitle:     req.Subtitle,
+			OpenUISource: req.OpenUISource,
+		}, nil
+	})
+
+	settings := config.DefaultSettings()
+	settings.FactoryPlugin.Enabled = true
+	openTrue := true
+	sh, err := NewShell(ShellConfig{
+		DataDir:         t.TempDir(),
+		TerminalDir:     wsDir,
+		Settings:        &settings,
+		LeftSidebarOpen: &openTrue,
+		ConnFactory:     pipeConnFactory,
+		InitialMode:     ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() {
+				select {
+				case <-serverConnReady:
+				default:
+					close(serverConnReady)
+				}
+				_ = srv.ServeConn(context.Background(), c2)
+			}()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-factory-shell-test"}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	st := sh.OpenFactoryPaneWithDir("fac-core", termcontract.SplitHorizontal)
+	if st == nil || sh.Mode() != ModeSplit || sh.Inspector() != PaneFactory {
+		t.Fatalf("OpenFactoryPaneWithDir failed: st=%v mode=%q insp=%q", st != nil, sh.Mode(), sh.Inspector())
+	}
+	if sh.SplitDirection() != termcontract.SplitHorizontal {
+		t.Fatalf("SplitDirection = %q, want horizontal", sh.SplitDirection())
+	}
+
+	waitFrame := func(pred func() bool) bool {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if pred() {
+				return true
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		tt.Frame()
+		return pred()
+	}
+
+	if !waitFrame(func() bool {
+		r := st.ActiveRun.Peek()
+		return len(st.Factories.Peek()) == 1 && r != nil && r.RunID == "run-42" && len(r.Stages) == 2
+	}) {
+		t.Fatalf("timed out waiting for factory daemon sync: factories=%+v activeRun=%+v",
+			st.Factories.Peek(), st.ActiveRun.Peek())
+	}
+
+	if !sh.SwapSplitPanes() || !sh.SplitSwapped() {
+		t.Fatal("SwapSplitPanes must swap PaneFactory horizontally")
+	}
+	sh.OpenFactoryPaneWithDir("fac-core", termcontract.SplitVertical)
+	if sh.SplitDirection() != termcontract.SplitVertical {
+		t.Fatalf("SplitDirection = %q, want vertical", sh.SplitDirection())
+	}
+	prevSwap := sh.SplitSwapped()
+	if !sh.SwapSplitPanes() || sh.SplitSwapped() == prevSwap {
+		t.Fatal("SwapSplitPanes must toggle swap in vertical split mode")
+	}
+	tt.Frame()
+
+	actions := sh.factoryActions()
+	stage := st.ActiveRun.Peek().Stages[1]
+	actions.OnOpenStageChat(stage)
+	tt.Frame()
+	if got := sh.ActiveChatTabID(); got != chatTabPrefix+"stage-sess-42" {
+		t.Fatalf("OnOpenStageChat ActiveChatTabID = %q, want %q", got, chatTabPrefix+"stage-sess-42")
+	}
+	if sh.Mode() != ModeSplit || sh.Inspector() != PaneFactory {
+		t.Fatalf("OnOpenStageChat must keep PaneFactory open side-by-side: mode=%q insp=%q", sh.Mode(), sh.Inspector())
+	}
+
+	actions.OnOpenStageDiff(stage)
+	tt.Frame()
+	if !sh.RightSidebarOpen() || sh.RightPane() != RightDiff {
+		t.Fatalf("OnOpenStageDiff must open RightDiff: open=%v pane=%q", sh.RightSidebarOpen(), sh.RightPane())
+	}
+	if got := sh.ReviewState().BaseRef(); got != stage.GitCommitSHA {
+		t.Fatalf("OnOpenStageDiff BaseRef = %q, want %q", got, stage.GitCommitSHA)
+	}
+
+	actions.OnPinToBoard("fac-core", "Core Factory", "Running", "")
+	if !waitFrame(func() bool {
+		mu.Lock()
+		id := pinnedReq.ID
+		mu.Unlock()
+		return id == "factory-fac-core" && sh.RightSidebarOpen() && sh.RightPane() == RightBoard
+	}) {
+		mu.Lock()
+		gotReq := pinnedReq
+		mu.Unlock()
+		t.Fatalf("OnPinToBoard did not pin OpenUI card: req=%+v open=%v pane=%q",
+			gotReq, sh.RightSidebarOpen(), sh.RightPane())
+	}
+	mu.Lock()
+	if !strings.Contains(pinnedReq.OpenUISource, "Core Factory") {
+		mu.Unlock()
+		t.Fatalf("pinned OpenUISource missing factory summary: %q", pinnedReq.OpenUISource)
+	}
+	mu.Unlock()
+
+	rawEv, _ := json.Marshal(factoryv1.FactoryEventNotification{
+		Kind:       factoryv1.EventApprovalNeeded,
+		FactoryID:  "fac-core",
+		RunID:      "run-42",
+		ApprovalID: "fac-app-1",
+		Summary:    "Human approval required",
+	})
+	sh.handleFactoryDaemonNotification(rpcv1.MethodFactoryEvent, rawEv)
+	if !waitFrame(func() bool {
+		items := sh.ADE().ApprovalsState().Pending.Peek()
+		return len(items) == 1 && items[0].Source == approvals.SourceFactoryGate && items[0].RequestID == "fac-app-1"
+	}) {
+		t.Fatalf("factory approval.needed event did not sync SourceFactoryGate: %+v",
+			sh.ADE().ApprovalsState().Pending.Peek())
+	}
+
+	actions.OnEmergencyStop("fac-core", "operator stop")
+	if !waitFrame(func() bool { return st.Brake.Peek().EmergencyStopped }) {
+		t.Fatal("EmergencyStop did not update brake state on UI thread")
+	}
+	actions.OnEmergencyResume("fac-core")
+	if !waitFrame(func() bool { return !st.Brake.Peek().EmergencyStopped }) {
+		t.Fatal("EmergencyResume did not clear EmergencyStopped on UI thread")
+	}
+	mu.Lock()
+	if len(stopCalls) != 1 || stopCalls[0].CallerKind != factoryv1.CallerHumanDesktop ||
+		len(resumeCalls) != 1 || resumeCalls[0].CallerKind != factoryv1.CallerHumanDesktop {
+		mu.Unlock()
+		t.Fatalf("EmergencyStop/Resume must pass CallerHumanDesktop: stop=%+v resume=%+v", stopCalls, resumeCalls)
+	}
+	mu.Unlock()
+
+	otherRunEv, _ := json.Marshal(factoryv1.FactoryEventNotification{
+		Kind:      factoryv1.EventRunUpdated,
+		FactoryID: "fac-other",
+		RunID:     "run-other-999",
+		Summary:   "Other factory run updated",
+	})
+	var bgWG sync.WaitGroup
+	bgWG.Add(2)
+	go func() {
+		defer bgWG.Done()
+		sh.handleFactoryDaemonNotification(rpcv1.MethodFactoryEvent, otherRunEv)
+	}()
+	go func() {
+		defer bgWG.Done()
+		statusEv, _ := json.Marshal(factoryv1.FactoryEventNotification{
+			Kind:  factoryv1.EventPluginStatus,
+			State: factoryv1.StateConnected,
+		})
+		sh.handleFactoryDaemonNotification(rpcv1.MethodFactoryEvent, statusEv)
+	}()
+	bgWG.Wait()
+	for range 4 {
+		tt.Frame()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gotF, gotR := st.SelectedFactoryID.Peek(), st.SelectedRunID.Peek(); gotF != "fac-core" || gotR != "run-42" {
+		t.Fatalf("non-selected factory.event hijacked selection: factory=%q run=%q", gotF, gotR)
+	}
+
+	actions.OnForkStage("run-42", "sr-2", stage.GitCommitSHA)
+	if !waitFrame(func() bool {
+		mu.Lock()
+		n := len(forkReqs)
+		mu.Unlock()
+		return n == 1 && st.SelectedRunID.Peek() == "run-fork-99"
+	}) {
+		t.Fatalf("OnForkStage did not dispatch fork RPC: selRun=%q", st.SelectedRunID.Peek())
+	}
+	mu.Lock()
+	gotFork := forkReqs[0]
+	mu.Unlock()
+	if gotFork.SourceRunID != "run-42" || gotFork.StageRunID != "sr-2" || gotFork.CheckpointID != "" {
+		t.Fatalf("OnForkStage must send stage_run_id (not checkpoint_id): %+v", gotFork)
+	}
+
+	if err := sh.DeactivateAllOptional(ctx); err != nil {
+		t.Fatalf("DeactivateAllOptional: %v", err)
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("expected BasicModeClean=true after DeactivateAllOptional, got %+v", d)
+	}
+	if sh.Inspector() == PaneFactory || sh.FactoryVisible() {
+		t.Fatalf("DeactivateAllOptional must close PaneFactory and hide Factory: insp=%q vis=%v",
+			sh.Inspector(), sh.FactoryVisible())
 	}
 }

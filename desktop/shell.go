@@ -30,6 +30,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
+	factoryui "github.com/Rycen7822/NeoWarp/desktop/factory"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
@@ -182,6 +183,12 @@ type Shell struct {
 	lastGroupCtx       newTabGroupContext
 	botsEnabledSig     *ui.Signal[bool]
 	botsRev            *ui.Signal[uint64]
+	factoryEnabledSig  *ui.Signal[bool]
+	factoryOnlineSig   *ui.Signal[bool]
+	factoryOnline      atomic.Bool
+	factoryDeactivated atomic.Bool
+	factoryMu          sync.Mutex
+	factoryState       *factoryui.State
 	blankSeq           atomic.Uint64
 	botMetaMu          sync.RWMutex
 	botMeta            map[string]rpcv1.BotRecord
@@ -476,6 +483,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		localWSLEnvs:             ui.NewSignalFunc([]rpcv1.Environment(nil), wslEnvSlicesEqual),
 		botsEnabledSig:           ui.NewSignal(settings.BotsEnabled),
 		botsRev:                  ui.NewSignal[uint64](0),
+		factoryEnabledSig:        ui.NewSignal(settings.FactoryPlugin.Enabled),
+		factoryOnlineSig:         ui.NewSignal(false),
 		toasts:                   kit.NewToastHost(kit.ToastHostConfig{DefaultTTL: kit.DefaultToastTTL}),
 		statusPills:              kit.NewStatusPillStore(),
 		liveUIPolicy:             ui.NewSignal(livePolicyFromSettings(settings)),
@@ -1359,7 +1368,8 @@ func (sh *Shell) handleUIWakeSignal() {
 		return
 	}
 	st := sh.Settings()
-	hasDemand := sh.wb.ade.HasDaemonDemand() || st.BotsEnabled || st.AgentSelfControlPluginEnabled
+	hasDemand := sh.wb.ade.HasDaemonDemand() || st.BotsEnabled ||
+		st.AgentSelfControlPluginEnabled || st.FactoryPlugin.Enabled
 	if !hasDemand {
 		return
 	}

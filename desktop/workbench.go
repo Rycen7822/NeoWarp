@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -46,6 +47,7 @@ const (
 	LeftFiles     LeftPane = "files"
 	LeftProjects  LeftPane = "projects"
 	LeftBots      LeftPane = "bots"
+	LeftFactories LeftPane = "factories"
 )
 
 type RightPane string
@@ -66,6 +68,7 @@ const (
 	PaneApprovals   InspectorPane = "approvals"
 	PaneChat        InspectorPane = "chat"
 	PaneBotHome     InspectorPane = "bot_home"
+	PaneFactory     InspectorPane = "factory"
 	PaneBlank       InspectorPane = "blank"
 	PaneTerminal    InspectorPane = "terminal"
 )
@@ -158,6 +161,15 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		Host: host,
 	}
 
+	daemonClientCfg := sh.cfg.DaemonClientConfig
+	prevOnNotif := daemonClientCfg.OnNotification
+	daemonClientCfg.OnNotification = func(method string, params json.RawMessage) {
+		if prevOnNotif != nil {
+			prevOnNotif(method, params)
+		}
+		sh.handleFactoryDaemonNotification(method, params)
+	}
+
 	adeHost, adeErr := NewADEHost(ADEHostConfig{
 		DataDir:              sh.cfg.DataDir,
 		WorkspaceRoot:        repoRoot,
@@ -166,7 +178,7 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		PolicyEngine:         sh.cfg.PolicyEngine,
 		DaemonDialer:         sh.cfg.DaemonDialer,
 		DaemonSpawner:        sh.cfg.DaemonSpawner,
-		DaemonClientConfig:   sh.cfg.DaemonClientConfig,
+		DaemonClientConfig:   daemonClientCfg,
 		EdgeManager:          sh.cfg.EdgeManager,
 		EdgeBinaryPath:       sh.cfg.EdgeBinaryPath,
 		EdgeEndpoint:         sh.cfg.EdgeEndpoint,
@@ -283,7 +295,10 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	adeHost.SetFeedEventHook(sh.updateFeedState)
 	adeHost.SetSwarmEventHook(sh.handleSwarmEvent)
 	adeHost.SetChannelStatusHook(sh.handleChannelStatusEvent)
-	adeHost.SetDaemonReconnectHook(sh.handleDaemonReconnect)
+	adeHost.SetDaemonReconnectHook(func(c *ipc.Client) {
+		sh.handleDaemonReconnect(c)
+		sh.handleFactoryDaemonReconnect(c)
+	})
 	adeHost.SetDaemonHelloHook(func(version, binaryHash string) {
 		if sh.hotUpdate != nil {
 			sh.hotUpdate.OnDaemonHello(version, binaryHash)
@@ -766,6 +781,7 @@ func (sh *Shell) closeWorkbench() {
 	if sh.wb.ade != nil {
 		_ = sh.wb.ade.Close(context.Background())
 	}
+	sh.closeFactoryHost()
 }
 
 func (sh *Shell) PathMapper() workspace.PathMapper { return sh.wb.mapper }
@@ -793,6 +809,15 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 		sh.wb.leftPane.Set(LeftWorkspace)
 		sh.syncFilesAutoRefresh()
 		sh.maybeLoadProjectsCatalogAsync(false)
+		return true
+	case LeftFactories:
+		if !sh.FactoryVisible() {
+			return false
+		}
+		sh.wb.leftPane.Set(LeftFactories)
+		sh.syncFilesAutoRefresh()
+		sh.ensureFactoryState()
+		sh.refreshFactoriesIfConnectedAsync()
 		return true
 	case LeftProjects, LeftWorkspace:
 		if sh.wb.projectsState != nil && sh.wb.projectsState.SectionCollapsed != nil {
@@ -916,6 +941,9 @@ func (sh *Shell) OpenLeftPane(pane LeftPane) {
 
 func (sh *Shell) ToggleLeftPane(pane LeftPane) {
 	if pane == LeftBots && !sh.BotsEnabled() {
+		return
+	}
+	if pane == LeftFactories && !sh.FactoryVisible() {
 		return
 	}
 	target := pane
@@ -1073,8 +1101,9 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	sh.wb.projectsLoaded.Store(false)
 	err := sh.wb.ade.DeactivateAllOptional(ctx)
 	sh.closeLivestreamRegistry()
+	sh.resetFactoryHostState()
 	switch sh.inspector.Peek() {
-	case PaneDeclarative, PaneApprovals, PaneChat, PaneBotHome:
+	case PaneDeclarative, PaneApprovals, PaneChat, PaneBotHome, PaneFactory:
 		sh.inspector.Set(PaneEditor)
 	}
 	sh.bumpBots()
@@ -1271,6 +1300,15 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 							icons.FileCopy,
 							LeftFiles,
 						)
+						ui.Show(sh.factoryVisibleTracked, func() {
+							sh.leftPaneSegTab(
+								tokens,
+								"Sidebar Factories",
+								sh.T(i18n.KeyFactoryTitle),
+								icons.Zap,
+								LeftFactories,
+							)
+						})
 					})
 					ui.Spacer()
 					kit.CloseButton(tokens, "Close sidebar", kit.IconButtonStandard, func() {
@@ -1287,8 +1325,11 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					ui.Dynamic(func() {
 						pane := sh.wb.leftPane.Get()
 						botsOn := sh.botsEnabledSig != nil && sh.botsEnabledSig.Get()
+						factoryVis := sh.factoryVisibleTracked()
 						ui.Untrack(func() struct{} {
-							if pane == LeftFiles {
+							if pane == LeftFactories && factoryVis {
+								sh.renderFactorySidebarPanel(tokens)
+							} else if pane == LeftFiles {
 								sh.renderFilesPanel(tokens)
 							} else {
 								sh.renderWorkspaceSidebarPanel(tokens, botsOn)

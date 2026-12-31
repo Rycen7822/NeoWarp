@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -136,6 +138,24 @@ type BotPluginApplyRequest struct {
 	Reinstall bool
 }
 
+// FactoryPluginStatus tracks live runtime and installation status for the Factory plugin card.
+type FactoryPluginStatus struct {
+	Installed             bool
+	Enabled               bool
+	Running               bool
+	State                 string
+	PluginVersion         string
+	EffectiveSafetyPreset string
+	LastError             string
+	Details               string
+}
+
+// FactoryFeedback carries inline save or refresh feedback on the Factory plugin card.
+type FactoryFeedback struct {
+	Message string
+	IsError bool
+}
+
 type ChannelCardDraft struct {
 	Initialized    bool
 	Enabled        *ui.Signal[bool]
@@ -181,7 +201,13 @@ type State struct {
 	BotPlugins          *ui.Signal[[]BotPluginSummary]
 	BotPluginsBusy      *ui.Signal[map[string]bool]
 	BotPluginsError     *ui.Signal[string]
+	FactoryStatus       *ui.Signal[FactoryPluginStatus]
+	FactoryBusy         *ui.Signal[bool]
+	FactoryFeedback     *ui.Signal[FactoryFeedback]
+	FactoryPricingPath  *ui.Signal[string]
 	channelDrafts       map[string]*ChannelCardDraft
+	factorySeq          atomic.Uint64
+	factorySyncMu       sync.Mutex
 	Scroll              *ui.ScrollState
 }
 
@@ -214,6 +240,10 @@ func NewState(initial config.Settings) *State {
 		BotPlugins:          ui.NewSignalFunc[[]BotPluginSummary](nil, nil),
 		BotPluginsBusy:      ui.NewSignalFunc[map[string]bool](nil, nil),
 		BotPluginsError:     ui.NewSignal(""),
+		FactoryStatus:       ui.NewSignal(FactoryPluginStatus{Installed: true, State: "disconnected"}),
+		FactoryBusy:         ui.NewSignal(false),
+		FactoryFeedback:     ui.NewSignal(FactoryFeedback{}),
+		FactoryPricingPath:  ui.NewSignal(initial.EffectiveFactoryPlugin().PricingTablePath),
 		channelDrafts:       make(map[string]*ChannelCardDraft),
 		Scroll:              ui.NewScrollState(),
 	}
@@ -471,6 +501,49 @@ func (st *State) SetChannelPairing(channelID string, res ChannelPairingResult) {
 	}
 }
 
+// SyncFactoryStatus updates the live Software Factory plugin status on the UI thread.
+func (st *State) SyncFactoryStatus(status FactoryPluginStatus) {
+	if st != nil && st.FactoryStatus != nil {
+		st.FactoryStatus.Set(status)
+	}
+}
+
+// SetFactoryBusy updates the busy state of the Software Factory plugin card on the UI thread.
+func (st *State) SetFactoryBusy(busy bool) {
+	if st != nil && st.FactoryBusy != nil {
+		st.FactoryBusy.Set(busy)
+	}
+}
+
+// SetFactoryFeedback updates inline save/refresh feedback for the Factory plugin card on the UI thread.
+func (st *State) SetFactoryFeedback(message string, isErr bool) {
+	if st != nil && st.FactoryFeedback != nil {
+		st.FactoryFeedback.Set(FactoryFeedback{Message: strings.TrimSpace(message), IsError: isErr})
+	}
+}
+
+// NextFactorySeq advances and returns the async status-refresh sequence token.
+func (st *State) NextFactorySeq() uint64 {
+	if st == nil {
+		return 0
+	}
+	return st.factorySeq.Add(1)
+}
+
+// IsFactorySeqCurrent reports whether seq matches the latest Factory status-refresh token.
+func (st *State) IsFactorySeqCurrent(seq uint64) bool {
+	return st != nil && st.factorySeq.Load() == seq
+}
+
+// LockFactorySync serializes outbound factory.configure daemon RPCs per Settings State.
+func (st *State) LockFactorySync() func() {
+	if st == nil {
+		return func() {}
+	}
+	st.factorySyncMu.Lock()
+	return st.factorySyncMu.Unlock
+}
+
 // IsOpen reports whether Settings is open without tracking.
 func (st *State) IsOpen() bool {
 	return st != nil && st.Open.Peek()
@@ -624,6 +697,8 @@ type Host interface {
 	TestChannelConnection(req ChannelTestRequest)
 	CreateChannelPairing(channelID string)
 	CopyChannelText(text string)
+	RefreshFactoryPlugin()
+	UpdateFactoryPluginConfig(cfg config.FactoryPluginConfig)
 
 	ToggleSecretRedaction()
 	AddCustomSecretPattern(name, pattern string) error

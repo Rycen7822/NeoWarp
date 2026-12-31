@@ -115,6 +115,7 @@ func (sh *Shell) renderShellRoot() {
 		sh.renderHotUpdateDialogs(tokens)
 		sh.renderNewBotWizardOverlay(tokens)
 		sh.renderWarehouseDialogsOverlay(tokens)
+		sh.renderFactoryOverlays(tokens)
 	})
 }
 
@@ -1169,6 +1170,17 @@ func (sh *Shell) renderInspectorPane(
 						sh.renderBotHomePane(tokens)
 						return struct{}{}
 					}
+				case PaneFactory:
+					if sh.wb != nil && sh.FactoryVisible() {
+						sh.renderClosableInspectorWithClose(
+							tokens,
+							sh.T(i18n.KeyFactoryTitle),
+							icons.Zap,
+							sh.CloseFactoryPane,
+							func() { sh.renderFactoryPane(tokens) },
+						)
+						return struct{}{}
+					}
 				case PaneDiff:
 					sh.renderClosableInspector(tokens, sh.inspectorURI, icons.GitDiff, sh.renderDiffPane)
 					return struct{}{}
@@ -1557,6 +1569,14 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			}
 		}
 	}
+	if sh.FactoryVisible() {
+		items = append(items, kit.CommandItem{
+			ID:       "factory.open",
+			Title:    sh.T(i18n.KeyFactoryTitle),
+			Subtitle: sh.T(i18n.KeyFactorySidebarLabel),
+			Keywords: "factory blueprint dag pipeline",
+		})
+	}
 	return items
 }
 
@@ -1618,6 +1638,11 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		sh.OpenBotHomePane("")
 	case "bots.chief_of_staff":
 		sh.OpenChiefOfStaffPane()
+	case "factory.open":
+		if sh.FactoryVisible() {
+			sh.OpenLeftPane(LeftFactories)
+			sh.OpenFactoryPane("")
+		}
 	case "ade.approvals":
 		sh.settingsState.Active.Set(false)
 		sh.OpenApprovalsPane()

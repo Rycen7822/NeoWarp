@@ -95,8 +95,10 @@ var navItems = []navEntry{
 			"self control mcp external client token cli wsl " +
 			"live monitoring refresh polling loopback " +
 			"remote channel channels plugin pairing bind sender sync " +
+			"factory software blueprint safety preset strict balanced permissive feishu durability litestream tokens turns quota " +
 			"插件 审批 停用 对话 聊天 智能体 队列 宽度 展开 高度 折叠 思考 输出 缩放 守护进程 自控 外部 客户端 令牌 " +
-			"实时 监控 轮询 回环 降频 展板 画布 远程 通道 配对 白名单 同步",
+			"实时 监控 轮询 回环 降频 展板 画布 远程 通道 配对 白名单 同步 " +
+			"软件工厂 工厂 蓝图 安全策略 飞书 持久化 配额 熔断",
 	},
 	{
 		id:       SectionPrivacy,
@@ -1904,6 +1906,425 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 	)
 
 	v.renderRemoteChannelsSection(tokens)
+	v.renderFactoryPluginSection(tokens, st)
+}
+
+var (
+	factoryMonthlyTokenStops = []int64{
+		0, 1_000_000, 5_000_000, 10_000_000, 25_000_000,
+		50_000_000, 100_000_000, 250_000_000, 500_000_000, 1_000_000_000,
+	}
+	factoryMonthlyTurnStops = []int64{
+		0, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000,
+	}
+)
+
+func (v viewRenderer) factoryStateBadge(status FactoryPluginStatus, enabled bool) (string, kit.BadgeTone) {
+	state := strings.ToLower(strings.TrimSpace(status.State))
+	if !status.Installed && state == "not_installed" {
+		return v.T(i18n.KeySettingsFactoryNotInstalled), kit.BadgeMuted
+	}
+	switch state {
+	case "connected", "online", "running":
+		return v.T(i18n.KeySettingsFactoryStatusConnected), kit.BadgeSuccess
+	case "connecting":
+		return v.T(i18n.KeySettingsFactoryStatusConnecting), kit.BadgeWarning
+	case "draining":
+		return v.T(i18n.KeySettingsFactoryStatusDraining), kit.BadgeWarning
+	case "error":
+		return v.T(i18n.KeySettingsFactoryStatusError), kit.BadgeError
+	default:
+		if enabled && status.Running {
+			return v.T(i18n.KeySettingsFactoryStatusConnected), kit.BadgeSuccess
+		}
+		return v.T(i18n.KeySettingsFactoryStatusDisconnected), kit.BadgeMuted
+	}
+}
+
+func (v viewRenderer) factorySafetyHint(preset string) string {
+	switch config.NormalizeFactorySafetyPreset(preset) {
+	case config.FactorySafetyStrict:
+		return v.T(i18n.KeySettingsFactorySafetyStrictHint)
+	case config.FactorySafetyPermissive:
+		return v.T(i18n.KeySettingsFactorySafetyPermissiveHint)
+	default:
+		return v.T(i18n.KeySettingsFactorySafetyBalancedHint)
+	}
+}
+
+func nearestStopIndex(stops []int64, val int64) int {
+	if len(stops) == 0 {
+		return 0
+	}
+	bestIdx := 0
+	bestDist := int64(math.MaxInt64)
+	for i, sVal := range stops {
+		d := val - sVal
+		if d < 0 {
+			d = -d
+		}
+		if d < bestDist {
+			bestDist = d
+			bestIdx = i
+		}
+	}
+	return bestIdx
+}
+
+func stopIndexForFrac(stops []int64, frac float32) int {
+	if len(stops) <= 1 {
+		return 0
+	}
+	clamped := min(max(frac, 0), 1)
+	idx := int(math.Round(float64(clamped) * float64(len(stops)-1)))
+	return min(max(idx, 0), len(stops)-1)
+}
+
+func stopFracForIndex(stops []int64, idx int) float32 {
+	if len(stops) <= 1 {
+		return 0
+	}
+	idx = min(max(idx, 0), len(stops)-1)
+	return float32(idx) / float32(len(stops)-1)
+}
+
+func formatFactoryQuotaStop(tr *i18n.Translator, val int64) string {
+	if val <= 0 {
+		return tr.T(i18n.KeyFactoryQuotaUnlimited)
+	}
+	switch {
+	case val >= 1_000_000_000 && val%1_000_000_000 == 0:
+		return fmt.Sprintf("%dB", val/1_000_000_000)
+	case val >= 1_000_000 && val%1_000_000 == 0:
+		return fmt.Sprintf("%dM", val/1_000_000)
+	case val >= 1_000 && val%1_000 == 0:
+		return fmt.Sprintf("%dk", val/1_000)
+	case val >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(val)/1_000)
+	default:
+		return strconv.FormatInt(val, 10)
+	}
+}
+
+func (v viewRenderer) renderFactoryPluginSection(tokens kit.Tokens, st config.Settings) {
+	p := tokens.Palette
+	compact := kit.CompactFontSize(tokens.UIFont)
+	cfg := st.EffectiveFactoryPlugin()
+
+	applyCfg := func(mutate func(*config.FactoryPluginConfig)) {
+		next := v.host.Snapshot().Settings.EffectiveFactoryPlugin()
+		if v.state.FactoryPricingPath != nil {
+			next.PricingTablePath = strings.TrimSpace(v.state.FactoryPricingPath.Peek())
+		}
+		if mutate != nil {
+			mutate(&next)
+		}
+		v.host.UpdateFactoryPluginConfig(next)
+	}
+
+	renderDivider(tokens)
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(12),
+		s.Margin(20, 0, 4, 0),
+	).Children(func() {
+		renderUIText(
+			tokens,
+			v.T(i18n.KeySettingsFactoryHeading),
+			tokens.UIFont.Size+3,
+			kit.Color(p.TextMain),
+			s.FontWeight(s.Semibold),
+			s.NoWrap(true),
+		)
+		kit.Button(kit.ButtonProps{
+			Tokens:  tokens,
+			Text:    v.T(i18n.KeySettingsFactoryRefresh),
+			Label:   "Refresh Factory plugin",
+			Icon:    icons.Refresh,
+			Variant: kit.ButtonSecondary,
+			Compact: true,
+			OnClick: v.host.RefreshFactoryPlugin,
+		})
+	})
+	renderUIText(tokens, v.T(i18n.KeySettingsFactoryDesc), compact, kit.Color(p.TextSub), s.Margin(0, 0, 8, 0))
+
+	renderSettingsCard(tokens, "Software Factory plugin card", 14, 16, 10, func() {
+		ui.Dynamic(func() {
+			status := v.state.FactoryStatus.Get()
+			busy := v.state.FactoryBusy.Get()
+			stateText, stateTone := v.factoryStateBadge(status, cfg.Enabled)
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(10),
+			).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Grow(1), s.MinWidth(0)).Children(func() {
+					renderUIText(tokens, v.T(i18n.KeySettingsFactoryEnable), compact, kit.Color(p.TextMain), s.FontWeight(s.Semibold))
+					kit.Badge(kit.BadgeProps{Tokens: tokens, Text: stateText, Tone: stateTone})
+					if strings.TrimSpace(status.PluginVersion) != "" {
+						kit.Badge(kit.BadgeProps{Tokens: tokens, Text: status.PluginVersion, Tone: kit.BadgeMuted, Tabular: true})
+					}
+				})
+				renderToggleState(tokens, "Enable Factory plugin", cfg.Enabled, busy, func() {
+					applyCfg(func(c *config.FactoryPluginConfig) { c.Enabled = !c.Enabled })
+				})
+			})
+			renderUIText(tokens, v.T(i18n.KeySettingsFactoryEnableDesc), kit.MicroFontMinSize, kit.Color(p.TextSub))
+			if !status.Installed && strings.EqualFold(strings.TrimSpace(status.State), "not_installed") {
+				renderUIText(tokens, v.T(i18n.KeySettingsFactoryNotInstalledDesc), kit.MicroFontMinSize, kit.Color(p.TextHint))
+			}
+			if strings.TrimSpace(status.LastError) != "" {
+				renderErrorTextOn(tokens, status.LastError, p.Surface1)
+			}
+		})
+
+		if !cfg.Enabled {
+			return
+		}
+
+		preset := cfg.EffectiveSafetyPreset()
+		renderRow(
+			tokens,
+			v.T(i18n.KeySettingsFactorySafetyPreset),
+			v.T(i18n.KeySettingsFactorySafetyPresetDesc)+" "+v.factorySafetyHint(preset),
+			func() {
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   tokens,
+					Label:    "Factory safety preset",
+					Selected: preset,
+					Compact:  true,
+					Options: []kit.SegmentedOption{
+						{
+							ID:    config.FactorySafetyStrict,
+							Label: v.T(i18n.KeySettingsFactorySafetyStrict),
+							A11y:  "Factory safety strict",
+						},
+						{
+							ID:    config.FactorySafetyBalanced,
+							Label: v.T(i18n.KeySettingsFactorySafetyBalanced),
+							A11y:  "Factory safety balanced",
+						},
+						{
+							ID:    config.FactorySafetyPermissive,
+							Label: v.T(i18n.KeySettingsFactorySafetyPermissive),
+							A11y:  "Factory safety permissive",
+						},
+					},
+					OnSelect: func(id string) {
+						applyCfg(func(c *config.FactoryPluginConfig) {
+							c.SafetyPreset = config.NormalizeFactorySafetyPreset(id)
+						})
+					},
+				})
+			},
+		)
+
+		renderToggleRow(
+			tokens,
+			v.T(i18n.KeySettingsFactoryAllowWorkerApprovals),
+			v.T(i18n.KeySettingsFactoryAllowWorkerApprovalsDesc),
+			"Allow Factory worker approvals",
+			cfg.AllowWorkerApprovals,
+			func() {
+				applyCfg(func(c *config.FactoryPluginConfig) { c.AllowWorkerApprovals = !c.AllowWorkerApprovals })
+			},
+		)
+		renderToggleRow(
+			tokens,
+			v.T(i18n.KeySettingsFactoryAllowFeishuL3),
+			v.T(i18n.KeySettingsFactoryAllowFeishuL3Desc),
+			"Allow Feishu L3 factory approvals",
+			cfg.AllowFeishuL3Approval,
+			func() {
+				applyCfg(func(c *config.FactoryPluginConfig) { c.AllowFeishuL3Approval = !c.AllowFeishuL3Approval })
+			},
+		)
+		renderToggleRow(
+			tokens,
+			v.T(i18n.KeySettingsFactoryStrictDurability),
+			v.T(i18n.KeySettingsFactoryStrictDurabilityDesc),
+			"Factory SQLite strict durability",
+			cfg.StrictDurability,
+			func() {
+				applyCfg(func(c *config.FactoryPluginConfig) { c.StrictDurability = !c.StrictDurability })
+			},
+		)
+		renderToggleRow(
+			tokens,
+			v.T(i18n.KeySettingsFactoryLitestreamMode),
+			v.T(i18n.KeySettingsFactoryLitestreamModeDesc),
+			"Factory Litestream mode",
+			cfg.LitestreamMode,
+			func() {
+				applyCfg(func(c *config.FactoryPluginConfig) { c.LitestreamMode = !c.LitestreamMode })
+			},
+		)
+
+		curConc := cfg.EffectiveMaxConcurrent()
+		concSpan := float32(config.MaxFactoryMaxConcurrent - config.MinFactoryMaxConcurrent)
+		concFrac := float32(curConc-config.MinFactoryMaxConcurrent) / concSpan
+		concFromFrac := func(f float32) int {
+			clamped := min(max(f, 0), 1)
+			val := config.MinFactoryMaxConcurrent + int(math.Round(float64(clamped)*float64(concSpan)))
+			return min(max(val, config.MinFactoryMaxConcurrent), config.MaxFactoryMaxConcurrent)
+		}
+		renderRow(
+			tokens,
+			v.T(i18n.KeySettingsFactoryDefaultConcurrency),
+			v.T(i18n.KeySettingsFactoryDefaultConcurrencyDesc),
+			func() {
+				renderSliderControl(tokens, sliderControlProps{
+					Label:      "Factory max concurrent slider",
+					Min:        float64(config.MinFactoryMaxConcurrent),
+					Max:        float64(config.MaxFactoryMaxConcurrent),
+					Value:      float64(curConc),
+					Step:       1,
+					Frac:       concFrac,
+					TrackWidth: 180,
+					SnapFrac: func(f float32) float32 {
+						return float32(concFromFrac(f)-config.MinFactoryMaxConcurrent) / concSpan
+					},
+					FormatValue: func(f float32) string {
+						return strconv.Itoa(concFromFrac(f))
+					},
+					OnChange: func(f float32) {
+						nextVal := concFromFrac(f)
+						applyCfg(func(c *config.FactoryPluginConfig) { c.DefaultMaxConcurrent = nextVal })
+					},
+					OnStep: func(curFrac float32, dir int) float32 {
+						nextVal := min(max(concFromFrac(curFrac)+dir, config.MinFactoryMaxConcurrent), config.MaxFactoryMaxConcurrent)
+						applyCfg(func(c *config.FactoryPluginConfig) { c.DefaultMaxConcurrent = nextVal })
+						return float32(nextVal-config.MinFactoryMaxConcurrent) / concSpan
+					},
+					OnEdge: func(end bool) float32 {
+						nextVal := config.MinFactoryMaxConcurrent
+						if end {
+							nextVal = config.MaxFactoryMaxConcurrent
+						}
+						applyCfg(func(c *config.FactoryPluginConfig) { c.DefaultMaxConcurrent = nextVal })
+						return float32(nextVal-config.MinFactoryMaxConcurrent) / concSpan
+					},
+				})
+			},
+		)
+
+		renderStopSlider := func(
+			titleKey, descKey i18n.Key,
+			label string,
+			stops []int64,
+			curVal int64,
+			assign func(*config.FactoryPluginConfig, int64),
+		) {
+			initIdx := nearestStopIndex(stops, curVal)
+			initFrac := stopFracForIndex(stops, initIdx)
+			maxIdx := len(stops) - 1
+			renderRow(tokens, v.T(titleKey), v.T(descKey), func() {
+				renderSliderControl(tokens, sliderControlProps{
+					Label:      label,
+					Min:        0,
+					Max:        float64(maxIdx),
+					Value:      float64(initIdx),
+					Step:       1,
+					Frac:       initFrac,
+					TrackWidth: 180,
+					SnapFrac: func(f float32) float32 {
+						return stopFracForIndex(stops, stopIndexForFrac(stops, f))
+					},
+					FormatValue: func(f float32) string {
+						if f == initFrac {
+							return formatFactoryQuotaStop(v.tr, curVal)
+						}
+						return formatFactoryQuotaStop(v.tr, stops[stopIndexForFrac(stops, f)])
+					},
+					OnChange: func(f float32) {
+						val := stops[stopIndexForFrac(stops, f)]
+						applyCfg(func(c *config.FactoryPluginConfig) { assign(c, val) })
+					},
+					OnStep: func(curFrac float32, dir int) float32 {
+						nextIdx := min(max(stopIndexForFrac(stops, curFrac)+dir, 0), maxIdx)
+						applyCfg(func(c *config.FactoryPluginConfig) { assign(c, stops[nextIdx]) })
+						return stopFracForIndex(stops, nextIdx)
+					},
+					OnEdge: func(end bool) float32 {
+						idx := 0
+						if end {
+							idx = maxIdx
+						}
+						applyCfg(func(c *config.FactoryPluginConfig) { assign(c, stops[idx]) })
+						return stopFracForIndex(stops, idx)
+					},
+				})
+			})
+		}
+
+		renderStopSlider(
+			i18n.KeySettingsFactoryDefaultMonthlyTokens,
+			i18n.KeySettingsFactoryDefaultMonthlyTokensDesc,
+			"Factory monthly tokens slider",
+			factoryMonthlyTokenStops,
+			cfg.EffectiveMonthlyWeightedTokens(),
+			func(c *config.FactoryPluginConfig, val int64) { c.DefaultMonthlyWeightedTokens = val },
+		)
+		renderStopSlider(
+			i18n.KeySettingsFactoryDefaultMonthlyTurns,
+			i18n.KeySettingsFactoryDefaultMonthlyTurnsDesc,
+			"Factory monthly turns slider",
+			factoryMonthlyTurnStops,
+			cfg.EffectiveMonthlyTurns(),
+			func(c *config.FactoryPluginConfig, val int64) { c.DefaultMonthlyTurns = val },
+		)
+
+		renderRow(
+			tokens,
+			v.T(i18n.KeySettingsFactoryPricingTablePath),
+			v.T(i18n.KeySettingsFactoryPricingTablePathDesc),
+			func() {
+				renderFlexTextInput(
+					tokens,
+					v.state.FactoryPricingPath,
+					"pricing.json",
+					"Factory pricing table path",
+					200,
+					func() { applyCfg(nil) },
+				)
+			},
+		)
+
+		ui.Dynamic(func() {
+			busy := v.state.FactoryBusy.Get()
+			fb := v.state.FactoryFeedback.Get()
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
+				kit.Button(kit.ButtonProps{
+					Tokens:   tokens,
+					Text:     v.T(i18n.KeySettingsFactorySave),
+					Label:    "Save Factory settings",
+					Icon:     icons.Check,
+					Variant:  kit.ButtonPrimary,
+					Compact:  true,
+					Disabled: busy,
+					OnClick:  func() { applyCfg(nil) },
+				})
+				if fb.Message != "" {
+					if fb.IsError {
+						renderErrorTextOn(tokens, fb.Message, p.Surface1)
+					} else {
+						kit.Badge(kit.BadgeProps{
+							Tokens: tokens,
+							Text:   fb.Message,
+							Tone:   kit.BadgeSuccess,
+							RenderIcon: func() {
+								icons.Render(icons.Check, kit.IconSizeMicro)
+							},
+						})
+					}
+				}
+			})
+		})
+	})
 }
 
 func renderSettingsCard(

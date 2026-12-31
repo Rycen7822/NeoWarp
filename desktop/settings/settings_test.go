@@ -165,6 +165,8 @@ type fakeSettingsHost struct {
 	channelTestCalls         []ChannelTestRequest
 	channelPairingCalls      []string
 	channelCopiedTexts       []string
+	factoryRefreshCalls      int
+	factoryConfigUpdates     []config.FactoryPluginConfig
 }
 
 func (h *fakeSettingsHost) Translator() *i18n.Translator { return h.tr }
@@ -365,6 +367,17 @@ func (h *fakeSettingsHost) CreateChannelPairing(channelID string) {
 }
 func (h *fakeSettingsHost) CopyChannelText(text string) {
 	h.channelCopiedTexts = append(h.channelCopiedTexts, text)
+}
+func (h *fakeSettingsHost) RefreshFactoryPlugin() {
+	h.factoryRefreshCalls++
+}
+func (h *fakeSettingsHost) UpdateFactoryPluginConfig(cfg config.FactoryPluginConfig) {
+	norm := cfg.Normalized()
+	h.st.FactoryPlugin = norm
+	h.factoryConfigUpdates = append(h.factoryConfigUpdates, norm)
+	if h.state != nil {
+		h.state.SetFactoryFeedback(h.tr.T(i18n.KeySettingsFactorySaved), false)
+	}
 }
 func (h *fakeSettingsHost) ToggleSecretRedaction()                      {}
 func (h *fakeSettingsHost) AddCustomSecretPattern(string, string) error { return nil }
@@ -1295,5 +1308,146 @@ func TestGenericBotPluginsSettingsCards(t *testing.T) {
 	tt.Frame()
 	if host.botPluginRefreshCalls != 1 || len(host.botPluginApplyRequests) != 1 || !host.botPluginApplyRequests[0].Reinstall {
 		t.Fatalf("unexpected callbacks: refresh=%d apply=%+v", host.botPluginRefreshCalls, host.botPluginApplyRequests)
+	}
+}
+
+func TestFactoryPluginSettingsCardBilingualControlsAndSliders(t *testing.T) {
+	for _, loc := range []config.Locale{config.LocaleEN, config.LocaleZhCN} {
+		t.Run(string(loc), func(t *testing.T) {
+			cfg := config.DefaultSettings()
+			cfg.Locale = loc
+			km, err := config.NewKeymap(nil)
+			if err != nil {
+				t.Fatalf("NewKeymap: %v", err)
+			}
+			tr := i18n.NewTranslator(loc)
+			st := NewState(cfg)
+			st.Open.Set(true)
+			st.Active.Set(true)
+			st.Section.Set(SectionADE)
+			st.SyncFactoryStatus(FactoryPluginStatus{
+				Installed:             true,
+				Enabled:               false,
+				Running:               false,
+				State:                 "disconnected",
+				PluginVersion:         "v1.0.0",
+				EffectiveSafetyPreset: config.FactorySafetyBalanced,
+			})
+
+			host := &fakeSettingsHost{tr: tr, st: cfg, km: km, state: st}
+			tok := kit.TokensFromTheme(theme.Campbell(), cfg.UIFont, cfg.TerminalFont)
+			tok.Locale = loc
+
+			tt := ui.NewTester(func() {
+				ui.Dynamic(func() {
+					_ = st.FactoryStatus.Get()
+					Render(ViewProps{Tokens: tok, State: st, Host: host})
+				})
+			}, 1280, 1200)
+			defer tt.Close()
+			tt.Frame()
+			st.Scroll.ScrollTo(0, 10000)
+			tt.Frame()
+
+			if !tt.HasText(tr.T(i18n.KeySettingsFactoryHeading)) ||
+				!tt.HasText(tr.T(i18n.KeySettingsFactoryEnable)) {
+				t.Fatalf("missing localized Factory settings card copy for %s", loc)
+			}
+
+			if err := tt.Click("Refresh Factory plugin"); err != nil {
+				t.Fatalf("click refresh factory plugin: %v", err)
+			}
+			if host.factoryRefreshCalls != 1 {
+				t.Fatalf("factoryRefreshCalls = %d, want 1", host.factoryRefreshCalls)
+			}
+
+			if err := tt.Click("Enable Factory plugin"); err != nil {
+				t.Fatalf("toggle enable factory plugin: %v", err)
+			}
+			st.SyncFactoryStatus(FactoryPluginStatus{
+				Installed:             true,
+				Enabled:               true,
+				Running:               true,
+				State:                 "connected",
+				PluginVersion:         "v1.0.0",
+				EffectiveSafetyPreset: config.FactorySafetyBalanced,
+			})
+			tt.Frame()
+			st.Scroll.ScrollTo(0, 10000)
+			tt.Frame()
+
+			if !tt.HasText(tr.T(i18n.KeySettingsFactorySafetyBalanced)) ||
+				!tt.HasText(tr.T(i18n.KeySettingsFactoryAllowFeishuL3)) {
+				t.Fatalf("missing expanded Factory settings controls for %s", loc)
+			}
+			if err := tt.Click("Factory safety strict"); err != nil {
+				t.Fatalf("select strict safety preset: %v", err)
+			}
+			if err := tt.Click("Allow Factory worker approvals"); err != nil {
+				t.Fatalf("toggle worker approvals: %v", err)
+			}
+			if err := tt.Click("Allow Feishu L3 factory approvals"); err != nil {
+				t.Fatalf("toggle feishu l3 approvals: %v", err)
+			}
+			if err := tt.Click("Factory SQLite strict durability"); err != nil {
+				t.Fatalf("toggle strict durability: %v", err)
+			}
+			if err := tt.Click("Factory Litestream mode"); err != nil {
+				t.Fatalf("toggle litestream mode: %v", err)
+			}
+			tt.Frame()
+
+			if err := tt.Focus("Factory max concurrent slider"); err != nil {
+				t.Fatalf("focus concurrency slider: %v", err)
+			}
+			tt.Key(0, ui.KeyRight)
+			tt.Frame()
+
+			if err := tt.Focus("Factory monthly tokens slider"); err != nil {
+				t.Fatalf("focus monthly tokens slider: %v", err)
+			}
+			tt.Key(0, ui.KeyRight)
+			tt.Key(0, ui.KeyRight)
+			tt.Frame()
+
+			turnsRect, ok := tt.Find("Factory monthly turns slider")
+			if !ok {
+				t.Fatal("missing Factory monthly turns slider")
+			}
+			tt.Drag(
+				ui.Point{X: turnsRect.X + 12, Y: turnsRect.Y + turnsRect.H/2},
+				ui.Point{X: turnsRect.X + turnsRect.W - 12, Y: turnsRect.Y + turnsRect.H/2},
+			)
+			tt.Frame()
+
+			st.FactoryPricingPath.Set("D:/config/factory-pricing.json")
+			if err := tt.Click("Save Factory settings"); err != nil {
+				t.Fatalf("click save factory settings: %v", err)
+			}
+			tt.Frame()
+
+			got := host.st.EffectiveFactoryPlugin()
+			if !got.Enabled || got.EffectiveSafetyPreset() != config.FactorySafetyStrict {
+				t.Fatalf("expected enabled=true preset=strict, got %+v", got)
+			}
+			if !got.AllowWorkerApprovals || !got.AllowFeishuL3Approval || !got.StrictDurability || !got.LitestreamMode {
+				t.Fatalf("expected all four Factory governance/durability toggles true, got %+v", got)
+			}
+			if got.EffectiveMaxConcurrent() != config.DefaultFactoryMaxConcurrent+1 {
+				t.Fatalf("DefaultMaxConcurrent = %d, want %d", got.EffectiveMaxConcurrent(), config.DefaultFactoryMaxConcurrent+1)
+			}
+			if got.EffectiveMonthlyWeightedTokens() != factoryMonthlyTokenStops[2] {
+				t.Fatalf("DefaultMonthlyWeightedTokens = %d, want %d", got.EffectiveMonthlyWeightedTokens(), factoryMonthlyTokenStops[2])
+			}
+			if got.EffectiveMonthlyTurns() != factoryMonthlyTurnStops[len(factoryMonthlyTurnStops)-1] {
+				t.Fatalf("DefaultMonthlyTurns = %d, want %d", got.EffectiveMonthlyTurns(), factoryMonthlyTurnStops[len(factoryMonthlyTurnStops)-1])
+			}
+			if got.PricingTablePath != "D:/config/factory-pricing.json" {
+				t.Fatalf("PricingTablePath = %q, want D:/config/factory-pricing.json", got.PricingTablePath)
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsFactorySaved)) {
+				t.Fatalf("expected saved feedback text %q", tr.T(i18n.KeySettingsFactorySaved))
+			}
+		})
 	}
 }
