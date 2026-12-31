@@ -271,7 +271,9 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					})
 				}
 
-				manualTrigger = bindTopLoaderEffect(state, loader, list, topLoaderSignals{
+				manualTrigger = bindTopLoaderEffect(state, loader, list, func() int {
+					return len(visibleRows.Get())
+				}, topLoaderSignals{
 					nearTop:        nearTopSig,
 					showLoading:    showLoading,
 					manualFallback: manualFallback,

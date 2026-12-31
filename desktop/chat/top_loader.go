@@ -145,15 +145,16 @@ func (l *TopLoader) ResetBackfill() {
 }
 
 type topLoaderSnapshot struct {
-	hasOlder   bool
-	loading    bool
-	cursor     string
-	y          float32
-	maxY       float32
-	atEnd      bool
-	rowCount   int
-	prependSeq uint64
-	releaseSeq uint64
+	hasOlder     bool
+	loading      bool
+	cursor       string
+	y            float32
+	maxY         float32
+	atEnd        bool
+	rowCount     int
+	visibleCount int
+	prependSeq   uint64
+	releaseSeq   uint64
 }
 
 type topLoaderSignals struct {
@@ -199,6 +200,7 @@ func bindTopLoaderEffect(
 	state *SessionState,
 	loader *TopLoader,
 	list *ui.ListElement[*MessageRow, string],
+	visibleCount func() int,
 	sigs topLoaderSignals,
 ) func() {
 	bindDelayedBoolSignal(state.LoadingOlder, TopLoaderDelay, sigs.showLoading)
@@ -270,16 +272,21 @@ func bindTopLoaderEffect(
 		if state.prependSeq != nil {
 			pSeq = state.prependSeq.Get()
 		}
+		visCount := 0
+		if visibleCount != nil {
+			visCount = visibleCount()
+		}
 		return topLoaderSnapshot{
-			hasOlder:   state.HasOlderHistory.Get(),
-			loading:    state.LoadingOlder.Get(),
-			cursor:     state.OlderCursor.Get(),
-			y:          state.Scroll.Y(),
-			maxY:       state.Scroll.MaxY(),
-			atEnd:      list.AtEnd(),
-			rowCount:   len(state.Rows.Get()),
-			prependSeq: pSeq,
-			releaseSeq: prependReleaseSeq.Get(),
+			hasOlder:     state.HasOlderHistory.Get(),
+			loading:      state.LoadingOlder.Get(),
+			cursor:       state.OlderCursor.Get(),
+			y:            state.Scroll.Y(),
+			maxY:         state.Scroll.MaxY(),
+			atEnd:        list.AtEnd(),
+			rowCount:     len(state.Rows.Get()),
+			visibleCount: visCount,
+			prependSeq:   pSeq,
+			releaseSeq:   prependReleaseSeq.Get(),
 		}
 	}, func(snap, _ topLoaderSnapshot) {
 		if !snap.loading {
@@ -312,14 +319,21 @@ func bindTopLoaderEffect(
 				stopPrependRelease()
 			}
 		}
-		laidOut := last > first || list.ContentHeight() > 0 || snap.atEnd || snap.maxY > 0 || snap.y > 0
-		if !laidOut {
+		hasVisibleRange := last > first
+		listLaidOut := hasVisibleRange || list.ContentHeight() > 0
+		if !listLaidOut {
+			if snap.visibleCount > 0 || !snap.atEnd || snap.y > TopPrefetchThresholdPX {
+				return
+			}
+		}
+		if hasVisibleRange && first > 2 && snap.maxY == 0 && snap.y == 0 {
 			return
 		}
-		if first > 2 && snap.maxY == 0 && snap.y == 0 {
-			return
+		firstForCheck := first
+		if !hasVisibleRange {
+			firstForCheck = 3
 		}
-		nearTop := snap.y <= TopPrefetchThresholdPX || first <= 2
+		nearTop := snap.y <= TopPrefetchThresholdPX || firstForCheck <= 2
 		if sigs.nearTop != nil {
 			sigs.nearTop.Set(nearTop)
 		}
@@ -352,7 +366,7 @@ func bindTopLoaderEffect(
 		reqCursor = snap.cursor
 		awaitingResult = true
 		state.LoadingOlder.Set(true)
-		if !loader.MaybeTrigger(snap.hasOlder, snap.cursor, snap.y, first, false) {
+		if !loader.MaybeTrigger(snap.hasOlder, snap.cursor, snap.y, firstForCheck, false) {
 			awaitingResult = false
 			state.LoadingOlder.Set(false)
 			if sigs.manualFallback != nil {

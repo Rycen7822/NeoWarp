@@ -599,8 +599,26 @@ func syncWorkerTranscriptState(w *chatui.WorkerEntry) {
 	}
 }
 
+func isTerminalWorkerStatus(status string) bool {
+	return status == "done" || status == "stopped" || status == "failed"
+}
+
+func settleHistoryWorker(w *chatui.WorkerEntry, isNew, fromHistory, dockDismissed, olderHistory bool) {
+	if w == nil {
+		return
+	}
+	preserveLive := olderHistory && !isNew && !w.DockDismissed
+	if fromHistory && dockDismissed && !preserveLive && w.Status == "running" {
+		w.Status = "done"
+	}
+	if !preserveLive {
+		updateWorkerDockDismissed(w, isNew, fromHistory, dockDismissed)
+	}
+	syncWorkerTranscriptState(w)
+}
+
 func syncSubagentFromInvocation(sess *chatui.SessionState, inv subagentInvocation) {
-	syncSubagentFromInvocationWithDock(sess, inv, false, false)
+	syncSubagentFromInvocationWithDock(sess, inv, false, false, false)
 }
 
 func syncSubagentFromInvocationWithDock(
@@ -608,6 +626,7 @@ func syncSubagentFromInvocationWithDock(
 	inv subagentInvocation,
 	fromHistory bool,
 	dockDismissed bool,
+	olderHistory bool,
 ) {
 	if sess == nil || strings.TrimSpace(inv.workerID) == "" {
 		return
@@ -620,17 +639,12 @@ func syncSubagentFromInvocationWithDock(
 		w.Summary = inv.summary
 	}
 	if inv.status != "" {
-		prevTerminal := w.Status == "done" || w.Status == "stopped" || w.Status == "failed"
-		if isNew || !prevTerminal || inv.status != "running" {
+		if isNew || !isTerminalWorkerStatus(w.Status) || inv.status != "running" {
 			w.Status = inv.status
 		}
 	}
-	if fromHistory && dockDismissed && w.Status == "running" {
-		w.Status = "done"
-	}
-	updateWorkerDockDismissed(w, isNew, fromHistory, dockDismissed)
+	settleHistoryWorker(w, isNew, fromHistory, dockDismissed, olderHistory)
 	if tr := w.Transcript; tr != nil {
-		tr.Busy.Set(w.Status == "running")
 		if inv.prompt != "" {
 			promptID := "sub-prompt-" + w.ID
 			if tr.Row(promptID) == nil {
@@ -638,13 +652,10 @@ func syncSubagentFromInvocationWithDock(
 				tr.AppendRow(row)
 			}
 		}
-		if inv.status != "running" && inv.result != "" && !hasNonFallbackAssistantMessage(tr, w.ID) {
+		if w.Status != "running" && inv.result != "" && !hasNonFallbackAssistantMessage(tr, w.ID) {
 			resID := "sub-result-" + w.ID
 			row := chatui.NewMessageRow(resID, "sub-turn", chatui.RoleAssistant, inv.result, false)
 			tr.AppendRow(row)
-		}
-		if inv.status != "running" {
-			settleChatSessionStreamingRows(tr, inv.status == "stopped")
 		}
 	}
 	sess.Workers.Set(workers)
@@ -668,7 +679,7 @@ func hasNonFallbackAssistantMessage(tr *chatui.SessionState, workerID string) bo
 }
 
 func applySubagentWireItem(sess *chatui.SessionState, it journal.WireItem) {
-	applySubagentWireItemWithDock(sess, it, false, false)
+	applySubagentWireItemWithDock(sess, it, false, false, false)
 }
 
 func applySubagentWireItemWithDock(
@@ -676,6 +687,7 @@ func applySubagentWireItemWithDock(
 	it journal.WireItem,
 	fromHistory bool,
 	dockDismissed bool,
+	olderHistory bool,
 ) {
 	if sess == nil {
 		return
@@ -691,11 +703,10 @@ func applySubagentWireItemWithDock(
 			idx, workers := ensureSubagentWorker(sess, prodID, aliasID, statusName, strings.TrimSpace(it.ProducerParentRef))
 			isNew := len(workers) > prevCount
 			w := &workers[idx]
-			if subStatus != "" {
+			if subStatus != "" && (!fromHistory || isNew || !isTerminalWorkerStatus(w.Status) || subStatus != "running") {
 				w.Status = subStatus
 			}
-			syncWorkerTranscriptState(w)
-			updateWorkerDockDismissed(w, isNew, fromHistory, dockDismissed)
+			settleHistoryWorker(w, isNew, fromHistory, dockDismissed, olderHistory)
 			sess.Workers.Set(workers)
 			return
 		}
@@ -706,6 +717,7 @@ func applySubagentWireItemWithDock(
 	isNew := len(workers) > prevCount
 	w := &workers[idx]
 	tr := w.Transcript
+	canMarkRunning := !fromHistory || isNew || !isTerminalWorkerStatus(w.Status)
 
 	stripped := it
 	stripped.ProducerAgentID = ""
@@ -719,7 +731,7 @@ func applySubagentWireItemWithDock(
 				if lbl := firstNonEmptyString(blk.Summary, blk.Path, blk.Command, blk.Name); lbl != "" {
 					w.Summary = firstLineTruncated(lbl, 96)
 				}
-				if blk.Status == chatui.ToolStatusRunning {
+				if blk.Status == chatui.ToolStatusRunning && canMarkRunning {
 					w.Status = "running"
 				}
 			}
@@ -728,14 +740,11 @@ func applySubagentWireItemWithDock(
 		if txt := firstLineTruncated(it.Text, 96); txt != "" {
 			w.Summary = txt
 		}
-		if it.LifecycleState == "running" {
+		if it.LifecycleState == "running" && canMarkRunning {
 			w.Status = "running"
 		}
 	}
-	if tr != nil {
-		tr.Busy.Set(w.Status == "running")
-	}
-	updateWorkerDockDismissed(w, isNew, fromHistory, dockDismissed)
+	settleHistoryWorker(w, isNew, fromHistory, dockDismissed, olderHistory)
 	sess.Workers.Set(workers)
 }
 
@@ -854,10 +863,10 @@ func applyHistorySubagentsToSession(sess *chatui.SessionState, batch mappedHisto
 		return ep < batch.latestPromptEpoch
 	}
 	for _, inv := range batch.subagentInvokes {
-		syncSubagentFromInvocationWithDock(sess, inv, true, isDismissed(inv.workerID, inv.aliasID))
+		syncSubagentFromInvocationWithDock(sess, inv, true, isDismissed(inv.workerID, inv.aliasID), olderHistory)
 	}
 	for _, item := range batch.subagentItems {
-		applySubagentWireItemWithDock(sess, item.wire, true, isDismissed(item.wire.ProducerAgentID, ""))
+		applySubagentWireItemWithDock(sess, item.wire, true, isDismissed(item.wire.ProducerAgentID, ""), olderHistory)
 	}
 	for _, row := range batch.rows {
 		reconcileSubagentKillRow(sess, row)

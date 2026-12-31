@@ -6467,6 +6467,15 @@ func TestSubagentDockClearedOnNewPromptAndHistoryReplay(t *testing.T) {
 			PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"Old Sub","Prompt":"Inspect"},"output":"Done"}`,
 		},
 		{
+			ItemID:          "h-prior-child-tool",
+			Kind:            journal.ItemKindToolCall,
+			Role:            "tool",
+			TurnItemID:      "turn-1",
+			LifecycleState:  "completed",
+			ProducerAgentID: "16c8de72-6a3c-4ec0-82e1-e93107e5d153",
+			PayloadJSON:     `{"tool_name":"read_file","raw_input":{"Path":"budget-reservations.ts"},"output":"ok"}`,
+		},
+		{
 			ItemID:         "h-u-2",
 			Kind:           journal.ItemKindMessage,
 			Role:           "user",
@@ -6480,9 +6489,18 @@ func TestSubagentDockClearedOnNewPromptAndHistoryReplay(t *testing.T) {
 		t.Fatalf("expected rehydrated prior-turn subagents dismissed from dock, got %+v",
 			chatui.DockWorkers(rehydrated.Workers.Peek()))
 	}
-	if len(rehydrated.Workers.Peek()) != 1 {
-		t.Fatalf("expected rehydrated prior-turn subagent kept for inspection, got %d", len(rehydrated.Workers.Peek()))
+	if len(rehydrated.Workers.Peek()) != 2 {
+		t.Fatalf("expected rehydrated prior-turn subagents kept for inspection, got %d", len(rehydrated.Workers.Peek()))
 	}
+
+	existingWorkers := append([]chatui.WorkerEntry(nil), rehydrated.Workers.Peek()...)
+	rehydrated.Workers.Set(append(existingWorkers, chatui.WorkerEntry{
+		ID:         "live-active-sub",
+		Name:       "Live Active Sub",
+		Kind:       "subagent",
+		Status:     "running",
+		Transcript: chatui.NewSessionState("live-active-sub", "Live Active Sub"),
+	}))
 
 	olderBatch := mapHistoryItemsToBatch([]chatHistoryItem{
 		{
@@ -6493,11 +6511,49 @@ func TestSubagentDockClearedOnNewPromptAndHistoryReplay(t *testing.T) {
 			LifecycleState: "completed",
 			PayloadJSON:    `{"tool_name":"invoke_subagent","raw_input":{"Role":"Ancient Sub","Prompt":"Old"},"output":"Done"}`,
 		},
+		{
+			ItemID:          "h-sub-child-tool",
+			Kind:            journal.ItemKindToolCall,
+			Role:            "tool",
+			TurnItemID:      "turn-0",
+			LifecycleState:  "completed",
+			ProducerAgentID: "09a85534-48ba-4690-b0d2-09087577d0aa",
+			PayloadJSON:     `{"tool_name":"read_file","raw_input":{"Path":"handle-event-for-ui.ts"},"output":"ok"}`,
+		},
+		{
+			ItemID:          "h-sub-child-running-status",
+			Kind:            journal.ItemKindStatus,
+			Role:            "system",
+			TurnItemID:      "turn-0",
+			LifecycleState:  "running",
+			ProducerAgentID: "8712220c-1081-4646-9579-694a1a6943a3",
+			PayloadJSON:     `{"subagent_status":"running"}`,
+		},
+		{
+			ItemID:          "h-live-older-tool",
+			Kind:            journal.ItemKindToolCall,
+			Role:            "tool",
+			TurnItemID:      "turn-0",
+			LifecycleState:  "completed",
+			ProducerAgentID: "live-active-sub",
+			PayloadJSON:     `{"tool_name":"read_file","raw_input":{"Path":"earlier.go"},"output":"ok"}`,
+		},
 	}, false)
 	applyHistorySubagentsToSession(rehydrated, olderBatch, true)
-	if chatui.HasDockWorkers(rehydrated.Workers.Peek()) {
-		t.Fatalf("expected prepended older-history subagents dismissed from dock, got %+v",
-			chatui.DockWorkers(rehydrated.Workers.Peek()))
+	dockAfterOlder := chatui.DockWorkers(rehydrated.Workers.Peek())
+	if len(dockAfterOlder) != 1 || dockAfterOlder[0].ID != "live-active-sub" || dockAfterOlder[0].Status != "running" {
+		t.Fatalf("expected only still-live subagent in dock after older-history prepend, got %+v", dockAfterOlder)
+	}
+	for _, w := range rehydrated.Workers.Peek() {
+		if w.ID == "live-active-sub" {
+			continue
+		}
+		if w.Status == "running" {
+			t.Fatalf("expected older-history worker %q settled out of running, got %+v", w.ID, w)
+		}
+		if w.Transcript != nil && w.Transcript.Busy.Peek() {
+			t.Fatalf("expected older-history worker %q transcript Busy=false", w.ID)
+		}
 	}
 	assertReactiveClean(t, tt)
 }

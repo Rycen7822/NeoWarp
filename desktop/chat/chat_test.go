@@ -894,9 +894,21 @@ func TestTopLoaderSyncPrependAndFollowEndMount(t *testing.T) {
 		t.Fatal("expected LoadingOlder false when bottom-anchored")
 	}
 
+	tt.Close()
+	ttRemount := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 360, 480)
+	defer ttRemount.Close()
+	ttRemount.Frame()
+	ttRemount.Advance(50 * time.Millisecond)
+
+	if loadCalls != 0 {
+		t.Fatalf("expected zero spurious top prefetch calls when bottom-anchored ChatView remounts, got %d", loadCalls)
+	}
+
 	state.Scroll.ScrollTo(0, 0)
-	tt.Frame()
-	tt.Frame()
+	ttRemount.Frame()
+	ttRemount.Frame()
 
 	if loadCalls != 2 {
 		t.Fatalf("expected 2 synchronous older history pages loaded after scrolling to top, got %d", loadCalls)
@@ -907,7 +919,7 @@ func TestTopLoaderSyncPrependAndFollowEndMount(t *testing.T) {
 	if state.HasOlderHistory.Peek() {
 		t.Fatal("expected HasOlderHistory false after exhausting pages")
 	}
-	assertReactiveClean(t, tt)
+	assertReactiveClean(t, ttRemount)
 }
 
 func TestComposerEditClearsHistoryCursorAndPickerSelectionMaxCaret(t *testing.T) {
