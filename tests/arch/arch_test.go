@@ -78,8 +78,11 @@ func architectureRules() []boundaryRule {
 				modulePrefix + "/core/sqliteinspect",
 				modulePrefix + "/core/channels",
 				modulePrefix + "/core/botplugins",
+				modulePrefix + "/core/factoryhost",
 				modulePrefix + "/protocol/channelv1",
 				modulePrefix + "/protocol/botpluginv1",
+				modulePrefix + "/protocol/factoryv1",
+				modulePrefix + "/protocol/factoryrunnerv1",
 			},
 			Forbid: forbiddenSpec{
 				Prefix: []string{
@@ -359,6 +362,18 @@ func TestWriterDBNeverClosedOutsideStoreAST(t *testing.T) {
 	}
 }
 
+func TestFactorySQLDBNeverClosedOutsideStoreAST(t *testing.T) {
+	repoRoot := findRepoRoot(t)
+	factoryRoot := filepath.Join(repoRoot, "plugins", "factory")
+	_, violations, err := scanFactorySQLDBCloseDir(factoryRoot)
+	if err != nil {
+		t.Fatalf("scan plugins/factory *sql.DB.Close guards: %v", err)
+	}
+	for _, v := range violations {
+		t.Error(v)
+	}
+}
+
 func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 	rules := architectureRules()
 
@@ -457,6 +472,42 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 			pkg:      modulePrefix + "/protocol/channelv1",
 			dep:      modulePrefix + "/desktop",
 			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "factoryhost imports mygo ui",
+			pkg:      modulePrefix + "/core/factoryhost",
+			dep:      mygoPrefix + "/ui",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "factoryv1 imports desktop",
+			pkg:      modulePrefix + "/protocol/factoryv1",
+			dep:      modulePrefix + "/desktop",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "factoryrunnerv1 imports terminal",
+			pkg:      modulePrefix + "/protocol/factoryrunnerv1",
+			dep:      modulePrefix + "/runtime/terminal",
+			wantRule: "headless-core-no-ui-terminal-or-webview",
+		},
+		{
+			name:     "factoryhost imports plugins factory",
+			pkg:      modulePrefix + "/core/factoryhost",
+			dep:      modulePrefix + "/plugins/factory/store",
+			wantRule: "core-and-main-binaries-no-channel-im-sdk",
+		},
+		{
+			name:     "factoryv1 imports plugins factory",
+			pkg:      modulePrefix + "/protocol/factoryv1",
+			dep:      modulePrefix + "/plugins/factory/model",
+			wantRule: "core-and-main-binaries-no-channel-im-sdk",
+		},
+		{
+			name:     "neowarpd imports plugins factory",
+			pkg:      modulePrefix + "/cmd/neowarpd",
+			dep:      modulePrefix + "/plugins/factory",
+			wantRule: "core-and-main-binaries-no-channel-im-sdk",
 		},
 		{
 			name:     "channels imports lark oapi sdk",
@@ -948,6 +999,172 @@ func stopDB() {
 	})
 }
 
+func TestFactorySQLDBCloseASTNegativeDiscrimination(t *testing.T) {
+	validSrc := []byte(`package control
+import (
+	"database/sql"
+	"io"
+)
+type Store interface {
+	Close() error
+}
+func ok(st Store, c io.Closer, rows *sql.Rows, stmt *sql.Stmt) {
+	_ = st.Close()
+	_ = c.Close()
+	_ = rows.Close()
+	_ = stmt.Close()
+}
+`)
+	if vs := checkFactorySQLDBCloseFiles(map[string][]byte{"ok.go": validSrc}); len(vs) != 0 {
+		t.Fatalf("expected zero violations for valid non-*sql.DB Close calls, got: %v", vs)
+	}
+
+	cases := []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{
+			name: "direct sql.DB parameter close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package control
+import "database/sql"
+func bad(db *sql.DB) {
+	_ = db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "sql.Open local close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package control
+import "database/sql"
+func bad() {
+	db, _ := sql.Open("sqlite", ":memory:")
+	defer db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "aliased database/sql import close",
+			files: map[string][]byte{
+				"bad.go": []byte(`package control
+import dbsql "database/sql"
+func bad(db *dbsql.DB) {
+	alias := db
+	_ = alias.Close()
+}
+`),
+			},
+		},
+		{
+			name: "struct field sql.DB closed in sibling file",
+			files: map[string][]byte{
+				"types.go": []byte(`package control
+import "database/sql"
+type Engine struct{ db *sql.DB }
+`),
+				"stop.go": []byte(`package control
+func (e *Engine) Stop() {
+	_ = e.db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "helper returning sql.DB closed by caller",
+			files: map[string][]byte{
+				"helper.go": []byte(`package control
+import "database/sql"
+func openHandle() (*sql.DB, error) { return nil, nil }
+`),
+				"caller.go": []byte(`package control
+func bad() {
+	db, _ := openHandle()
+	_ = db.Close()
+}
+`),
+			},
+		},
+		{
+			name: "type assertion to sql.DB closed",
+			files: map[string][]byte{
+				"bad.go": []byte(`package control
+import "database/sql"
+func bad(raw any) {
+	db := raw.(*sql.DB)
+	defer func() { _ = db.Close() }()
+}
+`),
+			},
+		},
+		{
+			name: "package var sql.DB closed",
+			files: map[string][]byte{
+				"bad.go": []byte(`package control
+import "database/sql"
+var leaked *sql.DB
+func stop() {
+	_ = leaked.Close()
+}
+`),
+			},
+		},
+		{
+			name: "composite literal field sql.DB closed",
+			files: map[string][]byte{
+				"bad.go": []byte(`package control
+import "database/sql"
+type box struct{ raw any }
+func bad(db *sql.DB) {
+	b := &box{raw: db}
+	_ = b.raw.Close()
+}
+`),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("rejects/"+tc.name, func(t *testing.T) {
+			vs := checkFactorySQLDBCloseFiles(tc.files)
+			if len(vs) == 0 {
+				t.Fatalf("expected violation for %s, got none", tc.name)
+			}
+		})
+	}
+
+	t.Run("skips plugins/factory/store and test files during walk", func(t *testing.T) {
+		tmp := t.TempDir()
+		storeDir := filepath.Join(tmp, "store")
+		ctrlDir := filepath.Join(tmp, "control")
+		if err := os.MkdirAll(storeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(ctrlDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		badSrc := []byte("package p\nimport \"database/sql\"\nfunc f(db *sql.DB) { _ = db.Close() }\n")
+		if err := os.WriteFile(filepath.Join(storeDir, "sqlite.go"), badSrc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ctrlDir, "control_test.go"), badSrc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ctrlDir, "bad.go"), badSrc, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		scanned, vs, err := scanFactorySQLDBCloseDir(tmp)
+		if err != nil {
+			t.Fatalf("scanFactorySQLDBCloseDir: %v", err)
+		}
+		if scanned != 1 || len(vs) != 1 {
+			t.Fatalf("factory walk = (scanned=%d, violations=%v), want (1, 1)", scanned, vs)
+		}
+	})
+}
+
 func scanNativeDesktopDirs(dirs ...string) (int, []string, error) {
 	var scanned int
 	var violations []string
@@ -1146,7 +1363,8 @@ func scanWriterDBCloseRepo(repoRoot string) (int, []string, error) {
 				name == "third_party" ||
 				name == "references" ||
 				name == "node_modules" ||
-				relSlash == "platform/store" {
+				relSlash == "platform/store" ||
+				relSlash == "plugins/factory/store" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -1194,7 +1412,36 @@ func scanWriterDBCloseRepo(repoRoot string) (int, []string, error) {
 	return scanned, violations, nil
 }
 
+type fileTaintMatcher struct {
+	matchType func(ast.Expr) bool
+	matchCall func(*ast.CallExpr) bool
+}
+
+type closeTaintPolicy struct {
+	matcherFor   func(*ast.File) fileTaintMatcher
+	violationMsg string
+}
+
 func checkWriterDBCloseFiles(files map[string][]byte) []string {
+	return checkTaintedCloseFiles(files, closeTaintPolicy{
+		matcherFor: func(*ast.File) fileTaintMatcher {
+			return fileTaintMatcher{matchCall: isWriterDBCall}
+		},
+		violationMsg: "callers outside platform/store must not call Close() on WriterDB() pool",
+	})
+}
+
+func checkFactorySQLDBCloseFiles(files map[string][]byte) []string {
+	return checkTaintedCloseFiles(files, closeTaintPolicy{
+		matcherFor: func(f *ast.File) fileTaintMatcher {
+			al := collectSQLAliases(f)
+			return fileTaintMatcher{matchType: al.isSQLDBType, matchCall: al.isSQLOpenCall}
+		},
+		violationMsg: "callers outside plugins/factory/store must not call *sql.DB.Close()",
+	})
+}
+
+func checkTaintedCloseFiles(files map[string][]byte, policy closeTaintPolicy) []string {
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -1203,12 +1450,14 @@ func checkWriterDBCloseFiles(files map[string][]byte) []string {
 
 	fset := token.NewFileSet()
 	parsed := make([]*ast.File, 0, len(names))
+	matchers := make(map[*ast.File]fileTaintMatcher, len(names))
 	for _, name := range names {
 		f, err := parser.ParseFile(fset, name, files[name], 0)
 		if err != nil {
 			return []string{fmt.Sprintf("parse %s: %v", name, err)}
 		}
 		parsed = append(parsed, f)
+		matchers[f] = policy.matcherFor(f)
 	}
 
 	st := &writerDBPkgState{
@@ -1221,24 +1470,26 @@ func checkWriterDBCloseFiles(files map[string][]byte) []string {
 	}
 
 	for _, f := range parsed {
-		collectWriterDBPackageDecls(f, st)
+		collectWriterDBPackageDecls(f, matchers[f], st)
 	}
 
 	fnStates := make(map[*ast.FuncDecl]*writerDBFuncState)
 	for _, f := range parsed {
+		m := matchers[f]
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue
 			}
-			fnStates[fn] = newWriterDBFuncState(fn)
+			fnStates[fn] = newWriterDBFuncState(fn, m)
 		}
 	}
 
 	for range 8 {
 		changed := false
 		for _, f := range parsed {
-			if propagatePkgVarTaint(f, st) {
+			m := matchers[f]
+			if propagatePkgVarTaint(f, m, st) {
 				changed = true
 			}
 			for _, decl := range f.Decls {
@@ -1246,7 +1497,7 @@ func checkWriterDBCloseFiles(files map[string][]byte) []string {
 				if !ok || fn.Body == nil {
 					continue
 				}
-				if propagateFuncTaint(fn, fnStates[fn], st) {
+				if propagateFuncTaint(fn, fnStates[fn], m, st) {
 					changed = true
 				}
 			}
@@ -1258,6 +1509,7 @@ func checkWriterDBCloseFiles(files map[string][]byte) []string {
 
 	var violations []string
 	for _, f := range parsed {
+		m := matchers[f]
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -1273,12 +1525,9 @@ func checkWriterDBCloseFiles(files map[string][]byte) []string {
 				if !ok || sel.Sel.Name != "Close" {
 					return true
 				}
-				if st.isTaintedExpr(sel.X, fs) {
+				if st.isTaintedExpr(sel.X, fs, m) {
 					pos := fset.Position(call.Pos())
-					violations = append(violations, fmt.Sprintf(
-						"%s:%d: callers outside platform/store must not call Close() on WriterDB() pool",
-						pos.Filename, pos.Line,
-					))
+					violations = append(violations, fmt.Sprintf("%s:%d: %s", pos.Filename, pos.Line, policy.violationMsg))
 				}
 				return true
 			})
@@ -1287,52 +1536,73 @@ func checkWriterDBCloseFiles(files map[string][]byte) []string {
 	return violations
 }
 
-func collectWriterDBPackageDecls(f *ast.File, st *writerDBPkgState) {
+func collectWriterDBPackageDecls(f *ast.File, m fileTaintMatcher, st *writerDBPkgState) {
 	for _, decl := range f.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		for _, spec := range gd.Specs {
-			switch s := spec.(type) {
-			case *ast.TypeSpec:
-				stType, ok := s.Type.(*ast.StructType)
-				if !ok || stType.Fields == nil {
-					continue
-				}
-				for _, field := range stType.Fields.List {
-					ft := exprTypeName(field.Type)
-					if ft == "" {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					stType, ok := s.Type.(*ast.StructType)
+					if !ok || stType.Fields == nil {
 						continue
 					}
-					for _, name := range field.Names {
-						st.structFieldTypes[structFieldKey{typeName: s.Name.Name, field: name.Name}] = ft
-					}
-				}
-			case *ast.ValueSpec:
-				if gd.Tok != token.VAR {
-					continue
-				}
-				vt := exprTypeName(s.Type)
-				for i, name := range s.Names {
-					if name.Name == "_" {
-						continue
-					}
-					st.pkgVarNames[name.Name] = true
-					if vt != "" {
-						st.pkgVarTypes[name.Name] = vt
-					} else if i < len(s.Values) {
-						if it := inferLiteralType(s.Values[i]); it != "" {
-							st.pkgVarTypes[name.Name] = it
+					for _, field := range stType.Fields.List {
+						ft := exprTypeName(field.Type)
+						tainted := m.matchType != nil && m.matchType(field.Type)
+						for _, name := range field.Names {
+							fk := structFieldKey{typeName: s.Name.Name, field: name.Name}
+							if ft != "" {
+								st.structFieldTypes[fk] = ft
+							}
+							if tainted {
+								st.taintedFields[fk] = true
+							}
 						}
 					}
+				case *ast.ValueSpec:
+					if d.Tok != token.VAR {
+						continue
+					}
+					vt := exprTypeName(s.Type)
+					tainted := m.matchType != nil && m.matchType(s.Type)
+					for i, name := range s.Names {
+						if name.Name == "_" {
+							continue
+						}
+						st.pkgVarNames[name.Name] = true
+						if vt != "" {
+							st.pkgVarTypes[name.Name] = vt
+						} else if i < len(s.Values) {
+							if it := inferLiteralType(s.Values[i]); it != "" {
+								st.pkgVarTypes[name.Name] = it
+							}
+						}
+						if tainted {
+							st.taintedPkgVars[name.Name] = true
+						}
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			if m.matchType == nil || d.Type.Results == nil {
+				continue
+			}
+			recvType := ""
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				recvType = exprTypeName(d.Recv.List[0].Type)
+			}
+			for _, res := range d.Type.Results.List {
+				if m.matchType(res.Type) {
+					st.taintedFuncs[pkgFuncKey{recvType: recvType, name: d.Name.Name}] = true
+					break
 				}
 			}
 		}
 	}
 }
 
-func newWriterDBFuncState(fn *ast.FuncDecl) *writerDBFuncState {
+func newWriterDBFuncState(fn *ast.FuncDecl, m fileTaintMatcher) *writerDBFuncState {
 	fs := &writerDBFuncState{
 		localTypes:      make(map[string]string),
 		localVars:       make(map[string]bool),
@@ -1342,34 +1612,42 @@ func newWriterDBFuncState(fn *ast.FuncDecl) *writerDBFuncState {
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
 		recv := fn.Recv.List[0]
 		fs.recvType = exprTypeName(recv.Type)
+		tainted := m.matchType != nil && m.matchType(recv.Type)
 		for _, name := range recv.Names {
 			fs.localVars[name.Name] = true
 			if fs.recvType != "" {
 				fs.localTypes[name.Name] = fs.recvType
 			}
+			if tainted && name.Name != "_" {
+				fs.localTainted[name.Name] = true
+			}
 		}
 	}
-	addFieldListTypes(fn.Type.Params, fs)
-	addFieldListTypes(fn.Type.Results, fs)
+	addFieldListTypes(fn.Type.Params, m, fs)
+	addFieldListTypes(fn.Type.Results, m, fs)
 	return fs
 }
 
-func addFieldListTypes(fl *ast.FieldList, fs *writerDBFuncState) {
+func addFieldListTypes(fl *ast.FieldList, m fileTaintMatcher, fs *writerDBFuncState) {
 	if fl == nil {
 		return
 	}
 	for _, field := range fl.List {
 		ft := exprTypeName(field.Type)
+		tainted := m.matchType != nil && m.matchType(field.Type)
 		for _, name := range field.Names {
 			fs.localVars[name.Name] = true
 			if ft != "" {
 				fs.localTypes[name.Name] = ft
 			}
+			if tainted && name.Name != "_" {
+				fs.localTainted[name.Name] = true
+			}
 		}
 	}
 }
 
-func propagatePkgVarTaint(f *ast.File, st *writerDBPkgState) bool {
+func propagatePkgVarTaint(f *ast.File, m fileTaintMatcher, st *writerDBPkgState) bool {
 	changed := false
 	for _, decl := range f.Decls {
 		gd, ok := decl.(*ast.GenDecl)
@@ -1385,7 +1663,7 @@ func propagatePkgVarTaint(f *ast.File, st *writerDBPkgState) bool {
 				if rhs == nil || vs.Names[i].Name == "_" {
 					continue
 				}
-				if st.isTaintedExpr(rhs, nil) && !st.taintedPkgVars[vs.Names[i].Name] {
+				if st.isTaintedExpr(rhs, nil, m) && !st.taintedPkgVars[vs.Names[i].Name] {
 					st.taintedPkgVars[vs.Names[i].Name] = true
 					changed = true
 				}
@@ -1395,7 +1673,7 @@ func propagatePkgVarTaint(f *ast.File, st *writerDBPkgState) bool {
 	return changed
 }
 
-func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkgState) bool {
+func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, m fileTaintMatcher, st *writerDBPkgState) bool {
 	changed := false
 	recordCompLit := func(expr ast.Expr, lhsIdent string) {
 		lit := unwrapCompositeLit(expr)
@@ -1409,7 +1687,7 @@ func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkg
 				continue
 			}
 			key, ok := kv.Key.(*ast.Ident)
-			if !ok || !st.isTaintedExpr(kv.Value, fs) {
+			if !ok || !st.isTaintedExpr(kv.Value, fs, m) {
 				continue
 			}
 			if litType != "" {
@@ -1440,11 +1718,16 @@ func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkg
 			return
 		case *ast.ValueSpec:
 			vt := exprTypeName(node.Type)
+			tainted := m.matchType != nil && m.matchType(node.Type)
 			for _, name := range node.Names {
 				if name.Name != "_" {
 					fs.localVars[name.Name] = true
 					if vt != "" {
 						fs.localTypes[name.Name] = vt
+					}
+					if tainted && !fs.localTainted[name.Name] {
+						fs.localTainted[name.Name] = true
+						changed = true
 					}
 				}
 			}
@@ -1457,7 +1740,7 @@ func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkg
 					fs.localTypes[name] = it
 				}
 				recordCompLit(rhs, name)
-				if name != "_" && st.isTaintedExpr(rhs, fs) && !fs.localTainted[name] {
+				if name != "_" && st.isTaintedExpr(rhs, fs, m) && !fs.localTainted[name] {
 					fs.localTainted[name] = true
 					changed = true
 				}
@@ -1477,7 +1760,7 @@ func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkg
 					}
 				}
 				recordCompLit(pair.rhs, lhsName)
-				if !st.isTaintedExpr(pair.rhs, fs) {
+				if !st.isTaintedExpr(pair.rhs, fs, m) {
 					continue
 				}
 				switch target := pair.lhs.(type) {
@@ -1511,11 +1794,16 @@ func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkg
 		case *ast.CompositeLit:
 			recordCompLit(node, "")
 		case *ast.ReturnStmt:
-			if !inClosure && len(node.Results) >= 1 && st.isTaintedExpr(node.Results[0], fs) {
-				fk := pkgFuncKey{recvType: fs.recvType, name: fn.Name.Name}
-				if !st.taintedFuncs[fk] {
-					st.taintedFuncs[fk] = true
-					changed = true
+			if !inClosure {
+				for _, res := range node.Results {
+					if st.isTaintedExpr(res, fs, m) {
+						fk := pkgFuncKey{recvType: fs.recvType, name: fn.Name.Name}
+						if !st.taintedFuncs[fk] {
+							st.taintedFuncs[fk] = true
+							changed = true
+						}
+						break
+					}
 				}
 			}
 		}
@@ -1531,10 +1819,10 @@ func propagateFuncTaint(fn *ast.FuncDecl, fs *writerDBFuncState, st *writerDBPkg
 	return changed
 }
 
-func (st *writerDBPkgState) isTaintedExpr(expr ast.Expr, fs *writerDBFuncState) bool {
+func (st *writerDBPkgState) isTaintedExpr(expr ast.Expr, fs *writerDBFuncState, m fileTaintMatcher) bool {
 	switch e := unwrapParen(expr).(type) {
 	case *ast.CallExpr:
-		if isWriterDBCall(e) {
+		if m.matchCall != nil && m.matchCall(e) {
 			return true
 		}
 		switch fun := unwrapParen(e.Fun).(type) {
@@ -1546,6 +1834,8 @@ func (st *writerDBPkgState) isTaintedExpr(expr ast.Expr, fs *writerDBFuncState) 
 			return st.taintedFuncs[pkgFuncKey{name: fun.Name}]
 		}
 		return false
+	case *ast.TypeAssertExpr:
+		return m.matchType != nil && m.matchType(e.Type)
 	case *ast.Ident:
 		if fs != nil && fs.localTainted[e.Name] {
 			return true
@@ -1871,4 +2161,129 @@ func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("checked zero files under desktop")
 	}
+}
+
+type sqlAliasSet struct {
+	names map[string]bool
+	dot   bool
+}
+
+func (a sqlAliasSet) isSQLDBType(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	e := unwrapParen(expr)
+	for {
+		star, ok := e.(*ast.StarExpr)
+		if !ok {
+			break
+		}
+		e = unwrapParen(star.X)
+	}
+	switch t := e.(type) {
+	case *ast.SelectorExpr:
+		pkg, ok := t.X.(*ast.Ident)
+		return ok && t.Sel.Name == "DB" && a.names[pkg.Name]
+	case *ast.Ident:
+		return a.dot && t.Name == "DB"
+	default:
+		return false
+	}
+}
+
+func (a sqlAliasSet) isSQLOpenCall(call *ast.CallExpr) bool {
+	switch fun := unwrapParen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		if fun.Sel.Name == "WriterDB" || fun.Sel.Name == "ReaderDB" ||
+			fun.Sel.Name == "ReadDB" || fun.Sel.Name == "SQLDB" || fun.Sel.Name == "RawDB" {
+			return true
+		}
+		pkg, ok := fun.X.(*ast.Ident)
+		return ok && a.names[pkg.Name] && (fun.Sel.Name == "Open" || fun.Sel.Name == "OpenDB")
+	case *ast.Ident:
+		return a.dot && (fun.Name == "Open" || fun.Name == "OpenDB")
+	default:
+		return false
+	}
+}
+
+func collectSQLAliases(f *ast.File) sqlAliasSet {
+	out := sqlAliasSet{names: make(map[string]bool)}
+	for _, imp := range f.Imports {
+		if strings.Trim(imp.Path.Value, `"`) != "database/sql" {
+			continue
+		}
+		if imp.Name == nil {
+			out.names["sql"] = true
+			continue
+		}
+		switch imp.Name.Name {
+		case "_":
+		case ".":
+			out.dot = true
+		default:
+			out.names[imp.Name.Name] = true
+		}
+	}
+	return out
+}
+
+func scanFactorySQLDBCloseDir(factoryRoot string) (int, []string, error) {
+	if _, err := os.Stat(factoryRoot); errors.Is(err, os.ErrNotExist) {
+		return 0, nil, nil
+	}
+	byDir := make(map[string][]string)
+	err := filepath.WalkDir(factoryRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			rel, err := filepath.Rel(factoryRoot, path)
+			if err != nil {
+				return err
+			}
+			relSlash := filepath.ToSlash(rel)
+			if relSlash == "." {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || name == "testdata" || relSlash == "store" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		dir := filepath.Dir(path)
+		byDir[dir] = append(byDir[dir], path)
+		return nil
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("walk %s: %w", factoryRoot, err)
+	}
+
+	dirs := make([]string, 0, len(byDir))
+	for dir := range byDir {
+		dirs = append(dirs, dir)
+	}
+	slices.Sort(dirs)
+
+	var scanned int
+	var violations []string
+	for _, dir := range dirs {
+		paths := byDir[dir]
+		slices.Sort(paths)
+		pkgFiles := make(map[string][]byte, len(paths))
+		for _, path := range paths {
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return scanned, violations, err
+			}
+			scanned++
+			pkgFiles[path] = src
+		}
+		violations = append(violations, checkFactorySQLDBCloseFiles(pkgFiles)...)
+	}
+	return scanned, violations, nil
 }

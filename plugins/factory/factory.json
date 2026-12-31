@@ -1,0 +1,70 @@
+{
+  "protocol_version": 1,
+  "id": "factory",
+  "display_name": "NeoWarp Software Factory",
+  "description": "Out-of-process blueprint software factory plugin with SQLite WAL control plane.",
+  "command": "./factory/neowarp-plugin-factory.exe",
+  "args": ["serve"],
+  "capabilities": {
+    "control_plane": true,
+    "approvals": true,
+    "backup": true
+  },
+  "config_schema": [
+    {
+      "key": "safety_preset",
+      "type": "enum",
+      "enum": ["strict", "balanced", "permissive"],
+      "default": "balanced",
+      "label_key": "Safety Preset"
+    },
+    {
+      "key": "allow_worker_approvals",
+      "type": "bool",
+      "default": false,
+      "label_key": "Allow Bot L1/L2 Approvals"
+    },
+    {
+      "key": "allow_feishu_l3_approval",
+      "type": "bool",
+      "default": false,
+      "label_key": "Allow Feishu L3 Approvals"
+    },
+    {
+      "key": "strict_durability",
+      "type": "bool",
+      "default": false,
+      "label_key": "Strict Durability"
+    },
+    {
+      "key": "litestream_mode",
+      "type": "bool",
+      "default": false,
+      "label_key": "Litestream Mode"
+    },
+    {
+      "key": "default_max_concurrent",
+      "type": "number",
+      "default": 4,
+      "label_key": "Default Max Concurrent Runs"
+    },
+    {
+      "key": "default_monthly_weighted_tokens",
+      "type": "number",
+      "default": 0,
+      "label_key": "Default Monthly Weighted Tokens Limit"
+    },
+    {
+      "key": "default_monthly_turns",
+      "type": "number",
+      "default": 0,
+      "label_key": "Default Monthly Turns Limit"
+    }
+  ],
+  "bot_mcp": {
+    "name": "neowarp-factory",
+    "transport": "stdio",
+    "args": ["mcp"]
+  },
+  "skill_dir": "./factory/skills"
+}
