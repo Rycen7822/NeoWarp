@@ -215,7 +215,7 @@ var (
 	eighthHandle  = (4.0 / 3.0) * math.Tan(math.Pi/16.0)
 )
 
-func ellipseControls(rx, ry float64) []Point {
+func ellipseControlsInto(dst []Point, rx, ry float64) []Point {
 	anchor := func(angle, handle float64) Point {
 		s, c := math.Sin(angle), math.Cos(angle)
 		return Point{
@@ -223,7 +223,7 @@ func ellipseControls(rx, ry float64) []Point {
 			Y: ry * (-c + handle*eighthHandle*s),
 		}
 	}
-	controls := make([]Point, 0, 25)
+	controls := dst[:0]
 	controls = append(controls, anchor(0, 0))
 	for i := 0; i < 8; i++ {
 		start := float64(i) * math.Pi / 4.0
@@ -233,7 +233,7 @@ func ellipseControls(rx, ry float64) []Point {
 	return controls
 }
 
-func eyeCurve(sh EyeShape) []Point {
+func eyeCurveInto(dst []Point, sh EyeShape) []Point {
 	const (
 		roundEps       = 1e-5
 		minSpan        = 1e-6
@@ -243,7 +243,7 @@ func eyeCurve(sh EyeShape) []Point {
 		curvatureLimit = 2.15
 	)
 	if math.Abs(sh.Width-sh.Height) < roundEps || sh.Oval > ellipseThresh {
-		return ellipseControls(sh.Width*0.5, sh.Height*0.5)
+		return ellipseControlsInto(dst, sh.Width*0.5, sh.Height*0.5)
 	}
 
 	vertical := sh.Height > sh.Width
@@ -288,7 +288,7 @@ func eyeCurve(sh EyeShape) []Point {
 		{X: inner, Y: -rise*0.5 + radius},
 		{X: 0, Y: -rise*0.5 + radius},
 	}
-	out := make([]Point, 0, 25)
+	out := dst[:0]
 	for _, pt := range right {
 		out = append(out, pt)
 	}
@@ -305,12 +305,15 @@ func eyeCurve(sh EyeShape) []Point {
 	return out
 }
 
-func eyeOutlinePoints(sh EyeShape) []Point {
-	const stepsPerSegment = 10
-	return sampleCubics(eyeCurve(sh), stepsPerSegment)
+type eyeScratch struct {
+	curve [25]Point
+	raw   [MaxPathPoints]Point
+	proj  [2][MaxPathPoints]Point
+	out   [2][MaxPathPoints]Point
+	eyes  [2]RenderedEye
 }
 
-func fitEyes(face Face, shape *Shape) []RenderedEye {
+func fitEyesInto(face Face, shape *Shape, sc *eyeScratch) []RenderedEye {
 	const (
 		projectionWeight = 0.68
 		frontWeight      = 1.0 - projectionWeight
@@ -318,6 +321,7 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 		tangentZ         = 0.265
 		minGap           = 0.18
 		inset            = 1.0 - 1e-10
+		stepsPerSegment  = 10
 	)
 
 	sy, cy := math.Sin(radians(face.Gaze.Yaw)), math.Cos(radians(face.Gaze.Yaw))
@@ -335,7 +339,7 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 		y      float64
 	}
 
-	project := func(sh EyeShape, side float64) projEye {
+	project := func(sh EyeShape, side float64, idx int) projEye {
 		acrossX := projectionWeight*(rightX*tangentX-side*sy*cp*tangentZ) + frontWeight*tangentX
 		acrossY := projectionWeight * (rightY*tangentX + side*sp*tangentZ)
 		cT, sT := math.Cos(radians(sh.Tilt)), math.Sin(radians(sh.Tilt))
@@ -344,8 +348,9 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 		c := (downX*cT - acrossX*sT) * sh.Open
 		d := (downY*cT - acrossY*sT) * sh.Open
 		inner := math.Inf(-1)
-		raw := eyeOutlinePoints(sh)
-		pts := make([]Point, len(raw))
+		curve := eyeCurveInto(sc.curve[:0], sh)
+		raw := sampleCubicsInto(sc.raw[:0], curve, stepsPerSegment)
+		pts := sc.proj[idx][:len(raw)]
 		for i, pt := range raw {
 			px := a*pt.X + c*pt.Y
 			py := b*pt.X + d*pt.Y
@@ -361,8 +366,8 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 		}
 	}
 
-	left := project(face.Eyes[0], -1)
-	right := project(face.Eyes[1], 1)
+	left := project(face.Eyes[0], -1, 0)
+	right := project(face.Eyes[1], 1, 1)
 	half := max(rightX*face.Gap, left.inner+right.inner+minGap) * 0.5
 	left.x = -half
 	right.x = half
@@ -392,15 +397,14 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 		return nil
 	}
 
-	out := make([]RenderedEye, 2)
 	for i, e := range eyes {
 		cx := (dx + e.x) * size
 		cy := (shape.FaceY + dy + e.y) * size
-		pts := make([]Point, len(e.points))
+		pts := sc.out[i][:len(e.points)]
 		for j, pt := range e.points {
 			pts[j] = Point{X: cx + size*pt.X, Y: cy + size*pt.Y}
 		}
-		out[i] = RenderedEye{Points: pts}
+		sc.eyes[i] = RenderedEye{Points: pts}
 	}
-	return out
+	return sc.eyes[:]
 }

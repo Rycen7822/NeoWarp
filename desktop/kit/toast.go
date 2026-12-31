@@ -2,9 +2,9 @@ package kit
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,8 +39,19 @@ var toastToneAliases = map[string]ToastTone{
 	"error": ToastError, "danger": ToastError,
 }
 
+func trimLowerASCII(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return strings.ToLower(trimmed)
+		}
+	}
+	return trimmed
+}
+
 func NormalizeToastTone(tone ToastTone) ToastTone {
-	if mapped, ok := toastToneAliases[strings.ToLower(strings.TrimSpace(string(tone)))]; ok {
+	if mapped, ok := toastToneAliases[trimLowerASCII(string(tone))]; ok {
 		return mapped
 	}
 	return ToastInfo
@@ -114,7 +125,7 @@ func (h *ToastHost) Push(item ToastItem) string {
 	if item.ID = strings.TrimSpace(item.ID); item.ID == "" {
 		for {
 			h.nextSeq++
-			cand := fmt.Sprintf("toast-%d", h.nextSeq)
+			cand := "toast-" + strconv.FormatUint(h.nextSeq, 10)
 			if !slices.ContainsFunc(h.items, func(it ToastItem) bool { return it.ID == cand }) {
 				item.ID = cand
 				break
@@ -142,7 +153,10 @@ func (h *ToastHost) Push(item ToastItem) string {
 	} else {
 		h.items = append(h.items, item)
 		if len(h.items) > h.maxVisible {
-			h.items = slices.Clone(h.items[len(h.items)-h.maxVisible:])
+			drop := len(h.items) - h.maxVisible
+			copy(h.items, h.items[drop:])
+			clear(h.items[h.maxVisible:])
+			h.items = h.items[:h.maxVisible]
 		}
 	}
 	h.rearmTimerLocked(now)
@@ -266,7 +280,7 @@ func (h *ToastHost) sweepExpired() {
 	h.rearmTimerLocked(now)
 	h.mu.Unlock()
 	if removed {
-		h.revNotify.notify()
+		h.revNotify.notifyAsync()
 	}
 }
 
@@ -433,50 +447,50 @@ func normalizeStatusKey(scope, key string) (statusSlotKey, bool) {
 	return statusSlotKey{scope: scope, key: k}, true
 }
 
-func normalizePill(p StatusPill) (*StatusPill, statusSlotKey, bool) {
+func normalizePill(p StatusPill) (StatusPill, statusSlotKey, bool, bool) {
 	k, ok := normalizeStatusKey(p.Scope, p.Key)
 	if !ok {
-		return nil, statusSlotKey{}, false
+		return StatusPill{}, statusSlotKey{}, false, false
 	}
 	p.Scope, p.Key, p.Label = k.scope, k.key, strings.TrimSpace(p.Label)
 	if p.Label == "" {
-		return nil, k, true
+		return StatusPill{}, k, false, true
 	}
-	p.Tone, p.Color = strings.ToLower(strings.TrimSpace(p.Tone)), strings.ToLower(strings.TrimSpace(p.Color))
+	p.Tone, p.Color = trimLowerASCII(p.Tone), trimLowerASCII(p.Color)
 	p.Icon = strings.TrimSpace(p.Icon)
-	return &p, k, true
+	return p, k, true, true
 }
 
-func normalizeProgress(p StatusProgress) (*StatusProgress, statusSlotKey, bool) {
+func normalizeProgress(p StatusProgress) (StatusProgress, statusSlotKey, bool, bool) {
 	k, ok := normalizeStatusKey(p.Scope, p.Key)
 	if !ok {
-		return nil, statusSlotKey{}, false
+		return StatusProgress{}, statusSlotKey{}, false, false
 	}
 	p.Scope, p.Key, p.Label = k.scope, k.key, strings.TrimSpace(p.Label)
 	if math.IsNaN(p.Value) || math.IsInf(p.Value, 0) || p.Value < 0 {
-		return nil, k, true
+		return StatusProgress{}, k, false, true
 	}
 	p.Value = min(p.Value, 1)
-	return &p, k, true
+	return p, k, true, true
 }
 
 func pillSlotPtr(sl *statusSlot) **StatusPill         { return &sl.pill }
 func progressSlotPtr(sl *statusSlot) **StatusProgress { return &sl.progress }
 
-func matchesSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val *T, ptr func(*statusSlot) **T) bool {
+func matchesSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val T, hasVal bool, ptr func(*statusSlot) **T) bool {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
 	slot := st.entries[k]
 	if slot == nil || *ptr(slot) == nil {
-		return val == nil
+		return !hasVal
 	}
-	return val != nil && **ptr(slot) == *val
+	return hasVal && **ptr(slot) == val
 }
 
-func setSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val *T, ptr func(*statusSlot) **T) bool {
+func setSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val T, hasVal bool, ptr func(*statusSlot) **T) bool {
 	st.mu.Lock()
 	slot, changed := st.entries[k], false
-	if val == nil {
+	if !hasVal {
 		if slot != nil && *ptr(slot) != nil {
 			*ptr(slot) = nil
 			if slot.pill == nil && slot.progress == nil {
@@ -484,14 +498,14 @@ func setSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val *T, pt
 			}
 			changed = true
 		}
-	} else if slot == nil || *ptr(slot) == nil || **ptr(slot) != *val {
+	} else if slot == nil || *ptr(slot) == nil || **ptr(slot) != val {
 		if slot == nil {
 			st.evictIfFullLocked()
 			slot = &statusSlot{}
 			st.entries[k] = slot
 		}
 		st.nextSeq++
-		v := *val
+		v := val
 		*ptr(slot), slot.seq, changed = &v, st.nextSeq, true
 	}
 	st.mu.Unlock()
@@ -502,25 +516,25 @@ func setSlotField[T comparable](st *StatusPillStore, k statusSlotKey, val *T, pt
 }
 
 func (st *StatusPillStore) MatchesPill(pill StatusPill) bool {
-	val, k, ok := normalizePill(pill)
-	return st == nil || !ok || matchesSlotField(st, k, val, pillSlotPtr)
+	val, k, hasVal, ok := normalizePill(pill)
+	return st == nil || !ok || matchesSlotField(st, k, val, hasVal, pillSlotPtr)
 }
 
 // SetPill upserts or clears (Label == "") a status pill; returns true only on change.
 func (st *StatusPillStore) SetPill(pill StatusPill) bool {
-	val, k, ok := normalizePill(pill)
-	return st != nil && ok && setSlotField(st, k, val, pillSlotPtr)
+	val, k, hasVal, ok := normalizePill(pill)
+	return st != nil && ok && setSlotField(st, k, val, hasVal, pillSlotPtr)
 }
 
 func (st *StatusPillStore) MatchesProgress(prog StatusProgress) bool {
-	val, k, ok := normalizeProgress(prog)
-	return st == nil || !ok || matchesSlotField(st, k, val, progressSlotPtr)
+	val, k, hasVal, ok := normalizeProgress(prog)
+	return st == nil || !ok || matchesSlotField(st, k, val, hasVal, progressSlotPtr)
 }
 
 // SetProgress upserts or clears (Value < 0) a progress bar; returns true only on change.
 func (st *StatusPillStore) SetProgress(prog StatusProgress) bool {
-	val, k, ok := normalizeProgress(prog)
-	return st != nil && ok && setSlotField(st, k, val, progressSlotPtr)
+	val, k, hasVal, ok := normalizeProgress(prog)
+	return st != nil && ok && setSlotField(st, k, val, hasVal, progressSlotPtr)
 }
 
 func (st *StatusPillStore) evictIfFullLocked() {
@@ -577,14 +591,20 @@ func collectSlots[T any](st *StatusPillStore, scope string, get func(*statusSlot
 	}
 	filter := strings.TrimSpace(scope)
 	st.mu.RLock()
-	var out []T
+	if len(st.entries) == 0 {
+		st.mu.RUnlock()
+		return nil
+	}
+	out := make([]T, 0, len(st.entries))
 	for k, slot := range st.entries {
 		if v := get(slot); v != nil && (filter == "" || k.scope == filter) {
 			out = append(out, *v)
 		}
 	}
 	st.mu.RUnlock()
-	slices.SortFunc(out, cmpFn)
+	if len(out) > 1 {
+		slices.SortFunc(out, cmpFn)
+	}
 	return out
 }
 
@@ -731,6 +751,36 @@ func (n *revNotifier) bind(c *ui.Context) func() {
 	unbind := n.uiCtx.Bind(c)
 	n.mu.Unlock()
 	return unbind
+}
+
+func (n *revNotifier) notifyAsync() {
+	if n == nil || n.sig == nil {
+		return
+	}
+	n.mu.Lock()
+	post := n.postUI
+	n.mu.Unlock()
+	if post != nil {
+		if n.pending.CompareAndSwap(false, true) {
+			if !post(func() {
+				n.pending.Store(false)
+				bumpSignal(n.sig)
+			}) {
+				n.pending.Store(false)
+			}
+		}
+		return
+	}
+	if n.uiCtx.Mounted() {
+		if n.pending.CompareAndSwap(false, true) {
+			if !n.uiCtx.Post(func() {
+				n.pending.Store(false)
+				bumpSignal(n.sig)
+			}) {
+				n.pending.Store(false)
+			}
+		}
+	}
 }
 
 func (n *revNotifier) notify() {

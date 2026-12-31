@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -2323,4 +2324,41 @@ func TestTitleTabBarTearOutSingleTabDragAndExternalDrop(t *testing.T) {
 		t.Fatal("expected external Tab drop indicator hidden after ClearExternalHover")
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestLocalAnimWeakContextCleanupAndMatchedSlideBound(t *testing.T) {
+	var wp weak.Pointer[ui.Context]
+	func() {
+		ctx := new(ui.Context)
+		wp = weak.Make(ctx)
+		prepareLocalScalarAnim(ctx, "gc-cleanup-key", 1)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		localAnimMu.Lock()
+		_, still := localAnimRegistered[wp]
+		localAnimMu.Unlock()
+		if !still {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	localAnimMu.Lock()
+	_, still := localAnimRegistered[wp]
+	localAnimMu.Unlock()
+	if still {
+		t.Fatal("expected localAnimRegistered entry cleaned up after *ui.Context GC")
+	}
+
+	type dynSlideKey int
+	for i := 0; i < matchedSlideMaxEntries+20; i++ {
+		_ = MatchedSlide(dynSlideKey(i))
+	}
+	matchedSlideMu.RLock()
+	n := len(matchedSlideCache)
+	matchedSlideMu.RUnlock()
+	if n > matchedSlideMaxEntries {
+		t.Fatalf("matchedSlideCache len = %d, exceeds %d", n, matchedSlideMaxEntries)
+	}
 }

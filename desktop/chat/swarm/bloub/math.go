@@ -92,11 +92,6 @@ func ease(t, start, end float64) float64 {
 	return 1 - rise
 }
 
-func smoothstep(edge0, edge1, x float64) float64 {
-	t := ramp(x, edge0, edge1)
-	return t * t * (3 - 2*t)
-}
-
 func pulse(t, start, peak, release, end float64) float64 {
 	return ease(t, start, peak) * (1 - ease(t, release, end))
 }

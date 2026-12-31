@@ -70,7 +70,36 @@ const (
 var (
 	outlineTurnCos = math.Cos(outlineStep)
 	outlineTurnSin = math.Sin(outlineStep)
+	expNegLUT      = buildExpNegLUT()
 )
+
+const (
+	expNegMax   = 16.0
+	expNegSlots = 512
+	expNegScale = float64(expNegSlots) / expNegMax
+)
+
+func buildExpNegLUT() [expNegSlots + 1]float64 {
+	var lut [expNegSlots + 1]float64
+	for i := range lut {
+		lut[i] = math.Exp(-float64(i) / expNegScale)
+	}
+	return lut
+}
+
+func fastExpNeg(x float64) float64 {
+	if x <= 0 {
+		return 1
+	}
+	if x >= expNegMax {
+		return 0
+	}
+	pos := x * expNegScale
+	idx := int(pos)
+	f := pos - float64(idx)
+	v0 := expNegLUT[idx]
+	return v0 + (expNegLUT[idx+1]-v0)*f
+}
 
 type sdfField struct {
 	size    int
@@ -205,7 +234,20 @@ func (f *sdfField) bilerpIdx(px, py float64) (idx00, idx01 int, w00, w10, w01, w
 }
 
 func bilerpGrid(g []float32, idx00, idx01 int, w00, w10, w01, w11 float64) float64 {
+	_ = g[idx01+1]
 	return w00*float64(g[idx00]) + w10*float64(g[idx00+1]) + w01*float64(g[idx01]) + w11*float64(g[idx01+1])
+}
+
+func (f *sdfField) gradFromIdx(px, py float64, idx00, idx01 int, w00, w10, w01, w11 float64, ok bool) (gx, gy float64) {
+	if !ok {
+		r := math.Sqrt(px*px + py*py)
+		if r < 1e-8 {
+			return 1, 0
+		}
+		return px / r, py / r
+	}
+	return bilerpGrid(f.gx, idx00, idx01, w00, w10, w01, w11),
+		bilerpGrid(f.gy, idx00, idx01, w00, w10, w01, w11)
 }
 
 func (f *sdfField) sample(px, py float64) (d, gx, gy float64) {
@@ -230,24 +272,12 @@ func (f *sdfField) sampleDist(px, py float64) float64 {
 	return bilerpGrid(f.dist, idx00, idx01, w00, w10, w01, w11)
 }
 
-func (f *sdfField) sampleGrad(px, py float64) (gx, gy float64) {
-	idx00, idx01, w00, w10, w01, w11, ok := f.bilerpIdx(px, py)
-	if !ok {
-		r := math.Sqrt(px*px + py*py)
-		if r < 1e-8 {
-			return 1, 0
-		}
-		return px / r, py / r
-	}
-	return bilerpGrid(f.gx, idx00, idx01, w00, w10, w01, w11),
-		bilerpGrid(f.gy, idx00, idx01, w00, w10, w01, w11)
-}
-
 type eyeSeg struct {
 	ax, ay   float64
 	bx, by   float64
 	ex, ey   float64
 	invLenSq float64
+	exOverEY float64
 }
 
 func appendEyeSegs(dst []eyeSeg, points []Point, stride int) []eyeSeg {
@@ -279,9 +309,13 @@ func appendEyeSegs(dst []eyeSeg, points []Point, stride int) []eyeSeg {
 		if den < 1e-12 {
 			den = 1e-12
 		}
+		exOverEY := 0.0
+		if ey != 0 {
+			exOverEY = ex / ey
+		}
 		dst = append(dst, eyeSeg{
 			ax: a.X, ay: a.Y, bx: b.X, by: b.Y,
-			ex: ex, ey: ey, invLenSq: 1.0 / den,
+			ex: ex, ey: ey, invLenSq: 1.0 / den, exOverEY: exOverEY,
 		})
 	}
 	return dst
@@ -295,14 +329,19 @@ func distanceToEyePath(px, py float64, segs []eyeSeg) (signedDist, nx, ny float6
 		sg := &segs[i]
 		qx := px - sg.ax
 		qy := py - sg.ay
-		along := clamp01((qx*sg.ex + qy*sg.ey) * sg.invLenSq)
+		along := (qx*sg.ex + qy*sg.ey) * sg.invLenSq
+		if along < 0 {
+			along = 0
+		} else if along > 1 {
+			along = 1
+		}
 		ox := qx - sg.ex*along
 		oy := qy - sg.ey*along
 		if d2 := ox*ox + oy*oy; d2 < nearest {
 			nearest = d2
 			dxMin, dyMin = ox, oy
 		}
-		if (sg.ay > py) != (sg.by > py) && qx < sg.ex*qy/sg.ey {
+		if (sg.ay > py) != (sg.by > py) && qx < qy*sg.exOverEY {
 			inside = !inside
 		}
 	}
@@ -319,22 +358,40 @@ func distanceToEyePath(px, py float64, segs []eyeSeg) (signedDist, nx, ny float6
 	return dist, nx, ny
 }
 
+func distanceToEyePathSimple(px, py float64, segs []eyeSeg) float64 {
+	inside := false
+	nearest := 1e8
+	for i := range segs {
+		sg := &segs[i]
+		qx := px - sg.ax
+		qy := py - sg.ay
+		along := (qx*sg.ex + qy*sg.ey) * sg.invLenSq
+		if along < 0 {
+			along = 0
+		} else if along > 1 {
+			along = 1
+		}
+		ox := qx - sg.ex*along
+		oy := qy - sg.ey*along
+		if d2 := ox*ox + oy*oy; d2 < nearest {
+			nearest = d2
+		}
+		if (sg.ay > py) != (sg.by > py) && qx < qy*sg.exOverEY {
+			inside = !inside
+		}
+	}
+	dist := math.Sqrt(nearest)
+	if inside {
+		return -dist
+	}
+	return dist
+}
+
 func matrixGridPitch(cssSize float64) float64 {
 	if cssSize < 1 {
 		cssSize = 1
 	}
 	return math.Hypot(2.0/matrixColumns, (matrixMinPitch*ViewExtent)/(cssSize*matrixBodyScale))
-}
-
-func withinCell(px, py, invPitch float64) (ux, uy float64) {
-	fx := px*invPitch + 0.5
-	fy := py*invPitch + 0.5
-	return fx - math.Floor(fx) - 0.5, fy - math.Floor(fy) - 0.5
-}
-
-func matrixDisk(r, radius, gridY float64) float64 {
-	w := diodeAA * gridY
-	return 1.0 - smoothstep(radius-w, radius+w, r)
 }
 
 func matrixLens(ux, uy float64) float64 {
@@ -344,7 +401,7 @@ func matrixLens(ux, uy float64) float64 {
 	if d2 > 0.65 {
 		return 1.0
 	}
-	return 1.0 + lensGain*math.Exp(-lensPower*d2)
+	return 1.0 + lensGain*fastExpNeg(lensPower*d2)
 }
 
 func toBytePremul(v float64) uint8 {
@@ -375,9 +432,9 @@ func prepareMatrixEyes(
 	segBuf []eyeSeg,
 ) ([]preEye, []eyeSeg) {
 	eyeMargin := matrixEyePadding + localPixel
-	eyeStride := 1
+	eyeStride := 2
 	if minDim <= 96 {
-		eyeStride = 2
+		eyeStride = 5
 	}
 	eyes := eyesBuf[:0]
 	segs := segBuf[:0]
@@ -489,11 +546,19 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	}
 
 	aaW := outlineAAWidth * localPixel
-	coverage := func(d float64) float64 {
-		return 1.0 - smoothstep(-aaW, aaW, d)
+	inv2AAW := 0.5 / aaW
+	coverageFast := func(d float64) float64 {
+		if d <= -aaW {
+			return 1
+		}
+		if d >= aaW {
+			return 0
+		}
+		t := (d + aaW) * inv2AAW
+		return 1.0 - t*t*(3-2*t)
 	}
 	var eyesBuf [2]preEye
-	var segBuf [96]eyeSeg
+	var segBuf [168]eyeSeg
 	eyes, eyeSegs := prepareMatrixEyes(
 		frame.Eyes, tf, sx, sy, cosR, sinR, pixel, localPixel, halfW, halfH,
 		minIX, maxIX, minIY, maxIY, min(w, h), eyesBuf[:0], segBuf[:0],
@@ -523,220 +588,450 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	eyeIconG := lerp(ledColor[1], eyePeak, eyeIconHighlight)
 	eyeIconB := lerp(ledColor[2], eyePeak, eyeIconHighlight)
 	eyeW := lerp(eyeAAHalfWidth*localPixel, eyeCellFilter*pitch, detail)
+	inv2EyeW := 0.5 / eyeW
+	invEyeNear := 1.0 / eyeNearRadius
+	invEyeBloom := 1.0 / eyeBloomRadius
 	eyeStrokeOff := (1.0 - detail) * eyeMinStrokePX * localPixel
-	diodeOuter := diodeRadius + diodeAA*gridY
+	diodeW := diodeAA * gridY
+	diodeLo := diodeRadius - diodeW
+	diodeLoSq := diodeLo * diodeLo
+	diodeOuter := diodeRadius + diodeW
 	diodeOuterSq := diodeOuter * diodeOuter
+	inv2DiodeW := 0.5 / diodeW
+	eyeLitLo := eyeLitRadius - diodeW
+	eyeLitLoSq := eyeLitLo * eyeLitLo
+	eyeLitHi := eyeLitRadius + diodeW
+	eyeLitHiSq := eyeLitHi * eyeLitHi
+	inv2ShadowW := 0.5 / bodyShadowWidth
+	invBodyEdge := 1.0 / bodyEdgeFalloff
+	invBodyGlass := 1.0 / (bodyEdgeFalloff - bodyGlassInset)
 	stepPX := cosR * pixel * invSX
 	stepPY := -sinR * pixel * invSY
 	wx0 := (float64(minIX) + 0.5 - halfW) * pixel
 	dx0 := wx0 - tf.X
 	reflBiasRoll := bodyReflBias + roll
+	farOuterLimit := bodyThickness + max(bodyShadowWidth, aaW)
+	hasDetail := detail > 1e-4
+	hasSampling := sampling > 1e-4
+	hasEyes := len(eyes) > 0
+	pitchDetail := pitch * detail
+	sdfDist := sdf.dist
+	sdfSize := sdf.size
+	sdfExtent := sdf.extent
+	sdfInvStep := sdf.invStep
+	sdfMaxIdx := float64(sdfSize - 1)
+	stepU := stepPX * sdfInvStep
+	stepV := stepPY * sdfInvStep
+	stepFX := stepPX * invPitch
+	stepFY := stepPY * invPitch
+	stepRefl := reflX*stepPX + reflY*stepPY
+	fullOpacity := opacity >= 1.0-1e-6
 
 	for iy := minIY; iy <= maxIY; iy++ {
 		wy := (float64(iy) + 0.5 - halfH) * pixel
 		dy := wy - tf.Y
 		px := (cosR*dx0 + sinR*dy) * invSX
 		py := (-sinR*dx0 + cosR*dy) * invSY
+		u := (px + sdfExtent) * sdfInvStep
+		v := (py + sdfExtent) * sdfInvStep
+		fxRow := px*invPitch + 0.5
+		fyRow := py*invPitch + 0.5
+		reflDot := reflX*px + reflY*py
 		rowOff := iy * dst.Stride
-		for ix := minIX; ix <= maxIX; ix, px, py = ix+1, px+stepPX, py+stepPY {
+		rowHasEye := false
+		if hasEyes {
+			for ei := range eyes {
+				if iy >= eyes[ei].minIY && iy <= eyes[ei].maxIY {
+					rowHasEye = true
+					break
+				}
+			}
+		}
+		for ix := minIX; ix <= maxIX; ix++ {
+			if ix > minIX {
+				px += stepPX
+				py += stepPY
+				u += stepU
+				v += stepV
+				fxRow += stepFX
+				fyRow += stepFY
+				reflDot += stepRefl
+			}
 			if px < -reach || px > reach || py < -reach || py > reach {
 				continue
 			}
 
-			edge := sdf.sampleDist(px, py)
-
-			outer := edge - bodyRim
-			side := outer
-			if outer > -localPixel && outer < bodyThickness+bodyShadowWidth {
-				if shifted := sdf.sampleDist(px, py-bodyThickness) - bodyRim; shifted < side {
-					side = shifted
-				}
+			var edge float64
+			var idx00, idx01 int
+			var w00, w10, w01, w11 float64
+			okIdx := u > 0 && u < sdfMaxIdx && v > 0 && v < sdfMaxIdx
+			if okIdx {
+				i0 := int(u)
+				j0 := int(v)
+				fxS := u - float64(i0)
+				fyS := v - float64(j0)
+				idx00 = j0*sdfSize + i0
+				idx01 = idx00 + sdfSize
+				omx := 1.0 - fxS
+				omy := 1.0 - fyS
+				w00 = omx * omy
+				w10 = fxS * omy
+				w01 = omx * fyS
+				w11 = fxS * fyS
+				_ = sdfDist[idx01+1]
+				edge = w00*float64(sdfDist[idx00]) + w10*float64(sdfDist[idx00+1]) +
+					w01*float64(sdfDist[idx01]) + w11*float64(sdfDist[idx01+1])
+			} else {
+				edge = math.Sqrt(px*px+py*py) - (sdfExtent - sdfExtraExtent)
 			}
+			outer := edge - bodyRim
 
-			var mask, ba float64
-			if side >= bodyShadowWidth && side >= aaW {
-				if len(eyes) == 0 {
+			var br, bg, bb, ba float64
+			var ux, uy, rCellSq float64
+			var hasCell bool
+
+			if edge <= -aaW && outer <= -localPixel {
+				ba = 1.0
+				ux = fxRow - math.Floor(fxRow) - 0.5
+				uy = fyRow - math.Floor(fyRow) - 0.5
+				rCellSq = ux*ux + uy*uy
+				hasCell = true
+				sweep := reflDot - reflBiasRoll
+				var gLight float64
+				if sweep > 0 {
+					if sweep >= 1 {
+						gLight = 1
+					} else {
+						gLight = sweep * sweep * (3 - 2*sweep)
+					}
+				}
+				if sweepSq := sweep * sweep; sweepSq < 1.2 {
+					gLight += bodyReflStrength * fastExpNeg(bodyReflSharp*sweepSq)
+				}
+				var glowBack float64
+				if negDot := -reflDot; negDot > 0 {
+					if negDot >= 1 {
+						glowBack = bodyPanelGlow
+					} else {
+						glowBack = bodyPanelGlow * negDot * negDot * (3 - 2*negDot)
+					}
+				}
+				addGlass := bodyGlassRefl*gLight + glowBack
+				pR := panelBaseR + addGlass
+				pG := panelBaseG + addGlass
+				pB := panelBaseB + addGlass
+
+				vis := 1.0
+				recess := 1.0
+				if negEdge := -edge; negEdge < bodyEdgeFalloff {
+					if negEdge <= bodyGlassInset {
+						vis = 0
+					} else {
+						tv := (negEdge - bodyGlassInset) * invBodyGlass
+						vis = tv * tv * (3 - 2*tv)
+					}
+					tr := negEdge * invBodyEdge
+					recess = bodyRecess + (1.0-bodyRecess)*(tr*tr*(3-2*tr))
+				}
+				lampMix := bodyLampCoverage
+				if hasSampling {
+					lamp := 0.0
+					if rCellSq < diodeOuterSq {
+						var disk float64
+						if rCellSq <= diodeLoSq {
+							disk = 1
+						} else {
+							td := (math.Sqrt(rCellSq) - diodeLo) * inv2DiodeW
+							disk = 1.0 - td*td*(3-2*td)
+						}
+						if disk > 1e-4 {
+							lamp = disk * matrixLens(ux, uy)
+						}
+					}
+					lampMix = bodyLampCoverage + (lamp-bodyLampCoverage)*sampling
+				}
+				cxCell := px - ux*pitch
+				cyCell := py - uy*pitch
+				contrast := 1.0 + bodyLampFalloff*(reflX*cxCell+reflY*cyCell)
+				siteGain := contrast * vis * lampMix
+				br = (pR + siteR*siteGain) * recess
+				bg = (pG + siteG*siteGain) * recess
+				bb = (pB + siteB*siteGain) * recess
+			} else if outer >= farOuterLimit {
+				if !rowHasEye {
 					continue
 				}
 			} else {
-				mask = coverage(side)
-				shadow := bodyShadowDepth * (1.0 - smoothstep(-bodyShadowWidth, bodyShadowWidth, side))
-				ba = mask + (1.0-mask)*shadow
-				if ba <= 1e-4 && len(eyes) == 0 {
-					continue
-				}
-			}
-
-			var br, bg, bb float64
-			var ux, uy, rCellSq float64
-			var hasCell bool
-			if mask > 1e-4 {
-				covEdge := coverage(edge)
-				covOuter := coverage(outer)
-				needBezel := covEdge < 1.0-1e-4 || covOuter < 1.0-1e-4
-				var finR, finG, finB, ny float64
-				if needBezel {
-					gx, gy := sdf.sampleGrad(px, py)
-					nx := gx*gradXX + gy*gradXY
-					ny = gx*gradYX + gy*gradYY
-					nLen := math.Sqrt(nx*nx + ny*ny)
-					if nLen < 1e-8 {
-						nLen = 1e-8
+				side := outer
+				if outer > -localPixel && outer < bodyThickness+bodyShadowWidth {
+					if shifted := sdf.sampleDist(px, py-bodyThickness) - bodyRim; shifted < side {
+						side = shifted
 					}
-					invN := 1.0 / nLen
-					nx *= invN
-					ny *= invN
-
-					facing := nx*lightX + ny*lightY
-					absFacing := math.Abs(facing)
-					f2 := absFacing * absFacing
-					f4 := f2 * f2
-					f8 := f4 * f4
-					light := bodyBezelShade + bodyEdgeLight*(0.5+0.5*facing) + bodyGlint*(f8*f8)
-					finishScale := light + bodyGraze*absFacing
-					finR = bezelMetalR * finishScale
-					finG = bezelMetalG * finishScale
-					finB = bezelMetalB * finishScale
-
-					trim := coverage(outer+bodyTrim) - coverage(edge-bodyTrim)
-					finR = min(1.0, finR+trim*light*bezelMetalR)
-					finG = min(1.0, finG+trim*light*bezelMetalG)
-					finB = min(1.0, finB+trim*light*bezelMetalB)
 				}
 
-				colR, colG, colB := finR, finG, finB
-				if covEdge > 1e-4 {
-					ux, uy = withinCell(px, py, invPitch)
-					rCellSq = ux*ux + uy*uy
-					hasCell = true
-					reflDot := reflX*px + reflY*py
-					sweep := reflDot - reflBiasRoll
-					gLight := smoothstep(0, 1, sweep)
-					if sweepSq := sweep * sweep; sweepSq < 1.2 {
-						gLight += bodyReflStrength * math.Exp(-bodyReflSharp*sweepSq)
+				var mask float64
+				if side >= bodyShadowWidth && side >= aaW {
+					if !rowHasEye {
+						continue
 					}
-					glowBack := bodyPanelGlow * smoothstep(0, 1, -reflDot)
-					addGlass := bodyGlassRefl*gLight + glowBack
-					pR := panelBaseR + addGlass
-					pG := panelBaseG + addGlass
-					pB := panelBaseB + addGlass
+				} else {
+					mask = coverageFast(side)
+					var shadow float64
+					if side <= -bodyShadowWidth {
+						shadow = bodyShadowDepth
+					} else if side < bodyShadowWidth {
+						ts := (side + bodyShadowWidth) * inv2ShadowW
+						shadow = bodyShadowDepth * (1.0 - ts*ts*(3-2*ts))
+					}
+					ba = mask + (1.0-mask)*shadow
+					if ba <= 1e-4 && !rowHasEye {
+						continue
+					}
+				}
 
-					vis := 1.0
-					recess := 1.0
-					if -edge < bodyEdgeFalloff {
-						vis = smoothstep(bodyGlassInset, bodyEdgeFalloff, -edge)
-						recess = lerp(bodyRecess, 1.0, smoothstep(0, bodyEdgeFalloff, -edge))
+				if mask > 1e-4 {
+					covEdge := coverageFast(edge)
+					covOuter := coverageFast(outer)
+					needBezel := covEdge < 1.0-1e-4 || covOuter < 1.0-1e-4
+					var finR, finG, finB, ny float64
+					if needBezel {
+						gx, gy := sdf.gradFromIdx(px, py, idx00, idx01, w00, w10, w01, w11, okIdx)
+						nx := gx*gradXX + gy*gradXY
+						ny = gx*gradYX + gy*gradYY
+						nLen := math.Sqrt(nx*nx + ny*ny)
+						if nLen < 1e-8 {
+							nLen = 1e-8
+						}
+						invN := 1.0 / nLen
+						nx *= invN
+						ny *= invN
+
+						facing := nx*lightX + ny*lightY
+						absFacing := math.Abs(facing)
+						f2 := absFacing * absFacing
+						f4 := f2 * f2
+						f8 := f4 * f4
+						light := bodyBezelShade + bodyEdgeLight*(0.5+0.5*facing) + bodyGlint*(f8*f8)
+						finishScale := light + bodyGraze*absFacing
+						finR = bezelMetalR * finishScale
+						finG = bezelMetalG * finishScale
+						finB = bezelMetalB * finishScale
+
+						trim := coverageFast(outer+bodyTrim) - coverageFast(edge-bodyTrim)
+						finR = min(1.0, finR+trim*light*bezelMetalR)
+						finG = min(1.0, finG+trim*light*bezelMetalG)
+						finB = min(1.0, finB+trim*light*bezelMetalB)
 					}
-					lampMix := bodyLampCoverage
-					if sampling > 1e-4 {
-						lamp := 0.0
-						if rCellSq < diodeOuterSq {
-							disk := matrixDisk(math.Sqrt(rCellSq), diodeRadius, gridY)
-							if disk > 1e-4 {
-								lamp = disk * matrixLens(ux, uy)
+
+					colR, colG, colB := finR, finG, finB
+					if covEdge > 1e-4 {
+						ux = fxRow - math.Floor(fxRow) - 0.5
+						uy = fyRow - math.Floor(fyRow) - 0.5
+						rCellSq = ux*ux + uy*uy
+						hasCell = true
+						sweep := reflDot - reflBiasRoll
+						var gLight float64
+						if sweep > 0 {
+							if sweep >= 1 {
+								gLight = 1
+							} else {
+								gLight = sweep * sweep * (3 - 2*sweep)
 							}
 						}
-						lampMix = lerp(bodyLampCoverage, lamp, sampling)
-					}
-					cxCell := px - ux*pitch
-					cyCell := py - uy*pitch
-					contrast := 1.0 + bodyLampFalloff*(reflX*cxCell+reflY*cyCell)
-					siteGain := contrast * vis * lampMix
-					gR := (pR + siteR*siteGain) * recess
-					gG := (pG + siteG*siteGain) * recess
-					gB := (pB + siteB*siteGain) * recess
-					if covEdge >= 1.0-1e-4 {
-						colR, colG, colB = gR, gG, gB
-					} else {
-						colR = lerp(finR, gR, covEdge)
-						colG = lerp(finG, gG, covEdge)
-						colB = lerp(finB, gB, covEdge)
-					}
-				}
+						if sweepSq := sweep * sweep; sweepSq < 1.2 {
+							gLight += bodyReflStrength * fastExpNeg(bodyReflSharp*sweepSq)
+						}
+						var glowBack float64
+						if negDot := -reflDot; negDot > 0 {
+							if negDot >= 1 {
+								glowBack = bodyPanelGlow
+							} else {
+								glowBack = bodyPanelGlow * negDot * negDot * (3 - 2*negDot)
+							}
+						}
+						addGlass := bodyGlassRefl*gLight + glowBack
+						pR := panelBaseR + addGlass
+						pG := panelBaseG + addGlass
+						pB := panelBaseB + addGlass
 
-				if covOuter < 1.0-1e-4 {
-					shellMix := 1.0 - max(0.0, ny)
-					casR := lerp(sideR, finR*bodyShell, shellMix)
-					casG := lerp(sideG, finG*bodyShell, shellMix)
-					casB := lerp(sideB, finB*bodyShell, shellMix)
-					colR = lerp(casR, colR, covOuter)
-					colG = lerp(casG, colG, covOuter)
-					colB = lerp(casB, colB, covOuter)
+						vis := 1.0
+						recess := 1.0
+						if negEdge := -edge; negEdge < bodyEdgeFalloff {
+							if negEdge <= bodyGlassInset {
+								vis = 0
+							} else {
+								tv := (negEdge - bodyGlassInset) * invBodyGlass
+								vis = tv * tv * (3 - 2*tv)
+							}
+							tr := negEdge * invBodyEdge
+							recess = bodyRecess + (1.0-bodyRecess)*(tr*tr*(3-2*tr))
+						}
+						lampMix := bodyLampCoverage
+						if hasSampling {
+							lamp := 0.0
+							if rCellSq < diodeOuterSq {
+								var disk float64
+								if rCellSq <= diodeLoSq {
+									disk = 1
+								} else {
+									td := (math.Sqrt(rCellSq) - diodeLo) * inv2DiodeW
+									disk = 1.0 - td*td*(3-2*td)
+								}
+								if disk > 1e-4 {
+									lamp = disk * matrixLens(ux, uy)
+								}
+							}
+							lampMix = bodyLampCoverage + (lamp-bodyLampCoverage)*sampling
+						}
+						cxCell := px - ux*pitch
+						cyCell := py - uy*pitch
+						contrast := 1.0 + bodyLampFalloff*(reflX*cxCell+reflY*cyCell)
+						siteGain := contrast * vis * lampMix
+						gR := (pR + siteR*siteGain) * recess
+						gG := (pG + siteG*siteGain) * recess
+						gB := (pB + siteB*siteGain) * recess
+						if covEdge >= 1.0-1e-4 {
+							colR, colG, colB = gR, gG, gB
+						} else {
+							colR = finR + (gR-finR)*covEdge
+							colG = finG + (gG-finG)*covEdge
+							colB = finB + (gB-finB)*covEdge
+						}
+					}
+
+					if covOuter < 1.0-1e-4 {
+						shellMix := 1.0 - max(0.0, ny)
+						casR := sideR + (finR*bodyShell-sideR)*shellMix
+						casG := sideG + (finG*bodyShell-sideG)*shellMix
+						casB := sideB + (finB*bodyShell-sideB)*shellMix
+						colR = casR + (colR-casR)*covOuter
+						colG = casG + (colG-casG)*covOuter
+						colB = casB + (colB-casB)*covOuter
+					}
+					br = colR * mask
+					bg = colG * mask
+					bb = colB * mask
 				}
-				br = colR * mask
-				bg = colG * mask
-				bb = colB * mask
 			}
 
-			for ei := range eyes {
-				ey := &eyes[ei]
-				if ix < ey.minIX || ix > ey.maxIX || iy < ey.minIY || iy > ey.maxIY {
-					continue
-				}
-				if px < ey.minX || px > ey.maxX || py < ey.minY || py > ey.maxY {
-					continue
-				}
-				if !hasCell {
-					ux, uy = withinCell(px, py, invPitch)
-					rCellSq = ux*ux + uy*uy
-					hasCell = true
-				}
-				offX := ux * pitch * detail
-				offY := uy * pitch * detail
-				eDist, enx, eny := distanceToEyePath(px-offX, py-offY, eyeSegs[ey.segStart:ey.segEnd])
-				var sgn float64
-				if eDist < 0 {
-					sgn = -1
-				} else if eDist > 0 {
-					sgn = 1
-				}
-				shell := max(0.0, eDist+sgn*(enx*offX+eny*offY))
-				power := 1.0 - smoothstep(-eyeW, eyeW, eDist-eyeStrokeOff)
-				near := 1.0 - smoothstep(0, eyeNearRadius, shell)
-				bloom := 1.0 - smoothstep(0, eyeBloomRadius, shell)
-				glow := eyeBloomGain*bloom*bloom + eyeNearGain*near
-				if power <= 1e-4 && glow <= 1e-4 {
-					continue
-				}
-				var led, lR, lG, lB float64
-				if power > 1e-4 {
-					rCell := math.Sqrt(rCellSq)
-					led = power * lerp(1.0, matrixDisk(rCell, eyeLitRadius, gridY), detail)
-					hot := eyeCoreGain * power * lerp(1.0, math.Exp(-eyeCoreFalloff*rCellSq), detail)
-					lensV := matrixLens(ux, uy)
-					lMix := clamp01(hot + eyeEdgeGain*power)
-					emScale := eyeEmitterGain * lensV
-					lR = lerp(ledColor[0]*emScale, eyePeak, lMix)
-					lG = lerp(ledColor[1]*emScale, eyePeak, lMix)
-					lB = lerp(ledColor[2]*emScale, eyePeak, lMix)
-					lR = lerp(eyeIconR, lR, detail)
-					lG = lerp(eyeIconG, lG, detail)
-					lB = lerp(eyeIconB, lB, detail)
-				}
+			if rowHasEye {
+				for ei := range eyes {
+					ey := &eyes[ei]
+					if ix < ey.minIX || ix > ey.maxIX || iy < ey.minIY || iy > ey.maxIY {
+						continue
+					}
+					if px < ey.minX || px > ey.maxX || py < ey.minY || py > ey.maxY {
+						continue
+					}
+					var eDist, shell float64
+					if !hasDetail {
+						eDist = distanceToEyePathSimple(px, py, eyeSegs[ey.segStart:ey.segEnd])
+						if eDist > 0 {
+							shell = eDist
+						}
+					} else {
+						if !hasCell {
+							ux = fxRow - math.Floor(fxRow) - 0.5
+							uy = fyRow - math.Floor(fyRow) - 0.5
+							rCellSq = ux*ux + uy*uy
+							hasCell = true
+						}
+						offX := ux * pitchDetail
+						offY := uy * pitchDetail
+						var enx, eny float64
+						eDist, enx, eny = distanceToEyePath(px-offX, py-offY, eyeSegs[ey.segStart:ey.segEnd])
+						var sgn float64
+						if eDist < 0 {
+							sgn = -1
+						} else if eDist > 0 {
+							sgn = 1
+						}
+						shell = max(0.0, eDist+sgn*(enx*offX+eny*offY))
+					}
+					de := eDist - eyeStrokeOff
+					var power float64
+					if de <= -eyeW {
+						power = 1
+					} else if de < eyeW {
+						tp := (de + eyeW) * inv2EyeW
+						power = 1.0 - tp*tp*(3-2*tp)
+					}
+					var near float64
+					if shell <= 0 {
+						near = 1
+					} else if shell < eyeNearRadius {
+						tn := shell * invEyeNear
+						near = 1.0 - tn*tn*(3-2*tn)
+					}
+					var bloom float64
+					if shell <= 0 {
+						bloom = 1
+					} else if shell < eyeBloomRadius {
+						tb := shell * invEyeBloom
+						bloom = 1.0 - tb*tb*(3-2*tb)
+					}
+					glow := eyeBloomGain*bloom*bloom + eyeNearGain*near
+					if power <= 1e-4 && glow <= 1e-4 {
+						continue
+					}
+					var led, lR, lG, lB float64
+					if power > 1e-4 {
+						if !hasDetail {
+							led = power
+							lR, lG, lB = eyeIconR, eyeIconG, eyeIconB
+						} else {
+							var eDisk float64
+							if rCellSq <= eyeLitLoSq {
+								eDisk = 1
+							} else if rCellSq < eyeLitHiSq {
+								td := (math.Sqrt(rCellSq) - eyeLitLo) * inv2DiodeW
+								eDisk = 1.0 - td*td*(3-2*td)
+							}
+							led = power * (1.0 + (eDisk-1.0)*detail)
+							hot := eyeCoreGain * power * (1.0 + (fastExpNeg(eyeCoreFalloff*rCellSq)-1.0)*detail)
+							lensV := matrixLens(ux, uy)
+							lMix := clamp01(hot + eyeEdgeGain*power)
+							emScale := eyeEmitterGain * lensV
+							lR = lerp(ledColor[0]*emScale, eyePeak, lMix)
+							lG = lerp(ledColor[1]*emScale, eyePeak, lMix)
+							lB = lerp(ledColor[2]*emScale, eyePeak, lMix)
+							lR = eyeIconR + (lR-eyeIconR)*detail
+							lG = eyeIconG + (lG-eyeIconG)*detail
+							lB = eyeIconB + (lB-eyeIconB)*detail
+						}
+					}
 
-				er := lerp(glow*ledColor[0], lR, led)
-				eg := lerp(glow*ledColor[1], lG, led)
-				eb := lerp(glow*ledColor[2], lB, led)
-				ea := glow + led*(1.0-glow)
-				invA := 1.0 - ea
-				br = er + br*invA
-				bg = eg + bg*invA
-				bb = eb + bb*invA
-				ba = ea + ba*invA
+					er := glow*ledColor[0] + (lR-glow*ledColor[0])*led
+					eg := glow*ledColor[1] + (lG-glow*ledColor[1])*led
+					eb := glow*ledColor[2] + (lB-glow*ledColor[2])*led
+					ea := glow + led*(1.0-glow)
+					invA := 1.0 - ea
+					br = er + br*invA
+					bg = eg + bg*invA
+					bb = eb + bb*invA
+					ba = ea + ba*invA
+				}
 			}
 
 			if ba <= 1e-4 {
 				continue
 			}
-			ba = clamp01(ba * opacity)
-			br = clamp(br*opacity, 0, ba)
-			bg = clamp(bg*opacity, 0, ba)
-			bb = clamp(bb*opacity, 0, ba)
+			if !fullOpacity {
+				ba *= opacity
+				br *= opacity
+				bg *= opacity
+				bb *= opacity
+			}
+			ba = clamp01(ba)
+			br = clamp(br, 0, ba)
+			bg = clamp(bg, 0, ba)
+			bb = clamp(bb, 0, ba)
 			off := rowOff + ix*4
-			dst.Pix[off] = toBytePremul(br)
-			dst.Pix[off+1] = toBytePremul(bg)
-			dst.Pix[off+2] = toBytePremul(bb)
-			dst.Pix[off+3] = toBytePremul(ba)
+			pix := dst.Pix[off : off+4 : off+4]
+			pix[0] = toBytePremul(br)
+			pix[1] = toBytePremul(bg)
+			pix[2] = toBytePremul(bb)
+			pix[3] = toBytePremul(ba)
 		}
 	}
 }

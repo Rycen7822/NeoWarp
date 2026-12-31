@@ -53,6 +53,7 @@ type Shape struct {
 	Radii     []float64
 	SafeRadii []float64
 	MaxRadius float64
+	FootRest  float64
 	sdfOnce   sync.Once
 	sdf       *sdfField
 }
@@ -127,9 +128,13 @@ func LookupShape(id ShapeID) *Shape {
 
 	radii, safeRadii := sampleContourProfile(def.contour, id == ShapeCircle)
 	maxR := 0.0
-	for _, r := range radii {
+	footRest := 0.0
+	for i, r := range radii {
 		if r > maxR {
 			maxR = r
+		}
+		if restY := r * sampleDirs[i][1]; restY > footRest {
+			footRest = restY
 		}
 	}
 	built := &Shape{
@@ -142,6 +147,7 @@ func LookupShape(id ShapeID) *Shape {
 		Radii:     radii,
 		SafeRadii: safeRadii,
 		MaxRadius: maxR,
+		FootRest:  footRest,
 	}
 
 	shapeCacheMu.Lock()
@@ -198,16 +204,21 @@ func parsePathControls(svgPath string) []Point {
 	return controls
 }
 
-func sampleCubics(controls []Point, steps int) []Point {
+func sampleCubicsInto(dst, controls []Point, steps int) []Point {
 	if len(controls) < 4 || steps <= 0 {
 		return nil
 	}
 	segs := (len(controls) - 1) / 3
-	points := make([]Point, 0, segs*steps)
+	need := segs * steps
+	points := dst[:0]
+	if cap(points) < need {
+		points = make([]Point, 0, need)
+	}
+	invSteps := 1.0 / float64(steps)
 	for i := 0; i < len(controls)-1; i += 3 {
 		p0, p1, p2, p3 := controls[i], controls[i+1], controls[i+2], controls[i+3]
 		for j := 0; j < steps; j++ {
-			t := float64(j) / float64(steps)
+			t := float64(j) * invSteps
 			u := 1 - t
 			a := u * u * u
 			b := 3 * t * u * u
@@ -220,6 +231,10 @@ func sampleCubics(controls []Point, steps int) []Point {
 		}
 	}
 	return points
+}
+
+func sampleCubics(controls []Point, steps int) []Point {
+	return sampleCubicsInto(nil, controls, steps)
 }
 
 func eyeLimit(along, across, clearance float64) float64 {
@@ -310,16 +325,22 @@ func fitBody(shape *Shape, stance Stance) bodyFit {
 	bodyScale := stance.Scale * shape.Zoom
 	offset := stance.Y + shape.ShiftY
 
+	footConst := shape.FootRest * shape.Zoom
 	computeBounds := func(width float64) bodyFit {
 		scaleX := bodyScale * width
 		scaleY := bodyScale / width
-		var left, right, low, high, foot float64
-		for i, r := range shape.Radii {
-			dx := r * sampleDirs[i][0] * scaleX
-			restY := r * sampleDirs[i][1]
-			dy := restY * scaleY
-			px := dx*cos - dy*sin
-			py := dx*sin + dy*cos
+		sxCos := scaleX * cos
+		sxSin := scaleX * sin
+		syCos := scaleY * cos
+		sySin := scaleY * sin
+		var left, right, low, high float64
+		radii := shape.Radii
+		for i, r := range radii {
+			d := sampleDirs[i]
+			rx := r * d[0]
+			ry := r * d[1]
+			px := rx*sxCos - ry*sySin
+			py := rx*sxSin + ry*syCos
 			if px < left {
 				left = px
 			}
@@ -332,15 +353,11 @@ func fitBody(shape *Shape, stance Stance) bodyFit {
 			if py > high {
 				high = py
 			}
-			if restY > foot {
-				foot = restY
-			}
 		}
-		foot *= shape.Zoom
-		lift := offset + (foot-high)*stance.Ground
+		lift := offset + (footConst-high)*stance.Ground
 		return bodyFit{
 			left: left, right: right, low: low, high: high,
-			lift: lift, scaleX: scaleX, scaleY: scaleY, foot: foot,
+			lift: lift, scaleX: scaleX, scaleY: scaleY, foot: footConst,
 		}
 	}
 

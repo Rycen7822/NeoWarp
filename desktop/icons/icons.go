@@ -17,8 +17,25 @@ var (
 )
 
 func resolveName(name string) string {
-	key := strings.ToLower(strings.TrimSpace(name))
-	key = strings.ReplaceAll(key, "_", "-")
+	clean := true
+	if len(name) == 0 || isASCIIWhitespace(name[0]) || isASCIIWhitespace(name[len(name)-1]) {
+		clean = false
+	} else {
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80 {
+				clean = false
+				break
+			}
+		}
+	}
+	key := name
+	if !clean {
+		key = strings.ToLower(strings.TrimSpace(name))
+		if strings.IndexByte(key, '_') >= 0 {
+			key = strings.ReplaceAll(key, "_", "-")
+		}
+	}
 	if target, ok := iconAliases[key]; ok {
 		return target
 	}
@@ -35,18 +52,30 @@ func Names() []string {
 }
 
 func RawSVG(name string) (string, bool) {
+	if raw, ok := canonicalSVGs[name]; ok {
+		return raw, true
+	}
 	raw, ok := canonicalSVGs[resolveName(name)]
 	return raw, ok
 }
 
 // Lookup returns the cached *ui.SVG for name (case-insensitive, supporting canonical names and aliases).
 func Lookup(name string) (*ui.SVG, bool) {
-	key := resolveName(name)
 	parsedMu.RLock()
-	svg, ok := parsedSVG[key]
-	parsedMu.RUnlock()
-	if ok {
+	if svg, ok := parsedSVG[name]; ok {
+		parsedMu.RUnlock()
 		return svg, true
+	}
+	parsedMu.RUnlock()
+
+	key := resolveName(name)
+	if key != name {
+		parsedMu.RLock()
+		if svg, ok := parsedSVG[key]; ok {
+			parsedMu.RUnlock()
+			return svg, true
+		}
+		parsedMu.RUnlock()
 	}
 	raw, exists := canonicalSVGs[key]
 	if !exists {

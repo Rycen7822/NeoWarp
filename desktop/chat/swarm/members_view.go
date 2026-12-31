@@ -1,8 +1,8 @@
 package swarm
 
 import (
-	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
@@ -58,9 +58,9 @@ func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 				continue
 			}
 			if q != "" &&
-				!strings.Contains(strings.ToLower(m.Name), q) &&
-				!strings.Contains(strings.ToLower(m.TaskTitle), q) &&
-				!strings.Contains(strings.ToLower(m.Model), q) {
+				!containsFold(m.Name, q) &&
+				!containsFold(m.TaskTitle, q) &&
+				!containsFold(m.Model, q) {
 				continue
 			}
 			switch m.Group {
@@ -141,7 +141,7 @@ func renderMemberSectionHeading(t kit.Tokens, label string, count int) {
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
-		ui.Text(fmt.Sprintf("%d", count)).Style(
+		ui.Text(strconv.Itoa(count)).Style(
 			kit.ApplyTerminalFont(t.TerminalFont),
 			s.FontSize(kit.MicroFontMinSize),
 			s.TextColor(kit.Color(p.TextSub)),
@@ -169,7 +169,7 @@ func renderRetiredSection(t kit.Tokens, st *PanelState, retired []swarmcore.Memb
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(p.TextSub)),
 		)
-		ui.Text(fmt.Sprintf("%d", len(retired))).Style(
+		ui.Text(strconv.Itoa(len(retired))).Style(
 			kit.ApplyTerminalFont(t.TerminalFont),
 			s.FontSize(kit.MicroFontMinSize),
 			s.TextColor(kit.Color(p.TextSub)),
@@ -256,15 +256,17 @@ func renderMemberRow(t kit.Tokens, st *PanelState, m swarmcore.Member, actions A
 				if m.Group == swarmcore.GroupCoordinator || m.Group == swarmcore.GroupActive || m.TaskTitle == "" {
 					ui.Spacer()
 				}
-				metaParts := make([]string, 0, 2)
-				if m.Model != "" {
-					metaParts = append(metaParts, m.Model)
-				}
+				meta := m.Model
 				if m.LastPostSeq > 0 && m.Group != swarmcore.GroupActive {
-					metaParts = append(metaParts, fmt.Sprintf("#%d", m.LastPostSeq))
+					seqTag := "#" + strconv.Itoa(m.LastPostSeq)
+					if meta != "" {
+						meta += " · " + seqTag
+					} else {
+						meta = seqTag
+					}
 				}
-				if len(metaParts) > 0 {
-					ui.Text(strings.Join(metaParts, " · ")).Style(
+				if meta != "" {
+					ui.Text(meta).Style(
 						kit.ApplyTerminalFont(t.TerminalFont),
 						s.FontSize(kit.MicroFontMinSize),
 						s.TextColor(kit.Color(p.TextSub)),

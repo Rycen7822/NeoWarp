@@ -3,9 +3,10 @@ package icons
 import (
 	"embed"
 	"encoding/json"
-	"path"
+	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -13,6 +14,8 @@ import (
 
 //go:embed symbols/symbol-icon-theme.json symbols/icons/files/*.svg symbols/icons/folders/*.svg
 var symbolsFS embed.FS
+
+const maxSymbolSVGCache = 96
 
 type symbolThemeDoc struct {
 	IconDefinitions map[string]struct {
@@ -38,25 +41,37 @@ type symbolThemeIndex struct {
 	defaultFolderOpen   string
 }
 
+type symbolSVGEntry struct {
+	svg       *ui.SVG
+	lastTouch atomic.Uint64
+}
+
 var (
 	symbolThemeOnce sync.Once
 	symbolTheme     *symbolThemeIndex
 
-	symbolSVGMu sync.RWMutex
-	symbolSVGs  = make(map[string]*ui.SVG)
+	symbolSVGMu    sync.RWMutex
+	symbolSVGClock atomic.Uint64
+	symbolSVGs     = make(map[string]*symbolSVGEntry, maxSymbolSVGCache)
 )
+
+func trimLowerFast(s string) string {
+	trimmed := strings.TrimSpace(s)
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return strings.ToLower(trimmed)
+		}
+	}
+	return trimmed
+}
 
 func loadSymbolTheme() *symbolThemeIndex {
 	symbolThemeOnce.Do(func() {
 		idx := &symbolThemeIndex{
-			defs:                make(map[string]string),
-			fileExtensions:      make(map[string]string),
-			fileNames:           make(map[string]string),
-			folderNames:         make(map[string]string),
-			folderNamesExpanded: make(map[string]string),
-			defaultFile:         "document",
-			defaultFolder:       "folder",
-			defaultFolderOpen:   "folder",
+			defaultFile:       "document",
+			defaultFolder:     "folder",
+			defaultFolderOpen: "folder",
 		}
 		raw, err := symbolsFS.ReadFile("symbols/symbol-icon-theme.json")
 		if err != nil {
@@ -68,6 +83,11 @@ func loadSymbolTheme() *symbolThemeIndex {
 			symbolTheme = idx
 			return
 		}
+		idx.defs = make(map[string]string, len(doc.IconDefinitions))
+		idx.fileExtensions = make(map[string]string, len(doc.FileExtensions))
+		idx.fileNames = make(map[string]string, len(doc.FileNames))
+		idx.folderNames = make(map[string]string, len(doc.FolderNames))
+		idx.folderNamesExpanded = make(map[string]string, len(doc.FolderNamesExpanded))
 		for id, def := range doc.IconDefinitions {
 			rel := strings.TrimPrefix(strings.TrimSpace(def.IconPath), "./")
 			if rel != "" {
@@ -76,7 +96,7 @@ func loadSymbolTheme() *symbolThemeIndex {
 		}
 		copyLowerKeys := func(src, dst map[string]string) {
 			for k, v := range src {
-				lk := strings.ToLower(strings.TrimSpace(k))
+				lk := trimLowerFast(k)
 				if lk != "" && v != "" {
 					dst[lk] = v
 				}
@@ -101,35 +121,124 @@ func loadSymbolTheme() *symbolThemeIndex {
 	return symbolTheme
 }
 
-func baseFileName(rawPath string) string {
-	clean := strings.TrimSpace(strings.ReplaceAll(rawPath, `\`, "/"))
-	clean = strings.TrimRight(clean, "/")
-	if clean == "" {
+func isASCIIWhitespace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func extractBaseSpan(rawPath string) string {
+	s := rawPath
+	start := 0
+	for start < len(s) && isASCIIWhitespace(s[start]) {
+		start++
+	}
+	end := len(s)
+	for end > start && isASCIIWhitespace(s[end-1]) {
+		end--
+	}
+	s = s[start:end]
+	if len(s) > 0 && (s[0] >= 0x80 || s[len(s)-1] >= 0x80) {
+		s = strings.TrimSpace(s)
+	}
+	for len(s) > 0 && (s[len(s)-1] == '/' || s[len(s)-1] == '\\') {
+		s = s[:len(s)-1]
+	}
+	if s == "" {
 		return ""
 	}
-	return strings.ToLower(path.Base(clean))
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == '/' || s[i] == '\\' {
+			return s[i+1:]
+		}
+	}
+	return s
+}
+
+func classifyLowerASCII(s string) (needsLower, asciiOnly bool) {
+	asciiOnly = true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			return true, false
+		}
+		if c >= 'A' && c <= 'Z' {
+			needsLower = true
+		}
+	}
+	return needsLower, true
+}
+
+func lookupFileIconByBytes(idx *symbolThemeIndex, buf []byte) (string, bool) {
+	if id, ok := idx.fileNames[string(buf)]; ok {
+		return id, true
+	}
+	for start := 0; start < len(buf); {
+		dot := -1
+		for i := start; i < len(buf); i++ {
+			if buf[i] == '.' {
+				dot = i - start
+				break
+			}
+		}
+		if dot < 0 {
+			break
+		}
+		ext := buf[start+dot+1:]
+		if len(ext) > 0 {
+			if id, ok := idx.fileExtensions[string(ext)]; ok {
+				return id, true
+			}
+		}
+		start += dot + 1
+	}
+	return "", false
+}
+
+func lookupFileIconByString(idx *symbolThemeIndex, base string) (string, bool) {
+	if id, ok := idx.fileNames[base]; ok {
+		return id, true
+	}
+	for start := 0; start < len(base); {
+		dot := strings.IndexByte(base[start:], '.')
+		if dot < 0 {
+			break
+		}
+		ext := base[start+dot+1:]
+		if ext != "" {
+			if id, ok := idx.fileExtensions[ext]; ok {
+				return id, true
+			}
+		}
+		start += dot + 1
+	}
+	return "", false
 }
 
 // ResolveFileIconID returns the Symbols theme icon definition ID for filePath.
 func ResolveFileIconID(filePath string) string {
 	idx := loadSymbolTheme()
-	base := baseFileName(filePath)
+	base := extractBaseSpan(filePath)
 	if base != "" {
-		if id, ok := idx.fileNames[base]; ok {
-			return id
-		}
-		for start := 0; start < len(base); {
-			dot := strings.IndexByte(base[start:], '.')
-			if dot < 0 {
-				break
+		needsLower, asciiOnly := classifyLowerASCII(base)
+		if !needsLower {
+			if id, ok := lookupFileIconByString(idx, base); ok {
+				return id
 			}
-			ext := base[start+dot+1:]
-			if ext != "" {
-				if id, ok := idx.fileExtensions[ext]; ok {
-					return id
+		} else if asciiOnly && len(base) <= 96 {
+			var buf [96]byte
+			for i := 0; i < len(base); i++ {
+				c := base[i]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
 				}
+				buf[i] = c
 			}
-			start += dot + 1
+			if id, ok := lookupFileIconByBytes(idx, buf[:len(base)]); ok {
+				return id
+			}
+		} else {
+			if id, ok := lookupFileIconByString(idx, strings.ToLower(base)); ok {
+				return id
+			}
 		}
 	}
 	return idx.defaultFile
@@ -138,15 +247,46 @@ func ResolveFileIconID(filePath string) string {
 // ResolveFolderIconID returns the Symbols theme icon definition ID for folderPath.
 func ResolveFolderIconID(folderPath string, expanded bool) string {
 	idx := loadSymbolTheme()
-	base := baseFileName(folderPath)
+	base := extractBaseSpan(folderPath)
 	if base != "" {
-		if expanded {
-			if id, ok := idx.folderNamesExpanded[base]; ok {
+		needsLower, asciiOnly := classifyLowerASCII(base)
+		if !needsLower {
+			if expanded {
+				if id, ok := idx.folderNamesExpanded[base]; ok {
+					return id
+				}
+			}
+			if id, ok := idx.folderNames[base]; ok {
 				return id
 			}
-		}
-		if id, ok := idx.folderNames[base]; ok {
-			return id
+		} else if asciiOnly && len(base) <= 96 {
+			var buf [96]byte
+			for i := 0; i < len(base); i++ {
+				c := base[i]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				buf[i] = c
+			}
+			b := buf[:len(base)]
+			if expanded {
+				if id, ok := idx.folderNamesExpanded[string(b)]; ok {
+					return id
+				}
+			}
+			if id, ok := idx.folderNames[string(b)]; ok {
+				return id
+			}
+		} else {
+			lb := strings.ToLower(base)
+			if expanded {
+				if id, ok := idx.folderNamesExpanded[lb]; ok {
+					return id
+				}
+			}
+			if id, ok := idx.folderNames[lb]; ok {
+				return id
+			}
 		}
 	}
 	if expanded {
@@ -165,17 +305,40 @@ func SymbolIconIDs() []string {
 	return out
 }
 
+func evictOldestSymbolSVGLocked() {
+	var victim string
+	var oldest uint64 = math.MaxUint64
+	found := false
+	for id, ent := range symbolSVGs {
+		ts := ent.lastTouch.Load()
+		if !found || ts < oldest {
+			oldest = ts
+			victim = id
+			found = true
+		}
+	}
+	if found {
+		delete(symbolSVGs, victim)
+	}
+}
+
 // LookupSymbolSVG loads and caches the colored *ui.SVG for a Symbols icon definition ID.
 func LookupSymbolSVG(id string) (*ui.SVG, bool) {
 	if id == "" {
 		return nil, false
 	}
 	symbolSVGMu.RLock()
-	cached, ok := symbolSVGs[id]
-	symbolSVGMu.RUnlock()
+	ent, ok := symbolSVGs[id]
 	if ok {
-		return cached, cached != nil
+		svg := ent.svg
+		ep := symbolSVGClock.Load()
+		if ent.lastTouch.Load() != ep {
+			ent.lastTouch.Store(ep)
+		}
+		symbolSVGMu.RUnlock()
+		return svg, svg != nil
 	}
+	symbolSVGMu.RUnlock()
 
 	idx := loadSymbolTheme()
 	assetPath, exists := idx.defs[id]
@@ -193,10 +356,21 @@ func LookupSymbolSVG(id string) (*ui.SVG, bool) {
 
 	symbolSVGMu.Lock()
 	if existing, hit := symbolSVGs[id]; hit {
+		ep := symbolSVGClock.Load()
+		if existing.lastTouch.Load() != ep {
+			existing.lastTouch.Store(ep)
+		}
+		svg := existing.svg
 		symbolSVGMu.Unlock()
-		return existing, existing != nil
+		return svg, svg != nil
 	}
-	symbolSVGs[id] = doc
+	ep := symbolSVGClock.Add(1)
+	if len(symbolSVGs) >= maxSymbolSVGCache {
+		evictOldestSymbolSVGLocked()
+	}
+	entry := &symbolSVGEntry{svg: doc}
+	entry.lastTouch.Store(ep)
+	symbolSVGs[id] = entry
 	symbolSVGMu.Unlock()
 	return doc, true
 }
@@ -222,11 +396,11 @@ func renderColoredSymbolSVG(svg *ui.SVG, fallbackName string, size float32) ui.E
 		return Render(fallbackName, size)
 	}
 	el := ui.Image(svg).Fit(ui.Contain)
-	attrs := []style.Attr{style.AlignSelf(style.Center), style.NoShrink(true)}
 	if size > 0 {
-		attrs = append(attrs, style.Width(size), style.Height(size))
+		el.Style(style.AlignSelf(style.Center), style.NoShrink(true), style.Width(size), style.Height(size))
+	} else {
+		el.Style(style.AlignSelf(style.Center), style.NoShrink(true))
 	}
-	el.Style(attrs...)
 	return el.Element
 }
 

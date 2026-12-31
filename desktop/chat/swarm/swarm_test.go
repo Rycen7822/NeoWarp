@@ -805,6 +805,15 @@ func TestBloubMatrixAvatarIdentityStatesAndAutoCycling(t *testing.T) {
 	if bmpWork == nil || fpsWork != avatarActiveFPS {
 		t.Fatalf("active working avatar should animate at %.0f FPS: bmp=%v fps=%v", avatarActiveFPS, bmpWork != nil, fpsWork)
 	}
+	idleAv := resolveAvatarState(swarmcore.Member{Name: "merge-shepherd", Group: swarmcore.GroupStandingBy})
+	bmpIdle, fpsIdle := cache.renderSprite("merge-shepherd", idleAv, 40, 80, true, 2000, false)
+	if bmpIdle == nil || fpsIdle != avatarIdleFPS {
+		t.Fatalf("visible idle avatar must stay at %.0f FPS: bmp=%v fps=%v", avatarIdleFPS, bmpIdle != nil, fpsIdle)
+	}
+	bmpPaused, fpsPaused := cache.renderSpritePaused("w3-web", activeAv, 40, 80, true, 2100, false, true)
+	if bmpPaused != bmpWork || fpsPaused != 0 {
+		t.Fatalf("paused avatar must reuse cached bitmap at 0 FPS: same=%v fps=%v", bmpPaused == bmpWork, fpsPaused)
+	}
 }
 
 func TestBoardPostFadeTriggerAndExpandCollapse(t *testing.T) {

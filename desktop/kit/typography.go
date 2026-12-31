@@ -3,11 +3,22 @@ package kit
 import (
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/egoist/mygo/plugins/terminal"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+)
+
+const fontAttrCacheLimit = 64
+
+var (
+	uiFontAttrMu   sync.RWMutex
+	uiFontAttrMap  = make(map[config.FontSpec]s.Attr, 16)
+	termFontAttrMu sync.RWMutex
+	termFontMap    = make(map[config.FontSpec]s.Attr, 16)
+	tabularAttr    = s.Of(s.FontFeatures(TabularFeature), s.NoWrap(true))
 )
 
 const (
@@ -75,18 +86,32 @@ func NormalizeTerminalFont(spec config.FontSpec) config.FontSpec {
 
 func ApplyUIFont(spec config.FontSpec) s.Attr {
 	norm := NormalizeUIFont(spec)
-	attrs := make([]s.Attr, 0, 4)
-	if norm.Family != "" {
-		attrs = append(attrs, s.Font(norm.Family))
+	uiFontAttrMu.RLock()
+	if attr, ok := uiFontAttrMap[norm]; ok {
+		uiFontAttrMu.RUnlock()
+		return attr
 	}
-	attrs = append(attrs,
-		s.FontSize(norm.Size),
-		s.FontWeight(s.Weight(norm.Weight)),
-	)
-	if norm.LineHeight > 0 {
-		attrs = append(attrs, s.LineHeight(norm.LineHeight))
+	uiFontAttrMu.RUnlock()
+
+	var attr s.Attr
+	switch {
+	case norm.Family != "" && norm.LineHeight > 0:
+		attr = s.Of(s.Font(norm.Family), s.FontSize(norm.Size), s.FontWeight(s.Weight(norm.Weight)), s.LineHeight(norm.LineHeight))
+	case norm.Family != "":
+		attr = s.Of(s.Font(norm.Family), s.FontSize(norm.Size), s.FontWeight(s.Weight(norm.Weight)))
+	case norm.LineHeight > 0:
+		attr = s.Of(s.FontSize(norm.Size), s.FontWeight(s.Weight(norm.Weight)), s.LineHeight(norm.LineHeight))
+	default:
+		attr = s.Of(s.FontSize(norm.Size), s.FontWeight(s.Weight(norm.Weight)))
 	}
-	return s.Of(attrs...)
+
+	uiFontAttrMu.Lock()
+	if len(uiFontAttrMap) >= fontAttrCacheLimit {
+		clear(uiFontAttrMap)
+	}
+	uiFontAttrMap[norm] = attr
+	uiFontAttrMu.Unlock()
+	return attr
 }
 
 func ApplyUIFontTheme(th *ui.Theme, spec config.FontSpec) {
@@ -100,12 +125,26 @@ func ApplyUIFontTheme(th *ui.Theme, spec config.FontSpec) {
 
 func ApplyTerminalFont(spec config.FontSpec) s.Attr {
 	norm := NormalizeTerminalFont(spec)
-	return s.Of(
+	termFontAttrMu.RLock()
+	if attr, ok := termFontMap[norm]; ok {
+		termFontAttrMu.RUnlock()
+		return attr
+	}
+	termFontAttrMu.RUnlock()
+
+	attr := s.Of(
 		s.Font(norm.Family),
 		s.FontSize(norm.Size),
 		s.FontWeight(s.Weight(norm.Weight)),
 		s.LineHeight(norm.LineHeight),
 	)
+	termFontAttrMu.Lock()
+	if len(termFontMap) >= fontAttrCacheLimit {
+		clear(termFontMap)
+	}
+	termFontMap[norm] = attr
+	termFontAttrMu.Unlock()
+	return attr
 }
 
 func ToTerminalFont(spec config.FontSpec) terminal.Font {
@@ -119,7 +158,7 @@ func ToTerminalFont(spec config.FontSpec) terminal.Font {
 }
 
 func TabularStyle() s.Attr {
-	return s.Of(s.FontFeatures(TabularFeature), s.NoWrap(true))
+	return tabularAttr
 }
 
 func TabularText[V ui.StringValue](text V, extra ...s.Attr) ui.Element {

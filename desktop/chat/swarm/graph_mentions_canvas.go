@@ -220,12 +220,36 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			(py - math.Float32frombits(offYBits.Load())) / sc
 	}
 
-	buildCurrentGraph := func() swarmcore.MentionsGraph {
-		return swarmcore.BuildMentionsGraph(st.Snapshot.Peek(), swarmcore.GraphOptions{
+	type mentionsCacheKey struct {
+		rev         uint64
+		totalPosts  int
+		memberCount int
+		opts        swarmcore.GraphOptions
+	}
+	var (
+		hasCache     bool
+		cachedKey    mentionsCacheKey
+		cachedLayout mentionsLayout
+	)
+	getMentionsLayout := func() mentionsLayout {
+		snap := st.Snapshot.Peek()
+		opts := swarmcore.GraphOptions{
 			MaxSeq:       st.GraphSeq.Peek(),
 			HideInactive: st.GraphHideInactive.Peek(),
 			ExpandAll:    st.GraphExpandAll.Peek(),
-		})
+		}
+		key := mentionsCacheKey{
+			rev:         snap.Revision,
+			totalPosts:  snap.TotalPosts,
+			memberCount: len(snap.Members),
+			opts:        opts,
+		}
+		if !hasCache || cachedKey != key {
+			cachedLayout = computeMentionsLayout(swarmcore.BuildMentionsGraph(snap, opts))
+			cachedKey = key
+			hasCache = true
+		}
+		return cachedLayout
 	}
 
 	canvas := ui.Box().Role(ui.RoleRegion).Label("Swarm mentions graph").Style(
@@ -233,12 +257,13 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		s.Height(s.Fill),
 		s.Cursor(s.CursorPointer),
 	)
+	isPaused := bindWindowMotionPause(canvas)
 	canvas.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerMove || ev.Kind == ui.PointerPress {
 			lastX, lastY = ev.X, ev.Y
 			hasPtr = true
 			lx, ly := toLayout(ev.X, ev.Y)
-			layout := computeMentionsLayout(buildCurrentGraph())
+			layout := getMentionsLayout()
 			if hit, ok := layout.hitTestNode(lx, ly); ok {
 				if st.GraphHoveredNode.Peek() != hit {
 					st.GraphHoveredNode.Set(hit)
@@ -253,15 +278,14 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			return
 		}
 		lx, ly := toLayout(lastX, lastY)
-		layout := computeMentionsLayout(buildCurrentGraph())
+		layout := getMentionsLayout()
 		if hit, ok := layout.hitTestNode(lx, ly); ok {
 			selectWorkerAction(st, actions, hit)
 		}
 	})
 
 	canvas.Draw(func(pa *ui.Painter, box ui.Rect) {
-		g := buildCurrentGraph()
-		layout := computeMentionsLayout(g)
+		layout := getMentionsLayout()
 		hovered := st.GraphHoveredNode.Peek()
 		sc := min(float32(1.05), min(box.W/max(layout.width, 1), box.H/max(layout.height, 1)))
 		if sc <= 0 {
@@ -274,9 +298,10 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		offYBits.Store(math.Float32bits(offY))
 
 		snap := st.Snapshot.Peek()
+		paused := isPaused != nil && isPaused()
 		m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 		pa.Transform(m, func() {
-			paintMentionsScene(pa, t, snap, layout, hovered)
+			paintMentionsScene(pa, t, snap, layout, hovered, paused)
 		})
 	})
 
@@ -287,7 +312,7 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 	ui.Watch(st.GraphHoveredNode.Get, func(_, _ string) { canvas.Repaint() })
 }
 
-func paintMentionsScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, layout mentionsLayout, hovered string) {
+func paintMentionsScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, layout mentionsLayout, hovered string, paused bool) {
 	p := t.Palette
 	for _, eg := range layout.edges {
 		isHi := eg.edge.JustSent || (hovered != "" && (eg.edge.From == hovered || eg.edge.To == hovered))
@@ -331,7 +356,7 @@ func paintMentionsScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, l
 		strokeRoundedRect(pa, r, rad, 1.3, borderCol)
 
 		mem := resolveMemberOrDefault(snap, pl.node.Name, pl.node.Group)
-		PaintMemberAvatar(pa, r.X+16, r.Y+r.H/2, 18, p, mem, false)
+		paintAvatarResolved(pa, r.X+16, r.Y+r.H/2, 18, p, mem.Name, resolveAvatarState(mem), false, paused)
 		dotCol := kit.Color(p.TextSub)
 		if pl.node.Group == swarmcore.GroupActive {
 			dotCol = kit.Color(p.StatusGreen.Solid())

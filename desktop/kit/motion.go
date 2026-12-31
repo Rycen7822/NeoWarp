@@ -1,8 +1,10 @@
 package kit
 
 import (
+	"runtime"
 	"sync"
 	"time"
+	"weak"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -258,7 +260,7 @@ type (
 		instant bool
 	}
 	localAnimKey struct {
-		ctx *ui.Context
+		ctx weak.Pointer[ui.Context]
 		key any
 	}
 	localScalarAnim struct {
@@ -279,19 +281,24 @@ type (
 )
 
 var (
-	matchedSlideCache     sync.Map
+	matchedSlideMu        sync.RWMutex
+	matchedSlideCache     = make(map[matchedCacheKey]s.Attr, 32)
 	projectsActiveSlide   = cachedMatchedSlide(projectsActiveMatch{}, true, false)
 	projectsActiveInstant = cachedMatchedSlide(projectsActiveMatch{}, true, true)
 	botsActiveSlide       = cachedMatchedSlide(botsActiveMatch{}, true, false)
 	botsActiveInstant     = cachedMatchedSlide(botsActiveMatch{}, true, true)
 
-	localAnimMu      sync.Mutex
-	localAnimStamp   uint64
-	localScalarAnims = map[localAnimKey]*localScalarAnim{}
-	localRectAnims   = map[localAnimKey]*localRectAnim{}
+	localAnimMu         sync.Mutex
+	localAnimStamp      uint64
+	localAnimRegistered = map[weak.Pointer[ui.Context]]struct{}{}
+	localScalarAnims    = map[localAnimKey]*localScalarAnim{}
+	localRectAnims      = map[localAnimKey]*localRectAnim{}
 )
 
-const localAnimMaxEntries = 512
+const (
+	localAnimMaxEntries    = 512
+	matchedSlideMaxEntries = 256
+)
 
 func ProjectsActiveSlide() s.Attr { return projectsActiveSlide }
 
@@ -323,13 +330,45 @@ func easeOutCubic(t float32) float32 {
 	return 1 - inv*inv*inv
 }
 
+func cleanupLocalAnimsForContext(wp weak.Pointer[ui.Context]) {
+	localAnimMu.Lock()
+	delete(localAnimRegistered, wp)
+	for k := range localScalarAnims {
+		if k.ctx == wp {
+			delete(localScalarAnims, k)
+		}
+	}
+	for k := range localRectAnims {
+		if k.ctx == wp {
+			delete(localRectAnims, k)
+		}
+	}
+	localAnimMu.Unlock()
+}
+
+func makeLocalAnimKeyLocked(ctx *ui.Context, key any) localAnimKey {
+	if ctx == nil {
+		return localAnimKey{key: key}
+	}
+	wp := weak.Make(ctx)
+	if _, ok := localAnimRegistered[wp]; !ok {
+		localAnimRegistered[wp] = struct{}{}
+		runtime.AddCleanup(ctx, cleanupLocalAnimsForContext, wp)
+	}
+	return localAnimKey{ctx: wp, key: key}
+}
+
 func evictLocalAnimsLocked[V interface{ getStamp() uint64 }](m map[localAnimKey]V) {
 	if len(m) < localAnimMaxEntries {
 		return
 	}
+	var zeroWP weak.Pointer[ui.Context]
 	for k := range m {
-		if k.ctx != nil && !isLiveContext(k.ctx) {
-			delete(m, k)
+		if k.ctx != zeroWP {
+			if c := k.ctx.Value(); c == nil || !isLiveContext(c) {
+				delete(m, k)
+				delete(localAnimRegistered, k.ctx)
+			}
 		}
 	}
 	for len(m) >= localAnimMaxEntries {
@@ -353,9 +392,9 @@ func prepareLocalScalarAnim(ctx *ui.Context, key any, target float32) {
 	if key == nil {
 		return
 	}
-	lk := localAnimKey{ctx: ctx, key: key}
 	localAnimMu.Lock()
 	defer localAnimMu.Unlock()
+	lk := makeLocalAnimKeyLocked(ctx, key)
 	localAnimStamp++
 	if a, ok := localScalarAnims[lk]; ok {
 		a.stamp = localAnimStamp
@@ -377,7 +416,11 @@ func sampleLocalScalarAnim(pa *ui.Painter, ctx *ui.Context, key any, fallback fl
 	if key == nil {
 		return fallback
 	}
-	lk := localAnimKey{ctx: ctx, key: key}
+	var wp weak.Pointer[ui.Context]
+	if ctx != nil {
+		wp = weak.Make(ctx)
+	}
+	lk := localAnimKey{ctx: wp, key: key}
 	localAnimMu.Lock()
 	defer localAnimMu.Unlock()
 	a, ok := localScalarAnims[lk]
@@ -411,9 +454,9 @@ func sampleLocalRectAnim(
 	if key == nil {
 		return target
 	}
-	lk := localAnimKey{ctx: ctx, key: key}
 	localAnimMu.Lock()
 	defer localAnimMu.Unlock()
+	lk := makeLocalAnimKeyLocked(ctx, key)
 	localAnimStamp++
 	a, ok := localRectAnims[lk]
 	if !ok {
@@ -500,9 +543,12 @@ func BindDelayedBool(src func() bool, delay time.Duration) *ui.Signal[bool] {
 
 func cachedMatchedSlide(key any, pose, instant bool) s.Attr {
 	ck := matchedCacheKey{key: key, pose: pose, instant: instant}
-	if cached, ok := matchedSlideCache.Load(ck); ok {
-		return cached.(s.Attr)
+	matchedSlideMu.RLock()
+	if cached, ok := matchedSlideCache[ck]; ok {
+		matchedSlideMu.RUnlock()
+		return cached
 	}
+	matchedSlideMu.RUnlock()
 	dur := 160 * time.Millisecond
 	if instant {
 		dur = -1
@@ -515,6 +561,15 @@ func cachedMatchedSlide(key any, pose, instant bool) s.Attr {
 		Match:     key,
 		Animation: ui.Animation{Duration: dur, Ease: EaseInOut},
 	})
-	actual, _ := matchedSlideCache.LoadOrStore(ck, attr)
-	return actual.(s.Attr)
+	matchedSlideMu.Lock()
+	if existing, ok := matchedSlideCache[ck]; ok {
+		matchedSlideMu.Unlock()
+		return existing
+	}
+	if len(matchedSlideCache) >= matchedSlideMaxEntries {
+		clear(matchedSlideCache)
+	}
+	matchedSlideCache[ck] = attr
+	matchedSlideMu.Unlock()
+	return attr
 }

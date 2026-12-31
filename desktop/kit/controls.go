@@ -2,13 +2,26 @@ package kit
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+)
+
+type monoMicroKey struct {
+	uiFont     config.FontSpec
+	termFamily string
+	ascii      bool
+}
+
+var (
+	monoMicroMu  sync.RWMutex
+	monoMicroMap = make(map[monoMicroKey]s.Attr, 16)
 )
 
 const (
@@ -138,25 +151,46 @@ func IsASCII(text string) bool {
 
 // MonoMicroAttrs applies tabular monospace micro-typography for ASCII and UI sans for non-ASCII.
 func MonoMicroAttrs(t Tokens, text string) s.Attr {
-	t = ResolveTokens(t)
-	if !IsASCII(text) {
-		return s.Of(
-			ApplyUIFont(t.UIFont),
-			s.FontSize(CompactFontSize(t.UIFont)),
+	ascii := IsASCII(text)
+	uiNorm := NormalizeUIFont(t.UIFont)
+	fam := ""
+	if ascii {
+		fam = strings.TrimSpace(t.TerminalFont.Family)
+		if fam == "" {
+			fam = "Cascadia Mono"
+		}
+	}
+	key := monoMicroKey{uiFont: uiNorm, termFamily: fam, ascii: ascii}
+	monoMicroMu.RLock()
+	if attr, ok := monoMicroMap[key]; ok {
+		monoMicroMu.RUnlock()
+		return attr
+	}
+	monoMicroMu.RUnlock()
+
+	var attr s.Attr
+	if !ascii {
+		attr = s.Of(
+			ApplyUIFont(uiNorm),
+			s.FontSize(CompactFontSize(uiNorm)),
+			s.FontWeight(s.Medium),
+			s.FontFeatures(TabularFeature),
+		)
+	} else {
+		attr = s.Of(
+			s.Font(fam),
+			s.FontSize(max(CompactFontSize(uiNorm)-1, MicroFontMinSize)),
 			s.FontWeight(s.Medium),
 			s.FontFeatures(TabularFeature),
 		)
 	}
-	fam := strings.TrimSpace(t.TerminalFont.Family)
-	if fam == "" {
-		fam = "Cascadia Mono"
+	monoMicroMu.Lock()
+	if len(monoMicroMap) >= fontAttrCacheLimit {
+		clear(monoMicroMap)
 	}
-	return s.Of(
-		s.Font(fam),
-		s.FontSize(max(CompactFontSize(t.UIFont)-1, MicroFontMinSize)),
-		s.FontWeight(s.Medium),
-		s.FontFeatures(TabularFeature),
-	)
+	monoMicroMap[key] = attr
+	monoMicroMu.Unlock()
+	return attr
 }
 
 // MicroLabel renders a muted section/field label (uppercase monospace for ASCII, UI sans for non-ASCII).
@@ -286,7 +320,8 @@ func Button(props ButtonProps) ui.Element {
 		}
 	}
 
-	attrs := []s.Attr{
+	attrs := make([]s.Attr, 0, 16)
+	attrs = append(attrs,
 		s.Align(s.Center),
 		s.Justify(s.Center),
 		s.Gap(5),
@@ -298,25 +333,22 @@ func Button(props ButtonProps) ui.Element {
 		s.TextColor(fg),
 		s.NoShrink(true),
 		focusAttr,
-	}
+	)
 	if props.Disabled {
 		attrs = append(attrs, s.Opacity(0.45))
 	} else {
-		hoverAttrs := []s.Attr{s.Background(hoverBg)}
-		pressAttrs := []s.Attr{s.Background(pressedBg), s.Scale(0.97)}
+		var hoverAttr, pressAttr s.Attr
 		if props.Variant == ButtonPrimary {
-			hoverAttrs = append(hoverAttrs, s.BorderColor(hoverBg))
-			pressAttrs = append(pressAttrs, s.BorderColor(pressedBg))
+			hoverAttr = s.Hover(s.Background(hoverBg), s.BorderColor(hoverBg))
+			pressAttr = s.Pressed(s.Background(pressedBg), s.Scale(0.97), s.BorderColor(pressedBg))
 		} else if props.Variant == ButtonGhost {
-			hoverAttrs = append(hoverAttrs, s.TextColor(Color(p.TextMain)))
+			hoverAttr = s.Hover(s.Background(hoverBg), s.TextColor(Color(p.TextMain)))
+			pressAttr = s.Pressed(s.Background(pressedBg), s.Scale(0.97))
+		} else {
+			hoverAttr = s.Hover(s.Background(hoverBg))
+			pressAttr = s.Pressed(s.Background(pressedBg), s.Scale(0.97))
 		}
-		attrs = append(
-			attrs,
-			s.Cursor(s.CursorPointer),
-			s.Hover(hoverAttrs...),
-			s.Pressed(pressAttrs...),
-			ButtonPressMotion(),
-		)
+		attrs = append(attrs, s.Cursor(s.CursorPointer), hoverAttr, pressAttr, ButtonPressMotion())
 	}
 
 	a11y := props.Label
@@ -403,6 +435,17 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 		s.BorderWidth(sep),
 		s.BorderColor(Color(p.Outline).Alpha(0.65)),
 	)
+	hoverBg := Color(p.Surface2)
+	pressedBg := Color(p.Neutral4)
+	if p.Raw.IsLight {
+		hoverBg = Color(p.Surface1)
+		pressedBg = Color(p.Surface3)
+	}
+	inactiveHoverAttr := s.Hover(s.Background(hoverBg), s.TextColor(Color(p.TextMain)))
+	inactivePressAttr := s.Pressed(s.Background(pressedBg))
+	uiFontAttr := ApplyUIFont(t.UIFont)
+	compactSizeAttr := s.FontSize(CompactFontSize(t.UIFont))
+	focusRingAttr := FocusRingShadow(t)
 	track.Children(func() {
 		for _, opt := range props.Options {
 			item := opt
@@ -423,7 +466,8 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				fg = Color(p.TextMain)
 				weight = s.Medium
 			}
-			attrs := []s.Attr{
+			attrs := make([]s.Attr, 0, 17)
+			attrs = append(attrs,
 				s.Position(s.Relative),
 				s.MinHeight(itemMinH),
 				s.Align(s.Center),
@@ -437,21 +481,12 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				s.TextColor(fg),
 				s.NoShrink(true),
 				HoverColorMotion(),
-				FocusRingShadow(t),
-			}
+				focusRingAttr,
+			)
 			if item.Disabled {
 				attrs = append(attrs, s.Opacity(0.45))
 			} else if !active {
-				hoverBg := Color(p.Surface2)
-				pressedBg := Color(p.Neutral4)
-				if p.Raw.IsLight {
-					hoverBg = Color(p.Surface1)
-					pressedBg = Color(p.Surface3)
-				}
-				attrs = append(attrs, s.Cursor(s.CursorPointer), s.Hover(
-					s.Background(hoverBg),
-					s.TextColor(Color(p.TextMain)),
-				), s.Pressed(s.Background(pressedBg)))
+				attrs = append(attrs, s.Cursor(s.CursorPointer), inactiveHoverAttr, inactivePressAttr)
 			} else {
 				attrs = append(attrs, s.Cursor(s.CursorPointer))
 			}
@@ -474,8 +509,8 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 					icons.Render(item.Icon, iconSz)
 				}
 				ui.Text(item.Label).Style(
-					ApplyUIFont(t.UIFont),
-					s.FontSize(CompactFontSize(t.UIFont)),
+					uiFontAttr,
+					compactSizeAttr,
 					s.FontWeight(weight),
 					s.TextColor(fg),
 					s.NoWrap(true),

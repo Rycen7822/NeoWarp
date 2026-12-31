@@ -122,19 +122,11 @@ func (l *loopState) protect(now, until float64) {
 	}
 }
 
-func (l *loopState) pose(now float64, in appearanceInput) Pose {
-	const eps = 1e-9
+func (l *loopState) pose(now float64, in appearanceInput, pb *poseBuilder) Pose {
 	in.idleOffset = l.idleOffset
-	in.suppressBlink = func(onset float64) bool {
-		t := now + onset
-		for _, g := range l.guards {
-			if t >= g.from-eps && t <= g.until+eps {
-				return true
-			}
-		}
-		return false
-	}
-	return l.clip.pose(now-l.startedAt, in)
+	in.guards = l.guards
+	in.now = now
+	return l.clip.pose(now-l.startedAt, in, pb)
 }
 
 type departureState struct {
@@ -171,6 +163,8 @@ type Engine struct {
 	active     *loopState
 	departure  *departureState
 	gesture    *gestureRun
+	pb         poseBuilder
+	eyes       eyeScratch
 }
 
 // NewEngine initializes a Bloub playback engine at nowSec.
@@ -232,7 +226,7 @@ func (e *Engine) appearanceAt(now float64, rest Face) appearanceInput {
 
 func (e *Engine) stateAt(now float64, rest Face, prev *departureState) Pose {
 	in := e.appearanceAt(now, rest)
-	arriving := e.active.pose(now, in)
+	arriving := e.active.pose(now, in, &e.pb)
 	if prev == nil {
 		return arriving
 	}
@@ -240,7 +234,7 @@ func (e *Engine) stateAt(now float64, rest Face, prev *departureState) Pose {
 	if prev.snapshot != nil {
 		leaving = prev.snapshot.at(arriving.Gaze)
 	} else {
-		leaving = prev.loop.pose(now, in)
+		leaving = prev.loop.pose(now, in, &e.pb)
 	}
 	return blendPoses(leaving, arriving, ease(now, e.active.startedAt, e.active.morphEnd))
 }
@@ -269,14 +263,14 @@ func (e *Engine) visibleAt(now float64, base Pose) Pose {
 	elapsed := now - action.startedAt
 	phase := elapsed / action.duration
 	accent := action.clip.pose(phase*action.clip.duration, appearanceInput{
-		face:       base.Face,
-		character:  action.character,
-		hasStance:  true,
-		stance:     base.Stance,
-		footOffset: func() float64 { return footOffset(e.shape, base.Stance) },
-		direction:  action.direction,
-		look:       e.look,
-	})
+		face:      base.Face,
+		character: action.character,
+		hasStance: true,
+		stance:    base.Stance,
+		shape:     e.shape,
+		direction: action.direction,
+		look:      e.look,
+	}, &e.pb)
 	if action.interrupted != nil && elapsed < action.handoffDur {
 		u := ramp(elapsed, 0, action.handoffDur)
 		return blendPoses(action.interrupted.at(base.Gaze), accent, u*u*(3-2*u))
@@ -297,7 +291,7 @@ func (e *Engine) SetState(next StateID, now float64) {
 	if playing != nil || prev != nil || (fade != nil && fade.captured != nil) {
 		if clip.morph > 0 {
 			vis := e.visibleAt(now, e.loopAt(now, prev))
-			incGaze := incoming.pose(now, e.appearanceAt(now, e.character)).Gaze
+			incGaze := incoming.pose(now, e.appearanceAt(now, e.character), &e.pb).Gaze
 			e.departure = &departureState{
 				snapshot:   &capturedPose{pose: vis, reference: incGaze},
 				hasGesture: playing != nil || (prev != nil && prev.hasGesture),
@@ -437,7 +431,7 @@ func (e *Engine) Sample(nowSec, cssSize float64) Frame {
 	return Frame{
 		Transform: tf,
 		Shape:     e.shape,
-		Eyes:      fitEyes(face, e.shape),
+		Eyes:      fitEyesInto(face, e.shape, &e.eyes),
 	}
 }
 

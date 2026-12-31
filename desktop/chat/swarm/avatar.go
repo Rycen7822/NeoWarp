@@ -1,7 +1,6 @@
 package swarm
 
 import (
-	"hash/fnv"
 	"image"
 	"math"
 	"strings"
@@ -22,8 +21,10 @@ const (
 	avatarIdleIntervalMS   = int64(33)
 	avatarDrawOverscan     = float32(1.16)
 	avatarRetiredOpacity   = 0.72
-	maxCachedActors        = 128
-	maxCachedSprites       = 256
+	maxCachedActors        = 64
+	maxCachedSprites       = 96
+	staleAvatarTTLMS       = int64(90_000)
+	staleSweepThreshold    = 32
 )
 
 func isMemberActive(m swarmcore.Member) bool {
@@ -38,9 +39,9 @@ func isMemberRetired(m swarmcore.Member) bool {
 		strings.EqualFold(m.Phase, "KILLED") || strings.EqualFold(m.WakeMode, "stopped")
 }
 
-func containsAny(s string, subs ...string) bool {
-	for _, sub := range subs {
-		if strings.Contains(s, sub) {
+func containsAnyFold(s string, lowerSubs ...string) bool {
+	for _, sub := range lowerSubs {
+		if containsFold(s, sub) {
 			return true
 		}
 	}
@@ -51,20 +52,20 @@ func memberAgentState(m swarmcore.Member) bloub.StateID {
 	if isMemberRetired(m) {
 		return bloub.StateSleep
 	}
-	act := strings.ToLower(strings.TrimSpace(m.CurrentAction))
+	act := strings.TrimSpace(m.CurrentAction)
 	if isMemberActive(m) {
 		switch {
-		case containsAny(act, "post", "spawn", "kill", "message", "speak", "reply"):
+		case containsAnyFold(act, "post", "spawn", "kill", "message", "speak", "reply"):
 			return bloub.StateSpeak
-		case m.InReview || containsAny(act, "think", "search", "plan", "review", "audit", "read board"):
+		case m.InReview || containsAnyFold(act, "think", "search", "plan", "review", "audit", "read board"):
 			return bloub.StateThink
-		case strings.Contains(act, "wait"):
+		case containsFold(act, "wait"):
 			return bloub.StateListen
 		default:
 			return bloub.StateWork
 		}
 	}
-	if m.Group == swarmcore.GroupStandingBy && (m.WaitSince > 0 || strings.EqualFold(m.WakeMode, "waiting") || strings.Contains(act, "wait")) {
+	if m.Group == swarmcore.GroupStandingBy && (m.WaitSince > 0 || strings.EqualFold(m.WakeMode, "waiting") || containsFold(act, "wait")) {
 		return bloub.StateListen
 	}
 	if m.Group == swarmcore.GroupCoordinator && strings.EqualFold(m.WakeMode, "waiting") {
@@ -81,10 +82,17 @@ func resolveMemberOrDefault(snap swarmcore.Snapshot, name string, fallbackGroup 
 }
 
 func normalizeMemberKey(name string) string {
-	if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
-		return key
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "agent"
 	}
-	return "agent"
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return strings.ToLower(trimmed)
+		}
+	}
+	return trimmed
 }
 
 func splitMix64(x uint64) uint64 {
@@ -95,9 +103,17 @@ func splitMix64(x uint64) uint64 {
 }
 
 func hashMemberName64(name string) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(normalizeMemberKey(name)))
-	return h.Sum64()
+	key := normalizeMemberKey(name)
+	const (
+		offset64 = uint64(14695981039346656037)
+		prime64  = uint64(1099511628211)
+	)
+	h := offset64
+	for i := 0; i < len(key); i++ {
+		h ^= uint64(key[i])
+		h *= prime64
+	}
+	return h
 }
 
 func memberIdentity(name string) (bloub.ShapeID, bloub.ColorID) {
@@ -224,6 +240,7 @@ type spriteSlot struct {
 	lastRenderMS int64
 	lastState    bloub.StateID
 	lastReduce   bool
+	lastFrameSig uint64
 	lastTouchMS  int64
 }
 
@@ -253,6 +270,51 @@ func resolveAvatarState(m swarmcore.Member) memberAvatarState {
 	}
 }
 
+func framePoseSignature(f bloub.Frame, cssSize float32) uint64 {
+	const (
+		offset64 = uint64(14695981039346656037)
+		prime64  = uint64(1099511628211)
+	)
+	mix := func(h, v uint64) uint64 {
+		h ^= v
+		return h * prime64
+	}
+	q := func(v float64) uint64 {
+		return uint64(int64(math.Round(v * 2048.0)))
+	}
+	h := offset64
+	h = mix(h, uint64(math.Round(float64(cssSize)*16.0)))
+	h = mix(h, q(f.Transform.X))
+	h = mix(h, q(f.Transform.Y))
+	h = mix(h, q(f.Transform.ScaleX))
+	h = mix(h, q(f.Transform.ScaleY))
+	h = mix(h, q(f.Transform.Roll))
+	h = mix(h, uint64(len(f.Eyes)))
+	for _, ey := range f.Eyes {
+		n := len(ey.Points)
+		h = mix(h, uint64(n))
+		step := max(1, n/8)
+		for i := 0; i < n; i += step {
+			pt := ey.Points[i]
+			h = mix(h, q(pt.X))
+			h = mix(h, q(pt.Y))
+		}
+	}
+	return h
+}
+
+func sweepStale[K comparable, V any](m map[K]V, nowMS, ttlMS int64, touchMS func(V) int64) {
+	if len(m) < staleSweepThreshold {
+		return
+	}
+	cutoff := nowMS - ttlMS
+	for k, v := range m {
+		if touchMS(v) < cutoff {
+			delete(m, k)
+		}
+	}
+}
+
 func (c *avatarCache) renderSprite(
 	name string,
 	av memberAvatarState,
@@ -262,12 +324,25 @@ func (c *avatarCache) renderSprite(
 	nowMS int64,
 	reduceMotion bool,
 ) (*ui.Bitmap, float32) {
+	return c.renderSpritePaused(name, av, cssSize, pxSize, dark, nowMS, reduceMotion, false)
+}
+
+func (c *avatarCache) renderSpritePaused(
+	name string,
+	av memberAvatarState,
+	cssSize float32,
+	pxSize int,
+	dark bool,
+	nowMS int64,
+	reduceMotion bool,
+	paused bool,
+) (*ui.Bitmap, float32) {
 	key := normalizeMemberKey(name)
 	nowSec := float64(nowMS) / 1000.0
 
 	var fps float32
 	var minIntervalMS int64
-	if !reduceMotion && av.state != bloub.StateSleep {
+	if !paused && !reduceMotion && av.state != bloub.StateSleep {
 		if av.working {
 			fps = avatarActiveFPS
 			minIntervalMS = avatarActiveIntervalMS
@@ -282,6 +357,7 @@ func (c *avatarCache) renderSprite(
 
 	actor := c.actors[key]
 	if actor == nil {
+		sweepStale(c.actors, nowMS, staleAvatarTTLMS, func(v *avatarActor) int64 { return v.lastTouchMS })
 		if len(c.actors) >= maxCachedActors {
 			evictOldest(c.actors, func(v *avatarActor) int64 { return v.lastTouchMS })
 		}
@@ -293,6 +369,7 @@ func (c *avatarCache) renderSprite(
 	sk := spriteKey{member: key, pxSize: pxSize, dark: dark, retired: av.retired}
 	slot := c.sprites[sk]
 	if slot == nil {
+		sweepStale(c.sprites, nowMS, staleAvatarTTLMS, func(v *spriteSlot) int64 { return v.lastTouchMS })
 		if len(c.sprites) >= maxCachedSprites {
 			evictOldest(c.sprites, func(v *spriteSlot) int64 { return v.lastTouchMS })
 		}
@@ -300,6 +377,10 @@ func (c *avatarCache) renderSprite(
 		c.sprites[sk] = slot
 	}
 	slot.lastTouchMS = nowMS
+
+	if paused && slot.rendered && slot.lastState == av.state && slot.lastReduce == reduceMotion {
+		return slot.bmp, 0
+	}
 
 	due := !slot.rendered || slot.lastState != av.state || slot.lastReduce != reduceMotion ||
 		(minIntervalMS > 0 && nowMS-slot.lastRenderMS >= minIntervalMS)
@@ -313,6 +394,11 @@ func (c *avatarCache) renderSprite(
 		sampleSec = bloub.PosterTime(av.state)
 	}
 	frame := actor.engine.Sample(sampleSec, float64(cssSize))
+	sig := framePoseSignature(frame, cssSize)
+	if slot.rendered && slot.lastState == av.state && slot.lastReduce == reduceMotion && slot.lastFrameSig == sig {
+		slot.lastRenderMS = nowMS
+		return slot.bmp, fps
+	}
 
 	slot.bufIdx = 1 - slot.bufIdx
 	dst := slot.bufs[slot.bufIdx]
@@ -339,6 +425,7 @@ func (c *avatarCache) renderSprite(
 	slot.lastRenderMS = nowMS
 	slot.lastState = av.state
 	slot.lastReduce = reduceMotion
+	slot.lastFrameSig = sig
 	return slot.bmp, fps
 }
 
@@ -366,6 +453,23 @@ func quantizeAvatarPixels(drawSize, scale float32) int {
 	return px + (px & 1)
 }
 
+func bindWindowMotionPause(el ui.Element) func() bool {
+	c := ui.Current()
+	if c == nil {
+		return nil
+	}
+	active := c.WindowActive()
+	hidden := c.WindowHidden()
+	ui.Watch(func() bool {
+		return hidden.Get() || !active.Get()
+	}, func(_, _ bool) {
+		el.Repaint()
+	})
+	return func() bool {
+		return hidden.Peek() || !active.Peek()
+	}
+}
+
 // PaintAvatar draws a Bloub Matrix avatar for a swarm member at (cx, cy).
 func PaintAvatar(
 	p *ui.Painter,
@@ -386,7 +490,7 @@ func PaintMemberAvatar(
 	m swarmcore.Member,
 	showBadge bool,
 ) {
-	paintAvatarResolved(p, cx, cy, size, pal, m.Name, resolveAvatarState(m), showBadge)
+	paintAvatarResolved(p, cx, cy, size, pal, m.Name, resolveAvatarState(m), showBadge, false)
 }
 
 func paintAvatarResolved(
@@ -396,15 +500,23 @@ func paintAvatarResolved(
 	name string,
 	av memberAvatarState,
 	showBadge bool,
+	paused bool,
 ) {
 	if size <= 0 || p == nil {
 		return
 	}
 	drawSize := size * avatarDrawOverscan
+	drawRect := ui.Rect{X: cx - drawSize/2, Y: cy - drawSize/2, W: drawSize, H: drawSize}
+	vis := p.Visible()
+	if vis.W <= 0 || vis.H <= 0 ||
+		drawRect.X+drawRect.W <= vis.X || drawRect.X >= vis.X+vis.W ||
+		drawRect.Y+drawRect.H <= vis.Y || drawRect.Y >= vis.Y+vis.H {
+		return
+	}
 	pxSize := quantizeAvatarPixels(drawSize, p.Scale())
-	bmp, fps := swarmAvatars.renderSprite(name, av, drawSize, pxSize, !pal.Raw.IsLight, p.Now().UnixMilli(), p.ReduceMotion())
+	bmp, fps := swarmAvatars.renderSpritePaused(name, av, drawSize, pxSize, !pal.Raw.IsLight, p.Now().UnixMilli(), p.ReduceMotion(), paused)
 	if bmp != nil {
-		p.Image(bmp, ui.Rect{X: cx - drawSize/2, Y: cy - drawSize/2, W: drawSize, H: drawSize}, ui.Contain)
+		p.Image(bmp, drawRect, ui.Contain)
 	}
 	if fps > 0 {
 		p.AnimationFrameRate(fps)
@@ -423,8 +535,10 @@ func renderMemberAvatarBox(t kit.Tokens, m swarmcore.Member, size float32, showB
 	pal := t.Palette
 	av := resolveAvatarState(m)
 	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	isPaused := bindWindowMotionPause(box)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, m.Name, av, showBadge)
+		paused := isPaused != nil && isPaused()
+		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, m.Name, av, showBadge, paused)
 	})
 }
 
@@ -434,9 +548,11 @@ func renderReactiveAvatarBox(t kit.Tokens, st *PanelState, name string, size flo
 		return resolveAvatarState(resolveMemberOrDefault(st.Snapshot.Get(), name, ""))
 	})
 	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	isPaused := bindWindowMotionPause(box)
 	ui.Watch(stateMemo.Get, func(_, _ memberAvatarState) { box.Repaint() })
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, stateMemo.Peek(), showBadge)
+		paused := isPaused != nil && isPaused()
+		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, stateMemo.Peek(), showBadge, paused)
 	})
 }
 
@@ -461,15 +577,17 @@ func renderAllTeamAvatarBox(t kit.Tokens, members []swarmcore.Member, size float
 		s.BorderColor(kit.Color(pal.Outline)),
 		s.NoShrink(true),
 	)
+	isPaused := bindWindowMotionPause(box)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		if len(picks) == 0 {
 			return
 		}
+		paused := isPaused != nil && isPaused()
 		half := (min(r.W, r.H) - 6) / 2
 		for i, m := range picks {
 			cx := r.X + 3 + half/2 + float32(i%2)*half
 			cy := r.Y + 3 + half/2 + float32(i/2)*half
-			PaintMemberAvatar(p, cx, cy, half-1, pal, m, false)
+			paintAvatarResolved(p, cx, cy, half-1, pal, m.Name, resolveAvatarState(m), false, paused)
 		}
 	})
 }

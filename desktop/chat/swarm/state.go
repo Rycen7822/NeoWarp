@@ -521,10 +521,56 @@ func (st *PanelState) ImportSnapshot(snap PanelSnapshot) {
 	}
 }
 
+func containsFold(haystack, lowerNeedle string) bool {
+	if lowerNeedle == "" {
+		return true
+	}
+	if len(lowerNeedle) > len(haystack) {
+		return false
+	}
+	for i := 0; i < len(lowerNeedle); i++ {
+		if lowerNeedle[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(haystack), lowerNeedle)
+		}
+	}
+	first := lowerNeedle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(haystack) - len(lowerNeedle)
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < len(lowerNeedle); j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 func findMember(snap swarmcore.Snapshot, nameOrID string) (swarmcore.Member, bool) {
 	needle := strings.TrimSpace(nameOrID)
 	for _, m := range snap.Members {
-		if strings.EqualFold(m.Name, needle) || (m.ConversationID != "" && m.ConversationID == needle) {
+		if m.Name == needle || (m.ConversationID != "" && m.ConversationID == needle) {
+			return m, true
+		}
+	}
+	for _, m := range snap.Members {
+		if strings.EqualFold(m.Name, needle) {
 			return m, true
 		}
 	}
@@ -542,7 +588,7 @@ func coordinatorLastReadSeq(snap swarmcore.Snapshot) int {
 
 func filterBoardPosts(posts []swarmcore.Post, query, actor string, briefOnly bool) []swarmcore.Post {
 	q := strings.ToLower(strings.TrimSpace(query))
-	a := strings.ToLower(strings.TrimSpace(actor))
+	a := strings.TrimSpace(actor)
 	if q == "" && a == "" && !briefOnly {
 		return posts
 	}
@@ -566,10 +612,10 @@ func filterBoardPosts(posts []swarmcore.Post, query, actor string, briefOnly boo
 			}
 		}
 		if q != "" {
-			if !strings.Contains(strings.ToLower(p.Text), q) &&
-				!strings.Contains(strings.ToLower(p.Agent), q) &&
+			if !containsFold(p.Text, q) &&
+				!containsFold(p.Agent, q) &&
 				!slices.ContainsFunc(p.Recipients, func(r string) bool {
-					return strings.Contains(strings.ToLower(r), q)
+					return containsFold(r, q)
 				}) {
 				continue
 			}

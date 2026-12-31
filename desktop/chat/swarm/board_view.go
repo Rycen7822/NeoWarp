@@ -1,9 +1,10 @@
 package swarm
 
 import (
-	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -25,36 +26,66 @@ const (
 )
 
 func boardPostNeedsFade(text string) bool {
-	if strings.Count(text, "\n") >= boardPostFadeNewlines {
-		return true
+	newlines := 0
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\n' {
+			newlines++
+			if newlines >= boardPostFadeNewlines {
+				return true
+			}
+		}
 	}
-	return len([]rune(text)) > boardPostFadeRunes
+	if len(text) <= boardPostFadeRunes {
+		return false
+	}
+	return utf8.RuneCountInString(text) > boardPostFadeRunes
 }
 
 func truncateBoardPreview(text string) string {
-	trimmed := text
-	cut := false
-	if lines := strings.Split(trimmed, "\n"); len(lines) > boardPostPreviewMaxLines {
-		trimmed = strings.Join(lines[:boardPostPreviewMaxLines], "\n")
-		cut = true
+	lines := 1
+	runes := 0
+	cutIdx := len(text)
+	for i := 0; i < len(text); {
+		b := text[i]
+		if b == '\n' {
+			if lines >= boardPostPreviewMaxLines {
+				cutIdx = i
+				break
+			}
+			lines++
+			runes++
+			if runes > boardPostPreviewRunes {
+				cutIdx = i
+				break
+			}
+			i++
+			continue
+		}
+		var sz int
+		if b < utf8.RuneSelf {
+			sz = 1
+		} else {
+			_, sz = utf8.DecodeRuneInString(text[i:])
+		}
+		if runes >= boardPostPreviewRunes {
+			cutIdx = i
+			break
+		}
+		runes++
+		i += sz
 	}
-	if runes := []rune(trimmed); len(runes) > boardPostPreviewRunes {
-		trimmed = string(runes[:boardPostPreviewRunes])
-		cut = true
-	}
-	if !cut {
+	if cutIdx >= len(text) {
 		return text
 	}
+	trimmed := text[:cutIdx]
 	if strings.Count(trimmed, "```")%2 == 1 {
-		trimmed += "\n```"
-	} else {
-		trimmed += "…"
+		return trimmed + "\n```"
 	}
-	return trimmed
+	return trimmed + "…"
 }
 
 type boardListEntry struct {
-	key          string
+	key          int
 	isNewDivider bool
 	post         swarmcore.Post
 }
@@ -98,12 +129,12 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 			if !newShown && lastRead > 0 && lastRead < snap.TotalPosts && post.Seq > lastRead {
 				newShown = true
 				out = append(out, boardListEntry{
-					key:          "new-divider",
+					key:          -1,
 					isNewDivider: true,
 				})
 			}
 			out = append(out, boardListEntry{
-				key:  fmt.Sprintf("post:%d", post.Seq),
+				key:  post.Seq,
 				post: post,
 			})
 		}
@@ -113,7 +144,7 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 		return len(entriesMemo.Get()) == 0
 	})
 
-	var boardList *ui.ListElement[boardListEntry, string]
+	var boardList *ui.ListElement[boardListEntry, int]
 	onFollowToggle := func() {
 		next := !st.BoardFollow.Peek()
 		st.BoardFollow.Set(next)
@@ -143,7 +174,7 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 				)
 			})
 		}, func() {
-			list := ui.List(entriesMemo, func(e boardListEntry) string {
+			list := ui.List(entriesMemo, func(e boardListEntry) int {
 				return e.key
 			}, func(e boardListEntry, _ ui.ListRow) {
 				if e.isNewDivider {
@@ -182,7 +213,7 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 	})
 }
 
-func bindBoardAutoScroll(st *PanelState, list *ui.ListElement[boardListEntry, string]) {
+func bindBoardAutoScroll(st *PanelState, list *ui.ListElement[boardListEntry, int]) {
 	if st == nil || st.BoardScroll == nil || st.BoardFollow == nil {
 		return
 	}
@@ -449,14 +480,22 @@ func renderBoardPostRow(
 				})
 
 				if len(post.Recipients) > 0 || post.HasAllMention {
-					var recips []string
-					for _, r := range post.Recipients {
-						recips = append(recips, "@"+r)
+					var rb strings.Builder
+					rb.WriteString("→ ")
+					for i, r := range post.Recipients {
+						if i > 0 {
+							rb.WriteByte(' ')
+						}
+						rb.WriteByte('@')
+						rb.WriteString(r)
 					}
 					if post.HasAllMention {
-						recips = append(recips, "@all")
+						if len(post.Recipients) > 0 {
+							rb.WriteByte(' ')
+						}
+						rb.WriteString("@all")
 					}
-					ui.Text("→ "+strings.Join(recips, " ")).Style(
+					ui.Text(rb.String()).Style(
 						kit.ApplyTerminalFont(t.TerminalFont),
 						s.FontSize(kit.MicroFontMinSize),
 						s.TextColor(kit.Color(p.TextSub)),
@@ -469,7 +508,8 @@ func renderBoardPostRow(
 					ui.Spacer()
 				}
 
-				meta := fmt.Sprintf("#%d", post.Seq)
+				seqStr := strconv.Itoa(post.Seq)
+				meta := "#" + seqStr
 				if tm := swarmcore.FormatBoardPostTime(post.Time); tm != "" {
 					meta += " · " + tm
 				}
@@ -488,6 +528,7 @@ func renderBoardPostRow(
 				postText := post.Text
 				previewText := truncateBoardPreview(postText)
 				expandedSig := st.PostExpandedSignal(postSeq)
+				toggleLabel := "Toggle post #" + strconv.Itoa(postSeq)
 				togglePost := func() {
 					if beforeToggle != nil {
 						beforeToggle()
@@ -496,7 +537,7 @@ func renderBoardPostRow(
 				}
 				ui.Show(expandedSig, func() {
 					markdown.View(postText, mdOpts).Style(s.Width(s.Fill))
-					toggle := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
+					toggle := ui.Box().Role(ui.RoleButton).Label(toggleLabel).Focusable().Style(
 						s.AlignSelf(s.Start),
 						s.Padding(2, 0),
 						s.Cursor(s.CursorPointer),
@@ -511,16 +552,13 @@ func renderBoardPostRow(
 						)
 					})
 				}, func() {
-					faded := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
+					faded := ui.Box().Role(ui.RoleButton).Label(toggleLabel).Focusable().Style(
 						s.Width(s.Fill),
 						s.MaxHeight(boardPostFadeMaxHeight),
 						s.Overflow(s.Clip),
 						s.Cursor(s.CursorPointer),
-						s.Dynamic(func() s.Attr {
-							_ = rowHovered.Get()
-							return s.Of()
-						}),
 					)
+					ui.Watch(rowHovered.Get, func(_, _ bool) { faded.Repaint() })
 					faded.DrawOver(func(pa *ui.Painter, r ui.Rect) {
 						fadeH := min(boardPostFadeHeight, r.H)
 						if fadeH <= 0 {

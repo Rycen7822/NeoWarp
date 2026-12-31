@@ -223,6 +223,36 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			(py - math.Float32frombits(offYBits.Load())) / sc
 	}
 
+	type hiveCacheKey struct {
+		rev         uint64
+		totalPosts  int
+		memberCount int
+		threadCount int
+		seq         int
+	}
+	var (
+		hasCache     bool
+		cachedKey    hiveCacheKey
+		cachedGraph  swarmcore.HiveGraph
+		cachedLayout hiveLayout
+	)
+	getHive := func(snap swarmcore.Snapshot, seq int) (swarmcore.HiveGraph, hiveLayout) {
+		key := hiveCacheKey{
+			rev:         snap.Revision,
+			totalPosts:  snap.TotalPosts,
+			memberCount: len(snap.Members),
+			threadCount: len(snap.Threads),
+			seq:         seq,
+		}
+		if !hasCache || cachedKey != key {
+			cachedGraph = swarmcore.BuildHiveGraph(snap, seq)
+			cachedLayout = computeHiveLayout(cachedGraph)
+			cachedKey = key
+			hasCache = true
+		}
+		return cachedGraph, cachedLayout
+	}
+
 	ui.Box().Style(
 		s.Position(s.Relative),
 		s.Width(s.Fill),
@@ -234,6 +264,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			s.Height(s.Fill),
 			s.Cursor(s.CursorPointer),
 		)
+		isPaused := bindWindowMotionPause(canvas)
 		canvas.OnScroll(func(ev ui.ScrollEvent) bool {
 			bw, bh, vw, vh := canvasDims()
 			return zp.HandleScroll(ev, bw, bh, vw, vh)
@@ -255,8 +286,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 				return
 			}
 			snap := st.Snapshot.Peek()
-			g := swarmcore.BuildHiveGraph(snap, st.GraphSeq.Peek())
-			layout := computeHiveLayout(g)
+			_, layout := getHive(snap, st.GraphSeq.Peek())
 			lx, ly := toLayout(lastX, lastY)
 			if member, ok := layout.hitTestMember(lx, ly); ok {
 				selectWorkerAction(st, actions, member)
@@ -265,8 +295,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 
 		canvas.Draw(func(pa *ui.Painter, box ui.Rect) {
 			snap := st.Snapshot.Peek()
-			g := swarmcore.BuildHiveGraph(snap, st.GraphSeq.Peek())
-			layout := computeHiveLayout(g)
+			g, layout := getHive(snap, st.GraphSeq.Peek())
 			v := zp.State.Peek()
 			userSc := v.Scale
 			if userSc <= 0 {
@@ -289,9 +318,10 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			viewWBits.Store(math.Float32bits(box.W))
 			viewHBits.Store(math.Float32bits(box.H))
 
+			paused := isPaused != nil && isPaused()
 			m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 			pa.Transform(m, func() {
-				paintHiveScene(pa, t, snap, g, layout)
+				paintHiveScene(pa, t, snap, g, layout, paused)
 			})
 		})
 
@@ -341,7 +371,7 @@ func renderHiveZoomBtn(t kit.Tokens, label, iconName string, onClick func()) {
 	})
 }
 
-func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swarmcore.HiveGraph, layout hiveLayout) {
+func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swarmcore.HiveGraph, layout hiveLayout, paused bool) {
 	p := t.Palette
 	for i, cell := range g.Cells {
 		if i >= len(layout.cells) {
@@ -372,7 +402,7 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swa
 
 		if cell.IsCoordinator {
 			coord := resolveMemberOrDefault(snap, "coordinator", swarmcore.GroupCoordinator)
-			PaintMemberAvatar(pa, h.cx, h.cy-16, 40, p, coord, false)
+			paintAvatarResolved(pa, h.cx, h.cy-16, 40, p, coord.Name, resolveAvatarState(coord), false, paused)
 			paintCenteredLabel(pa, t, t.T(i18n.KeyChatSwarmCoordinator), h.cx, h.cy+16, h.radius*1.4,
 				kit.CompactFontSize(t.UIFont), s.FontWeight(s.Semibold), kit.Color(p.TextMain))
 			sub := t.Tf(i18n.KeyChatSwarmDoneCountFmt, cell.Done, cell.Total)
@@ -392,7 +422,7 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swa
 			}
 			md := cell.Members[j]
 			mem := resolveMemberOrDefault(snap, md.Name, md.Group)
-			PaintMemberAvatar(pa, dot.cx, dot.cy, dot.size, p, mem, false)
+			paintAvatarResolved(pa, dot.cx, dot.cy, dot.size, p, mem.Name, resolveAvatarState(mem), false, paused)
 			paintCenteredLabel(pa, t, truncateStr(md.Name, 9), dot.cx, dot.cy+dot.size/2+7, 44,
 				9.5, s.FontWeight(s.Regular), kit.Color(p.TextSub))
 		}

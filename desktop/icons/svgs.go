@@ -1,7 +1,5 @@
 package icons
 
-import "fmt"
-
 const (
 	NeoWarp             = "neowarp"
 	Terminal            = "terminal"
@@ -98,7 +96,7 @@ const svgOpenTag = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="1
 	`stroke-linecap="round" stroke-linejoin="round">`
 
 func linearSVG(body string) string {
-	return fmt.Sprintf("%s%s</svg>", svgOpenTag, body)
+	return svgOpenTag + body + "</svg>"
 }
 
 var canonicalSVGs = map[string]string{

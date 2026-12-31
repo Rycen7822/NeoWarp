@@ -151,15 +151,16 @@ var (
 const sleepGap = 0.582
 
 type appearanceInput struct {
-	face          Face
-	character     Face
-	hasStance     bool
-	stance        Stance
-	footOffset    func() float64
-	direction     float64
-	idleOffset    float64
-	suppressBlink func(onset float64) bool
-	look          Look
+	face       Face
+	character  Face
+	hasStance  bool
+	stance     Stance
+	shape      *Shape
+	direction  float64
+	idleOffset float64
+	guards     []blinkGuard
+	now        float64
+	look       Look
 }
 
 type moveSpec struct {
@@ -193,11 +194,12 @@ type poseBuilder struct {
 	strength      float64
 	displacement  float64
 	keep          float64
-	footOffset    func() float64
-	suppressBlink func(onset float64) bool
+	shape         *Shape
+	guards        []blinkGuard
+	now           float64
 }
 
-func newPoseBuilder(in appearanceInput, gain, progress, duration, elapsed, takeover float64) *poseBuilder {
+func resetPoseBuilder(b *poseBuilder, in appearanceInput, gain, progress, duration, elapsed, takeover float64) {
 	base := neutralStance
 	if in.hasStance {
 		base = in.stance
@@ -207,7 +209,7 @@ func newPoseBuilder(in appearanceInput, gain, progress, duration, elapsed, takeo
 		strength = pulse(progress, 0, 0.23, 0.64, 1)
 	}
 	displacement := takeover * strength
-	return &poseBuilder{
+	*b = poseBuilder{
 		gaze:          in.face.Gaze,
 		eyes:          in.face.Eyes,
 		gap:           in.face.Gap,
@@ -226,8 +228,9 @@ func newPoseBuilder(in appearanceInput, gain, progress, duration, elapsed, takeo
 		strength:      strength,
 		displacement:  displacement,
 		keep:          1 - displacement,
-		footOffset:    in.footOffset,
-		suppressBlink: in.suppressBlink,
+		shape:         in.shape,
+		guards:        in.guards,
+		now:           in.now,
 	}
 }
 
@@ -256,8 +259,8 @@ func (b *poseBuilder) move(m moveSpec) {
 		gWeight = b.takeover
 	}
 	offset := b.base.Y * b.keep
-	if m.plant && b.footOffset != nil {
-		offset = b.footOffset()
+	if m.plant && b.shape != nil {
+		offset = footOffset(b.shape, b.base)
 	}
 	outGround := lerp(b.base.Ground, ground, gWeight*b.strength)
 	if m.plant {
@@ -357,11 +360,17 @@ func (b *poseBuilder) blink(peak, blinkDur, period float64) float64 {
 		blinkClose = 0.36
 		blinkHold  = 0.09
 		blinkOpen  = 1 - blinkClose
+		eps        = 1e-9
 	)
 	clock := math.Mod(b.elapsed, period)
 	start := peak - blinkClose*blinkDur
-	if b.suppressBlink != nil && b.suppressBlink(start-clock) {
-		return 0
+	if len(b.guards) > 0 {
+		t := b.now + (start - clock)
+		for _, g := range b.guards {
+			if t >= g.from-eps && t <= g.until+eps {
+				return 0
+			}
+		}
 	}
 	return pulse(clock, start, peak, peak+blinkHold*blinkDur, peak+blinkOpen*blinkDur) * b.look.Blink
 }
@@ -396,7 +405,7 @@ func (c *clipDef) durationFor(face Face) float64 {
 	return c.duration * ts
 }
 
-func (c *clipDef) pose(seconds float64, in appearanceInput) Pose {
+func (c *clipDef) pose(seconds float64, in appearanceInput, b *poseBuilder) Pose {
 	elapsed := max(0.0, seconds)
 	var progress float64
 	if c.loop {
@@ -405,7 +414,7 @@ func (c *clipDef) pose(seconds float64, in appearanceInput) Pose {
 		progress = min(elapsed, c.duration) / c.duration
 	}
 	gain, _ := performanceFor(in.character.ID, c.id, c.loop)
-	b := newPoseBuilder(in, gain, progress, c.duration, elapsed, c.takeover)
+	resetPoseBuilder(b, in, gain, progress, c.duration, elapsed, c.takeover)
 	if c.follow {
 		b.gaze = directGaze(b.gaze, in.look)
 	}

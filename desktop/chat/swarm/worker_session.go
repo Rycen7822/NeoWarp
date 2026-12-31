@@ -2,7 +2,6 @@ package swarm
 
 import (
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -33,6 +32,33 @@ func normalizeWorkerStepOrder(items []swarmcore.WorkerStepItem) []swarmcore.Work
 	if len(items) < 2 {
 		return items
 	}
+	needsReorder := false
+	for i := 0; i < len(items); {
+		j := i + 1
+		for j < len(items) && items[j].StepIndex == items[i].StepIndex {
+			j++
+		}
+		if j-i > 1 {
+			seenNonThink := false
+			for k := i; k < j; k++ {
+				if items[k].Kind == "thinking" {
+					if seenNonThink {
+						needsReorder = true
+						break
+					}
+				} else {
+					seenNonThink = true
+				}
+			}
+			if needsReorder {
+				break
+			}
+		}
+		i = j
+	}
+	if !needsReorder {
+		return items
+	}
 	out := slices.Clone(items)
 	for i := 0; i < len(out); {
 		j := i + 1
@@ -58,6 +84,20 @@ func normalizeWorkerStepOrder(items []swarmcore.WorkerStepItem) []swarmcore.Work
 	return out
 }
 
+func makeWorkerRowID(workerKey, turnID string, seq int, suffix string) string {
+	var b strings.Builder
+	b.Grow(len(workerKey) + len(turnID) + len(suffix) + 12)
+	b.WriteString("sw:")
+	b.WriteString(workerKey)
+	b.WriteByte(':')
+	b.WriteString(turnID)
+	b.WriteByte(':')
+	b.WriteString(strconv.Itoa(seq))
+	b.WriteByte(':')
+	b.WriteString(suffix)
+	return b.String()
+}
+
 func projectWorkerTranscriptRows(
 	workerKey string,
 	items []swarmcore.WorkerStepItem,
@@ -75,22 +115,26 @@ func projectWorkerTranscriptRows(
 	turnNum := 1
 	seqInTurn := 0
 	turnHadAssistant := false
-	var rows []projectedWorkerRow
+	rows := make([]projectedWorkerRow, 0, len(ordered))
 	var pendingTools []int
-	pendingByCallID := make(map[string]int)
+	pendingByCallID := make(map[string]int, 8)
 	var turnOrder []string
-	seenTurns := make(map[string]bool)
+	curTurnID := ""
 
-	recordTurn := func(tid string) {
-		if !seenTurns[tid] {
-			seenTurns[tid] = true
-			turnOrder = append(turnOrder, tid)
-		}
-	}
 	currentTurnID := func() string {
-		tid := fmt.Sprintf("swarm-turn-%d", turnNum)
-		recordTurn(tid)
-		return tid
+		if curTurnID == "" {
+			curTurnID = "swarm-turn-" + strconv.Itoa(turnNum)
+			turnOrder = append(turnOrder, curTurnID)
+		}
+		return curTurnID
+	}
+	advanceTurn := func() {
+		turnNum++
+		curTurnID = ""
+		seqInTurn = 0
+		turnHadAssistant = false
+		pendingTools = pendingTools[:0]
+		clear(pendingByCallID)
 	}
 
 	popPending := func(callID string) int {
@@ -129,16 +173,12 @@ func projectWorkerTranscriptRows(
 				continue
 			}
 			if len(rows) > 0 {
-				turnNum++
-				seqInTurn = 0
-				turnHadAssistant = false
-				pendingTools = pendingTools[:0]
-				clear(pendingByCallID)
+				advanceTurn()
 			}
 			tid := currentTurnID()
 			seqInTurn++
 			rows = append(rows, projectedWorkerRow{
-				id:        fmt.Sprintf("sw:%s:%s:%d:user", workerKey, tid, seqInTurn),
+				id:        makeWorkerRowID(workerKey, tid, seqInTurn, "user"),
 				turnID:    tid,
 				role:      chatui.RoleUser,
 				text:      txt,
@@ -150,16 +190,12 @@ func projectWorkerTranscriptRows(
 				continue
 			}
 			if turnHadAssistant {
-				turnNum++
-				seqInTurn = 0
-				turnHadAssistant = false
-				pendingTools = pendingTools[:0]
-				clear(pendingByCallID)
+				advanceTurn()
 			}
 			tid := currentTurnID()
 			seqInTurn++
 			rows = append(rows, projectedWorkerRow{
-				id:        fmt.Sprintf("sw:%s:%s:%d:reasoning", workerKey, tid, seqInTurn),
+				id:        makeWorkerRowID(workerKey, tid, seqInTurn, "reasoning"),
 				turnID:    tid,
 				role:      chatui.RoleReasoning,
 				text:      txt,
@@ -167,11 +203,7 @@ func projectWorkerTranscriptRows(
 			})
 		case "tool_call":
 			if turnHadAssistant {
-				turnNum++
-				seqInTurn = 0
-				turnHadAssistant = false
-				pendingTools = pendingTools[:0]
-				clear(pendingByCallID)
+				advanceTurn()
 			}
 			tid := currentTurnID()
 			seqInTurn++
@@ -179,7 +211,7 @@ func projectWorkerTranscriptRows(
 			idx := len(rows)
 			cid := strings.TrimSpace(it.CallID)
 			rows = append(rows, projectedWorkerRow{
-				id:          fmt.Sprintf("sw:%s:%s:%d:tool", workerKey, tid, seqInTurn),
+				id:          makeWorkerRowID(workerKey, tid, seqInTurn, "tool"),
 				turnID:      tid,
 				role:        chatui.RoleTool,
 				createdAt:   ts,
@@ -223,7 +255,7 @@ func projectWorkerTranscriptRows(
 				}
 			}
 			rows = append(rows, projectedWorkerRow{
-				id:          fmt.Sprintf("sw:%s:%s:%d:tool", workerKey, tid, seqInTurn),
+				id:          makeWorkerRowID(workerKey, tid, seqInTurn, "tool"),
 				turnID:      tid,
 				role:        chatui.RoleTool,
 				createdAt:   ts,
@@ -238,6 +270,7 @@ func projectWorkerTranscriptRows(
 			if strings.EqualFold(strings.TrimSpace(it.Role), "user") {
 				if len(rows) > 0 {
 					turnNum++
+					curTurnID = ""
 					seqInTurn = 0
 					pendingTools = pendingTools[:0]
 					clear(pendingByCallID)
@@ -245,7 +278,7 @@ func projectWorkerTranscriptRows(
 				tid := currentTurnID()
 				seqInTurn++
 				rows = append(rows, projectedWorkerRow{
-					id:        fmt.Sprintf("sw:%s:%s:%d:user", workerKey, tid, seqInTurn),
+					id:        makeWorkerRowID(workerKey, tid, seqInTurn, "user"),
 					turnID:    tid,
 					role:      chatui.RoleUser,
 					text:      txt,
@@ -257,7 +290,7 @@ func projectWorkerTranscriptRows(
 			seqInTurn++
 			turnHadAssistant = true
 			rows = append(rows, projectedWorkerRow{
-				id:        fmt.Sprintf("sw:%s:%s:%d:assistant", workerKey, tid, seqInTurn),
+				id:        makeWorkerRowID(workerKey, tid, seqInTurn, "assistant"),
 				turnID:    tid,
 				role:      chatui.RoleAssistant,
 				text:      it.Text,
@@ -279,9 +312,8 @@ func projectWorkerTranscriptRows(
 		}
 	}
 
-	out := make([]projectedWorkerRow, 0, len(rows))
 	for i := range rows {
-		r := rows[i]
+		r := &rows[i]
 		if r.role == chatui.RoleTool {
 			st := chatui.ToolStatusDone
 			if r.rawItem.IsError || (r.rawItem.ExitCode != nil && *r.rawItem.ExitCode != 0) {
@@ -299,7 +331,6 @@ func projectWorkerTranscriptRows(
 			r.tools = []chatui.ToolBlock{blk}
 			r.streaming = st == chatui.ToolStatusRunning
 		}
-		out = append(out, r)
 	}
 
 	var settled []string
@@ -308,7 +339,7 @@ func projectWorkerTranscriptRows(
 			settled = append(settled, tid)
 		}
 	}
-	return out, settled
+	return rows, settled
 }
 
 func syncWorkerSessionFromPage(
@@ -343,7 +374,9 @@ func syncWorkerSessionFromPage(
 	for _, pr := range projected {
 		if existing := sess.Row(pr.id); existing != nil {
 			if pr.role == chatui.RoleTool {
-				existing.SetTools(pr.tools)
+				if !slices.Equal(existing.Tools.Peek(), pr.tools) {
+					existing.SetTools(pr.tools)
+				}
 			} else if existing.Text.Peek() != pr.text {
 				existing.SetText(pr.text)
 			}
@@ -434,7 +467,7 @@ func defaultSwarmToolBlock(item swarmcore.WorkerStepItem, status chatui.ToolStat
 		}
 	}
 	if blk.Kind == "command" && item.ExitCode != nil && *item.ExitCode != 0 && blk.Summary == "" {
-		blk.Summary = fmt.Sprintf("exit %d", *item.ExitCode)
+		blk.Summary = "exit " + strconv.Itoa(*item.ExitCode)
 	}
 	return blk, true
 }
