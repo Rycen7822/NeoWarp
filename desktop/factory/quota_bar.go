@@ -73,10 +73,21 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 	chartState := st.ensureQuotaChartState(t)
+	var hasPrimary bool
+	var prevPrimary QuotaScopeView
+	var tokensSynced bool
 	ui.Watch(func() QuotaScopeView {
 		return selectPrimaryQuotaScope(st.Quotas.Get())
 	}, func(primary, _ QuotaScopeView) {
-		chartState.SetTokens(t)
+		if !tokensSynced {
+			tokensSynced = true
+			chartState.SetTokens(t)
+		}
+		if hasPrimary && prevPrimary == primary {
+			return
+		}
+		hasPrimary = true
+		prevPrimary = primary
 		_ = chartState.SetSpec(BuildQuotaChartSpec(primary, t), chart.LayoutOptions{Width: 460, Height: 108})
 	})
 
@@ -94,7 +105,6 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 		ui.Dynamic(func() {
 			scopes := st.Quotas.Get()
 			brake := st.Brake.Get()
-			nowMS := st.NowTick.Get()
 			selFID := st.SelectedFactoryID.Get()
 			primary := selectPrimaryQuotaScope(scopes)
 
@@ -144,7 +154,7 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 
 				ui.Spacer()
 
-				renderBrakeStatusControls(t, props.Actions, selFID, brake, nowMS)
+				renderBrakeStatusControls(t, st, props.Actions, selFID, brake)
 
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
@@ -228,7 +238,7 @@ func renderQuotaMetricColumn(t kit.Tokens, label, readout string, pct float64) {
 	})
 }
 
-func renderBrakeStatusControls(t kit.Tokens, actions Actions, factoryID string, brake BrakeView, nowMS int64) {
+func renderBrakeStatusControls(t kit.Tokens, st *State, actions Actions, factoryID string, brake BrakeView) {
 	state := strings.ToLower(strings.TrimSpace(brake.State))
 	if state == "" {
 		state = "closed"
@@ -248,12 +258,14 @@ func renderBrakeStatusControls(t kit.Tokens, actions Actions, factoryID string, 
 				Text:   t.T(i18n.KeyFactoryBrakeOpen),
 				Tone:   kit.BadgeError,
 			})
-			probeLabel := formatProbeCountdown(t, brake.NextProbeAtMS, nowMS)
-			kit.Badge(kit.BadgeProps{
-				Tokens:  t,
-				Text:    probeLabel,
-				Tone:    kit.BadgeWarning,
-				Tabular: true,
+			ui.Dynamic(func() {
+				probeLabel := formatProbeCountdown(t, brake.NextProbeAtMS, st.NowTick.Get())
+				kit.Badge(kit.BadgeProps{
+					Tokens:  t,
+					Text:    probeLabel,
+					Tone:    kit.BadgeWarning,
+					Tabular: true,
+				})
 			})
 			kit.Button(kit.ButtonProps{
 				Tokens:  t,

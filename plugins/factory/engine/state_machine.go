@@ -111,7 +111,7 @@ const maxFinalOutputRepairs = 2
 
 // Step reloads persistent truth from control.db and advances blueprintRunID by one stage.
 func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome, error) {
-	run, err := s.loadBlueprintRun(ctx, blueprintRunID)
+	run, stageRow, hasRunningStage, err := s.loadBlueprintRunAndInFlightStage(ctx, blueprintRunID)
 	if err != nil {
 		return StepOutcome{}, err
 	}
@@ -131,11 +131,6 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 			return StepOutcome{}, err
 		}
 		run.status = model.BlueprintRunRunning
-	}
-
-	stageRow, hasRunningStage, err := s.findInFlightStageRun(ctx, run.id)
-	if err != nil {
-		return StepOutcome{}, err
 	}
 
 	stageKey := run.dag.NextStageKey
@@ -608,8 +603,11 @@ func (s *Service) executeStageWithChecks(
 			sessionID, promptText, afterSeq,
 		)
 		if turnRes.SessionID != "" {
+			needPersist := turnRes.SessionID != sessionID || turnRes.LastSeq > lastSeq
 			sessionID = turnRes.SessionID
-			s.persistStageSession(context.Background(), row.id, sessionID, turnRes.LastSeq)
+			if needPersist && (err != nil || (stage.Checks != nil && len(stage.Checks.Commands) > 0) || len(stage.OutputsSchema) > 0) {
+				s.persistStageSession(context.Background(), row.id, sessionID, turnRes.LastSeq)
+			}
 		}
 		if turnRes.LastSeq > lastSeq {
 			lastSeq = turnRes.LastSeq
@@ -1073,40 +1071,125 @@ func (s *Service) finalizeStageCancellation(
 	return true, err
 }
 
-func (s *Service) loadBlueprintRun(ctx context.Context, runID string) (*loadedBlueprintRun, error) {
+const maxCachedBlueprints = 64
+
+func (s *Service) getCachedBlueprint(sha string) (*blueprint.FrozenBlueprint, bool) {
+	if sha == "" {
+		return nil, false
+	}
+	s.mu.Lock()
+	bp, ok := s.bpCache[sha]
+	s.mu.Unlock()
+	return bp, ok
+}
+
+func (s *Service) putCachedBlueprint(sha string, bp *blueprint.FrozenBlueprint) {
+	if sha == "" || bp == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.bpCache == nil {
+		s.bpCache = make(map[string]*blueprint.FrozenBlueprint, 16)
+	}
+	if _, exists := s.bpCache[sha]; !exists {
+		if len(s.bpCacheOrder) >= maxCachedBlueprints {
+			evict := s.bpCacheOrder[0]
+			s.bpCacheOrder = s.bpCacheOrder[1:]
+			delete(s.bpCache, evict)
+		}
+		s.bpCacheOrder = append(s.bpCacheOrder, sha)
+	}
+	s.bpCache[sha] = bp
+	s.mu.Unlock()
+}
+
+func (s *Service) loadBlueprintRunAndInFlightStage(ctx context.Context, runID string) (*loadedBlueprintRun, activeStageRow, bool, error) {
 	var (
 		factoryID    string
 		projectID    sql.NullString
 		issueID      sql.NullString
+		bpSHA        string
 		statusRaw    string
 		controlEpoch int64
 		totalVisits  int
 		curStage     sql.NullString
 		snapJSON     string
 		dagJSON      string
+		bp           *blueprint.FrozenBlueprint
+		stageRow     activeStageRow
+		hasStage     bool
 	)
 	err := s.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-		return tx.QueryRowContext(
+		if err := tx.QueryRowContext(
 			rctx,
-			`SELECT factory_id, project_id, issue_id, status, control_epoch, total_visits,
-			        current_stage_key, json(blueprint_snapshot_jsonb), json(dag_state_jsonb)
+			`SELECT factory_id, project_id, issue_id, blueprint_sha256, status, control_epoch, total_visits,
+			        current_stage_key, json(dag_state_jsonb)
 			 FROM blueprint_runs WHERE id = ?`,
 			runID,
 		).Scan(
-			&factoryID, &projectID, &issueID, &statusRaw, &controlEpoch, &totalVisits,
-			&curStage, &snapJSON, &dagJSON,
-		)
+			&factoryID, &projectID, &issueID, &bpSHA, &statusRaw, &controlEpoch, &totalVisits,
+			&curStage, &dagJSON,
+		); err != nil {
+			return err
+		}
+		if cached, ok := s.getCachedBlueprint(bpSHA); ok {
+			bp = cached
+		} else {
+			if err := tx.QueryRowContext(
+				rctx,
+				`SELECT json(blueprint_snapshot_jsonb) FROM blueprint_runs WHERE id = ?`,
+				runID,
+			).Scan(&snapJSON); err != nil {
+				return err
+			}
+		}
+		st := model.BlueprintRunStatus(statusRaw)
+		if st == model.BlueprintRunQueued || st == model.BlueprintRunRunning {
+			var (
+				stRaw  string
+				wPath  sql.NullString
+				base   sql.NullString
+				convID sql.NullString
+			)
+			qErr := tx.QueryRowContext(
+				rctx,
+				`SELECT id, stage_key, ordinal, visit_num, attempt_num, agent_id, status,
+				        control_epoch, workspace_path, git_base_sha, openhands_conversation_id, last_durable_seq
+				 FROM stage_runs
+				 WHERE blueprint_run_id = ? AND parent_stage_run_id IS NULL AND status = 'running'
+				 ORDER BY ordinal DESC, id DESC
+				 LIMIT 1`,
+				runID,
+			).Scan(
+				&stageRow.id, &stageRow.stageKey, &stageRow.ordinal, &stageRow.visitNum, &stageRow.attemptNum,
+				&stageRow.agentID, &stRaw, &stageRow.controlEpoch, &wPath, &base, &convID, &stageRow.lastDurableSeq,
+			)
+			if qErr == nil {
+				stageRow.status = model.StageRunStatus(stRaw)
+				stageRow.workspacePath = wPath.String
+				stageRow.gitBaseSHA = base.String
+				stageRow.conversationID = convID.String
+				hasStage = true
+			} else if !errors.Is(qErr, sql.ErrNoRows) {
+				return qErr
+			}
+		}
+		return nil
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, store.ErrNotFound
+		return nil, activeStageRow{}, false, store.ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("load blueprint_run %s: %w", runID, err)
+		return nil, activeStageRow{}, false, fmt.Errorf("load blueprint_run %s: %w", runID, err)
 	}
 
-	var bp blueprint.FrozenBlueprint
-	if err := json.Unmarshal([]byte(snapJSON), &bp); err != nil {
-		return nil, fmt.Errorf("decode frozen blueprint snapshot: %w", err)
+	if bp == nil {
+		var parsed blueprint.FrozenBlueprint
+		if err := json.Unmarshal([]byte(snapJSON), &parsed); err != nil {
+			return nil, activeStageRow{}, false, fmt.Errorf("decode frozen blueprint snapshot: %w", err)
+		}
+		bp = &parsed
+		s.putCachedBlueprint(bpSHA, bp)
 	}
 	var dag dagRuntimeState
 	_ = json.Unmarshal([]byte(dagJSON), &dag)
@@ -1132,50 +1215,9 @@ func (s *Service) loadBlueprintRun(ctx context.Context, runID string) (*loadedBl
 		controlEpoch: controlEpoch,
 		totalVisits:  totalVisits,
 		currentStage: curStage.String,
-		bp:           &bp,
+		bp:           bp,
 		dag:          dag,
-	}, nil
-}
-
-func (s *Service) findInFlightStageRun(ctx context.Context, blueprintRunID string) (activeStageRow, bool, error) {
-	var (
-		row   activeStageRow
-		found bool
-	)
-	err := s.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-		var (
-			stRaw  string
-			wPath  sql.NullString
-			base   sql.NullString
-			convID sql.NullString
-		)
-		qErr := tx.QueryRowContext(
-			rctx,
-			`SELECT id, stage_key, ordinal, visit_num, attempt_num, agent_id, status,
-			        control_epoch, workspace_path, git_base_sha, openhands_conversation_id, last_durable_seq
-			 FROM stage_runs
-			 WHERE blueprint_run_id = ? AND parent_stage_run_id IS NULL AND status = 'running'
-			 ORDER BY ordinal DESC, id DESC
-			 LIMIT 1`,
-			blueprintRunID,
-		).Scan(
-			&row.id, &row.stageKey, &row.ordinal, &row.visitNum, &row.attemptNum, &row.agentID, &stRaw,
-			&row.controlEpoch, &wPath, &base, &convID, &row.lastDurableSeq,
-		)
-		if errors.Is(qErr, sql.ErrNoRows) {
-			return nil
-		}
-		if qErr != nil {
-			return qErr
-		}
-		row.status = model.StageRunStatus(stRaw)
-		row.workspacePath = wPath.String
-		row.gitBaseSHA = base.String
-		row.conversationID = convID.String
-		found = true
-		return nil
-	})
-	return row, found, err
+	}, stageRow, hasStage, nil
 }
 
 func (s *Service) createRunningStageRow(
@@ -1193,18 +1235,14 @@ func (s *Service) createRunningStageRow(
 		if err != nil {
 			return err
 		}
-		var maxOrdinal int
-		if err := tx.QueryRowContext(
-			wctx, `SELECT COALESCE(MAX(ordinal), 0) FROM stage_runs WHERE blueprint_run_id = ?`, run.id,
-		).Scan(&maxOrdinal); err != nil {
-			return err
-		}
-		var prevVisits int
+		var maxOrdinal, prevVisits int
 		if err := tx.QueryRowContext(
 			wctx,
-			`SELECT COUNT(*) FROM stage_runs WHERE blueprint_run_id = ? AND parent_stage_run_id IS NULL AND stage_key = ?`,
-			run.id, stage.Key,
-		).Scan(&prevVisits); err != nil {
+			`SELECT COALESCE(MAX(ordinal), 0),
+			        COALESCE(SUM(CASE WHEN parent_stage_run_id IS NULL AND stage_key = ? THEN 1 ELSE 0 END), 0)
+			 FROM stage_runs WHERE blueprint_run_id = ?`,
+			stage.Key, run.id,
+		).Scan(&maxOrdinal, &prevVisits); err != nil {
 			return err
 		}
 

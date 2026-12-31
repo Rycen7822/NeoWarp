@@ -335,6 +335,7 @@ type ExternalRunnerOptions struct {
 type streamListener struct {
 	factoryID  string
 	stageRunID string
+	appender   *store.LogAppender
 	cb         func(StreamEvent)
 }
 
@@ -439,9 +440,19 @@ func (r *ExternalRunner) ExecStage(ctx context.Context, req StageExecRequest) (S
 	if listenerKey == "" {
 		listenerKey = envID
 	}
+	r.mu.Lock()
+	logs := r.logs
+	r.mu.Unlock()
+	var appender *store.LogAppender
+	if logs != nil && req.FactoryID != "" && req.StageRunID != "" {
+		if app, aerr := logs.OpenAppender(req.FactoryID, req.StageRunID); aerr == nil {
+			appender = app
+		}
+	}
 	listener := &streamListener{
 		factoryID:  req.FactoryID,
 		stageRunID: req.StageRunID,
+		appender:   appender,
 		cb:         req.OnEvent,
 	}
 	r.mu.Lock()
@@ -453,6 +464,9 @@ func (r *ExternalRunner) ExecStage(ctx context.Context, req StageExecRequest) (S
 			delete(r.listeners, listenerKey)
 		}
 		r.mu.Unlock()
+		if appender != nil {
+			_ = appender.Close()
+		}
 	}()
 
 	timeoutMs := 0
@@ -730,7 +744,11 @@ func (r *ExternalRunner) handleNotification(_ context.Context, method string, pa
 	r.mu.Unlock()
 
 	if listener != nil {
-		if logs != nil && listener.factoryID != "" && listener.stageRunID != "" {
+		if listener.appender != nil {
+			if raw, err := json.Marshal(ev); err == nil {
+				_, _ = listener.appender.Append(raw)
+			}
+		} else if logs != nil && listener.factoryID != "" && listener.stageRunID != "" {
 			if raw, err := json.Marshal(ev); err == nil {
 				_, _ = logs.Append(listener.factoryID, listener.stageRunID, raw)
 			}

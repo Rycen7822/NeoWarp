@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
+	"math/bits"
 	"os"
 	"strings"
 	"time"
@@ -225,6 +225,9 @@ type ApprovalSummary struct {
 	Type            model.ApprovalType
 	RiskLevel       model.RiskLevel
 	Status          model.ApprovalStatus
+	RequiredQuorum  int
+	RecordsJSON     string
+	DefaultChoice   string
 	DecisionChannel model.DecisionChannel
 	DecidedByUserID string
 	PayloadJSON     string
@@ -692,7 +695,8 @@ func ListApprovals(
 	var out []ApprovalSummary
 	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
 		query := `SELECT id, factory_id, blueprint_run_id, stage_run_id, gate_name,
-		                 type, risk_level, status, decision_channel, decided_by_user_id,
+		                 type, risk_level, status, required_quorum, json(records_jsonb), default_choice,
+		                 decision_channel, decided_by_user_id,
 		                 json(payload_jsonb), created_at_ms, updated_at_ms
 		          FROM approvals WHERE 1=1`
 		var args []any
@@ -718,13 +722,14 @@ func ListApprovals(
 
 		for rows.Next() {
 			var (
-				rec                                       ApprovalSummary
-				bpID, stageID, gateName, chanRaw, decided sql.NullString
-				typeRaw, riskRaw, statusRaw               string
+				rec                                                  ApprovalSummary
+				bpID, stageID, gateName, defChoice, chanRaw, decided sql.NullString
+				typeRaw, riskRaw, statusRaw                          string
 			)
 			if err := rows.Scan(
 				&rec.ID, &rec.FactoryID, &bpID, &stageID, &gateName,
-				&typeRaw, &riskRaw, &statusRaw, &chanRaw, &decided,
+				&typeRaw, &riskRaw, &statusRaw, &rec.RequiredQuorum, &rec.RecordsJSON, &defChoice,
+				&chanRaw, &decided,
 				&rec.PayloadJSON, &rec.CreatedAtMS, &rec.UpdatedAtMS,
 			); err != nil {
 				return fmt.Errorf("scan approval: %w", err)
@@ -732,6 +737,7 @@ func ListApprovals(
 			rec.BlueprintRunID = bpID.String
 			rec.StageRunID = stageID.String
 			rec.GateName = gateName.String
+			rec.DefaultChoice = defChoice.String
 			rec.Type = model.ApprovalType(typeRaw)
 			rec.RiskLevel = model.RiskLevel(riskRaw)
 			rec.Status = model.ApprovalStatus(statusRaw)
@@ -1433,19 +1439,27 @@ func defaultLabel(v, fallback string) string {
 }
 
 func meetsWarnThreshold(observed, limit int64, warnPercent int) bool {
-	if limit <= 0 || warnPercent <= 0 {
+	if limit <= 0 || warnPercent <= 0 || observed <= 0 {
 		return false
 	}
-	lhs := new(big.Int).Mul(big.NewInt(observed), big.NewInt(100))
-	rhs := new(big.Int).Mul(big.NewInt(limit), big.NewInt(int64(warnPercent)))
-	return lhs.Cmp(rhs) >= 0
+	lhsHi, lhsLo := bits.Mul64(uint64(observed), 100)
+	rhsHi, rhsLo := bits.Mul64(uint64(limit), uint64(warnPercent))
+	return lhsHi > rhsHi || (lhsHi == rhsHi && lhsLo >= rhsLo)
 }
 
 func int64MulDivRoundHalfUp(a, b, denom int64) int64 {
 	if a <= 0 || b <= 0 || denom <= 0 {
 		return 0
 	}
-	num := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	num.Add(num, new(big.Int).Div(big.NewInt(denom), big.NewInt(2)))
-	return num.Div(num, big.NewInt(denom)).Int64()
+	d := uint64(denom)
+	hi, lo := bits.Mul64(uint64(a), uint64(b))
+	lo, carry := bits.Add64(lo, d>>1, 0)
+	hi += carry
+	if hi < d {
+		q, _ := bits.Div64(hi, lo, d)
+		return int64(q)
+	}
+	_, rem := bits.Div64(0, hi, d)
+	q, _ := bits.Div64(rem, lo, d)
+	return int64(q)
 }

@@ -316,6 +316,7 @@ type Store struct {
 	reader     *sql.DB
 	ckpt       *checkpointCoord
 	signals    *WorkSignalBus
+	replyPool  sync.Pool
 
 	lane0Ch     chan writeJob
 	lane1HBCh   chan HeartbeatUpdate
@@ -429,13 +430,16 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		writerConn:        writerConn,
 		reader:            reader,
 		signals:           NewWorkSignalBus(),
-		lane0Ch:           make(chan writeJob, 128),
-		lane1HBCh:         make(chan HeartbeatUpdate, 256),
-		lane1FnCh:         make(chan lane1CustomItem, 256),
-		lane1Flush:        make(chan flushReq, 16),
-		actorStopCh:       make(chan struct{}),
-		actorDoneCh:       make(chan struct{}),
-		bootTime:          now,
+		replyPool: sync.Pool{
+			New: func() any { return make(chan writeResult, 1) },
+		},
+		lane0Ch:     make(chan writeJob, 128),
+		lane1HBCh:   make(chan HeartbeatUpdate, 256),
+		lane1FnCh:   make(chan lane1CustomItem, 256),
+		lane1Flush:  make(chan flushReq, 16),
+		actorStopCh: make(chan struct{}),
+		actorDoneCh: make(chan struct{}),
+		bootTime:    now,
 	}
 	s.lastReadIdleNS.Store(0)
 
@@ -560,19 +564,22 @@ func (s *Store) submitLane0(ctx context.Context, noTx bool, fn func(ctx context.
 	}
 	defer s.gate.leaveWrite()
 
+	replyCh := s.replyPool.Get().(chan writeResult)
 	job := writeJob{
 		ctx:   ctx,
 		noTx:  noTx,
 		fn:    fn,
-		reply: make(chan writeResult, 1),
+		reply: replyCh,
 	}
 	select {
 	case s.lane0Ch <- job:
 	case <-ctx.Done():
+		s.replyPool.Put(replyCh)
 		return ctx.Err()
 	}
 
 	res := <-job.reply
+	s.replyPool.Put(replyCh)
 	if res.panicVal != nil {
 		panic(res.panicVal)
 	}
@@ -817,25 +824,23 @@ func (s *Store) runWriterActor() {
 		if len(pendingHB) == 0 && len(pendingFn) == 0 {
 			return nil
 		}
-		hbs := pendingHB
-		fns := pendingFn
-		pendingHB = make(map[string]HeartbeatUpdate)
-		pendingFn = make(map[string]func(ctx context.Context, tx *WriteTx) error)
 
-		count := int64(len(hbs) + len(fns))
+		count := int64(len(pendingHB) + len(pendingFn))
 		res := s.executeTx(ctx, func(tctx context.Context, tx *WriteTx) error {
-			for _, hb := range hbs {
+			for _, hb := range pendingHB {
 				if err := applyHeartbeatSQL(tctx, tx, hb); err != nil {
 					return err
 				}
 			}
-			for _, fn := range fns {
+			for _, fn := range pendingFn {
 				if err := fn(tctx, tx); err != nil {
 					return err
 				}
 			}
 			return nil
 		})
+		clear(pendingHB)
+		clear(pendingFn)
 		if res.err == nil && res.panicVal == nil {
 			s.lane1Flushes.Add(1)
 			s.lane1Items.Add(count)

@@ -131,6 +131,10 @@ func NewDefaultToolInspectionManager(cfg DefaultInspectorConfig) (
 	return NewToolInspectionManager(sec, egr, adv, perm, rep), perm, rep
 }
 
+type digestAwareInspector interface {
+	inspectWithDigest(ctx context.Context, req ToolCallRequest, planDigest string) (InspectionResult, error)
+}
+
 // Inspect runs every inspector layer and escalates monotonically (Allow -> RequireApproval -> Deny).
 func (m *ToolInspectionManager) Inspect(ctx context.Context, req ToolCallRequest) AggregatedInspection {
 	digest := ComputePlanDigest(req.ToolName, req.Arguments)
@@ -141,7 +145,15 @@ func (m *ToolInspectionManager) Inspect(ctx context.Context, req ToolCallRequest
 		Results:       make([]InspectionResult, 0, len(m.inspectors)),
 	}
 	for _, ins := range m.inspectors {
-		res, err := ins.Inspect(ctx, req)
+		var (
+			res InspectionResult
+			err error
+		)
+		if da, ok := ins.(digestAwareInspector); ok {
+			res, err = da.inspectWithDigest(ctx, req, digest)
+		} else {
+			res, err = ins.Inspect(ctx, req)
+		}
 		if err != nil {
 			res = InspectionResult{
 				ToolRequestID: req.ID,
@@ -763,12 +775,19 @@ func (p *PermissionInspector) RevokeSession(sessionID string) {
 }
 
 // Inspect checks tool deny lists, signed approval tickets, and conservative PlanDigest-bound caches.
-func (p *PermissionInspector) Inspect(_ context.Context, req ToolCallRequest) (InspectionResult, error) {
+func (p *PermissionInspector) Inspect(ctx context.Context, req ToolCallRequest) (InspectionResult, error) {
+	return p.inspectWithDigest(ctx, req, "")
+}
+
+func (p *PermissionInspector) inspectWithDigest(_ context.Context, req ToolCallRequest, precomputedDigest string) (InspectionResult, error) {
 	tool := strings.ToLower(strings.TrimSpace(req.ToolName))
 	if p.deniedTools[tool] {
 		return denyFinding(req.ID, p.Name(), "PERM_TOOL_DENIED", "tool "+req.ToolName+" is denied by toolPolicy", false), nil
 	}
-	digest := ComputePlanDigest(req.ToolName, req.Arguments)
+	digest := precomputedDigest
+	if digest == "" {
+		digest = ComputePlanDigest(req.ToolName, req.Arguments)
+	}
 	if req.ApprovalTicket != nil {
 		if p.signer == nil {
 			return denyFinding(req.ID, p.Name(), "PERM_NO_SIGNER", "approval ticket supplied without configured signer", false), nil

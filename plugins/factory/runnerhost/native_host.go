@@ -410,6 +410,14 @@ func (r *NativeHostRunner) consumeAgentStream(
 	hbInterval := r.heartbeatInterval
 	r.mu.Unlock()
 
+	var logAppender *store.LogAppender
+	if logs != nil && req.FactoryID != "" && req.StageRunID != "" {
+		if app, err := logs.OpenAppender(req.FactoryID, req.StageRunID); err == nil {
+			logAppender = app
+			defer func() { _ = logAppender.Close() }()
+		}
+	}
+
 	lastSeq := req.AfterSeq
 	if openRes.Reattached && lastSeq < 0 {
 		lastSeq = -1
@@ -514,7 +522,13 @@ func (r *NativeHostRunner) consumeAgentStream(
 				Payload:     ev.Payload,
 				TimestampMS: tsMS,
 			}
-			if logs != nil && req.FactoryID != "" && req.StageRunID != "" {
+			if logAppender != nil {
+				if encoded, err := json.Marshal(streamEv); err == nil {
+					if off, err := logAppender.Append(encoded); err == nil {
+						totalBytes = off
+					}
+				}
+			} else if logs != nil && req.FactoryID != "" && req.StageRunID != "" {
 				if encoded, err := json.Marshal(streamEv); err == nil {
 					if off, err := logs.Append(req.FactoryID, req.StageRunID, encoded); err == nil {
 						totalBytes = off

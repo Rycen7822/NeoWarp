@@ -144,7 +144,8 @@ type StageRunSummary struct {
 // BlueprintRunDetail returns a blueprint run together with all its stage_runs rows.
 type BlueprintRunDetail struct {
 	BlueprintRunSummary
-	Stages []StageRunSummary `json:"stages"`
+	BlueprintSnapshotJSON json.RawMessage   `json:"blueprint_snapshot_json,omitempty"`
+	Stages                []StageRunSummary `json:"stages"`
 }
 
 // StageLogChunk holds a byte-offset slice read directly from Tier 2 NDJSON stage logs.
@@ -213,6 +214,8 @@ type Service struct {
 
 	mu            sync.Mutex
 	watchers      map[string]*blueprint.Watcher
+	bpCache       map[string]*blueprint.FrozenBlueprint
+	bpCacheOrder  []string
 	activeCancels map[string]context.CancelCauseFunc
 	inFlightRuns  map[string]struct{}
 	wakeCh        chan struct{}
@@ -267,6 +270,7 @@ func NewService(cfg ServiceConfig) *Service {
 		eventSink:          cfg.EventSink,
 		passthrough:        NewActionPassthrough(),
 		watchers:           make(map[string]*blueprint.Watcher),
+		bpCache:            make(map[string]*blueprint.FrozenBlueprint, 16),
 		activeCancels:      make(map[string]context.CancelCauseFunc),
 		inFlightRuns:       make(map[string]struct{}),
 		wakeCh:             make(chan struct{}, 1),
@@ -623,19 +627,20 @@ func (s *Service) GetRun(ctx context.Context, blueprintRunID string) (BlueprintR
 			statusRaw  string
 			curStage   sql.NullString
 			finishedMS sql.NullInt64
+			snapJSON   sql.NullString
 		)
 		qErr := tx.QueryRowContext(
 			rctx,
 			`SELECT id, factory_id, project_id, issue_id, blueprint_name, blueprint_sha256,
 			        status, current_stage_key, control_epoch, total_visits,
-			        created_at_ms, updated_at_ms, finished_at_ms
+			        created_at_ms, updated_at_ms, finished_at_ms, json(blueprint_snapshot_jsonb)
 			 FROM blueprint_runs WHERE id = ?`,
 			blueprintRunID,
 		).Scan(
 			&detail.RunID, &detail.FactoryID, &projID, &issueID,
 			&detail.BlueprintName, &detail.BlueprintSHA256,
 			&statusRaw, &curStage, &detail.ControlEpoch, &detail.TotalVisits,
-			&detail.CreatedAtMS, &detail.UpdatedAtMS, &finishedMS,
+			&detail.CreatedAtMS, &detail.UpdatedAtMS, &finishedMS, &snapJSON,
 		)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return store.ErrNotFound
@@ -648,6 +653,9 @@ func (s *Service) GetRun(ctx context.Context, blueprintRunID string) (BlueprintR
 		detail.Status = model.BlueprintRunStatus(statusRaw)
 		detail.CurrentStageKey = curStage.String
 		detail.FinishedAtMS = finishedMS.Int64
+		if trimmed := strings.TrimSpace(snapJSON.String); trimmed != "" && trimmed != "{}" {
+			detail.BlueprintSnapshotJSON = json.RawMessage(trimmed)
+		}
 
 		rows, err := tx.QueryContext(
 			rctx,

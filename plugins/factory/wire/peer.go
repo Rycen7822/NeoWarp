@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -766,13 +767,14 @@ type Peer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu        sync.Mutex
-	closed    bool
-	readErr   error
-	pending   map[string]chan callResult
-	done      chan struct{}
-	closeOnce sync.Once
-	reqWG     sync.WaitGroup
+	mu         sync.Mutex
+	closed     bool
+	readErr    error
+	pending    map[string]chan callResult
+	pendingInt map[int64]chan callResult
+	done       chan struct{}
+	closeOnce  sync.Once
+	reqWG      sync.WaitGroup
 
 	notifMu      sync.Mutex
 	notifCond    *sync.Cond
@@ -793,15 +795,16 @@ func NewPeer(r io.Reader, w io.Writer, handler RequestHandler, opts ...PeerOptio
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Peer{
-		r:         r,
-		w:         w,
-		handler:   handler,
-		opts:      cfg,
-		ctx:       ctx,
-		cancel:    cancel,
-		pending:   make(map[string]chan callResult),
-		done:      make(chan struct{}),
-		notifDone: make(chan struct{}),
+		r:          r,
+		w:          w,
+		handler:    handler,
+		opts:       cfg,
+		ctx:        ctx,
+		cancel:     cancel,
+		pending:    make(map[string]chan callResult),
+		pendingInt: make(map[int64]chan callResult, 16),
+		done:       make(chan struct{}),
+		notifDone:  make(chan struct{}),
 	}
 	p.notifCond = sync.NewCond(&p.notifMu)
 	return p
@@ -825,6 +828,10 @@ func (p *Peer) Run() error {
 		for k, ch := range p.pending {
 			close(ch)
 			delete(p.pending, k)
+		}
+		for k, ch := range p.pendingInt {
+			close(ch)
+			delete(p.pendingInt, k)
 		}
 		p.mu.Unlock()
 		close(p.done)
@@ -882,6 +889,10 @@ func (p *Peer) Close() error {
 			close(ch)
 			delete(p.pending, k)
 		}
+		for k, ch := range p.pendingInt {
+			close(ch)
+			delete(p.pendingInt, k)
+		}
 		p.mu.Unlock()
 		p.cancel()
 		if p.opts.Closer != nil {
@@ -917,6 +928,12 @@ func (p *Peer) Notify(method string, params any) error {
 	})
 }
 
+var callResultChanPool = sync.Pool{
+	New: func() any {
+		return make(chan callResult, 1)
+	},
+}
+
 // Call invokes a JSON-RPC 2.0 method on the remote peer and decodes its result into out.
 func (p *Peer) Call(ctx context.Context, method string, params any, out any) error {
 	if ctx == nil {
@@ -926,15 +943,15 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		return err
 	}
 	id := p.nextID.Add(1)
-	idKey := strconv.FormatInt(id, 10)
-	ch := make(chan callResult, 1)
+	ch := callResultChanPool.Get().(chan callResult)
 
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		callResultChanPool.Put(ch)
 		return ErrClosed
 	}
-	p.pending[idKey] = ch
+	p.pendingInt[id] = ch
 	p.mu.Unlock()
 
 	if err := p.sendFrame(rpcCallFrame{
@@ -943,7 +960,9 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		Method:  method,
 		Params:  params,
 	}); err != nil {
-		p.removePending(idKey)
+		if p.removePendingInt(id) {
+			callResultChanPool.Put(ch)
+		}
 		return err
 	}
 
@@ -952,14 +971,18 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		if !ok {
 			return ErrClosed
 		}
+		callResultChanPool.Put(ch)
 		return decodeCallResult(method, res, out)
 	case <-ctx.Done():
-		p.removePending(idKey)
+		if p.removePendingInt(id) {
+			callResultChanPool.Put(ch)
+		}
 		return ctx.Err()
 	case <-p.done:
 		select {
 		case res, ok := <-ch:
 			if ok {
+				callResultChanPool.Put(ch)
 				return decodeCallResult(method, res, out)
 			}
 		default:
@@ -968,10 +991,20 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 	}
 }
 
-func (p *Peer) removePending(idKey string) {
+func (p *Peer) removePendingInt(id int64) bool {
 	p.mu.Lock()
-	delete(p.pending, idKey)
+	_, ok := p.pendingInt[id]
+	if ok {
+		delete(p.pendingInt, id)
+	}
 	p.mu.Unlock()
+	return ok
+}
+
+var wireFrameBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
 }
 
 func (p *Peer) sendFrame(v any) error {
@@ -981,13 +1014,21 @@ func (p *Peer) sendFrame(v any) error {
 	if closed {
 		return ErrClosed
 	}
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+	buf := wireFrameBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
+		if buf.Cap() <= 64<<10 {
+			wireFrameBufPool.Put(buf)
+		}
 		return err
 	}
 	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	if _, err := p.w.Write(buf.Bytes()); err != nil {
+	_, err := p.w.Write(buf.Bytes())
+	p.writeMu.Unlock()
+	if buf.Cap() <= 64<<10 {
+		wireFrameBufPool.Put(buf)
+	}
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrClosed, err)
 	}
 	return nil
@@ -1039,14 +1080,50 @@ func (p *Peer) dispatchLine(line []byte) {
 	if !hasID {
 		return
 	}
-	idKey := normalizeIDKey(rawID)
-	p.mu.Lock()
-	ch := p.pending[idKey]
-	delete(p.pending, idKey)
-	p.mu.Unlock()
-	if ch != nil {
-		ch <- callResult{result: env.Result, err: env.Error}
+	var ch chan callResult
+	if intID, ok := parseIntID(rawID); ok {
+		p.mu.Lock()
+		ch = p.pendingInt[intID]
+		if ch != nil {
+			delete(p.pendingInt, intID)
+		}
+		p.mu.Unlock()
 	}
+	if ch == nil {
+		idKey := normalizeIDKey(rawID)
+		p.mu.Lock()
+		ch = p.pending[idKey]
+		delete(p.pending, idKey)
+		p.mu.Unlock()
+	}
+	if ch != nil {
+		var resCopy json.RawMessage
+		if len(env.Result) > 0 {
+			resCopy = append(json.RawMessage(nil), env.Result...)
+		}
+		ch <- callResult{result: resCopy, err: env.Error}
+	}
+}
+
+func parseIntID(raw []byte) (int64, bool) {
+	if len(raw) == 0 || raw[0] < '0' || raw[0] > '9' {
+		return 0, false
+	}
+	if len(raw) > 1 && raw[0] == '0' {
+		return 0, false
+	}
+	var v int64
+	for _, b := range raw {
+		if b < '0' || b > '9' {
+			return 0, false
+		}
+		d := int64(b - '0')
+		if v > (math.MaxInt64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
 }
 
 func (p *Peer) enqueueNotification(method string, params json.RawMessage) {
@@ -1127,11 +1204,22 @@ func normalizeIDKey(raw json.RawMessage) string {
 }
 
 func readBoundedNDJSONLine(r *bufio.Reader, maxBytes int) ([]byte, bool, int, error) {
+	chunk, err := r.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		if len(chunk) > maxBytes {
+			return nil, true, len(chunk), err
+		}
+		return chunk, false, len(chunk), err
+	}
+	total := len(chunk)
+	oversized := total > maxBytes
 	var buf []byte
-	total := 0
-	oversized := false
+	if !oversized {
+		buf = make([]byte, len(chunk), min(max(len(chunk)*2, 4096), maxBytes))
+		copy(buf, chunk)
+	}
 	for {
-		chunk, err := r.ReadSlice('\n')
+		chunk, err = r.ReadSlice('\n')
 		total += len(chunk)
 		if !oversized {
 			if len(buf)+len(chunk) > maxBytes {

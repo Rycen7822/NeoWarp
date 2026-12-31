@@ -549,34 +549,12 @@ func (p *Plugin) handleRunList(ctx context.Context, raw json.RawMessage) (any, *
 	})
 }
 
-type runDetailResponse struct {
-	engine.BlueprintRunDetail
-	BlueprintSnapshotJSON json.RawMessage `json:"blueprint_snapshot_json,omitempty"`
-}
-
 func (p *Plugin) handleRunGet(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
 	type getReq struct {
 		RunID string `json:"run_id"`
 	}
 	return withEngineReq(p, "run.get", raw, false, func(eng *engine.Service, params getReq) (any, error) {
-		rid := strings.TrimSpace(params.RunID)
-		detail, err := eng.GetRun(ctx, rid)
-		if err != nil {
-			return nil, err
-		}
-		out := runDetailResponse{BlueprintRunDetail: detail}
-		if st, sErr := p.requireStore(); sErr == nil {
-			var snapJSON string
-			_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-				return tx.QueryRowContext(
-					rctx, `SELECT json(blueprint_snapshot_jsonb) FROM blueprint_runs WHERE id = ?`, rid,
-				).Scan(&snapJSON)
-			})
-			if trimmed := strings.TrimSpace(snapJSON); trimmed != "" && trimmed != "{}" {
-				out.BlueprintSnapshotJSON = json.RawMessage(trimmed)
-			}
-		}
-		return out, nil
+		return eng.GetRun(ctx, strings.TrimSpace(params.RunID))
 	})
 }
 
@@ -1460,7 +1438,7 @@ func (p *Plugin) handleApprovalList(ctx context.Context, raw json.RawMessage) (a
 		}
 		out := make([]wire.ApprovalRecord, 0, len(rows))
 		for _, r := range rows {
-			payload := enrichApprovalPayload(ctx, st, r)
+			payload := enrichApprovalPayload(r)
 			out = append(out, wire.ApprovalRecord{
 				ApprovalID: r.ID, FactoryID: r.FactoryID, RunID: firstString(r.BlueprintRunID, r.StageRunID),
 				ApprovalType: string(r.Type), RiskLevel: wire.RiskLevel(r.RiskLevel),
@@ -1471,36 +1449,24 @@ func (p *Plugin) handleApprovalList(ctx context.Context, raw json.RawMessage) (a
 	})
 }
 
-func enrichApprovalPayload(ctx context.Context, st *store.Store, r control.ApprovalSummary) json.RawMessage {
+func enrichApprovalPayload(r control.ApprovalSummary) json.RawMessage {
 	m := make(map[string]any)
 	if trimmed := strings.TrimSpace(r.PayloadJSON); trimmed != "" && trimmed != "{}" {
 		_ = json.Unmarshal([]byte(trimmed), &m)
 	}
-	var (
-		reqQuorum int
-		recJSON   string
-		defChoice sql.NullString
-	)
-	_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-		return tx.QueryRowContext(
-			rctx,
-			`SELECT required_quorum, json(records_jsonb), default_choice FROM approvals WHERE id = ?`,
-			r.ID,
-		).Scan(&reqQuorum, &recJSON, &defChoice)
-	})
-	if reqQuorum > 0 {
+	if r.RequiredQuorum > 0 {
 		if _, exists := m["required_quorum"]; !exists {
-			m["required_quorum"] = reqQuorum
+			m["required_quorum"] = r.RequiredQuorum
 		}
 	}
-	if defChoice.Valid && defChoice.String != "" {
+	if r.DefaultChoice != "" {
 		if _, exists := m["default_choice"]; !exists {
-			m["default_choice"] = defChoice.String
+			m["default_choice"] = r.DefaultChoice
 		}
 	}
-	if strings.TrimSpace(recJSON) != "" && strings.TrimSpace(recJSON) != "[]" {
+	if recTrim := strings.TrimSpace(r.RecordsJSON); recTrim != "" && recTrim != "[]" {
 		var recs []json.RawMessage
-		if json.Unmarshal([]byte(recJSON), &recs) == nil && len(recs) > 0 {
+		if json.Unmarshal([]byte(recTrim), &recs) == nil && len(recs) > 0 {
 			m["records"] = recs
 		}
 	}

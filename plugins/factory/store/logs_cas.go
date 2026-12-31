@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // CASThresholdBytes is the 64 KiB payload threshold above which blobs are stored in CAS.
@@ -25,7 +26,103 @@ type LogArchive struct {
 
 // LogStore manages Tier 2 append-only NDJSON stage logs and stdlib gzip archival.
 type LogStore struct {
-	root string
+	root      string
+	knownDirs sync.Map
+}
+
+var logLineBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
+// LogAppender keeps one O_APPEND file handle open for high-throughput stage log streaming.
+type LogAppender struct {
+	mu   sync.Mutex
+	file *os.File
+	size int64
+}
+
+// OpenAppender opens an O_APPEND handle for streaming NDJSON records without per-line open/close.
+func (l *LogStore) OpenAppender(factoryID, runID string) (*LogAppender, error) {
+	p, err := l.LogPath(factoryID, runID)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.ensureDir(filepath.Dir(p)); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open append log: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("stat append log: %w", err)
+	}
+	return &LogAppender{file: f, size: info.Size()}, nil
+}
+
+// Append writes a single NDJSON line to the open file handle and returns the new byte offset.
+func (a *LogAppender) Append(line []byte) (int64, error) {
+	if a == nil {
+		return 0, ErrClosed
+	}
+	payload := bytes.TrimRight(line, "\r\n")
+	bp := logLineBufPool.Get().(*[]byte)
+	buf := append((*bp)[:0], payload...)
+	buf = append(buf, '\n')
+
+	a.mu.Lock()
+	if a.file == nil {
+		a.mu.Unlock()
+		if cap(buf) <= 64*1024 {
+			*bp = buf
+			logLineBufPool.Put(bp)
+		}
+		return 0, ErrClosed
+	}
+	n, err := a.file.Write(buf)
+	a.size += int64(n)
+	size := a.size
+	a.mu.Unlock()
+
+	if cap(buf) <= 64*1024 {
+		*bp = buf
+		logLineBufPool.Put(bp)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("append log: %w", err)
+	}
+	return size, nil
+}
+
+// Close closes the underlying NDJSON file handle.
+func (a *LogAppender) Close() error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	f := a.file
+	a.file = nil
+	a.mu.Unlock()
+	if f == nil {
+		return nil
+	}
+	return f.Close()
+}
+
+func (l *LogStore) ensureDir(dir string) error {
+	if _, ok := l.knownDirs.Load(dir); ok {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create log dir: %w", err)
+	}
+	l.knownDirs.Store(dir, struct{}{})
+	return nil
 }
 
 // NewLogStore returns a LogStore rooted at <dataDir>/logs.
@@ -59,22 +156,31 @@ func (l *LogStore) Append(factoryID, runID string, line []byte) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return 0, fmt.Errorf("create log dir: %w", err)
+	if err := l.ensureDir(filepath.Dir(p)); err != nil {
+		return 0, err
 	}
 
 	payload := bytes.TrimRight(line, "\r\n")
-	buf := make([]byte, len(payload)+1)
-	copy(buf, payload)
-	buf[len(payload)] = '\n'
+	bp := logLineBufPool.Get().(*[]byte)
+	buf := append((*bp)[:0], payload...)
+	buf = append(buf, '\n')
 
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
+		if cap(buf) <= 64*1024 {
+			*bp = buf
+			logLineBufPool.Put(bp)
+		}
 		return 0, fmt.Errorf("open append log: %w", err)
 	}
-	if _, err := f.Write(buf); err != nil {
+	_, writeErr := f.Write(buf)
+	if cap(buf) <= 64*1024 {
+		*bp = buf
+		logLineBufPool.Put(bp)
+	}
+	if writeErr != nil {
 		_ = f.Close()
-		return 0, fmt.Errorf("append log: %w", err)
+		return 0, fmt.Errorf("append log: %w", writeErr)
 	}
 	info, statErr := f.Stat()
 	closeErr := f.Close()

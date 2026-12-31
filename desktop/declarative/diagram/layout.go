@@ -364,6 +364,7 @@ func reduceCrossingsBarycenter(
 	}
 
 	pos := make([]float64, nCount)
+	weights := make([]float64, nCount)
 	updatePos := func() {
 		for _, layer := range layers {
 			for idx, u := range layer {
@@ -375,7 +376,6 @@ func reduceCrossingsBarycenter(
 
 	for pass := 0; pass < barycenterPasses; pass++ {
 		for r := 1; r < len(layers); r++ {
-			weights := make(map[int]float64, len(layers[r]))
 			for _, u := range layers[r] {
 				weights[u] = barycenterWeight(preds[u], pos, pos[u])
 			}
@@ -383,7 +383,6 @@ func reduceCrossingsBarycenter(
 			updatePos()
 		}
 		for r := len(layers) - 2; r >= 0; r-- {
-			weights := make(map[int]float64, len(layers[r]))
 			for _, u := range layers[r] {
 				weights[u] = barycenterWeight(succs[u], pos, pos[u])
 			}
@@ -415,14 +414,37 @@ type layerBlock struct {
 func clusterLayerByGroup(
 	layer []int,
 	nodes []NodeLayout,
-	weights map[int]float64,
+	weights []float64,
 	groupOrder map[string]int,
 ) []int {
 	if len(layer) <= 1 {
 		return layer
 	}
+	hasGroup := false
+	for _, u := range layer {
+		if nodes[u].Group != "" {
+			hasGroup = true
+			break
+		}
+	}
+	if !hasGroup {
+		if weights != nil {
+			sort.SliceStable(layer, func(i, j int) bool {
+				wi, wj := weights[layer[i]], weights[layer[j]]
+				if math.Abs(wi-wj) > 1e-6 {
+					return wi < wj
+				}
+				return layer[i] < layer[j]
+			})
+		} else {
+			sort.SliceStable(layer, func(i, j int) bool {
+				return layer[i] < layer[j]
+			})
+		}
+		return layer
+	}
 	grouped := make(map[string][]int)
-	var blocks []layerBlock
+	blocks := make([]layerBlock, 0, len(layer))
 	for idx, u := range layer {
 		gid := nodes[u].Group
 		if gid == "" {

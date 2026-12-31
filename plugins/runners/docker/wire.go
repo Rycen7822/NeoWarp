@@ -424,6 +424,12 @@ func (s *RPCServer) dispatchLine(line []byte) {
 	}()
 }
 
+var dockerFrameBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
+
 func (s *RPCServer) sendFrame(v any) error {
 	s.mu.Lock()
 	closed := s.closed
@@ -431,13 +437,20 @@ func (s *RPCServer) sendFrame(v any) error {
 	if closed {
 		return io.ErrClosedPipe
 	}
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+	buf := dockerFrameBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
+		if buf.Cap() <= 64<<10 {
+			dockerFrameBufPool.Put(buf)
+		}
 		return err
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	_, err := s.w.Write(buf.Bytes())
+	s.writeMu.Unlock()
+	if buf.Cap() <= 64<<10 {
+		dockerFrameBufPool.Put(buf)
+	}
 	return err
 }
 
@@ -450,10 +463,21 @@ func trimJSON(raw []byte) ([]byte, bool) {
 }
 
 func readBoundedNDJSONLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	chunk, err := r.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		if len(chunk) > maxBytes {
+			return nil, true, err
+		}
+		return chunk, false, err
+	}
+	oversized := len(chunk) > maxBytes
 	var buf []byte
-	oversized := false
+	if !oversized {
+		buf = make([]byte, len(chunk), min(max(len(chunk)*2, 4096), maxBytes))
+		copy(buf, chunk)
+	}
 	for {
-		chunk, err := r.ReadSlice('\n')
+		chunk, err = r.ReadSlice('\n')
 		if !oversized {
 			if len(buf)+len(chunk) > maxBytes {
 				oversized = true

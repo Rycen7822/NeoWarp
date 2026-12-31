@@ -1589,12 +1589,18 @@ func EmergencyStop(
 			return fmt.Errorf("cancel active blueprint_runs on emergency stop: %w", err)
 		}
 
-		detailsBytes, _ := json.Marshal(map[string]any{
-			"stop_reason":       reason,
-			"control_epoch":     controlEpoch,
-			"cancelled_wakeups": cancelledWakeups,
-			"runs_targeted":     len(allLive),
-			"sandboxes":         len(sandboxIDs),
+		detailsBytes, _ := json.Marshal(struct {
+			StopReason       string `json:"stop_reason"`
+			ControlEpoch     int64  `json:"control_epoch"`
+			CancelledWakeups int    `json:"cancelled_wakeups"`
+			RunsTargeted     int    `json:"runs_targeted"`
+			Sandboxes        int    `json:"sandboxes"`
+		}{
+			StopReason:       reason,
+			ControlEpoch:     controlEpoch,
+			CancelledWakeups: cancelledWakeups,
+			RunsTargeted:     len(allLive),
+			Sandboxes:        len(sandboxIDs),
 		})
 		if _, err := tx.ExecContext(
 			wctx,

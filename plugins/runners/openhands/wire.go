@@ -491,6 +491,12 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 	}
 }
 
+var openhandsFrameBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
+
 func (p *Peer) sendFrame(v any) error {
 	p.mu.Lock()
 	closed := p.closed
@@ -498,13 +504,21 @@ func (p *Peer) sendFrame(v any) error {
 	if closed {
 		return ErrPeerClosed
 	}
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+	buf := openhandsFrameBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
+		if buf.Cap() <= 64<<10 {
+			openhandsFrameBufPool.Put(buf)
+		}
 		return err
 	}
 	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	if _, err := p.w.Write(buf.Bytes()); err != nil {
+	_, err := p.w.Write(buf.Bytes())
+	p.writeMu.Unlock()
+	if buf.Cap() <= 64<<10 {
+		openhandsFrameBufPool.Put(buf)
+	}
+	if err != nil {
 		return fmt.Errorf("%w: %w", ErrPeerClosed, err)
 	}
 	return nil
@@ -559,7 +573,11 @@ func (p *Peer) dispatchLine(line []byte) {
 	delete(p.pending, idKey)
 	p.mu.Unlock()
 	if ch != nil {
-		ch <- callResult{result: env.Result, err: env.Error}
+		var resCopy json.RawMessage
+		if len(env.Result) > 0 {
+			resCopy = append(json.RawMessage(nil), env.Result...)
+		}
+		ch <- callResult{result: resCopy, err: env.Error}
 	}
 }
 
@@ -592,10 +610,21 @@ func normalizeIDKey(raw json.RawMessage) string {
 }
 
 func readBoundedNDJSONLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	chunk, err := r.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) {
+		if len(chunk) > maxBytes {
+			return nil, true, err
+		}
+		return chunk, false, err
+	}
+	oversized := len(chunk) > maxBytes
 	var buf []byte
-	oversized := false
+	if !oversized {
+		buf = make([]byte, len(chunk), min(max(len(chunk)*2, 4096), maxBytes))
+		copy(buf, chunk)
+	}
 	for {
-		chunk, err := r.ReadSlice('\n')
+		chunk, err = r.ReadSlice('\n')
 		if !oversized {
 			if len(buf)+len(chunk) > maxBytes {
 				oversized = true
@@ -652,15 +681,19 @@ func (r *RingBuffer) Write(p []byte) (int, error) {
 	if r.size+origLen > r.cap {
 		r.truncated = true
 	}
-	for _, b := range p {
-		if r.size < r.cap {
-			idx := (r.start + r.size) % r.cap
-			r.buf[idx] = b
-			r.size++
-		} else {
-			r.buf[r.start] = b
-			r.start = (r.start + 1) % r.cap
-		}
+	writePos := (r.start + r.size) % r.cap
+	first := min(origLen, r.cap-writePos)
+	copy(r.buf[writePos:], p[:first])
+	rem := origLen - first
+	if rem > 0 {
+		copy(r.buf[0:], p[first:])
+	}
+	if r.size+origLen <= r.cap {
+		r.size += origLen
+	} else {
+		overflow := (r.size + origLen) - r.cap
+		r.start = (r.start + overflow) % r.cap
+		r.size = r.cap
 	}
 	return origLen, nil
 }

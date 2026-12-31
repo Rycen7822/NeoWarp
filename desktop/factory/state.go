@@ -12,11 +12,18 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/chart"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/diagram"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/theme"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
-const maxEventQueueSize = 256
+const (
+	maxEventQueueSize        = 256
+	maxStageLogsCacheEntries = 16
+	maxStageLogCacheBytes    = 64 * 1024
+)
 
 // FactoryItem summarizes one registered software factory shown in the left rail and pane header.
 type FactoryItem struct {
@@ -273,10 +280,21 @@ type State struct {
 	droppedEvents  uint64
 	diagramState   *diagram.DiagramState
 	quotaChart     *chart.ChartState
+	stageLogOrder  []string
+	diffCacheKey   stageDiffCacheKey
+	diffCacheState *editor.DiffState
 
 	factoryGen atomic.Uint64
 	runGen     atomic.Uint64
 	stageGen   atomic.Uint64
+}
+
+type stageDiffCacheKey struct {
+	stageRunID string
+	filePath   string
+	patch      string
+	palette    theme.DerivedPalette
+	termFont   config.FontSpec
 }
 
 // NewState constructs an initialized State whose signals must only be mutated on the UI thread.
@@ -284,14 +302,14 @@ func NewState() *State {
 	return &State{
 		PluginConnected:   ui.NewSignal(false),
 		PluginState:       ui.NewSignal(factoryv1.StateDisconnected),
-		Factories:         ui.NewSignalFunc[[]FactoryItem](nil, nil),
+		Factories:         ui.NewSignalFunc[[]FactoryItem](nil, slices.Equal),
 		SelectedFactoryID: ui.NewSignal(""),
-		Runs:              ui.NewSignalFunc[[]RunSummary](nil, nil),
+		Runs:              ui.NewSignalFunc[[]RunSummary](nil, slices.Equal),
 		SelectedRunID:     ui.NewSignal(""),
 		ActiveRun:         ui.NewSignal[*RunDetail](nil),
 		SelectedStageKey:  ui.NewSignal(""),
 		InspectorTab:      ui.NewSignal(TabChat),
-		Quotas:            ui.NewSignalFunc[[]QuotaScopeView](nil, nil),
+		Quotas:            ui.NewSignalFunc[[]QuotaScopeView](nil, slices.Equal),
 		Brake:             ui.NewSignal(BrakeView{State: "closed"}),
 		PRWatch:           ui.NewSignal(PRWatchSummary{}),
 		Notice:            ui.NewSignal(""),
@@ -331,6 +349,9 @@ func (st *State) Close() {
 	qc := st.quotaChart
 	st.quotaChart = nil
 	st.diagramState = nil
+	st.stageLogOrder = nil
+	st.diffCacheState = nil
+	st.diffCacheKey = stageDiffCacheKey{}
 	st.mu.Unlock()
 	if qc != nil {
 		qc.Close()
@@ -550,18 +571,27 @@ func (st *State) ApplyRunDetailSnapshot(gen uint64, detail *RunDetail) bool {
 		return false
 	}
 	if detail == nil {
-		st.ActiveRun.Set(nil)
+		if st.ActiveRun.Peek() != nil {
+			st.ActiveRun.Set(nil)
+		}
 		st.SelectedStageKey.Set("")
 		return true
 	}
 	cp := cloneRunDetail(*detail)
 	if len(cp.Blueprint.Stages) == 0 && len(cp.BlueprintSnapshotJSON) > 0 {
-		if parsed, err := ParseBlueprintSnapshot(cp.BlueprintSnapshotJSON); err == nil {
+		if cur := st.ActiveRun.Peek(); cur != nil &&
+			cur.BlueprintSHA256 != "" &&
+			cur.BlueprintSHA256 == cp.BlueprintSHA256 &&
+			len(cur.Blueprint.Stages) > 0 {
+			cp.Blueprint = cur.Blueprint
+		} else if parsed, err := ParseBlueprintSnapshot(cp.BlueprintSnapshotJSON); err == nil {
 			cp.Blueprint = parsed
 		}
 	}
 	st.SelectedRunID.Set(cp.RunID)
-	st.ActiveRun.Set(&cp)
+	if !runDetailsEqual(st.ActiveRun.Peek(), &cp) {
+		st.ActiveRun.Set(&cp)
+	}
 	return true
 }
 
@@ -588,14 +618,105 @@ func (st *State) ApplyStageLogs(gen uint64, stageRunID, text string) bool {
 	if st == nil || !st.IsStageGenCurrent(gen) || strings.TrimSpace(stageRunID) == "" {
 		return false
 	}
+	if len(text) > maxStageLogCacheBytes {
+		text = text[len(text)-maxStageLogCacheBytes:]
+	}
 	cur := st.StageLogsCache.Peek()
-	next := make(map[string]string, len(cur)+1)
+	if prev, ok := cur[stageRunID]; ok && prev == text {
+		return true
+	}
+	next := make(map[string]string, min(len(cur)+1, maxStageLogsCacheEntries))
 	for k, v := range cur {
 		next[k] = v
 	}
 	next[stageRunID] = text
+	st.mu.Lock()
+	if idx := slices.Index(st.stageLogOrder, stageRunID); idx >= 0 {
+		st.stageLogOrder = slices.Delete(st.stageLogOrder, idx, idx+1)
+	}
+	st.stageLogOrder = append(st.stageLogOrder, stageRunID)
+	for len(st.stageLogOrder) > maxStageLogsCacheEntries {
+		evict := st.stageLogOrder[0]
+		st.stageLogOrder = st.stageLogOrder[1:]
+		delete(next, evict)
+	}
+	st.mu.Unlock()
 	st.StageLogsCache.Set(next)
 	return true
+}
+
+func (st *State) getOrBuildStageDiffState(t kit.Tokens, stageRunID, filePath, patch string) *editor.DiffState {
+	key := stageDiffCacheKey{
+		stageRunID: stageRunID,
+		filePath:   filePath,
+		patch:      patch,
+		palette:    t.Palette,
+		termFont:   t.TerminalFont,
+	}
+	st.mu.Lock()
+	if st.diffCacheState != nil && st.diffCacheKey == key {
+		ds := st.diffCacheState
+		st.mu.Unlock()
+		return ds
+	}
+	st.mu.Unlock()
+	ds := buildFlatStageDiffState(t, filePath, patch)
+	st.mu.Lock()
+	st.diffCacheKey = key
+	st.diffCacheState = ds
+	st.mu.Unlock()
+	return ds
+}
+
+func runDetailsEqual(a, b *RunDetail) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.RunSummary != b.RunSummary || len(a.Stages) != len(b.Stages) {
+		return false
+	}
+	if string(a.BlueprintSnapshotJSON) != string(b.BlueprintSnapshotJSON) {
+		return false
+	}
+	for i := range a.Stages {
+		if !stageRunViewsEqual(a.Stages[i], b.Stages[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func stageRunViewsEqual(a, b StageRunView) bool {
+	return a.StageRunID == b.StageRunID &&
+		a.StageKey == b.StageKey &&
+		a.Ordinal == b.Ordinal &&
+		a.VisitNum == b.VisitNum &&
+		a.AttemptNum == b.AttemptNum &&
+		a.BranchIndex == b.BranchIndex &&
+		a.Status == b.Status &&
+		a.Outcome == b.Outcome &&
+		a.StopReason == b.StopReason &&
+		a.Worker == b.Worker &&
+		a.WorkspaceIsolation == b.WorkspaceIsolation &&
+		a.ConversationID == b.ConversationID &&
+		a.LastDurableSeq == b.LastDurableSeq &&
+		a.GitCommitSHA == b.GitCommitSHA &&
+		a.WeightedTokens == b.WeightedTokens &&
+		a.ElapsedMS == b.ElapsedMS &&
+		a.L1StderrTail == b.L1StderrTail &&
+		a.DiffFilePath == b.DiffFilePath &&
+		a.DiffPatch == b.DiffPatch &&
+		a.L2PassedCount == b.L2PassedCount &&
+		a.L2TotalCount == b.L2TotalCount &&
+		a.L2Verdict == b.L2Verdict &&
+		a.FinalOutputJSON == b.FinalOutputJSON &&
+		a.ErrorMessage == b.ErrorMessage &&
+		a.CanFork == b.CanFork &&
+		a.CanRewind == b.CanRewind &&
+		slices.Equal(a.L2Findings, b.L2Findings)
 }
 
 func (st *State) ensureDiagramState(t kit.Tokens) *diagram.DiagramState {

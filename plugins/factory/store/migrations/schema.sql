@@ -164,6 +164,7 @@ CREATE TABLE blueprint_runs (
 ) STRICT;
 CREATE INDEX idx_blueprint_runs_active ON blueprint_runs(factory_id, status, updated_at_ms DESC)
     WHERE status IN ('queued', 'running', 'paused', 'waiting_human', 'waiting_gate');
+CREATE INDEX idx_blueprint_runs_factory_created ON blueprint_runs(factory_id, created_at_ms DESC, id DESC);
 CREATE UNIQUE INDEX uq_blueprint_runs_dedup ON blueprint_runs(factory_id, blueprint_name, origin_dedup_key)
     WHERE origin_dedup_key IS NOT NULL;
 
@@ -265,6 +266,10 @@ CREATE INDEX idx_stage_runs_brake_window ON stage_runs(factory_id, finished_at_m
     WHERE finished_at_ms IS NOT NULL;
 CREATE INDEX idx_stage_runs_cost_pending ON stage_runs(factory_id, updated_at_ms)
     WHERE cost_accounting_pending = 1;
+CREATE INDEX idx_stage_runs_blueprint_ordinal ON stage_runs(blueprint_run_id, ordinal, id)
+    WHERE blueprint_run_id IS NOT NULL;
+CREATE INDEX idx_stage_runs_agent_started ON stage_runs(factory_id, agent_id, started_at_ms DESC, id DESC)
+    WHERE started_at_ms IS NOT NULL;
 
 CREATE TABLE agent_wakeup_requests (
     id TEXT PRIMARY KEY,
@@ -429,6 +434,9 @@ CREATE TABLE approvals (
     CHECK (risk_level <> 'L3' OR decision_channel IS NULL OR decision_channel <> 'bot')
 ) STRICT;
 CREATE INDEX idx_approvals_pending ON approvals(factory_id, type, created_at_ms) WHERE status = 'pending';
+CREATE INDEX idx_approvals_factory_created ON approvals(factory_id, created_at_ms DESC, id DESC);
+CREATE INDEX idx_approvals_blueprint_pending ON approvals(blueprint_run_id)
+    WHERE blueprint_run_id IS NOT NULL AND status = 'pending';
 
 CREATE TRIGGER trg_approvals_no_bot_l3_insert
 BEFORE INSERT ON approvals
@@ -465,6 +473,8 @@ CREATE TABLE budget_incidents (
 CREATE UNIQUE INDEX uq_budget_incidents_open
     ON budget_incidents(policy_id, metric, window_start_ms, threshold_type)
     WHERE status = 'open';
+CREATE INDEX idx_budget_incidents_approval ON budget_incidents(approval_id)
+    WHERE approval_id IS NOT NULL AND status = 'open';
 
 CREATE TABLE budget_resume_claims (
     run_id TEXT PRIMARY KEY REFERENCES stage_runs(id) ON DELETE CASCADE,
@@ -548,6 +558,7 @@ CREATE TABLE stage_checkpoints (
     created_at_ms INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX idx_stage_checkpoints_run ON stage_checkpoints(blueprint_run_id, created_at_ms);
+CREATE INDEX idx_stage_checkpoints_stage ON stage_checkpoints(blueprint_run_id, stage_run_id, created_at_ms DESC, id DESC);
 
 CREATE TABLE effect_ledger (
     blueprint_run_id TEXT NOT NULL REFERENCES blueprint_runs(id) ON DELETE CASCADE,

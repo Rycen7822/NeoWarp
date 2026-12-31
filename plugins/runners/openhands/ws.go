@@ -267,6 +267,13 @@ func (c *WSConn) writeCloseFrame(code uint16) error {
 	return c.writeFrame(wsOpClose, payload[:])
 }
 
+var wsWriteBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
 func (c *WSConn) writeFrame(opcode byte, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -277,34 +284,36 @@ func (c *WSConn) writeFrame(opcode byte, payload []byte) error {
 	if _, err := io.ReadFull(rand.Reader, mask[:]); err != nil {
 		return err
 	}
-	header := make([]byte, 0, 14)
-	header = append(header, 0x80|(opcode&0x0F))
 	n := len(payload)
+	bp := wsWriteBufPool.Get().(*[]byte)
+	frame := (*bp)[:0]
+	if cap(frame) < 14+n {
+		frame = make([]byte, 0, 14+n)
+	}
+	frame = append(frame, 0x80|(opcode&0x0F))
 	switch {
 	case n <= 125:
-		header = append(header, 0x80|byte(n))
+		frame = append(frame, 0x80|byte(n))
 	case n <= 65535:
-		header = append(header, 0x80|126, byte(n>>8), byte(n))
+		frame = append(frame, 0x80|126, byte(n>>8), byte(n))
 	default:
-		header = append(header, 0x80|127)
+		frame = append(frame, 0x80|127)
 		var ext [8]byte
 		binary.BigEndian.PutUint64(ext[:], uint64(n))
-		header = append(header, ext[:]...)
+		frame = append(frame, ext[:]...)
 	}
-	header = append(header, mask[:]...)
-	masked := make([]byte, n)
+	frame = append(frame, mask[:]...)
+	base := len(frame)
+	frame = frame[:base+n]
 	for i := 0; i < n; i++ {
-		masked[i] = payload[i] ^ mask[i&3]
+		frame[base+i] = payload[i] ^ mask[i&3]
 	}
-	if _, err := c.conn.Write(header); err != nil {
-		return err
+	_, err := c.conn.Write(frame)
+	if cap(frame) <= 64<<10 {
+		*bp = frame
+		wsWriteBufPool.Put(bp)
 	}
-	if n > 0 {
-		if _, err := c.conn.Write(masked); err != nil {
-			return err
-		}
-	}
-	return nil
+	return err
 }
 
 func (c *WSConn) readFrame() (bool, byte, []byte, error) {

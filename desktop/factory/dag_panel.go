@@ -121,32 +121,37 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 	p := t.Palette
 	diagState := st.ensureDiagramState(t)
 	lastSignature := ""
+	tokensSynced := false
 
 	ui.Watch(st.ActiveRun.Get, func(cur, _ *RunDetail) {
-		diagState.SetTokens(t)
-		spec, states := ProjectBlueprintDAG(cur, t)
-		if len(spec.Nodes) == 0 {
+		if !tokensSynced {
+			tokensSynced = true
+			diagState.SetTokens(t)
+		}
+		if !runHasStages(cur) {
 			lastSignature = ""
 			return
 		}
 		sig := runTopologySignature(cur)
 		if sig != lastSignature {
+			spec, states := ProjectBlueprintDAG(cur, t)
+			if len(spec.Nodes) == 0 {
+				lastSignature = ""
+				return
+			}
 			lastSignature = sig
 			_ = diagState.SetSpec(spec)
+			diagState.SetNodeStates(states)
+			return
 		}
-		diagState.SetNodeStates(states)
+		diagState.SetNodeStates(projectBlueprintNodeStates(cur, t))
 	})
 	ui.Watch(st.SelectedStageKey.Get, func(cur, _ string) {
 		diagState.SetSelectedNodeID(strings.TrimSpace(cur))
 	})
 
 	hasRun := ui.NewMemo(func() bool {
-		run := st.ActiveRun.Get()
-		if run == nil {
-			return false
-		}
-		spec, _ := ProjectBlueprintDAG(run, t)
-		return len(spec.Nodes) > 0
+		return runHasStages(st.ActiveRun.Get())
 	})
 
 	root := ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyFactoryDAGTitle)).Style(
@@ -197,6 +202,71 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 	return root
 }
 
+func runHasStages(detail *RunDetail) bool {
+	if detail == nil {
+		return false
+	}
+	if len(detail.Blueprint.StageOrder) > 0 || len(detail.Blueprint.Stages) > 0 || len(detail.Stages) > 0 {
+		return true
+	}
+	if len(detail.BlueprintSnapshotJSON) > 0 {
+		if parsed, err := ParseBlueprintSnapshot(detail.BlueprintSnapshotJSON); err == nil {
+			return len(parsed.StageOrder) > 0 || len(parsed.Stages) > 0
+		}
+	}
+	return false
+}
+
+func projectBlueprintNodeStates(detail *RunDetail, tokens kit.Tokens) map[string]diagram.NodeRunState {
+	t := kit.ResolveTokensOrDefault(tokens)
+	if detail == nil {
+		return nil
+	}
+	bp := detail.Blueprint
+	stageByKey := latestStageRunsByKey(detail.Stages)
+	order := orderedStageKeys(bp, detail.Stages)
+	if len(order) == 0 {
+		return nil
+	}
+	nodeStates := make(map[string]diagram.NodeRunState, len(order))
+	for _, key := range order {
+		meta := bp.Stages[key]
+		sr, hasRun := stageByKey[key]
+		isolation := firstNonEmpty(sr.WorkspaceIsolation, meta.WorkspaceIsolation, "isolated")
+		isoBadge := localizedIsolation(t, isolation)
+		statusStr := "pending"
+		if hasRun && strings.TrimSpace(sr.Status) != "" {
+			statusStr = sr.Status
+		}
+		nodeStatus := mapStageToDiagramStatus(statusStr)
+		var subtitle string
+		if hasRun {
+			visitStr := formatVisitRetry(t, sr.VisitNum, sr.AttemptNum)
+			if sr.WeightedTokens > 0 || sr.ElapsedMS > 0 {
+				subtitle = visitStr + " · " + t.Tf(
+					i18n.KeyFactoryDAGStageStatsFmt,
+					formatCompactInt(sr.WeightedTokens),
+					formatElapsedMS(sr.ElapsedMS),
+				)
+			} else {
+				subtitle = visitStr
+			}
+		} else if meta.Worker != "" {
+			subtitle = meta.Worker
+		}
+		visited := hasRun && (sr.VisitNum > 0 || sr.AttemptNum > 0 || !strings.EqualFold(sr.Status, "pending"))
+		isActive := key == detail.CurrentStageKey || nodeStatus == diagram.NodeStatusRunning || nodeStatus == diagram.NodeStatusWaitingHuman
+		nodeStates[key] = diagram.NodeRunState{
+			Status:     nodeStatus,
+			Badge:      isoBadge,
+			Detail:     subtitle,
+			Active:     isActive,
+			ActiveEdge: visited || isActive,
+		}
+	}
+	return nodeStates
+}
+
 func runTopologySignature(detail *RunDetail) string {
 	if detail == nil {
 		return ""
@@ -205,6 +275,8 @@ func runTopologySignature(detail *RunDetail) string {
 	b.WriteString(detail.RunID)
 	b.WriteByte('|')
 	b.WriteString(detail.BlueprintSHA256)
+	b.WriteByte('|')
+	b.WriteString(detail.Status)
 	for _, key := range orderedStageKeys(detail.Blueprint, detail.Stages) {
 		b.WriteByte(';')
 		b.WriteString(key)
