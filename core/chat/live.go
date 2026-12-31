@@ -1536,11 +1536,19 @@ func (s *Service) ResetLiveSession(sessionID string) {
 	s.liveMu.Lock()
 	s.liveResetGen[sid]++
 	entry := s.liveSessions[sid]
+	s.liveMu.Unlock()
+	if toClose := s.detachIdleLiveSession(sid, entry); toClose != nil {
+		_ = toClose.Close(context.Background())
+	}
+}
+
+func (s *Service) detachIdleLiveSession(sid string, entry *liveSessionEntry) adapters.LiveSession {
+	if entry == nil || entry.session == nil {
+		return nil
+	}
+	s.liveMu.Lock()
 	turn := s.liveTurns[sid]
 	s.liveMu.Unlock()
-	if entry == nil || entry.session == nil {
-		return
-	}
 	if turn != nil {
 		turn.mu.Lock()
 		defer turn.mu.Unlock()
@@ -1563,9 +1571,7 @@ func (s *Service) ResetLiveSession(sessionID string) {
 		toClose = cur.session
 	}
 	s.liveMu.Unlock()
-	if toClose != nil {
-		_ = toClose.Close(context.Background())
-	}
+	return toClose
 }
 
 func (s *Service) currentLiveSession(sessionID string) (adapters.LiveSession, *liveSessionEntry) {
@@ -4971,31 +4977,7 @@ func (s *Service) maybeRolloverStaleHostedSession(sessionID string) {
 	if s.isLiveTurnOrCompacting(sid) || s.hasActiveDispatch(sid) || s.pendingPromptCount(sid) > 0 {
 		return
 	}
-	s.liveMu.Lock()
-	turn := s.liveTurns[sid]
-	s.liveMu.Unlock()
-	if turn != nil {
-		turn.mu.Lock()
-		defer turn.mu.Unlock()
-	}
-	var toClose adapters.LiveSession
-	s.liveMu.Lock()
-	cur := s.liveSessions[sid]
-	turnUnchanged := s.liveTurns[sid] == turn
-	gen := s.dispatchGen[sid]
-	dispatchActive := false
-	for _, hGen := range s.activeDispatches[sid] {
-		if hGen == gen {
-			dispatchActive = true
-			break
-		}
-	}
-	turnBusy := turn != nil && ((turn.active && !turn.finished) || turn.compacting)
-	if cur == entry && cur.session == sess && turnUnchanged && !turnBusy && !dispatchActive {
-		delete(s.liveSessions, sid)
-		toClose = sess
-	}
-	s.liveMu.Unlock()
+	toClose := s.detachIdleLiveSession(sid, entry)
 	if toClose == nil {
 		return
 	}

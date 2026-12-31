@@ -170,7 +170,7 @@ func ClassifyClick(link ResolvedLink, modifiers ui.Modifiers, goos string) Click
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	if isExternalClickModifier(modifiers, goos) {
+	if IsExternalClickModifier(modifiers, goos) {
 		return ActionOpenExternal
 	}
 	switch link.Kind {
@@ -183,11 +183,81 @@ func ClassifyClick(link ResolvedLink, modifiers ui.Modifiers, goos string) Click
 	}
 }
 
-func isExternalClickModifier(modifiers ui.Modifiers, goos string) bool {
+// IsExternalClickModifier reports whether modifiers request opening a link with the OS default app.
+func IsExternalClickModifier(modifiers ui.Modifiers, goos string) bool {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
 	if goos == "darwin" {
 		return modifiers&(ui.Super|ui.Cmd) != 0
 	}
 	return modifiers&(ui.Ctrl|ui.Cmd) != 0
+}
+
+// NormalizeFilePath trims raw and strips a leading slash before a Windows drive letter.
+func NormalizeFilePath(raw string) string {
+	return stripLeadingSlashWindowsDrive(strings.TrimSpace(raw))
+}
+
+// ParseMarkdownFileLink extracts a safe local or WSL file path and optional 1-based line from a Markdown link target.
+func ParseMarkdownFileLink(dest string) (string, int, bool) {
+	trimmed := strings.TrimSpace(dest)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return "", 0, false
+	}
+	if ValidatePathSafety(trimmed) != nil || hasDangerousScheme(trimmed) {
+		return "", 0, false
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "file:") {
+		pathPart, line, _, err := splitPathAndLocation(trimmed)
+		if err != nil {
+			return "", 0, false
+		}
+		decoded, err := decodeFileURI(pathPart)
+		if err != nil {
+			return "", 0, false
+		}
+		if line == 0 {
+			if p, l, _, serr := splitPathAndLocation(decoded); serr == nil {
+				decoded, line = p, l
+			}
+		}
+		decoded = NormalizeFilePath(decoded)
+		if decoded == "" || ValidatePathSafety(decoded) != nil {
+			return "", 0, false
+		}
+		return decoded, line, true
+	}
+	if strings.HasPrefix(trimmed, `\`) || strings.HasPrefix(trimmed, "//") {
+		if !wspath.IsWSLUNC(strings.ReplaceAll(trimmed, "/", `\`)) {
+			return "", 0, false
+		}
+	}
+	pathPart := trimmed
+	line := 0
+	if hash := strings.LastIndexByte(pathPart, '#'); hash > 0 {
+		if l, _, ok := parseLineColAnchor(pathPart[hash+1:]); ok {
+			line = l
+		}
+		pathPart = pathPart[:hash]
+	}
+	if strings.Contains(pathPart, "%") {
+		unescaped, err := url.PathUnescape(pathPart)
+		if err != nil {
+			return "", 0, false
+		}
+		pathPart = unescaped
+	}
+	if line == 0 {
+		if p, l, _, serr := splitPathAndLocation(pathPart); serr == nil {
+			pathPart, line = p, l
+		}
+	}
+	pathPart = NormalizeFilePath(pathPart)
+	if pathPart == "" || ValidatePathSafety(pathPart) != nil {
+		return "", 0, false
+	}
+	return pathPart, line, true
 }
 
 // HandleClick dispatches link clicks to preview or the shell-free OS default-app opener.

@@ -228,10 +228,7 @@ func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
 		}
 	}
 	if sh.workspace != nil && len(sh.workspace.Tabs()) > 0 {
-		if sh.isSplitTerminalVisible() {
-			sh.inspector.Set(PaneEditor)
-			sh.mode.Set(ModeTerminal)
-		}
+		sh.dismissSplitTerminal()
 		sh.reattachActiveTerminalTab()
 		sh.syncActiveContextFromCurrentTab(false)
 		sh.postUI(sh.focusActiveTerminal)
@@ -454,10 +451,7 @@ func (sh *Shell) openAndActivateTerminalTab(
 	} else {
 		sh.insertTabInOrder(tab.ID, binding.ProjectID)
 	}
-	if sh.isSplitTerminalVisible() {
-		sh.inspector.Set(PaneEditor)
-		sh.mode.Set(ModeTerminal)
-	}
+	sh.dismissSplitTerminal()
 	sh.settingsState.Active.Set(false)
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")

@@ -177,9 +177,7 @@ func applyThemeToDiffState(ds *editor.DiffState, tokens kit.Tokens) {
 	ds.Font = DiffViewFont(t)
 	ds.LineHeight = normTerm.LineHeight
 	ds.Theme = BuildDiffEditorTheme(t)
-	ds.HideFirstPatchHeader = true
-	ds.SeparatorHeight = declarative.FlatDiffSeparatorHeight
-	ds.RenderSeparator = declarative.RenderFlatDiffSeparator(t)
+	declarative.ApplyFlatDiffSeparator(ds, t)
 }
 
 func buildWorktreeDiffState(

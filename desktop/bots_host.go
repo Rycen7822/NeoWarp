@@ -745,11 +745,7 @@ func (sh *Shell) OpenBotFilePreview(path string, focus bool) error {
 }
 
 func normalizeChatFilePath(raw string) string {
-	p := strings.TrimSpace(raw)
-	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
-		return p[1:]
-	}
-	return p
+	return preview.NormalizeFilePath(raw)
 }
 
 func (sh *Shell) resolveChatPreviewContext(sess *chatui.SessionState, rawPath string) (string, workspace.Host, workspace.PathMapper) {

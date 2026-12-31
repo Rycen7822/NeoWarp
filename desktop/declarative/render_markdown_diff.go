@@ -436,9 +436,17 @@ func applyDiffTheme(ds *editor.DiffState, tokens kit.Tokens) {
 	}
 	ds.LineHeight = normTerm.LineHeight
 	ds.Theme = BuildDiffEditorTheme(t)
+	ApplyFlatDiffSeparator(ds, t)
+}
+
+// ApplyFlatDiffSeparator configures Option-C semantic omitted-lines separators and hides the leading hunk header.
+func ApplyFlatDiffSeparator(ds *editor.DiffState, tokens kit.Tokens) {
+	if ds == nil {
+		return
+	}
 	ds.HideFirstPatchHeader = true
 	ds.SeparatorHeight = FlatDiffSeparatorHeight
-	ds.RenderSeparator = RenderFlatDiffSeparator(t)
+	ds.RenderSeparator = RenderFlatDiffSeparator(tokens)
 }
 
 func parseHunkHeaderMeta(raw string) (section string, startLine int) {
@@ -487,59 +495,28 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 			topBorder = 0
 		}
 		sep.Style(s.Padding(0))
-		if ds.Lines > 0 {
-			label := t.Tf(i18n.KeyReviewExpandDUnmodifiedLines, ds.Lines)
-			sep.Label(label)
-			bar := ui.Row().Style(
-				s.Grow(1),
-				s.MinHeight(FlatDiffSeparatorHeight),
-				s.Height(s.Fill),
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(0, 10),
-				s.Background(kit.ChatSurface(p)),
-				s.BorderWidth(topBorder, 0, sepW, 0),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
-			).OnClick(ds.ExpandAll)
-			bar.Children(func() {
-				ui.Box().Style(
-					s.Width(28),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.TextColor(kit.Color(p.TextHint)),
-					s.NoShrink(true),
-				).Children(func() {
-					icons.Render(icons.ChevronDown, 11)
-				})
-				ui.Text(label).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(captionSize),
-					kit.TabularStyle(),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.SingleLine(true),
-				)
-			})
-			return
-		}
-		section, startLine := parseHunkHeaderMeta(hdr)
 		var label string
-		if ds.SkippedLines > 0 {
-			label = t.Tf(i18n.KeyReviewOmittedDUnmodifiedLines, ds.SkippedLines)
-			if section != "" {
-				label += "  \u00b7  " + section
-			}
+		expandable := ds.Lines > 0
+		if expandable {
+			label = t.Tf(i18n.KeyReviewExpandDUnmodifiedLines, ds.Lines)
 		} else {
-			label = t.T(i18n.KeyReviewNextDiffChange)
-			if section != "" {
-				label += "  \u00b7  " + section
-			} else if startLine > 0 {
-				label += fmt.Sprintf("  \u00b7  L%d", startLine)
+			section, startLine := parseHunkHeaderMeta(hdr)
+			if ds.SkippedLines > 0 {
+				label = t.Tf(i18n.KeyReviewOmittedDUnmodifiedLines, ds.SkippedLines)
+				if section != "" {
+					label += "  \u00b7  " + section
+				}
+			} else {
+				label = t.T(i18n.KeyReviewNextDiffChange)
+				if section != "" {
+					label += "  \u00b7  " + section
+				} else if startLine > 0 {
+					label += fmt.Sprintf("  \u00b7  L%d", startLine)
+				}
 			}
 		}
 		sep.Label(label)
-		ui.Row().Style(
+		bar := ui.Row().Style(
 			s.Grow(1),
 			s.MinHeight(FlatDiffSeparatorHeight),
 			s.Height(s.Fill),
@@ -549,7 +526,14 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 			s.Background(kit.ChatSurface(p)),
 			s.BorderWidth(topBorder, 0, sepW, 0),
 			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
+		)
+		if expandable {
+			bar.Style(
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
+			).OnClick(ds.ExpandAll)
+		}
+		bar.Children(func() {
 			ui.Box().Style(
 				s.Width(28),
 				s.Align(s.Center),

@@ -1694,10 +1694,7 @@ func (sh *Shell) SelectTab(tabID string) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
 	}
-	if sh.isSplitTerminalVisible() {
-		sh.inspector.Set(PaneEditor)
-		sh.mode.Set(ModeTerminal)
-	}
+	sh.dismissSplitTerminal()
 	if err := sh.workspace.SelectTab(tabID); err != nil {
 		return err
 	}
@@ -1747,8 +1744,7 @@ func (sh *Shell) finishRemovedTerminalTab(tabID string, focusTerminal bool) {
 			if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" {
 				sh.inspector.Set(PaneBlank)
 			} else {
-				sh.inspector.Set(PaneEditor)
-				sh.mode.Set(ModeTerminal)
+				sh.dismissSplitTerminal()
 			}
 		}
 		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
@@ -1847,6 +1843,13 @@ func (sh *Shell) isSplitTerminalVisible() bool {
 	return sh != nil &&
 		sh.mode != nil && sh.mode.Peek() == ModeSplit &&
 		sh.inspector != nil && sh.inspector.Peek() == PaneTerminal
+}
+
+func (sh *Shell) dismissSplitTerminal() {
+	if sh.isSplitTerminalVisible() {
+		sh.inspector.Set(PaneEditor)
+		sh.mode.Set(ModeTerminal)
+	}
 }
 
 func (sh *Shell) openBlankSplitPane(dir termcontract.SplitDirection) {

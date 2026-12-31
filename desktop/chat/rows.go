@@ -14,6 +14,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -4301,11 +4302,7 @@ func renderTurnDiffRollup(
 }
 
 func normalizeChatFilePath(raw string) string {
-	p := strings.TrimSpace(raw)
-	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
-		return p[1:]
-	}
-	return p
+	return preview.NormalizeFilePath(raw)
 }
 
 func isGeminiArtifactPath(raw string) bool {
@@ -4631,19 +4628,17 @@ func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *edit
 
 	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
 	ds := &editor.DiffState{
-		Layout:               editor.DiffUnified,
-		Editable:             false,
-		Inline:               editor.DiffInlineWordAlt,
-		Indicators:           editor.DiffClassic,
-		FitContent:           true,
-		KeepScrollbars:       false,
-		Font:                 editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
-		LineHeight:           normTerm.LineHeight,
-		Theme:                et,
-		HideFirstPatchHeader: true,
-		SeparatorHeight:      declarative.FlatDiffSeparatorHeight,
-		RenderSeparator:      declarative.RenderFlatDiffSeparator(t),
+		Layout:         editor.DiffUnified,
+		Editable:       false,
+		Inline:         editor.DiffInlineWordAlt,
+		Indicators:     editor.DiffClassic,
+		FitContent:     true,
+		KeepScrollbars: false,
+		Font:           editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
+		LineHeight:     normTerm.LineHeight,
+		Theme:          et,
 	}
+	declarative.ApplyFlatDiffSeparator(ds, t)
 	ds.SetPatch(fp)
 	return ds
 }
