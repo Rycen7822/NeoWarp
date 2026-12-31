@@ -11,7 +11,7 @@ import (
 const (
 	textShimmerCycleMS = int64(1600)
 	textShimmerSweepMS = int64(1350)
-	textShimmerFPS     = float32(15)
+	textShimmerFPS     = float32(30)
 )
 
 func shimmerHighlightForTokens(ct chatTokens) (s.Color, float32) {
@@ -114,7 +114,7 @@ const (
 	matrixMinOpacity  = float32(0.18)
 	matrixMinScale    = float32(0.86)
 	matrixMaxScale    = float32(1.06)
-	matrixLoaderFPS   = float32(12)
+	matrixLoaderFPS   = float32(30)
 )
 
 func cubicBezierEase(x1, y1, x2, y2, x float64) float64 {
@@ -234,6 +234,7 @@ func compactingPulseState(elapsedMS float64) (compress, outerAlpha, coreAlpha fl
 }
 
 func renderCompactingLoader(size float32, ct chatTokens) {
+	var brackets ui.Path
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
 		if side <= 2 {
@@ -257,7 +258,7 @@ func renderCompactingLoader(size float32, ct chatTokens) {
 		ink := ct.StrongInk
 		topBracketDY := 4.5 * compress
 		botBracketDY := -4.5 * compress
-		var brackets ui.Path
+		brackets.Reset()
 		addCorner := func(x0, y0, x1, y1, x2, y2 float32) {
 			brackets.MoveTo(px(x0), py(y0))
 			brackets.LineTo(px(x1), py(y1))
@@ -341,7 +342,7 @@ func renderActivityMatrixLoader(size float32, ct chatTokens) {
 
 const (
 	thinkingBrainCycleMS = 2600.0
-	thinkingBrainFPS     = float32(12)
+	thinkingBrainFPS     = float32(30)
 	thinkingBrainMinY    = float32(9.625)
 	thinkingBrainMaxY    = float32(55.8)
 )
@@ -540,6 +541,36 @@ func thinkingBrainPulseTrim(offset, dashLen float32) (float32, float32) {
 	return from, to
 }
 
+var (
+	brainRimAlphaTimes  = [...]float64{0, 0.14, 0.19, 0.58, 0.64, 1}
+	brainRimGlowVals    = [...]float64{0, 0, 0.36, 0.36, 0, 0}
+	brainRimSharpVals   = [...]float64{0, 0, 1, 1, 0, 0}
+	brainTierGlowVals   = [...]float64{0, 0, 0.32, 0.32, 0, 0}
+	brainTierCoreVals   = [...]float64{0, 0, 1, 1, 0, 0}
+	brainHaloRTimes     = [...]float64{0, 0.14, 0.30, 1}
+	brainHaloRVals      = [...]float64{1.6, 5.2, 1.6, 1.6}
+	brainHaloAlphaTimes = [...]float64{0, 0.08, 0.28, 1}
+	brainHaloAlphaVals  = [...]float64{0, 0.32, 0, 0}
+	brainCoreRTimes     = [...]float64{0, 0.10, 0.28, 1}
+	brainCoreRVals      = [...]float64{1.2, 2.3, 1.2, 1.2}
+	brainCoreAlphaTimes = [...]float64{0, 0.07, 0.28, 1}
+	brainCoreAlphaVals  = [...]float64{0.28, 1, 0.28, 0.28}
+	searchLensDotTimes  = [...]float64{0, 0.14, 0.34, 1}
+	searchLensDotVals   = [...]float64{0.25, 1, 0.25, 0.25}
+	searchLensColTimes  = [...]float64{0, 0.15, 0.38, 1}
+	searchLensColVals   = [...]float64{0, 1, 0, 0}
+	cmdPulseGlowTimes   = [...]float64{0, 0.15, 0.75, 1}
+	cmdPulseGlowVals    = [...]float64{0, 0.34, 0.34, 0}
+	cmdPulseCoreTimes   = [...]float64{0, 0.13, 0.73, 1}
+	cmdPulseCoreVals    = [...]float64{0, 1, 1, 0}
+	cmdCursorX2Times    = [...]float64{0, 0.35, 1}
+	cmdCursorX2Vals     = [...]float64{35, 43, 35}
+	cmdCursorGlowTimes  = [...]float64{0, 0.18, 0.48, 1}
+	cmdCursorGlowVals   = [...]float64{0, 0.34, 0, 0}
+	cmdCursorCoreTimes  = [...]float64{0, 0.15, 0.45, 1}
+	cmdCursorCoreVals   = [...]float64{0, 1, 0, 0}
+)
+
 func thinkingBrainStateAt(elapsedMS float64) thinkingBrainAnimState {
 	phase := elapsedMS / thinkingBrainCycleMS
 	phase -= float64(int64(phase))
@@ -560,9 +591,8 @@ func thinkingBrainStateAt(elapsedMS float64) thinkingBrainAnimState {
 	}
 	st.rimY2 = st.rimY1 + 36
 
-	rimAlphaTimes := []float64{0, 0.14, 0.19, 0.58, 0.64, 1}
-	st.rimGlowAlpha = evalLinearKeyframes(phase, rimAlphaTimes, []float64{0, 0, 0.36, 0.36, 0, 0})
-	st.rimSharpAlpha = evalLinearKeyframes(phase, rimAlphaTimes, []float64{0, 0, 1, 1, 0, 0})
+	st.rimGlowAlpha = evalLinearKeyframes(phase, brainRimAlphaTimes[:], brainRimGlowVals[:])
+	st.rimSharpAlpha = evalLinearKeyframes(phase, brainRimAlphaTimes[:], brainRimSharpVals[:])
 
 	for tier := range 3 {
 		start := 0.04 + float64(tier)*0.03
@@ -581,21 +611,21 @@ func thinkingBrainStateAt(elapsedMS float64) thinkingBrainAnimState {
 		gFrom, gTo := thinkingBrainPulseTrim(glowOff, 24)
 		cFrom, cTo := thinkingBrainPulseTrim(coreOff, 18)
 
-		opTimes := []float64{0, start, start + 0.06, start + 0.33, end, 1}
+		opTimes := [6]float64{0, start, start + 0.06, start + 0.33, end, 1}
 		st.tiers[tier] = thinkingBrainPulseTier{
 			glowFrom:  gFrom,
 			glowTo:    gTo,
 			coreFrom:  cFrom,
 			coreTo:    cTo,
-			glowAlpha: evalLinearKeyframes(phase, opTimes, []float64{0, 0, 0.32, 0.32, 0, 0}),
-			coreAlpha: evalLinearKeyframes(phase, opTimes, []float64{0, 0, 1, 1, 0, 0}),
+			glowAlpha: evalLinearKeyframes(phase, opTimes[:], brainTierGlowVals[:]),
+			coreAlpha: evalLinearKeyframes(phase, opTimes[:], brainTierCoreVals[:]),
 		}
 	}
 
-	st.haloR = evalLinearKeyframes(phase, []float64{0, 0.14, 0.30, 1}, []float64{1.6, 5.2, 1.6, 1.6})
-	st.haloAlpha = evalLinearKeyframes(phase, []float64{0, 0.08, 0.28, 1}, []float64{0, 0.32, 0, 0})
-	st.coreR = evalLinearKeyframes(phase, []float64{0, 0.10, 0.28, 1}, []float64{1.2, 2.3, 1.2, 1.2})
-	st.coreAlpha = evalLinearKeyframes(phase, []float64{0, 0.07, 0.28, 1}, []float64{0.28, 1, 0.28, 0.28})
+	st.haloR = evalLinearKeyframes(phase, brainHaloRTimes[:], brainHaloRVals[:])
+	st.haloAlpha = evalLinearKeyframes(phase, brainHaloAlphaTimes[:], brainHaloAlphaVals[:])
+	st.coreR = evalLinearKeyframes(phase, brainCoreRTimes[:], brainCoreRVals[:])
+	st.coreAlpha = evalLinearKeyframes(phase, brainCoreAlphaTimes[:], brainCoreAlphaVals[:])
 	return st
 }
 
@@ -618,11 +648,20 @@ func sampleBrainRimWashAlpha(y, y1, y2 float32) float32 {
 }
 
 func buildBrainRimWashGradient(ink s.Color, y1, y2, groupAlpha, yTop, yBot float32) ui.LinearGradient {
+	var stopsBuf [7]ui.GradientStop
+	return buildBrainRimWashGradientInto(&stopsBuf, ink, y1, y2, groupAlpha, yTop, yBot)
+}
+
+func buildBrainRimWashGradientInto(
+	stopsBuf *[7]ui.GradientStop,
+	ink s.Color,
+	y1, y2, groupAlpha, yTop, yBot float32,
+) ui.LinearGradient {
 	span := yBot - yTop
 	if span <= 0 {
 		span = 1
 	}
-	stops := make([]ui.GradientStop, 0, 7)
+	stops := stopsBuf[:0]
 	stops = append(stops, ui.GradientStop{
 		Color: ink.Alpha(sampleBrainRimWashAlpha(yTop, y1, y2) * groupAlpha),
 		At:    0,
@@ -671,6 +710,7 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 		cachedSC    float32
 		rimPath     ui.Path
 		detailPath  ui.Path
+		segPath     ui.Path
 	)
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
@@ -712,8 +752,9 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 		}
 
 		if animate && anim.rimSharpAlpha > 0.005 {
-			g := buildBrainRimWashGradient(
-				ink, anim.rimY1, anim.rimY2, anim.rimSharpAlpha,
+			var stopsBuf [7]ui.GradientStop
+			g := buildBrainRimWashGradientInto(
+				&stopsBuf, ink, anim.rimY1, anim.rimY2, anim.rimSharpAlpha,
 				thinkingBrainMinY-1.175, thinkingBrainMaxY+1.175,
 			)
 			p.StrokePathGradient(&rimPath, 2.5*sc, g)
@@ -722,7 +763,6 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 		p.StrokePath(&detailPath, 1.25*sc, ink.Alpha(0.42))
 
 		if animate {
-			var segPath ui.Path
 			for i := 0; i < 3 && i < len(brainGyriCurves); i++ {
 				tier := anim.tiers[i]
 				if tier.coreAlpha > 0.005 && tier.coreTo > tier.coreFrom {
@@ -734,15 +774,14 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 			}
 		}
 
+		cx, cy := ox+32*sc, oy+29*sc
 		if animate && anim.haloAlpha > 0.005 {
-			var halo ui.Path
-			halo.Circle(ox+32*sc, oy+29*sc, anim.haloR*sc)
-			p.FillPath(&halo, ink.Alpha(anim.haloAlpha))
+			hr := anim.haloR * sc
+			p.Fill(ui.Rect{X: cx - hr, Y: cy - hr, W: 2 * hr, H: 2 * hr}, ink.Alpha(anim.haloAlpha), hr)
 		}
 		if anim.coreAlpha > 0.005 {
-			var core ui.Path
-			core.Circle(ox+32*sc, oy+29*sc, anim.coreR*sc)
-			p.FillPath(&core, ink.Alpha(anim.coreAlpha))
+			cr := anim.coreR * sc
+			p.Fill(ui.Rect{X: cx - cr, Y: cy - cr, W: 2 * cr, H: 2 * cr}, ink.Alpha(anim.coreAlpha), cr)
 		}
 	})
 }
@@ -750,7 +789,7 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 const (
 	searchLensScanMS = 2400.0
 	searchLensRingMS = 3200.0
-	searchLensFPS    = float32(12)
+	searchLensFPS    = float32(30)
 )
 
 var searchLensFineLines = [16][4]float32{
@@ -815,15 +854,17 @@ func searchLensStateAt(elapsedMS float64) searchLensAnimState {
 
 	ringAngle := loopedPhase(elapsedMS, 0, searchLensRingMS) * 2 * math.Pi
 
-	dotTimes := []float64{0, 0.14, 0.34, 1}
-	dotVals := []float64{0.25, 1, 0.25, 0.25}
 	var dotAlphas [3]float32
 	for i, begin := range searchLensDotBeginsMS {
-		dotAlphas[i] = evalLinearKeyframes(loopedPhase(elapsedMS, begin, searchLensScanMS), dotTimes, dotVals)
+		dotAlphas[i] = evalLinearKeyframes(
+			loopedPhase(elapsedMS, begin, searchLensScanMS),
+			searchLensDotTimes[:],
+			searchLensDotVals[:],
+		)
 	}
 
 	collarPhase := loopedPhase(elapsedMS, 1100, searchLensScanMS)
-	collarAlpha := evalLinearKeyframes(collarPhase, []float64{0, 0.15, 0.38, 1}, []float64{0, 1, 0, 0})
+	collarAlpha := evalLinearKeyframes(collarPhase, searchLensColTimes[:], searchLensColVals[:])
 
 	return searchLensAnimState{
 		scanDY:      scanDY,
@@ -833,9 +874,8 @@ func searchLensStateAt(elapsedMS float64) searchLensAnimState {
 	}
 }
 
-func buildCircularArcPath(cx, cy, r float32, startRad, sweepRad float64) ui.Path {
-	var path ui.Path
-	path.Cap(ui.RoundCap).Join(ui.RoundJoin)
+func setCircularArcPath(path *ui.Path, cx, cy, r float32, startRad, sweepRad float64) {
+	path.Reset().Cap(ui.RoundCap).Join(ui.RoundJoin)
 	a0 := startRad
 	a1 := startRad + sweepRad
 	cos0, sin0 := math.Cos(a0), math.Sin(a0)
@@ -852,7 +892,6 @@ func buildCircularArcPath(cx, cy, r float32, startRad, sweepRad float64) ui.Path
 		float32(x1+k*rf*sin1), float32(y1-k*rf*cos1),
 		float32(x1), float32(y1),
 	)
-	return path
 }
 
 func stepCustomIconInk(ct chatTokens, live, hovered bool, override s.Color) s.Color {
@@ -874,6 +913,7 @@ func renderSearchLensIcon(size float32, ct chatTokens, live bool, override s.Col
 		outer       ui.Path
 		detail      ui.Path
 		staticDots  ui.Path
+		dynPath     ui.Path
 	)
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
@@ -922,38 +962,43 @@ func renderSearchLensIcon(size float32, ct chatTokens, live bool, override s.Col
 		p.AnimationFrameRate(searchLensFPS)
 		anim := searchLensStateAt(float64(p.Now().UnixMilli()))
 
+		beamR := sc
 		scanY := py(28 + anim.scanDY)
-		var beamCore ui.Path
-		beamCore.Cap(ui.RoundCap)
-		beamCore.MoveTo(px(19), scanY)
-		beamCore.LineTo(px(37), scanY)
-		p.StrokePath(&beamCore, 2.0*sc, ink)
+		p.Fill(ui.Rect{
+			X: px(19) - beamR,
+			Y: scanY - beamR,
+			W: 18*sc + 2*beamR,
+			H: 2 * beamR,
+		}, ink, beamR)
 
-		coreArc := buildCircularArcPath(px(28), py(28), 17*sc, anim.ringAngle, 0.20*2*math.Pi)
-		p.StrokePath(&coreArc, 2.1*sc, ink)
+		setCircularArcPath(&dynPath, px(28), py(28), 17*sc, anim.ringAngle, 0.20*2*math.Pi)
+		p.StrokePath(&dynPath, 2.1*sc, ink)
 
+		dotR := 1.6 * sc
 		for i, pt := range searchLensDots {
 			if anim.dotAlphas[i] <= 0.005 {
 				continue
 			}
-			var dot ui.Path
-			dot.Circle(px(pt[0]), py(pt[1]), 1.6*sc)
-			p.FillPath(&dot, ink.Alpha(anim.dotAlphas[i]))
+			p.Fill(ui.Rect{
+				X: px(pt[0]) - dotR,
+				Y: py(pt[1]) - dotR,
+				W: 2 * dotR,
+				H: 2 * dotR,
+			}, ink.Alpha(anim.dotAlphas[i]), dotR)
 		}
 
 		if anim.collarAlpha > 0.005 {
-			var collar ui.Path
-			collar.Cap(ui.RoundCap)
-			collar.MoveTo(px(42.2), py(45.8))
-			collar.LineTo(px(45.8), py(42.2))
-			p.StrokePath(&collar, 2.0*sc, ink.Alpha(anim.collarAlpha))
+			dynPath.Reset().Cap(ui.RoundCap)
+			dynPath.MoveTo(px(42.2), py(45.8))
+			dynPath.LineTo(px(45.8), py(42.2))
+			p.StrokePath(&dynPath, 2.0*sc, ink.Alpha(anim.collarAlpha))
 		}
 	})
 }
 
 const (
 	cmdTerminalCycleMS = 2400.0
-	cmdTerminalFPS     = float32(12)
+	cmdTerminalFPS     = float32(30)
 )
 
 type cmdTerminalPulseState struct {
@@ -987,8 +1032,8 @@ func evalCmdTerminalPulse(
 		glowTo:    gTo,
 		coreFrom:  cFrom,
 		coreTo:    cTo,
-		glowAlpha: evalLinearKeyframes(phase, []float64{0, 0.15, 0.75, 1}, []float64{0, 0.34, 0.34, 0}),
-		coreAlpha: evalLinearKeyframes(phase, []float64{0, 0.13, 0.73, 1}, []float64{0, 1, 1, 0}),
+		glowAlpha: evalLinearKeyframes(phase, cmdPulseGlowTimes[:], cmdPulseGlowVals[:]),
+		coreAlpha: evalLinearKeyframes(phase, cmdPulseCoreTimes[:], cmdPulseCoreVals[:]),
 	}
 }
 
@@ -996,23 +1041,22 @@ func cmdTerminalStateAt(elapsedMS float64) cmdTerminalAnimState {
 	cursorPhase := loopedPhase(elapsedMS, 320, cmdTerminalCycleMS)
 	return cmdTerminalAnimState{
 		prompt:          evalCmdTerminalPulse(elapsedMS, 0, 48, 44, 36, 32),
-		cursorX2:        evalLinearKeyframes(cursorPhase, []float64{0, 0.35, 1}, []float64{35, 43, 35}),
-		cursorGlowAlpha: evalLinearKeyframes(cursorPhase, []float64{0, 0.18, 0.48, 1}, []float64{0, 0.34, 0, 0}),
-		cursorCoreAlpha: evalLinearKeyframes(cursorPhase, []float64{0, 0.15, 0.45, 1}, []float64{0, 1, 0, 0}),
+		cursorX2:        evalLinearKeyframes(cursorPhase, cmdCursorX2Times[:], cmdCursorX2Vals[:]),
+		cursorGlowAlpha: evalLinearKeyframes(cursorPhase, cmdCursorGlowTimes[:], cmdCursorGlowVals[:]),
+		cursorCoreAlpha: evalLinearKeyframes(cursorPhase, cmdCursorCoreTimes[:], cmdCursorCoreVals[:]),
 		out1:            evalCmdTerminalPulse(elapsedMS, 720, 38, 34, 28, 24),
 		out2:            evalCmdTerminalPulse(elapsedMS, 1050, 40, 36, 30, 26),
 	}
 }
 
-func strokeTrimmedLine(p *ui.Painter, x0, y0, x1, y1, from, to, width float32, col s.Color) {
-	if to <= from+0.001 {
+func fillTrimmedHLine(p *ui.Painter, x0, x1, y, from, to, width float32, col s.Color) {
+	if to <= from+0.001 || width <= 0 {
 		return
 	}
-	var path ui.Path
-	path.Cap(ui.RoundCap)
-	path.MoveTo(x0+(x1-x0)*from, y0+(y1-y0)*from)
-	path.LineTo(x0+(x1-x0)*to, y0+(y1-y0)*to)
-	p.StrokePath(&path, width, col)
+	r := width * 0.5
+	sx := x0 + (x1-x0)*from
+	ex := x0 + (x1-x0)*to
+	p.Fill(ui.Rect{X: sx - r, Y: y - r, W: (ex - sx) + width, H: width}, col, r)
 }
 
 func renderCommandTerminalIcon(size float32, ct chatTokens, live bool, override s.Color) {
@@ -1024,6 +1068,7 @@ func renderCommandTerminalIcon(size float32, ct chatTokens, live bool, override 
 		outer       ui.Path
 		inner       ui.Path
 		dots        ui.Path
+		promptPath  ui.Path
 	)
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
@@ -1080,22 +1125,21 @@ func renderCommandTerminalIcon(size float32, ct chatTokens, live bool, override 
 		anim := cmdTerminalStateAt(float64(p.Now().UnixMilli()))
 
 		if anim.prompt.coreAlpha > 0.005 && anim.prompt.coreTo > anim.prompt.coreFrom+0.001 {
-			var path ui.Path
-			path.Cap(ui.RoundCap).Join(ui.RoundJoin)
-			path.MoveTo(px(17), py(24))
-			path.LineTo(px(24), py(30))
-			path.LineTo(px(17), py(36))
-			path.Trim(anim.prompt.coreFrom, anim.prompt.coreTo)
-			p.StrokePath(&path, 2.4*sc, ink.Alpha(anim.prompt.coreAlpha))
+			promptPath.Reset().Cap(ui.RoundCap).Join(ui.RoundJoin)
+			promptPath.MoveTo(px(17), py(24))
+			promptPath.LineTo(px(24), py(30))
+			promptPath.LineTo(px(17), py(36))
+			promptPath.Trim(anim.prompt.coreFrom, anim.prompt.coreTo)
+			p.StrokePath(&promptPath, 2.4*sc, ink.Alpha(anim.prompt.coreAlpha))
 		}
 		if anim.cursorCoreAlpha > 0.005 {
-			strokeTrimmedLine(p, px(29), py(35), px(anim.cursorX2), py(35), 0, 1, 2.4*sc, ink.Alpha(anim.cursorCoreAlpha))
+			fillTrimmedHLine(p, px(29), px(anim.cursorX2), py(35), 0, 1, 2.4*sc, ink.Alpha(anim.cursorCoreAlpha))
 		}
 		if anim.out1.coreAlpha > 0.005 {
-			strokeTrimmedLine(p, px(17), py(44), px(45), py(44), anim.out1.coreFrom, anim.out1.coreTo, 2.2*sc, ink.Alpha(anim.out1.coreAlpha))
+			fillTrimmedHLine(p, px(17), px(45), py(44), anim.out1.coreFrom, anim.out1.coreTo, 2.2*sc, ink.Alpha(anim.out1.coreAlpha))
 		}
 		if anim.out2.coreAlpha > 0.005 {
-			strokeTrimmedLine(p, px(17), py(50), px(36), py(50), anim.out2.coreFrom, anim.out2.coreTo, 2.2*sc, ink.Alpha(anim.out2.coreAlpha))
+			fillTrimmedHLine(p, px(17), px(36), py(50), anim.out2.coreFrom, anim.out2.coreTo, 2.2*sc, ink.Alpha(anim.out2.coreAlpha))
 		}
 	})
 }

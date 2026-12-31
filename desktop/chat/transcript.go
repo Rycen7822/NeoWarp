@@ -770,6 +770,15 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 }
 
 func renderActivitySpinner(size float32, color, trackColor s.Color) {
+	const (
+		spinnerFPS   = float32(30)
+		spinnerWidth = float32(1.75)
+		sweepStep    = (math.Pi * 0.75) / 2.0
+	)
+	cosStep := math.Cos(sweepStep)
+	sinStep := math.Sin(sweepStep)
+	kFactor := (4.0 / 3.0) * math.Tan(sweepStep/4.0)
+	var arc ui.Path
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H/2
@@ -777,30 +786,37 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 		if rad <= 0 {
 			return
 		}
-		var track ui.Path
-		track.Circle(cx, cy, rad)
-		p.StrokePath(&track, 1.75, trackColor)
+		outerRad := rad + spinnerWidth*0.5
+		p.Border(ui.Rect{
+			X: cx - outerRad,
+			Y: cy - outerRad,
+			W: outerRad * 2,
+			H: outerRad * 2,
+		}, trackColor, spinnerWidth, outerRad)
 
 		startAngle := -math.Pi / 2
 		if !p.ReduceMotion() {
 			phase := float64(p.Now().UnixMilli()%900) / 900.0
 			startAngle += phase * 2 * math.Pi
-			p.AnimationFrameRate(15)
+			p.AnimationFrameRate(spinnerFPS)
 		}
-		sweep := math.Pi * 0.75
-		const steps = 12
-		var arc ui.Path
-		for i := 0; i <= steps; i++ {
-			a := startAngle + sweep*float64(i)/float64(steps)
-			x := cx + rad*float32(math.Cos(a))
-			y := cy + rad*float32(math.Sin(a))
-			if i == 0 {
-				arc.MoveTo(x, y)
-			} else {
-				arc.LineTo(x, y)
-			}
+		rf := float64(rad)
+		c0, s0 := math.Cos(startAngle), math.Sin(startAngle)
+		x0, y0 := float64(cx)+rf*c0, float64(cy)+rf*s0
+		arc.Reset()
+		arc.MoveTo(float32(x0), float32(y0))
+		for range 2 {
+			c1 := c0*cosStep - s0*sinStep
+			s1 := s0*cosStep + c0*sinStep
+			x1, y1 := float64(cx)+rf*c1, float64(cy)+rf*s1
+			arc.CubeTo(
+				float32(x0-kFactor*rf*s0), float32(y0+kFactor*rf*c0),
+				float32(x1+kFactor*rf*s1), float32(y1-kFactor*rf*c1),
+				float32(x1), float32(y1),
+			)
+			c0, s0, x0, y0 = c1, s1, x1, y1
 		}
-		p.StrokePath(&arc, 1.75, color)
+		p.StrokePath(&arc, spinnerWidth, color)
 	})
 }
 

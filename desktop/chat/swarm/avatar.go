@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	avatarActiveFPS        = float32(24)
-	avatarIdleFPS          = float32(14)
-	avatarActiveIntervalMS = int64(40)
-	avatarIdleIntervalMS   = int64(70)
+	avatarActiveFPS        = float32(30)
+	avatarIdleFPS          = float32(30)
+	avatarActiveIntervalMS = int64(33)
+	avatarIdleIntervalMS   = int64(33)
 	avatarDrawOverscan     = float32(1.16)
 	avatarRetiredOpacity   = 0.72
 	maxCachedActors        = 128

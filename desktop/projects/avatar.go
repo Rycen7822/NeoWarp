@@ -93,11 +93,16 @@ func renderSidebarIcon(name string, size float32) ui.Element {
 }
 
 const (
-	runningSpinnerActiveFPS = 12
+	runningSpinnerActiveFPS = 30
 	runningSpinnerPausedFPS = 2
 )
 
 func renderRunningSpinner(size float32, color s.Color, paused *ui.Signal[bool]) {
+	const sweepStep = (math.Pi * 1.45) / 3.0
+	cosStep := math.Cos(sweepStep)
+	sinStep := math.Sin(sweepStep)
+	kFactor := (4.0 / 3.0) * math.Tan(sweepStep/4.0)
+	var arc ui.Path
 	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H/2
@@ -118,20 +123,21 @@ func renderRunningSpinner(size float32, color s.Color, paused *ui.Signal[bool]) 
 				p.AnimationFrameRate(runningSpinnerActiveFPS)
 			}
 		}
-		const (
-			sweep = math.Pi * 1.45
-			steps = 12
-		)
-		var arc ui.Path
-		for i := 0; i <= steps; i++ {
-			a := startAngle + sweep*float64(i)/float64(steps)
-			x := cx + rad*float32(math.Cos(a))
-			y := cy + rad*float32(math.Sin(a))
-			if i == 0 {
-				arc.MoveTo(x, y)
-			} else {
-				arc.LineTo(x, y)
-			}
+		rf := float64(rad)
+		c0, s0 := math.Cos(startAngle), math.Sin(startAngle)
+		x0, y0 := float64(cx)+rf*c0, float64(cy)+rf*s0
+		arc.Reset()
+		arc.MoveTo(float32(x0), float32(y0))
+		for range 3 {
+			c1 := c0*cosStep - s0*sinStep
+			s1 := s0*cosStep + c0*sinStep
+			x1, y1 := float64(cx)+rf*c1, float64(cy)+rf*s1
+			arc.CubeTo(
+				float32(x0-kFactor*rf*s0), float32(y0+kFactor*rf*c0),
+				float32(x1+kFactor*rf*s1), float32(y1-kFactor*rf*c1),
+				float32(x1), float32(y1),
+			)
+			c0, s0, x0, y0 = c1, s1, x1, y1
 		}
 		p.StrokePath(&arc, 1.5, color)
 	})
