@@ -288,15 +288,29 @@ func (h *ADEHost) deleteChatSyncMeta(sess *chatui.SessionState) {
 	clearChatSubscribeForSession(sess.SessionID)
 }
 
-func (h *ADEHost) clearChatSyncMeta() {
+func (h *ADEHost) clearChatSyncMetaFor(sessions []*chatui.SessionState, sessionIDs []string) {
 	if h == nil {
 		return
 	}
 	h.chatSyncMu.Lock()
+	oldSync := h.chatSync
 	h.chatSync = nil
 	h.chatSyncMu.Unlock()
-	clearChatDrainStates()
-	clearAllChatSubscribes()
+	for sess := range oldSync {
+		if sess != nil {
+			deleteChatDrainState(sess)
+			clearChatSubscribeForSession(sess.SessionID)
+		}
+	}
+	for _, sess := range sessions {
+		if sess != nil {
+			deleteChatDrainState(sess)
+			clearChatSubscribeForSession(sess.SessionID)
+		}
+	}
+	for _, id := range sessionIDs {
+		clearChatSubscribeForSession(id)
+	}
 }
 
 func (sh *Shell) chatSyncADE() *ADEHost {
@@ -648,12 +662,6 @@ func clearChatSubscribeForSession(sessID string) {
 			delete(chatSubscribed, k)
 		}
 	}
-	chatSubMu.Unlock()
-}
-
-func clearAllChatSubscribes() {
-	chatSubMu.Lock()
-	clear(chatSubscribed)
 	chatSubMu.Unlock()
 }
 

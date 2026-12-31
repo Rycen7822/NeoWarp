@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/domain"
@@ -117,14 +118,33 @@ func newDraftEditorState() *editor.State {
 	}
 }
 
+func repoStatusEqual(a, b workspace.RepoStatus) bool {
+	return a.Branch == b.Branch &&
+		a.Upstream == b.Upstream &&
+		a.Ahead == b.Ahead &&
+		a.Behind == b.Behind &&
+		slices.Equal(a.Entries, b.Entries)
+}
+
 func NewState() *State {
 	return &State{
 		Agent:         ui.NewSignal(AgentSession{}),
 		RichInputOpen: ui.NewSignal(false),
-		GitStatus:     ui.NewSignalFunc(workspace.RepoStatus{}, nil),
+		GitStatus:     ui.NewSignalFunc(workspace.RepoStatus{}, repoStatusEqual),
 		HasGitStatus:  ui.NewSignal(false),
-		Editor:        newDraftEditorState(),
 	}
+}
+
+func (st *State) ensureEditor() *editor.State {
+	if st == nil {
+		return nil
+	}
+	if st.Editor == nil {
+		st.Editor = newDraftEditorState()
+	} else if st.Editor.Buffer == nil {
+		st.Editor.Buffer = editor.NewBuffer("")
+	}
+	return st.Editor
 }
 
 func (st *State) IsAgentActive() bool {
@@ -204,7 +224,7 @@ func (st *State) SetGitStatus(status workspace.RepoStatus) {
 	if st == nil {
 		return
 	}
-	if st.GitStatus != nil {
+	if st.GitStatus != nil && !repoStatusEqual(st.GitStatus.Peek(), status) {
 		cp := status
 		cp.Entries = append([]workspace.StatusEntry(nil), status.Entries...)
 		st.GitStatus.Set(cp)
@@ -234,14 +254,14 @@ func (st *State) DraftText() string {
 }
 
 func (st *State) SetDraftText(text string) {
-	if st == nil || st.Editor == nil {
+	if st == nil {
 		return
 	}
-	if st.Editor.Buffer == nil {
-		st.Editor.Buffer = editor.NewBuffer(text)
+	if text == "" && st.Editor == nil {
 		return
 	}
-	st.Editor.Buffer.Set(text)
+	ed := st.ensureEditor()
+	ed.Buffer.Set(text)
 }
 
 func (st *State) ClearDraft() {

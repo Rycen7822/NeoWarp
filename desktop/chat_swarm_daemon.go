@@ -933,6 +933,9 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 			case <-dctx.Done():
 				return
 			case <-ticker.C:
+				if sh.windowPausedAtomic.Load() {
+					continue
+				}
 				if sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
 					return
 				}

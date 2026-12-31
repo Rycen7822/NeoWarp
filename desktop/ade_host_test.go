@@ -2670,3 +2670,45 @@ func TestChannelHostRPCAndStatusEvent(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+func TestADEHostCloseDoesNotWipeSiblingWindowChatDrainState(t *testing.T) {
+	hostA, err := NewADEHost(ADEHostConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewADEHost A: %v", err)
+	}
+	defer func() { _ = hostA.Close(context.Background()) }()
+	hostB, err := NewADEHost(ADEHostConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewADEHost B: %v", err)
+	}
+
+	sessA := hostA.OpenChatSession("sess-win-a", "Win A")
+	sessB := hostB.OpenChatSession("sess-win-b", "Win B")
+	drainA := chatDrainStateFor(sessA)
+	_ = chatDrainStateFor(sessB)
+
+	drainA.mu.Lock()
+	drainA.prepared = append(drainA.prepared, preparedWireEvent{})
+	drainA.mu.Unlock()
+
+	if err := hostB.Close(context.Background()); err != nil {
+		t.Fatalf("hostB.Close: %v", err)
+	}
+
+	chatDrainMu.Lock()
+	_, hasA := chatDrains[sessA]
+	_, hasB := chatDrains[sessB]
+	chatDrainMu.Unlock()
+	if hasB {
+		t.Fatal("closed hostB session leaked in chatDrains")
+	}
+	if !hasA {
+		t.Fatal("closing hostB wiped sibling hostA session from chatDrains")
+	}
+	drainA.mu.Lock()
+	pendingA := len(drainA.prepared)
+	drainA.mu.Unlock()
+	if pendingA != 1 {
+		t.Fatalf("hostA prepared events = %d, want 1", pendingA)
+	}
+}

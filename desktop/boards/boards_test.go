@@ -1192,3 +1192,26 @@ func TestBoardRemoteSyncControlsAndPicker(t *testing.T) {
 	}
 	assertBoardsReactiveClean(t, tt)
 }
+
+func TestDockStatePruneRuntimesDropsOrphanedPendingSnapshots(t *testing.T) {
+	dock := NewDockState()
+	dock.mu.Lock()
+	dock.pendingSnaps = map[string]openui.RuntimeSnapshot{
+		"board-keep": {State: map[string]any{"k": 1}},
+		"board-drop": {State: map[string]any{"k": 2}},
+	}
+	dock.mu.Unlock()
+
+	dock.pruneRuntimes([]bothome.BoardRecord{{ID: "board-keep"}})
+
+	dock.mu.Lock()
+	_, hasKeep := dock.pendingSnaps["board-keep"]
+	_, hasDrop := dock.pendingSnaps["board-drop"]
+	dock.mu.Unlock()
+	if !hasKeep {
+		t.Fatal("expected active board pending snapshot to remain")
+	}
+	if hasDrop {
+		t.Fatal("expected unpinned board pending snapshot to be pruned")
+	}
+}

@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1777,6 +1778,22 @@ func (h *ADEHost) clearADEQueueSync(sessID string) {
 	h.mu.Unlock()
 }
 
+func (h *ADEHost) enqueueChatEventLocked(
+	sessID string,
+	sess *chatui.SessionState,
+	ev journal.WireEvent,
+) bool {
+	if h == nil || sess == nil || pendingChatUI.isClosed(sess) {
+		return false
+	}
+	h.bumpChatLiveEventGen(sess)
+	if h.chatPendingEvents == nil {
+		h.chatPendingEvents = make(map[string][]journal.WireEvent)
+	}
+	h.chatPendingEvents[sessID] = append(h.chatPendingEvents[sessID], ev)
+	return true
+}
+
 func (h *ADEHost) enqueueChatEventsLocked(
 	sessID string,
 	sess *chatui.SessionState,
@@ -1905,21 +1922,31 @@ func (h *ADEHost) allowChatResyncAttemptLocked(sessID string) bool {
 }
 
 func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
-	var rawMsg struct {
-		SessionID string          `json:"session_id"`
-		Event     json.RawMessage `json:"event"`
+	var msg struct {
+		SessionID string            `json:"session_id"`
+		Event     journal.WireEvent `json:"event"`
 	}
-	if json.Unmarshal(params, &rawMsg) != nil || strings.TrimSpace(rawMsg.SessionID) == "" || len(rawMsg.Event) == 0 {
+	if json.Unmarshal(params, &msg) != nil {
 		return
 	}
-	sessID := strings.TrimSpace(rawMsg.SessionID)
-	if title, source, isTitleEvent := parseRawChatEventSessionTitle(rawMsg.Event); isTitleEvent {
-		h.handleChatSessionTitleEvent(sessID, title, source)
+	sessID := strings.TrimSpace(msg.SessionID)
+	if sessID == "" {
 		return
 	}
-	var ev journal.WireEvent
-	if json.Unmarshal(rawMsg.Event, &ev) != nil {
+	ev := msg.Event
+	if ev.Type == "" && !ev.TurnRunning && len(ev.Items) == 0 && !bytes.Contains(params, []byte(`"event"`)) {
 		return
+	}
+	if journal.WireEventType(strings.TrimSpace(string(ev.Type))) == journal.WireEventSessionTitle {
+		var rawMsg struct {
+			Event json.RawMessage `json:"event"`
+		}
+		if json.Unmarshal(params, &rawMsg) == nil && len(rawMsg.Event) > 0 {
+			if title, source, isTitleEvent := parseRawChatEventSessionTitle(rawMsg.Event); isTitleEvent {
+				h.handleChatSessionTitleEvent(sessID, title, source)
+				return
+			}
+		}
 	}
 	h.mu.Lock()
 	sess := h.chatSessions[sessID]
@@ -1964,15 +1991,20 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 		}
 		return
 	}
-	batch := make([]journal.WireEvent, 0, len(pendingEarly)+1)
-	batch = append(batch, pendingEarly...)
-	batch = append(batch, decoded)
-	enqueued := h.enqueueChatEventsLocked(sessID, sess, batch...)
+	var enqueued bool
+	if len(pendingEarly) == 0 {
+		enqueued = h.enqueueChatEventLocked(sessID, sess, decoded)
+	} else {
+		enqueued = h.enqueueChatEventsLocked(sessID, sess, pendingEarly...)
+		if h.enqueueChatEventLocked(sessID, sess, decoded) {
+			enqueued = true
+		}
+	}
 	shouldUnpin := h.updateDrainingBusyLocked(sessID, decoded)
 	h.mu.Unlock()
 	h.resetChatResyncThrottle(sessID)
 	if enqueued {
-		h.scheduleChatEventDrain(sessID, sess, batch)
+		h.scheduleChatEventDrain(sessID, sess, nil)
 	}
 	if shouldUnpin {
 		go h.UnpinDrainingSession(sessID)

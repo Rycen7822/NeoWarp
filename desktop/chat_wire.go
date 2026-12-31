@@ -3455,21 +3455,6 @@ func deleteChatDrainState(sess *chatui.SessionState) {
 	}
 }
 
-func clearChatDrainStates() {
-	chatDrainMu.Lock()
-	old := chatDrains
-	chatDrains = make(map[*chatui.SessionState]*chatDrainState)
-	chatDrainMu.Unlock()
-	for _, st := range old {
-		if st != nil {
-			st.mu.Lock()
-			st.prepared = nil
-			st.drainPosted = false
-			st.mu.Unlock()
-		}
-	}
-}
-
 func isCoalescableSingleItemEvent(ev journal.WireEvent) (string, journal.ItemKind, bool) {
 	if ev.Type != journal.WireEventBatch || len(ev.Items) != 1 || len(ev.RemovedItemIDs) > 0 ||
 		ev.Compacting != nil || ev.NoticeText != "" || ev.PlanJSON != "" ||
@@ -3530,7 +3515,7 @@ func (h *ADEHost) scheduleChatEventDrain(
 		st.prepMu.Unlock()
 		return
 	}
-	delete(h.chatPendingEvents, sessID)
+	h.chatPendingEvents[sessID] = nil
 	h.mu.Unlock()
 
 	rawBatch = coalescePendingWireEvents(rawBatch)
@@ -3549,7 +3534,11 @@ func (h *ADEHost) scheduleChatEventDrain(
 		preparedBatch = append(preparedBatch, p)
 	}
 	st.mu.Lock()
-	st.prepared = append(st.prepared, preparedBatch...)
+	if len(st.prepared) == 0 {
+		st.prepared = preparedBatch
+	} else {
+		st.prepared = append(st.prepared, preparedBatch...)
+	}
 	shouldPost := !st.drainPosted
 	if shouldPost {
 		st.drainPosted = true

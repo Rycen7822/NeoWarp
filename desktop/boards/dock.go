@@ -628,7 +628,22 @@ func (d *DockState) ensureRuntime(
 
 func (d *DockState) pruneRuntimes(active []bothome.BoardRecord) {
 	d.mu.Lock()
+	if len(d.runtimes) == 0 && len(d.pendingSnaps) == 0 {
+		d.mu.Unlock()
+		return
+	}
 	pruneBoardRuntimes(d.runtimes, active)
+	if len(d.pendingSnaps) > 0 {
+		keep := make(map[string]struct{}, len(active))
+		for _, rec := range active {
+			keep[rec.ID] = struct{}{}
+		}
+		for id := range d.pendingSnaps {
+			if _, ok := keep[id]; !ok {
+				delete(d.pendingSnaps, id)
+			}
+		}
+	}
 	d.mu.Unlock()
 }
 

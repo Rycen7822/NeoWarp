@@ -41,54 +41,6 @@ func Toolbelt(props Props) {
 		state = NewState()
 	}
 
-	barLabel := cmp.Or(props.Label, "CLI toolbelt")
-	richLabel := cmp.Or(props.RichInputLabel, t.T(i18n.KeyToolbeltRichInputTitle))
-	placeholder := cmp.Or(props.Placeholder, t.T(i18n.KeyToolbeltComposeMultilinePromptCtrlEnter))
-	sendLabel := cmp.Or(props.SendLabel, t.T(i18n.KeyToolbeltSend))
-	clearLabel := cmp.Or(props.ClearLabel, t.T(i18n.KeyToolbeltClear))
-	closeLabel := cmp.Or(props.CloseLabel, t.T(i18n.KeyToolbeltHideRichInput))
-
-	uiTheme := theme.ToUIThemeWithRuler(p, r)
-	editorTheme := theme.ToEditorTheme(p, uiTheme)
-	editorTheme.Background = kit.Color(p.Raw.Background)
-	uiFont := kit.NormalizeUIFont(t.UIFont)
-	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
-
-	if state.Editor == nil {
-		state.Editor = newDraftEditorState()
-	}
-	if state.Editor.Buffer == nil {
-		state.Editor.Buffer = editor.NewBuffer("")
-	}
-	state.Editor.Theme = editorTheme
-	state.Editor.Placeholder = placeholder
-	state.Editor.Font = editor.Font{
-		Family: termFont.Family,
-		Size:   max(termFont.Size-1, uiFont.Size),
-		Weight: termFont.Weight,
-	}
-	state.Editor.OnInput = func(ev editor.InputEvent) bool {
-		if ev.Kind != editor.InputKeyDown {
-			return false
-		}
-		if IsSendShortcut(ev.Mods, ev.Key) {
-			state.SendDraft(props.OnSend)
-			return true
-		}
-		if IsRichInputShortcut(ev.Mods, ev.Key) {
-			state.ToggleRichInput()
-			return true
-		}
-		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
-			state.CloseRichInput()
-			if props.OnFocusTerminal != nil {
-				props.OnFocusTerminal()
-			}
-			return true
-		}
-		return false
-	}
-
 	if props.BindShortcut {
 		ui.Shortcut(ui.Ctrl, ui.KeyG, func() {
 			if state.IsAgentActive() {
@@ -102,6 +54,12 @@ func Toolbelt(props Props) {
 	editorHeight := float32(96)
 
 	ui.Show(func() bool { return state.Agent.Get().Active }, func() {
+		barLabel := cmp.Or(props.Label, "CLI toolbelt")
+		richLabel := cmp.Or(props.RichInputLabel, t.T(i18n.KeyToolbeltRichInputTitle))
+		sendLabel := cmp.Or(props.SendLabel, t.T(i18n.KeyToolbeltSend))
+		clearLabel := cmp.Or(props.ClearLabel, t.T(i18n.KeyToolbeltClear))
+		closeLabel := cmp.Or(props.CloseLabel, t.T(i18n.KeyToolbeltHideRichInput))
+
 		ui.Column().
 			Role(ui.RoleRegion).
 			Label(barLabel).
@@ -114,6 +72,43 @@ func Toolbelt(props Props) {
 			).
 			Children(func() {
 				ui.Show(state.RichInputOpen, func() {
+					uiTheme := theme.ToUIThemeWithRuler(p, r)
+					editorTheme := theme.ToEditorTheme(p, uiTheme)
+					editorTheme.Background = kit.Color(p.Raw.Background)
+					uiFont := kit.NormalizeUIFont(t.UIFont)
+					termFont := kit.NormalizeTerminalFont(t.TerminalFont)
+					placeholder := cmp.Or(props.Placeholder, t.T(i18n.KeyToolbeltComposeMultilinePromptCtrlEnter))
+
+					ed := state.ensureEditor()
+					ed.Theme = editorTheme
+					ed.Placeholder = placeholder
+					ed.Font = editor.Font{
+						Family: termFont.Family,
+						Size:   max(termFont.Size-1, uiFont.Size),
+						Weight: termFont.Weight,
+					}
+					ed.OnInput = func(ev editor.InputEvent) bool {
+						if ev.Kind != editor.InputKeyDown {
+							return false
+						}
+						if IsSendShortcut(ev.Mods, ev.Key) {
+							state.SendDraft(props.OnSend)
+							return true
+						}
+						if IsRichInputShortcut(ev.Mods, ev.Key) {
+							state.ToggleRichInput()
+							return true
+						}
+						if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+							state.CloseRichInput()
+							if props.OnFocusTerminal != nil {
+								props.OnFocusTerminal()
+							}
+							return true
+						}
+						return false
+					}
+
 					ui.Box().
 						Role(ui.RoleRegion).
 						Label("Rich Input drawer").
@@ -139,7 +134,7 @@ func Toolbelt(props Props) {
 								s.FocusWithin(s.BorderColor(kit.AccentFill(p))),
 								s.Overflow(s.Clip),
 							).Children(func() {
-								edView := editor.View(state.Editor).Style(
+								edView := editor.View(ed).Style(
 									s.Width(s.Fill),
 									s.Height(s.Fill),
 								)
