@@ -2744,37 +2744,21 @@ func isSwarmBoardHintLine(line string) bool {
 	return rest == "to open the live board" || rest == "to open the swarm board"
 }
 
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
 func containsFoldASCII(s, lowerNeedle string) bool {
-	n := len(s)
 	m := len(lowerNeedle)
 	if m == 0 {
 		return true
 	}
-	if n < m {
-		return false
-	}
 	first := lowerNeedle[0]
-	limit := n - m
-	for i := 0; i <= limit; i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != first {
-			continue
-		}
-		match := true
-		for j := 1; j < m; j++ {
-			b := s[i+j]
-			if b >= 'A' && b <= 'Z' {
-				b += 'a' - 'A'
-			}
-			if b != lowerNeedle[j] {
-				match = false
-				break
-			}
-		}
-		if match {
+	for i := 0; i <= len(s)-m; i++ {
+		if lowerASCII(s[i]) == first && strings.EqualFold(s[i:i+m], lowerNeedle) {
 			return true
 		}
 	}

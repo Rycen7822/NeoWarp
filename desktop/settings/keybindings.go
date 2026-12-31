@@ -50,13 +50,7 @@ func splitShortcutChord(chord string) []string {
 	if trimmed == "" {
 		return nil
 	}
-	parts := 1
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] == '+' {
-			parts++
-		}
-	}
-	keys := make([]string, 0, parts)
+	keys := make([]string, 0, strings.Count(trimmed, "+")+1)
 	start := 0
 	for i := 0; i < len(trimmed); i++ {
 		if trimmed[i] == '+' && i > start {

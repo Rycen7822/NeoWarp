@@ -3,7 +3,6 @@ package desktop
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -88,12 +87,9 @@ func loadSortedFontFamilies() {
 			}
 		}
 		add(seenMono, &monoOut, config.DefaultTerminalFontFamily)
-		sort.Slice(allOut, func(i, j int) bool {
-			return strings.ToLower(allOut[i]) < strings.ToLower(allOut[j])
-		})
-		sort.Slice(monoOut, func(i, j int) bool {
-			return strings.ToLower(monoOut[i]) < strings.ToLower(monoOut[j])
-		})
+		cmpFold := func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) }
+		slices.SortFunc(allOut, cmpFold)
+		slices.SortFunc(monoOut, cmpFold)
 		allFontFamilies = allOut
 		monoFontFamilies = monoOut
 	})

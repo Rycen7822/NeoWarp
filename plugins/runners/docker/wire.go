@@ -430,6 +430,12 @@ var dockerFrameBufPool = sync.Pool{
 	},
 }
 
+func putDockerFrameBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= 64<<10 {
+		dockerFrameBufPool.Put(buf)
+	}
+}
+
 func (s *RPCServer) sendFrame(v any) error {
 	s.mu.Lock()
 	closed := s.closed
@@ -439,18 +445,13 @@ func (s *RPCServer) sendFrame(v any) error {
 	}
 	buf := dockerFrameBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
+	defer putDockerFrameBuf(buf)
 	if err := json.NewEncoder(buf).Encode(v); err != nil {
-		if buf.Cap() <= 64<<10 {
-			dockerFrameBufPool.Put(buf)
-		}
 		return err
 	}
 	s.writeMu.Lock()
 	_, err := s.w.Write(buf.Bytes())
 	s.writeMu.Unlock()
-	if buf.Cap() <= 64<<10 {
-		dockerFrameBufPool.Put(buf)
-	}
 	return err
 }
 

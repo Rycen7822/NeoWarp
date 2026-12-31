@@ -86,16 +86,6 @@ func latestCompletedAssistantID(rows []*MessageRow, state *SessionState) string 
 	return ""
 }
 
-func isLatestCompletedAssistant(rows []*MessageRow, state *SessionState, row *MessageRow) bool {
-	if row == nil || row.Role != RoleAssistant || row.ReportsFailure || row.NoticeKind != "" {
-		return false
-	}
-	if !row.Done.Get() || row.Streaming.Get() {
-		return false
-	}
-	return latestCompletedAssistantID(rows, state) == row.ID
-}
-
 func isTurnCurrentlyActive(state *SessionState, row *MessageRow) bool {
 	if state == nil || row == nil || !state.Busy.Get() {
 		return false
@@ -4946,14 +4936,7 @@ func renderMessageRowActions(
 	}
 
 	isVisible := ui.NewMemo(func() bool {
-		alwaysShow := false
-		if assistantFlush {
-			if latestCompletedID != nil {
-				alwaysShow = latestCompletedID.Get() == row.ID
-			} else {
-				alwaysShow = isLatestCompletedAssistant(state.Rows.Get(), state, row)
-			}
-		}
+		alwaysShow := assistantFlush && latestCompletedID != nil && latestCompletedID.Get() == row.ID
 		isHovered := hovered != nil && hovered.Get()
 		isFocused := actionFocus != nil && actionFocus.Get() > 0
 		return alwaysShow || isHovered || isFocused || copied.Get()
@@ -4992,7 +4975,7 @@ func renderMessageRowActions(
 			}
 		}
 
-		btnStyle := s.Of(ct.ghostIconButtonStyle(26, ChatRadiusSM, s.TextColor(ct.HintInk))...)
+		btnStyle := defaultMessageActionStyle(ct)
 
 		ui.Row().IgnoreInput(func() bool { return !isVisible.Get() }).Style(attrs...).Children(func() {
 			renderCopyIconButtonWithStyle(ct, btnStyle, "Copy Markdown "+row.ID, t.T(i18n.KeyCommonCopy), copied, func() {
@@ -5114,6 +5097,10 @@ func newCopyConfirm(c *ui.Context) (*ui.Signal[bool], func(text string)) {
 	}
 }
 
+func defaultMessageActionStyle(ct chatTokens) s.Attr {
+	return s.Of(ct.ghostIconButtonStyle(26, ChatRadiusSM, s.TextColor(ct.HintInk))...)
+}
+
 func renderCopyIconButton(
 	ct chatTokens,
 	label, tooltip string,
@@ -5121,29 +5108,7 @@ func renderCopyIconButton(
 	onCopy func(),
 	onFocus func(bool),
 ) {
-	renderHoverIconButton(ct, hoverIconButtonSpec{
-		Label:   label,
-		Tooltip: tooltip,
-		OnClick: onCopy,
-		OnFocus: onFocus,
-		Extra: []s.Attr{s.Dynamic(func() s.Attr {
-			if copied.Get() {
-				return s.TextColor(ct.SuccessInk)
-			}
-			return s.TextColor(ct.HintInk)
-		})},
-		Content: func() {
-			ui.Show(copied, func() {
-				ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
-					icons.Render(icons.Check, 15)
-				})
-			}, func() {
-				ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
-					icons.Render(icons.Copy, 15)
-				})
-			})
-		},
-	})
+	renderCopyIconButtonWithStyle(ct, defaultMessageActionStyle(ct), label, tooltip, copied, onCopy, onFocus)
 }
 
 func renderCopyIconButtonWithStyle(
@@ -5212,13 +5177,7 @@ func messageIconAction(
 	onClick func(),
 	onFocus func(bool),
 ) {
-	renderHoverIconButton(ct, hoverIconButtonSpec{
-		Icon:    iconName,
-		Label:   label,
-		Tooltip: tooltip,
-		OnClick: onClick,
-		OnFocus: onFocus,
-	})
+	messageIconActionWithStyle(defaultMessageActionStyle(ct), iconName, tooltip, label, onClick, onFocus)
 }
 
 func firstSnippetLines(text string, maxLines int) string {

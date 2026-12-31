@@ -30,11 +30,26 @@ type LogStore struct {
 	knownDirs sync.Map
 }
 
+const maxPooledLogBufCap = 64 * 1024
+
 var logLineBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, 0, 1024)
 		return &b
 	},
+}
+
+func acquireLogLineBuf(line []byte) (*[]byte, []byte) {
+	bp := logLineBufPool.Get().(*[]byte)
+	buf := append((*bp)[:0], bytes.TrimRight(line, "\r\n")...)
+	return bp, append(buf, '\n')
+}
+
+func releaseLogLineBuf(bp *[]byte, buf []byte) {
+	if cap(buf) <= maxPooledLogBufCap {
+		*bp = buf
+		logLineBufPool.Put(bp)
+	}
 }
 
 // LogAppender keeps one O_APPEND file handle open for high-throughput stage log streaming.
@@ -70,18 +85,12 @@ func (a *LogAppender) Append(line []byte) (int64, error) {
 	if a == nil {
 		return 0, ErrClosed
 	}
-	payload := bytes.TrimRight(line, "\r\n")
-	bp := logLineBufPool.Get().(*[]byte)
-	buf := append((*bp)[:0], payload...)
-	buf = append(buf, '\n')
+	bp, buf := acquireLogLineBuf(line)
+	defer releaseLogLineBuf(bp, buf)
 
 	a.mu.Lock()
 	if a.file == nil {
 		a.mu.Unlock()
-		if cap(buf) <= 64*1024 {
-			*bp = buf
-			logLineBufPool.Put(bp)
-		}
 		return 0, ErrClosed
 	}
 	n, err := a.file.Write(buf)
@@ -89,10 +98,6 @@ func (a *LogAppender) Append(line []byte) (int64, error) {
 	size := a.size
 	a.mu.Unlock()
 
-	if cap(buf) <= 64*1024 {
-		*bp = buf
-		logLineBufPool.Put(bp)
-	}
 	if err != nil {
 		return 0, fmt.Errorf("append log: %w", err)
 	}
@@ -160,27 +165,16 @@ func (l *LogStore) Append(factoryID, runID string, line []byte) (int64, error) {
 		return 0, err
 	}
 
-	payload := bytes.TrimRight(line, "\r\n")
-	bp := logLineBufPool.Get().(*[]byte)
-	buf := append((*bp)[:0], payload...)
-	buf = append(buf, '\n')
+	bp, buf := acquireLogLineBuf(line)
+	defer releaseLogLineBuf(bp, buf)
 
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		if cap(buf) <= 64*1024 {
-			*bp = buf
-			logLineBufPool.Put(bp)
-		}
 		return 0, fmt.Errorf("open append log: %w", err)
 	}
-	_, writeErr := f.Write(buf)
-	if cap(buf) <= 64*1024 {
-		*bp = buf
-		logLineBufPool.Put(bp)
-	}
-	if writeErr != nil {
+	if _, err := f.Write(buf); err != nil {
 		_ = f.Close()
-		return 0, fmt.Errorf("append log: %w", writeErr)
+		return 0, fmt.Errorf("append log: %w", err)
 	}
 	info, statErr := f.Stat()
 	closeErr := f.Close()

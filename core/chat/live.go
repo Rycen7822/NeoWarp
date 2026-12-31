@@ -3414,12 +3414,11 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 			metaDirty:         hasStructuredUpdate || ev.IsError,
 		})
 		if (ev.ReplaceOutput || ev.Delta != "") && (ev.Kind == adapters.EventToolUpdate || ev.Kind == adapters.EventToolStart) {
-			var pubErr error
+			text := ev.Delta
 			if ev.ReplaceOutput {
-				pubErr = s.publishStreamText(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, outText, true, true)
-			} else {
-				pubErr = s.publishStreamText(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta, true, false)
+				text = outText
 			}
+			pubErr := s.publishStreamText(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, text, true, ev.ReplaceOutput)
 			if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 				return
 			}

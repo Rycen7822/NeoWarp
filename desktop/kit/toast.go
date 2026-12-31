@@ -692,7 +692,7 @@ func renderStatusPill(t Tokens, pill StatusPill) {
 	if rawTone == "" {
 		rawTone = pill.Color
 	}
-	tone, ok := statusBadgeTones[strings.ToLower(strings.TrimSpace(rawTone))]
+	tone, ok := statusBadgeTones[trimLowerASCII(rawTone)]
 	if !ok {
 		tone = BadgeNeutral
 	}
@@ -753,63 +753,41 @@ func (n *revNotifier) bind(c *ui.Context) func() {
 	return unbind
 }
 
-func (n *revNotifier) notifyAsync() {
-	if n == nil || n.sig == nil {
-		return
-	}
-	n.mu.Lock()
-	post := n.postUI
-	n.mu.Unlock()
-	if post != nil {
-		if n.pending.CompareAndSwap(false, true) {
-			if !post(func() {
-				n.pending.Store(false)
-				bumpSignal(n.sig)
-			}) {
-				n.pending.Store(false)
-			}
-		}
-		return
-	}
-	if n.uiCtx.Mounted() {
-		if n.pending.CompareAndSwap(false, true) {
-			if !n.uiCtx.Post(func() {
-				n.pending.Store(false)
-				bumpSignal(n.sig)
-			}) {
-				n.pending.Store(false)
-			}
+func (n *revNotifier) postBump(post func(func()) bool) {
+	if n.pending.CompareAndSwap(false, true) {
+		if !post(func() {
+			n.pending.Store(false)
+			bumpSignal(n.sig)
+		}) {
+			n.pending.Store(false)
 		}
 	}
 }
 
-func (n *revNotifier) notify() {
+func (n *revNotifier) dispatchAsync() bool {
 	if n == nil || n.sig == nil {
-		return
+		return true
 	}
 	n.mu.Lock()
 	post := n.postUI
 	n.mu.Unlock()
 	if post != nil {
-		if n.pending.CompareAndSwap(false, true) {
-			if !post(func() {
-				n.pending.Store(false)
-				bumpSignal(n.sig)
-			}) {
-				n.pending.Store(false)
-			}
-		}
-		return
+		n.postBump(post)
+		return true
 	}
 	if n.uiCtx.Mounted() {
-		if n.pending.CompareAndSwap(false, true) {
-			if !n.uiCtx.Post(func() {
-				n.pending.Store(false)
-				bumpSignal(n.sig)
-			}) {
-				n.pending.Store(false)
-			}
-		}
+		n.postBump(n.uiCtx.Post)
+		return true
+	}
+	return false
+}
+
+func (n *revNotifier) notifyAsync() {
+	n.dispatchAsync()
+}
+
+func (n *revNotifier) notify() {
+	if n.dispatchAsync() {
 		return
 	}
 	n.mu.Lock()

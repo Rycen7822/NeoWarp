@@ -1064,32 +1064,17 @@ func collectWorkRunSummaryBlocks(rows []*MessageRow, reactive bool) []ToolBlock 
 	return blocks
 }
 
+func isWorkRunClosingNotice(kind string) bool {
+	k := strings.TrimSpace(kind)
+	return strings.EqualFold(k, "compaction") || strings.EqualFold(k, "cleared") || strings.EqualFold(k, "forked")
+}
+
 func isWorkRunClosingRow(r *MessageRow, reactive bool) bool {
-	if r == nil {
-		return false
-	}
-	if r.Role == RoleAssistant && hasVisibleAssistantBody(r, reactive) {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(r.NoticeKind)) {
-	case "compaction", "cleared", "forked":
-		return true
-	}
-	return false
+	return r != nil && ((r.Role == RoleAssistant && hasVisibleAssistantBody(r, reactive)) || isWorkRunClosingNotice(r.NoticeKind))
 }
 
 func isWorkRunClosingRowCached(idx int, r *MessageRow, cache *rowFoldCache) bool {
-	if r == nil {
-		return false
-	}
-	if r.Role == RoleAssistant && cache.hasVisibleBody(idx, r) {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(r.NoticeKind)) {
-	case "compaction", "cleared", "forked":
-		return true
-	}
-	return false
+	return r != nil && ((r.Role == RoleAssistant && cache.hasVisibleBody(idx, r)) || isWorkRunClosingNotice(r.NoticeKind))
 }
 
 // ComputeCrossRowWorkRuns collapses consecutive foldable reasoning/tool rows in a turn.
@@ -1265,14 +1250,10 @@ func computeTurnFoldReactive(
 			if r.Role != RoleUser {
 				acc.lastNonUser = r.ID
 			}
-			if r.Role == RoleUser || r.NoticeKind != "" || r.OutlivesTurn || r.ExplainsTurn || r.HasReceipt || r.ReportsFailure {
+			isKept := r.Role == RoleUser || r.NoticeKind != "" || r.OutlivesTurn ||
+				r.ExplainsTurn || r.HasReceipt || r.ReportsFailure || answers[i]
+			if isKept {
 				if r.Role != RoleUser && acc.firstVisible == "" {
-					acc.firstVisible = r.ID
-				}
-				continue
-			}
-			if answers[i] {
-				if acc.firstVisible == "" {
 					acc.firstVisible = r.ID
 				}
 				continue

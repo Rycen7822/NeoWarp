@@ -34,20 +34,7 @@ func (c RGBA) WithAlpha(a uint8) RGBA {
 	return c
 }
 
-func (c RGBA) Hex() string {
-	if c.A == 255 {
-		buf := [7]byte{
-			'#',
-			hexDigits[c.R>>4], hexDigits[c.R&0xF],
-			hexDigits[c.G>>4], hexDigits[c.G&0xF],
-			hexDigits[c.B>>4], hexDigits[c.B&0xF],
-		}
-		return string(buf[:])
-	}
-	return c.HexRGBA()
-}
-
-func (c RGBA) HexRGBA() string {
+func (c RGBA) formatHex(withAlpha bool) string {
 	buf := [9]byte{
 		'#',
 		hexDigits[c.R>>4], hexDigits[c.R&0xF],
@@ -55,8 +42,14 @@ func (c RGBA) HexRGBA() string {
 		hexDigits[c.B>>4], hexDigits[c.B&0xF],
 		hexDigits[c.A>>4], hexDigits[c.A&0xF],
 	}
-	return string(buf[:])
+	if withAlpha {
+		return string(buf[:])
+	}
+	return string(buf[:7])
 }
+
+func (c RGBA) Hex() string     { return c.formatHex(c.A != 255) }
+func (c RGBA) HexRGBA() string { return c.formatHex(true) }
 
 type Ansi8 struct {
 	Black   RGBA `json:"black"`

@@ -64,25 +64,32 @@ func newDefaultTextAppendEncoder() *chatjournal.TextAppendEncoder {
 	})
 }
 
+func (s *Service) lookupStream(sessionID string) *sessionStream {
+	s.streamMu.RLock()
+	st := s.streams[sessionID]
+	s.streamMu.RUnlock()
+	return st
+}
+
 func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 	return s.getOrCreateStreamChecked(sessionID, epoch, false, false, 0)
+}
+
+func setStreamEpoch(st *sessionStream, epoch string) {
+	if epoch == "" {
+		return
+	}
+	st.mu.Lock()
+	st.epoch = epoch
+	st.mu.Unlock()
 }
 
 func (s *Service) getOrCreateStreamChecked(
 	sessionID, epoch string, checkOpen, checkClearGen bool, expectedClearGen uint64,
 ) *sessionStream {
 	if !checkOpen && !checkClearGen {
-		s.streamMu.RLock()
-		st, ok := s.streams[sessionID]
-		s.streamMu.RUnlock()
-		if ok {
-			if epoch != "" {
-				st.mu.Lock()
-				if st.epoch != epoch {
-					st.epoch = epoch
-				}
-				st.mu.Unlock()
-			}
+		if st := s.lookupStream(sessionID); st != nil {
+			setStreamEpoch(st, epoch)
 			return st
 		}
 	}
@@ -95,13 +102,7 @@ func (s *Service) getOrCreateStreamChecked(
 		return nil
 	}
 	if st, ok := s.streams[sessionID]; ok {
-		if epoch != "" {
-			st.mu.Lock()
-			if st.epoch != epoch {
-				st.epoch = epoch
-			}
-			st.mu.Unlock()
-		}
+		setStreamEpoch(st, epoch)
 		return st
 	}
 	st := &sessionStream{
@@ -114,72 +115,6 @@ func (s *Service) getOrCreateStreamChecked(
 		subscribers:     make(map[string]*wireSubscriber),
 		protected:       make(map[string]struct{}),
 	}
-	emitFn := func(itemID string, snap chatjournal.DeltaSnapshot) bool {
-		st.emitMu.Lock()
-		defer st.emitMu.Unlock()
-		st.mu.Lock()
-		meta, ok := st.meta[itemID]
-		curEpoch := st.epoch
-		if !ok || meta.kind == "" {
-			st.mu.Unlock()
-			return true
-		}
-		st.lastEmittedSeq[itemID] = meta.metaSeq
-		if meta.kind != chatjournal.ItemKindToolCall && strings.TrimSpace(snap.Text) == "" {
-			st.mu.Unlock()
-			return true
-		}
-		if prev, emittedBefore := st.lastEmittedText[itemID]; emittedBefore && prev == snap.Text && !meta.metaDirty {
-			st.mu.Unlock()
-			return true
-		}
-		st.lastEmittedText[itemID] = snap.Text
-		if meta.metaDirty {
-			meta.metaDirty = false
-			st.meta[itemID] = meta
-		}
-		st.mu.Unlock()
-
-		wire := chatjournal.WireItem{
-			ItemID:            itemID,
-			Kind:              meta.kind,
-			Role:              meta.role,
-			ProducerAgentID:   meta.producerAgentID,
-			ProducerParentRef: meta.producerParentRef,
-			TurnItemID:        meta.turnItemID,
-			LifecycleState:    "running",
-		}
-		if wire.Kind == chatjournal.ItemKindToolCall {
-			if meta.lifecycle != "" {
-				wire.LifecycleState = meta.lifecycle
-			}
-			wire.Text = meta.toolName
-			wire.OutputHead = snap.Text
-			wire.ToolName = meta.toolName
-			wire.RawInput = bytes.Clone(meta.rawInput)
-			wire.FilePath = meta.filePath
-			wire.DiffPatch = meta.diffPatch
-			wire.Added = meta.added
-			wire.Removed = meta.removed
-			if meta.exitCode != nil {
-				code := *meta.exitCode
-				wire.ExitCode = &code
-			}
-			wire.IsError = meta.isError
-			wire.PayloadJSON = meta.payloadJSON
-			wire.CreatedAt = meta.createdAt
-		} else {
-			wire.Text = snap.Text
-		}
-		s.emitStreamEventLocked(st, chatjournal.WireEvent{
-			Type:           chatjournal.WireEventBatch,
-			Epoch:          curEpoch,
-			Items:          []chatjournal.WireItem{wire},
-			TurnRunning:    true,
-			PendingPrompts: s.pendingPromptCount(st.sessionID),
-		})
-		return true
-	}
 	st.coalescer = chatjournal.NewDeltaCoalescer(chatjournal.DeltaCoalescerOptions{
 		Window: chatjournal.DefaultCoalesceWindow,
 		ProtectedPredicate: func(key string) bool {
@@ -188,19 +123,92 @@ func (s *Service) getOrCreateStreamChecked(
 			st.protectedMu.Unlock()
 			return ok
 		},
-		Emit: emitFn,
+		Emit: func(itemID string, snap chatjournal.DeltaSnapshot) bool {
+			return s.emitCoalescedDelta(st, itemID, snap)
+		},
 		AfterEvict: func(itemID string) {
-			st.mu.Lock()
-			if meta, ok := st.meta[itemID]; ok && meta.metaSeq == st.lastEmittedSeq[itemID] {
-				delete(st.meta, itemID)
-				delete(st.lastEmittedText, itemID)
-				delete(st.lastEmittedSeq, itemID)
-			}
-			st.mu.Unlock()
+			pruneEvictedStreamMeta(st, itemID)
 		},
 	})
 	s.streams[sessionID] = st
 	return st
+}
+
+func (s *Service) emitCoalescedDelta(st *sessionStream, itemID string, snap chatjournal.DeltaSnapshot) bool {
+	st.emitMu.Lock()
+	defer st.emitMu.Unlock()
+	st.mu.Lock()
+	meta, ok := st.meta[itemID]
+	curEpoch := st.epoch
+	if !ok || meta.kind == "" {
+		st.mu.Unlock()
+		return true
+	}
+	st.lastEmittedSeq[itemID] = meta.metaSeq
+	if meta.kind != chatjournal.ItemKindToolCall && strings.TrimSpace(snap.Text) == "" {
+		st.mu.Unlock()
+		return true
+	}
+	if prev, emittedBefore := st.lastEmittedText[itemID]; emittedBefore && prev == snap.Text && !meta.metaDirty {
+		st.mu.Unlock()
+		return true
+	}
+	st.lastEmittedText[itemID] = snap.Text
+	if meta.metaDirty {
+		meta.metaDirty = false
+		st.meta[itemID] = meta
+	}
+	st.mu.Unlock()
+
+	wire := chatjournal.WireItem{
+		ItemID:            itemID,
+		Kind:              meta.kind,
+		Role:              meta.role,
+		ProducerAgentID:   meta.producerAgentID,
+		ProducerParentRef: meta.producerParentRef,
+		TurnItemID:        meta.turnItemID,
+		LifecycleState:    "running",
+	}
+	if wire.Kind == chatjournal.ItemKindToolCall {
+		if meta.lifecycle != "" {
+			wire.LifecycleState = meta.lifecycle
+		}
+		wire.Text = meta.toolName
+		wire.OutputHead = snap.Text
+		wire.ToolName = meta.toolName
+		wire.RawInput = bytes.Clone(meta.rawInput)
+		wire.FilePath = meta.filePath
+		wire.DiffPatch = meta.diffPatch
+		wire.Added = meta.added
+		wire.Removed = meta.removed
+		if meta.exitCode != nil {
+			code := *meta.exitCode
+			wire.ExitCode = &code
+		}
+		wire.IsError = meta.isError
+		wire.PayloadJSON = meta.payloadJSON
+		wire.CreatedAt = meta.createdAt
+	} else {
+		wire.Text = snap.Text
+	}
+	s.emitStreamEventLocked(st, chatjournal.WireEvent{
+		Type:           chatjournal.WireEventBatch,
+		Epoch:          curEpoch,
+		Items:          []chatjournal.WireItem{wire},
+		TurnRunning:    true,
+		PendingPrompts: s.pendingPromptCount(st.sessionID),
+	})
+	return true
+}
+
+func pruneEvictedStreamMeta(st *sessionStream, itemID string) {
+	st.mu.Lock()
+	if meta, ok := st.meta[itemID]; ok && meta.metaSeq == st.lastEmittedSeq[itemID] {
+		delete(st.meta, itemID)
+		delete(st.lastEmittedText, itemID)
+		delete(st.lastEmittedSeq, itemID)
+	}
+	st.mu.Unlock()
 }
 
 // SubscribeWire attaches a subscriber with an isolated TextAppendEncoder (re-subscribing
@@ -315,9 +323,7 @@ func (s *Service) UnsubscribeWire(sessionID, subscriberID string) {
 	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(subscriberID) == "" {
 		return
 	}
-	s.streamMu.RLock()
-	st := s.streams[sessionID]
-	s.streamMu.RUnlock()
+	st := s.lookupStream(sessionID)
 	if st == nil {
 		return
 	}
@@ -378,21 +384,17 @@ func (s *Service) publishStreamText(
 	stream := s.getOrCreateStream(sessionID, "")
 	needProtect := false
 	stream.mu.Lock()
-	if stream.epoch != epoch {
-		stream.epoch = epoch
-	}
-	prev, exists := stream.meta[itemID]
+	stream.epoch = epoch
+	prev := stream.meta[itemID]
 	stream.metaSeq++
-	if !exists || prev.kind != kind || prev.role != role || prev.turnItemID != turnItemID || (protect && !prev.protected) {
-		prev.kind = kind
-		prev.role = role
-		prev.turnItemID = turnItemID
-		if protect && !prev.protected {
-			prev.protected = true
-			needProtect = true
-		}
-	}
+	prev.kind = kind
+	prev.role = role
+	prev.turnItemID = turnItemID
 	prev.metaSeq = stream.metaSeq
+	if protect && !prev.protected {
+		prev.protected = true
+		needProtect = true
+	}
 	stream.meta[itemID] = prev
 	stream.mu.Unlock()
 	if needProtect {
@@ -400,13 +402,13 @@ func (s *Service) publishStreamText(
 		stream.protected[itemID] = struct{}{}
 		stream.protectedMu.Unlock()
 	}
+	var ok bool
 	if replace {
-		if !stream.coalescer.Replace(itemID, text) {
-			return ErrStreamBackpressure
-		}
-		return nil
+		ok = stream.coalescer.Replace(itemID, text)
+	} else {
+		ok = stream.coalescer.Append(itemID, text)
 	}
-	if !stream.coalescer.Append(itemID, text) {
+	if !ok {
 		return ErrStreamBackpressure
 	}
 	return nil
@@ -489,9 +491,7 @@ func (s *Service) updateStreamTurnID(sessionID, turnItemID string, itemIDs ...st
 	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnItemID) == "" || len(itemIDs) == 0 {
 		return
 	}
-	s.streamMu.RLock()
-	st := s.streams[sessionID]
-	s.streamMu.RUnlock()
+	st := s.lookupStream(sessionID)
 	if st == nil {
 		return
 	}
@@ -510,10 +510,7 @@ func (s *Service) FlushStream(sessionID string) {
 	if s == nil {
 		return
 	}
-	s.streamMu.RLock()
-	st := s.streams[sessionID]
-	s.streamMu.RUnlock()
-	if st != nil {
+	if st := s.lookupStream(sessionID); st != nil {
 		st.coalescer.FlushAll()
 	}
 }
@@ -521,9 +518,7 @@ func (s *Service) FlushStream(sessionID string) {
 // ResetStreamEncoder resets incremental text-append state for sessionID so
 // newly attached subscribers receive a full baseline snapshot before suffixes.
 func (s *Service) ResetStreamEncoder(sessionID string) {
-	s.streamMu.RLock()
-	st := s.streams[sessionID]
-	s.streamMu.RUnlock()
+	st := s.lookupStream(sessionID)
 	if st == nil {
 		return
 	}
@@ -539,9 +534,7 @@ func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
 	if s == nil || len(itemIDs) == 0 {
 		return
 	}
-	s.streamMu.RLock()
-	st := s.streams[sessionID]
-	s.streamMu.RUnlock()
+	st := s.lookupStream(sessionID)
 	if st == nil {
 		return
 	}

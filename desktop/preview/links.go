@@ -373,11 +373,19 @@ func ValidatePathSafety(p string) error {
 	return nil
 }
 
-func ClassifyTargetKind(p string) TargetKind {
-	trimmed := strings.TrimSpace(p)
-	for len(trimmed) > 0 && (trimmed[len(trimmed)-1] == '/' || trimmed[len(trimmed)-1] == '\\') {
-		trimmed = trimmed[:len(trimmed)-1]
+func lowerASCIIBytes(dst []byte, s string) []byte {
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
 	}
+	return dst[:len(s)]
+}
+
+func ClassifyTargetKind(p string) TargetKind {
+	trimmed := strings.TrimRight(strings.TrimSpace(p), `/\`)
 	if trimmed == "" {
 		return TargetOther
 	}
@@ -385,17 +393,9 @@ func ClassifyTargetKind(p string) TargetKind {
 	if idx := strings.LastIndexAny(trimmed, `/\`); idx >= 0 {
 		base = trimmed[idx+1:]
 	}
-	if dot := strings.LastIndexByte(base, '.'); dot >= 0 && len(base)-dot <= 16 {
-		var extBuf [16]byte
-		ext := base[dot:]
-		for i := range len(ext) {
-			c := ext[i]
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			extBuf[i] = c
-		}
-		switch string(extBuf[:len(ext)]) {
+	var buf [20]byte
+	if dot := strings.LastIndexByte(base, '.'); dot >= 0 && len(base)-dot <= len(buf) {
+		switch string(lowerASCIIBytes(buf[:], base[dot:])) {
 		case ".md", ".markdown", ".mdx":
 			return TargetMarkdown
 		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
@@ -418,16 +418,8 @@ func ClassifyTargetKind(p string) TargetKind {
 			return TargetText
 		}
 	}
-	if len(base) <= 20 {
-		var baseBuf [20]byte
-		for i := range len(base) {
-			c := base[i]
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			baseBuf[i] = c
-		}
-		switch string(baseBuf[:len(base)]) {
+	if len(base) <= len(buf) {
+		switch string(lowerASCIIBytes(buf[:], base)) {
 		case "makefile", "dockerfile", "justfile", "cmakelists.txt",
 			"go.mod", "go.sum", "go.work", "license", "readme", "notice",
 			".gitignore", ".gitattributes", ".editorconfig", ".env":

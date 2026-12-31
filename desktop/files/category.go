@@ -36,34 +36,31 @@ func AllCategories() []FileCategory {
 	}
 }
 
-func ClassifyFile(name string, isDir bool) FileCategory {
-	if isDir {
-		return CategoryFolder
-	}
+func cleanBaseName(name string) string {
 	trimmed := strings.TrimSpace(name)
 	end := len(trimmed)
 	for end > 0 && (trimmed[end-1] == '/' || trimmed[end-1] == '\\') {
 		end--
 	}
-	var baseRaw string
 	if end == 0 {
 		if len(trimmed) == 0 {
-			baseRaw = "."
-		} else {
-			baseRaw = "/"
+			return "."
 		}
-	} else {
-		start := end - 1
-		for start >= 0 && trimmed[start] != '/' && trimmed[start] != '\\' {
-			start--
-		}
-		baseRaw = trimmed[start+1 : end]
+		return "/"
 	}
+	start := end - 1
+	for start >= 0 && trimmed[start] != '/' && trimmed[start] != '\\' {
+		start--
+	}
+	return trimmed[start+1 : end]
+}
 
-	var stackBuf [64]byte
-	base := baseRaw
-	hasUpper := false
-	nonASCII := false
+func ClassifyFile(name string, isDir bool) FileCategory {
+	if isDir {
+		return CategoryFolder
+	}
+	baseRaw := cleanBaseName(name)
+	hasUpper, nonASCII := false, false
 	for i := 0; i < len(baseRaw); i++ {
 		c := baseRaw[i]
 		if c >= 0x80 {
@@ -74,15 +71,13 @@ func ClassifyFile(name string, isDir bool) FileCategory {
 			hasUpper = true
 		}
 	}
+	var stackBuf [64]byte
+	base := baseRaw
 	if nonASCII || (hasUpper && len(baseRaw) > len(stackBuf)) {
 		base = strings.ToLower(baseRaw)
 	} else if hasUpper {
 		for i := 0; i < len(baseRaw); i++ {
-			c := baseRaw[i]
-			if c >= 'A' && c <= 'Z' {
-				c += 'a' - 'A'
-			}
-			stackBuf[i] = c
+			stackBuf[i] = lowerASCIIByte(baseRaw[i])
 		}
 		base = string(stackBuf[:len(baseRaw)])
 	}

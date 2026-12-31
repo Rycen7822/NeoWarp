@@ -561,6 +561,43 @@ func (sh *Shell) isFactorySurfaceVisible() bool {
 		sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftFactories
 }
 
+func applyFactoryBrakeSnapshot(s *factoryui.State, gen uint64, fid string, brake factoryui.BrakeView) {
+	if !brake.EmergencyStopped {
+		for _, item := range s.Factories.Peek() {
+			if item.ID == fid && item.EmergencyStopped {
+				brake.EmergencyStopped = true
+				break
+			}
+		}
+	}
+	s.ApplyBrakeSnapshot(gen, brake)
+}
+
+func (sh *Shell) postVisibleFactoryEvent(fn func(cli *FactoryRPCClient, s *factoryui.State)) {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	if sh.windowPausedAtomic.Load() {
+		sh.factoryRefreshDirty.Store(true)
+		return
+	}
+	cli := sh.factoryRPCClient()
+	st := sh.existingFactoryState()
+	if cli == nil || st == nil {
+		return
+	}
+	st.PostUpdate(func(s *factoryui.State) {
+		if sh.windowPausedAtomic.Load() {
+			sh.factoryRefreshDirty.Store(true)
+			return
+		}
+		if !sh.isFactorySurfaceVisible() {
+			return
+		}
+		fn(cli, s)
+	})
+}
+
 func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, factoryID string, gen uint64) {
 	fid := strings.TrimSpace(factoryID)
 	if sh == nil || sh.closed.Load() || cli == nil || fid == "" {
@@ -581,23 +618,10 @@ func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, fact
 			pErr      error
 		)
 		var wg sync.WaitGroup
-		wg.Add(4)
-		go func() {
-			defer wg.Done()
-			runs, rErr = cli.ListRuns(ctx, fid, "", 30)
-		}()
-		go func() {
-			defer wg.Done()
-			scopes, qErr = cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: fid})
-		}()
-		go func() {
-			defer wg.Done()
-			brake, bErr = cli.BrakeStatus(ctx, fid)
-		}()
-		go func() {
-			defer wg.Done()
-			prSummary, pErr = cli.ListPRWatchSummary(ctx, fid)
-		}()
+		wg.Go(func() { runs, rErr = cli.ListRuns(ctx, fid, "", 30) })
+		wg.Go(func() { scopes, qErr = cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: fid}) })
+		wg.Go(func() { brake, bErr = cli.BrakeStatus(ctx, fid) })
+		wg.Go(func() { prSummary, pErr = cli.ListPRWatchSummary(ctx, fid) })
 		wg.Wait()
 		st.PostUpdate(func(s *factoryui.State) {
 			if !s.IsFactoryGenCurrent(gen) {
@@ -616,15 +640,7 @@ func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, fact
 				s.ApplyQuotaSnapshot(gen, scopes)
 			}
 			if bErr == nil {
-				if !brake.EmergencyStopped {
-					for _, item := range s.Factories.Peek() {
-						if item.ID == fid && item.EmergencyStopped {
-							brake.EmergencyStopped = true
-							break
-						}
-					}
-				}
-				s.ApplyBrakeSnapshot(gen, brake)
+				applyFactoryBrakeSnapshot(s, gen, fid, brake)
 			}
 			if pErr == nil {
 				s.PRWatch.Set(prSummary)
@@ -655,31 +671,9 @@ func (sh *Shell) refreshFactoryListOnlyWithClientAsync(cli *FactoryRPCClient) {
 }
 
 func (sh *Shell) refreshFactoryRunEventAsync(factoryID, runID string) {
-	if sh == nil || sh.closed.Load() {
-		return
-	}
-	if sh.windowPausedAtomic.Load() {
-		sh.factoryRefreshDirty.Store(true)
-		return
-	}
-	cli := sh.factoryRPCClient()
-	if cli == nil {
-		return
-	}
-	st := sh.existingFactoryState()
-	if st == nil {
-		return
-	}
 	evFID := strings.TrimSpace(factoryID)
 	evRunID := strings.TrimSpace(runID)
-	st.PostUpdate(func(s *factoryui.State) {
-		if sh.windowPausedAtomic.Load() {
-			sh.factoryRefreshDirty.Store(true)
-			return
-		}
-		if !sh.isFactorySurfaceVisible() {
-			return
-		}
+	sh.postVisibleFactoryEvent(func(cli *FactoryRPCClient, s *factoryui.State) {
 		selFID := strings.TrimSpace(s.SelectedFactoryID.Peek())
 		selRunID := strings.TrimSpace(s.SelectedRunID.Peek())
 		if evFID != "" && selFID != "" && evFID != selFID {
@@ -697,36 +691,18 @@ func (sh *Shell) refreshFactoryRunEventAsync(factoryID, runID string) {
 }
 
 func (sh *Shell) refreshFactoryTelemetryAsync(factoryID string) {
-	if sh == nil || sh.closed.Load() {
-		return
-	}
-	if sh.windowPausedAtomic.Load() {
-		sh.factoryRefreshDirty.Store(true)
-		return
-	}
-	cli := sh.factoryRPCClient()
 	evFID := strings.TrimSpace(factoryID)
-	if cli == nil || evFID == "" {
+	if evFID == "" {
 		return
 	}
-	st := sh.existingFactoryState()
-	if st == nil {
-		return
-	}
-	st.PostUpdate(func(s *factoryui.State) {
-		if sh.windowPausedAtomic.Load() {
-			sh.factoryRefreshDirty.Store(true)
-			return
-		}
-		if !sh.isFactorySurfaceVisible() {
-			return
-		}
+	sh.postVisibleFactoryEvent(func(cli *FactoryRPCClient, s *factoryui.State) {
 		selFID := strings.TrimSpace(s.SelectedFactoryID.Peek())
 		if selFID != "" && selFID != evFID {
 			sh.refreshFactoryListOnlyWithClientAsync(cli)
 			return
 		}
-		gen := s.NextFactoryGen()
+		st := s
+		gen := st.NextFactoryGen()
 		go func() {
 			ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
 			defer cancel()
@@ -737,15 +713,8 @@ func (sh *Shell) refreshFactoryTelemetryAsync(factoryID string) {
 				bErr   error
 			)
 			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				scopes, qErr = cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: evFID})
-			}()
-			go func() {
-				defer wg.Done()
-				brake, bErr = cli.BrakeStatus(ctx, evFID)
-			}()
+			wg.Go(func() { scopes, qErr = cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: evFID}) })
+			wg.Go(func() { brake, bErr = cli.BrakeStatus(ctx, evFID) })
 			wg.Wait()
 			st.PostUpdate(func(cur *factoryui.State) {
 				if curSel := strings.TrimSpace(cur.SelectedFactoryID.Peek()); curSel != "" && curSel != evFID {
@@ -755,15 +724,7 @@ func (sh *Shell) refreshFactoryTelemetryAsync(factoryID string) {
 					cur.ApplyQuotaSnapshot(gen, scopes)
 				}
 				if bErr == nil {
-					if !brake.EmergencyStopped {
-						for _, item := range cur.Factories.Peek() {
-							if item.ID == evFID && item.EmergencyStopped {
-								brake.EmergencyStopped = true
-								break
-							}
-						}
-					}
-					cur.ApplyBrakeSnapshot(gen, brake)
+					applyFactoryBrakeSnapshot(cur, gen, evFID, brake)
 				}
 			})
 		}()

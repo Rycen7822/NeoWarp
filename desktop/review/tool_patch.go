@@ -26,10 +26,7 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 		return fp
 	}
 
-	rest := diffText
-	if strings.HasSuffix(rest, "\n") {
-		rest = rest[:len(rest)-1]
-	}
+	rest := strings.TrimSuffix(diffText, "\n")
 
 	var curLines []string
 	curSection := ""
@@ -83,14 +80,9 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 		hasExplicitStart = false
 	}
 
-	for {
+	for hasMore := true; hasMore; {
 		var raw string
-		nl := strings.IndexByte(rest, '\n')
-		if nl < 0 {
-			raw = rest
-		} else {
-			raw = rest[:nl]
-		}
+		raw, rest, hasMore = strings.Cut(rest, "\n")
 		line := strings.TrimSuffix(raw, "\r")
 		trimmed := strings.TrimSpace(line)
 
@@ -98,12 +90,12 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 		case trimmed == ToolOperationSeparator:
 			flush()
 			curSection = "next tool operation"
-			goto nextLine
+			continue
 		case strings.HasPrefix(line, "diff --git "):
-			goto nextLine
+			continue
 		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
 			if len(curLines) == 0 {
-				goto nextLine
+				continue
 			}
 		case strings.HasPrefix(line, "@@ "):
 			flush()
@@ -114,7 +106,7 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 			} else {
 				curSection = strings.TrimSpace(strings.Trim(line, "@"))
 			}
-			goto nextLine
+			continue
 		}
 
 		switch {
@@ -125,11 +117,6 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 				curLines = append(curLines, " ")
 			}
 		}
-	nextLine:
-		if nl < 0 {
-			break
-		}
-		rest = rest[nl+1:]
 	}
 	flush()
 	return fp

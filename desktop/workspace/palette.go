@@ -24,41 +24,28 @@ func ResolvePaletteAndRuler(th theme.Theme) (theme.DerivedPalette, theme.LayoutR
 	if r := th.Ruler(); r.SplitDividerWidth > 0 {
 		ruler = r
 	}
-	if pal.InactivePaneOverlay.A == 0 ||
-		pal.SplitPaneBorder.A == 0 ||
-		pal.Outline.A == 0 ||
-		pal.StatusGreen.A == 0 ||
-		pal.StatusError.A == 0 ||
-		pal.StatusWarning.A == 0 ||
-		pal.StatusYellow.A == 0 ||
-		pal.Raw.Background.A == 0 {
+	if pal.InactivePaneOverlay.A == 0 || pal.SplitPaneBorder.A == 0 || pal.Outline.A == 0 ||
+		pal.StatusGreen.A == 0 || pal.StatusError.A == 0 || pal.StatusWarning.A == 0 ||
+		pal.StatusYellow.A == 0 || pal.Raw.Background.A == 0 {
 		def := DefaultPalette()
-		if pal.InactivePaneOverlay.A == 0 {
-			pal.InactivePaneOverlay = def.InactivePaneOverlay
-		}
-		if pal.SplitPaneBorder.A == 0 {
-			pal.SplitPaneBorder = def.SplitPaneBorder
-		}
-		if pal.Outline.A == 0 {
-			pal.Outline = def.Outline
-		}
-		if pal.StatusGreen.A == 0 {
-			pal.StatusGreen = def.StatusGreen
-		}
-		if pal.StatusError.A == 0 {
-			pal.StatusError = def.StatusError
-		}
-		if pal.StatusWarning.A == 0 {
-			pal.StatusWarning = def.StatusWarning
-		}
-		if pal.StatusYellow.A == 0 {
-			pal.StatusYellow = def.StatusYellow
-		}
+		fillRGBA(&pal.InactivePaneOverlay, def.InactivePaneOverlay)
+		fillRGBA(&pal.SplitPaneBorder, def.SplitPaneBorder)
+		fillRGBA(&pal.Outline, def.Outline)
+		fillRGBA(&pal.StatusGreen, def.StatusGreen)
+		fillRGBA(&pal.StatusError, def.StatusError)
+		fillRGBA(&pal.StatusWarning, def.StatusWarning)
+		fillRGBA(&pal.StatusYellow, def.StatusYellow)
 		if pal.Raw.Background.A == 0 {
 			pal.Raw = def.Raw
 		}
 	}
 	return theme.EnhanceDarkUIText(pal), ruler
+}
+
+func fillRGBA(dst *theme.RGBA, fallback theme.RGBA) {
+	if dst.A == 0 {
+		*dst = fallback
+	}
 }
 
 func ToStyleColor(c theme.RGBA) s.Color {

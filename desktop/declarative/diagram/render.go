@@ -3,6 +3,7 @@ package diagram
 import (
 	"fmt"
 	"image/color"
+	"maps"
 	"math"
 	"strings"
 	"sync"
@@ -61,7 +62,6 @@ type DiagramState struct {
 
 type edgeDraw struct {
 	edgeIdx int
-	edge    EdgeLayout
 	col     theme.RGBA
 	strokeW float32
 	active  bool
@@ -223,7 +223,7 @@ func (ds *DiagramState) SetSelectedNodeID(nodeID string) {
 // SetNodeStates updates live per-node execution overlays and triggers a canvas repaint.
 func (ds *DiagramState) SetNodeStates(states map[string]NodeRunState) {
 	ds.mu.Lock()
-	if nodeStatesEqualRaw(ds.nodeStates, states) {
+	if maps.Equal(ds.nodeStates, states) {
 		ds.mu.Unlock()
 		return
 	}
@@ -231,7 +231,7 @@ func (ds *DiagramState) SetNodeStates(states map[string]NodeRunState) {
 	cloned := cloneNodeStates(states)
 	pulsing := hasPulsingNodeState(cloned)
 	ds.mu.Lock()
-	if nodeStatesEqualNormalized(ds.nodeStates, cloned) {
+	if maps.Equal(ds.nodeStates, cloned) {
 		ds.mu.Unlock()
 		return
 	}
@@ -240,37 +240,6 @@ func (ds *DiagramState) SetNodeStates(states map[string]NodeRunState) {
 	ds.nodeStatesGen++
 	ds.mu.Unlock()
 	ds.bumpHover()
-}
-
-func nodeStatesEqualNormalized(a, b map[string]NodeRunState) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, va := range a {
-		if vb, ok := b[k]; !ok || va != vb {
-			return false
-		}
-	}
-	return true
-}
-
-func nodeStatesEqualRaw(cur, incoming map[string]NodeRunState) bool {
-	if len(cur) == 0 && len(incoming) == 0 {
-		return true
-	}
-	if len(cur) != len(incoming) {
-		return false
-	}
-	for k, v := range incoming {
-		if k == "" || strings.TrimSpace(k) != k {
-			return false
-		}
-		existing, ok := cur[k]
-		if !ok || existing != v {
-			return false
-		}
-	}
-	return true
 }
 
 // NodeStates returns a defensive copy of the current live per-node execution overlays.
@@ -805,14 +774,10 @@ func renderCanvas(
 			reduceMotion := p.ReduceMotion()
 			winPaused := (winHidden != nil && winHidden.Peek()) || (winActive != nil && !winActive.Peek())
 			pulse := float32(0.5)
-			if pulsing {
-				if winPaused {
-					pulse = 0.5
-				} else {
-					pulse = nodePulseProgress(p.Now().UnixMilli(), reduceMotion)
-					if !reduceMotion {
-						p.AnimationFrameRate(nodePulseFPS)
-					}
+			if pulsing && !winPaused {
+				pulse = nodePulseProgress(p.Now().UnixMilli(), reduceMotion)
+				if !reduceMotion {
+					p.AnimationFrameRate(nodePulseFPS)
 				}
 			}
 
@@ -836,14 +801,11 @@ func renderCanvas(
 			if math.Abs(float64(sc-1)) > 0.001 || math.Abs(float64(tx)) > 0.001 || math.Abs(float64(ty)) > 0.001 {
 				m := ui.Matrix{A: sc, D: sc, X: tx, Y: ty}
 				p.Transform(m, func() {
-					paintDiagram(
-						p, ui.Rect{X: 0, Y: 0, W: layout.Width, H: layout.Height},
-						t, layout, rc, hoveredID, selectedID, nodeStates, pulse, reduceMotion,
-					)
+					paintDiagram(p, t, layout, rc, hoveredID, selectedID, nodeStates, pulse, reduceMotion)
 				})
 				return
 			}
-			paintDiagram(p, ui.Rect{X: 0, Y: 0, W: layout.Width, H: layout.Height}, t, layout, rc, hoveredID, selectedID, nodeStates, pulse, reduceMotion)
+			paintDiagram(p, t, layout, rc, hoveredID, selectedID, nodeStates, pulse, reduceMotion)
 		})
 
 		ui.Watch(state.hoverSig.Get, func(_, _ uint64) {
@@ -898,29 +860,19 @@ func resolveEdgeVisual(
 	colors DiagramColors,
 	pal theme.DerivedPalette,
 ) (theme.RGBA, float32, bool) {
-	if hoveredID != "" && (e.From == hoveredID || e.To == hoveredID) {
-		return colors.EdgeHighlight, 2.4, true
+	tones := resolveToneTable(pal)
+	return resolveEdgeVisualCached(e, states, hoveredID, colors, &tones)
+}
+
+func resolveToneTable(pal theme.DerivedPalette) [6]ToneColors {
+	return [6]ToneColors{
+		ResolveToneColors(pal, ToneNeutral),
+		ResolveToneColors(pal, ToneAccent),
+		ResolveToneColors(pal, ToneInfo),
+		ResolveToneColors(pal, ToneSuccess),
+		ResolveToneColors(pal, ToneWarning),
+		ResolveToneColors(pal, ToneError),
 	}
-	fromSt, hasFrom := states[e.From]
-	toSt, hasTo := states[e.To]
-	if e.Active || fromSt.ActiveEdge || toSt.ActiveEdge {
-		return colors.EdgeHighlight, 2.2, true
-	}
-	if hasTo && (toSt.Status == NodeStatusRunning || toSt.Status == NodeStatusWaitingHuman) {
-		if !hasFrom || fromSt.Status == "" || fromSt.Status == NodeStatusSucceeded || fromSt.Status == NodeStatusRunning {
-			if toSt.Status == NodeStatusWaitingHuman {
-				return ResolveToneColors(pal, ToneWarning).AccentBar, 2.2, true
-			}
-			return colors.EdgeHighlight, 2.2, true
-		}
-	}
-	if hasFrom && hasTo && fromSt.Status == NodeStatusSucceeded && toSt.Status == NodeStatusSucceeded {
-		return ResolveToneColors(pal, ToneSuccess).AccentBar, 1.85, true
-	}
-	if hasFrom && fromSt.Active && (!hasTo || toSt.Status != NodeStatusCancelled) {
-		return colors.EdgeHighlight, 2.1, true
-	}
-	return e.Color, 1.5, false
 }
 
 func toneIndex(tone NodeTone) int {
@@ -943,44 +895,18 @@ func toneIndex(tone NodeTone) int {
 func (rc *diagramRenderCache) sync(layout DiagramLayout, layoutGen uint64, t kit.Tokens, scale float32) {
 	if rc.palette != t.Palette {
 		rc.palette = t.Palette
-		rc.tones = [6]ToneColors{
-			ResolveToneColors(t.Palette, ToneNeutral),
-			ResolveToneColors(t.Palette, ToneAccent),
-			ResolveToneColors(t.Palette, ToneInfo),
-			ResolveToneColors(t.Palette, ToneSuccess),
-			ResolveToneColors(t.Palette, ToneWarning),
-			ResolveToneColors(t.Palette, ToneError),
-		}
+		rc.tones = resolveToneTable(t.Palette)
 	}
-	fontChanged := rc.uiFont != t.UIFont || rc.termFont != t.TerminalFont || rc.scale != scale
-	if fontChanged {
+	if rc.uiFont != t.UIFont || rc.termFont != t.TerminalFont || rc.scale != scale {
 		rc.uiFont = t.UIFont
 		rc.termFont = t.TerminalFont
 		rc.scale = scale
-		rc.groupTitleStyle = s.Of(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.MicroFontMinSize),
-			s.FontWeight(s.Semibold),
-		)
-		rc.edgeLabelStyle = s.Of(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(layoutEdgeFontSize),
-			s.SingleLine(true),
-			s.Ellipsis("\u2026"),
-		)
-		rc.nodeTitleStyle = s.Of(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(layoutLabelFontSize),
-			s.FontWeight(s.Semibold),
-			s.SingleLine(true),
-			s.Ellipsis("\u2026"),
-		)
-		rc.nodeSubStyle = s.Of(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(layoutSubFontSize),
-			s.SingleLine(true),
-			s.Ellipsis("\u2026"),
-		)
+		uiFont := kit.ApplyUIFont(t.UIFont)
+		singleEllipsis := s.Of(s.SingleLine(true), s.Ellipsis("\u2026"))
+		rc.groupTitleStyle = s.Of(uiFont, s.FontSize(kit.MicroFontMinSize), s.FontWeight(s.Semibold))
+		rc.edgeLabelStyle = s.Of(uiFont, s.FontSize(layoutEdgeFontSize), singleEllipsis)
+		rc.nodeTitleStyle = s.Of(uiFont, s.FontSize(layoutLabelFontSize), s.FontWeight(s.Semibold), singleEllipsis)
+		rc.nodeSubStyle = s.Of(uiFont, s.FontSize(layoutSubFontSize), singleEllipsis)
 		clear(rc.textCache)
 	}
 	if rc.layoutGen == layoutGen && len(rc.edgeCurves) == len(layout.Edges) && len(rc.nodeOutlines) == len(layout.Nodes) {
@@ -988,35 +914,39 @@ func (rc *diagramRenderCache) sync(layout DiagramLayout, layoutGen uint64, t kit
 	}
 	rc.layoutGen = layoutGen
 	clear(rc.textCache)
+	rc.rebuildGeometry(layout)
+}
 
+func (rc *diagramRenderCache) rebuildGeometry(layout DiagramLayout) {
 	rc.edgeCurves = make([]*ui.Path, len(layout.Edges))
 	rc.edgeArrows = make([]*ui.Path, len(layout.Edges))
 	for i, e := range layout.Edges {
-		if len(e.Segments) > 0 {
-			curve := &ui.Path{}
-			first := e.Segments[0].P0
-			curve.MoveTo(first.X, first.Y)
-			for _, seg := range e.Segments {
-				curve.CubeTo(seg.C1.X, seg.C1.Y, seg.C2.X, seg.C2.Y, seg.P3.X, seg.P3.Y)
-			}
-			if e.Style == EdgeDashed {
-				curve.Dash(0, 5, 4)
-			}
-			rc.edgeCurves[i] = curve
-
-			arrow := &ui.Path{}
-			arrow.MoveTo(e.Arrow[0].X, e.Arrow[0].Y)
-			arrow.LineTo(e.Arrow[1].X, e.Arrow[1].Y)
-			arrow.LineTo(e.Arrow[2].X, e.Arrow[2].Y)
-			arrow.Close()
-			rc.edgeArrows[i] = arrow
+		if len(e.Segments) == 0 {
+			continue
 		}
+		curve := &ui.Path{}
+		first := e.Segments[0].P0
+		curve.MoveTo(first.X, first.Y)
+		for _, seg := range e.Segments {
+			curve.CubeTo(seg.C1.X, seg.C1.Y, seg.C2.X, seg.C2.Y, seg.P3.X, seg.P3.Y)
+		}
+		if e.Style == EdgeDashed {
+			curve.Dash(0, 5, 4)
+		}
+		rc.edgeCurves[i] = curve
+
+		arrow := &ui.Path{}
+		arrow.MoveTo(e.Arrow[0].X, e.Arrow[0].Y)
+		arrow.LineTo(e.Arrow[1].X, e.Arrow[1].Y)
+		arrow.LineTo(e.Arrow[2].X, e.Arrow[2].Y)
+		arrow.Close()
+		rc.edgeArrows[i] = arrow
 	}
 
 	rc.nodeOutlines = make([]*ui.Path, len(layout.Nodes))
 	rc.nodeDBCaps = make([]*ui.Path, len(layout.Nodes))
 	for i, n := range layout.Nodes {
-		r := ui.Rect{X: n.Rect.X, Y: n.Rect.Y, W: n.Rect.W, H: n.Rect.H}
+		r := n.Rect
 		switch n.Shape {
 		case ShapeDiamond:
 			poly := &ui.Path{}
@@ -1031,8 +961,7 @@ func (rc *diagramRenderCache) sync(layout DiagramLayout, layoutGen uint64, t kit
 			ry := databaseCapRadiusY(r.H)
 			rx := r.W / 2
 			cx := r.X + rx
-			topY := r.Y + ry
-			botY := r.Y + r.H - ry
+			topY, botY := r.Y+ry, r.Y+r.H-ry
 			body := &ui.Path{}
 			body.MoveTo(r.X, topY)
 			body.LineTo(r.X, botY)
@@ -1050,37 +979,16 @@ func (rc *diagramRenderCache) sync(layout DiagramLayout, layoutGen uint64, t kit
 
 func (rc *diagramRenderCache) shapeText(p *ui.Painter, kind uint8, txt string, st s.Attr, width float32) *cachedShapedText {
 	key := textShapeKey{kind: kind, text: txt, width: int32(width * 4)}
-	if rc.textCache != nil {
-		if entry, ok := rc.textCache[key]; ok {
-			return entry
-		}
+	if entry, ok := rc.textCache[key]; ok {
+		return entry
 	}
-	tl := p.ShapeText(txt, st, width)
-	var entry *cachedShapedText
-	if tl != nil {
-		entry = &cachedShapedText{
-			w: tl.Width,
-			h: tl.Height,
-			draw: func(pa *ui.Painter, x, y float32, col s.Color) {
-				pa.Text(tl, x, y, col)
-			},
-		}
-	}
-	if rc.textCache == nil {
-		rc.textCache = make(map[textShapeKey]*cachedShapedText, 64)
-	} else if len(rc.textCache) >= 512 {
-		clear(rc.textCache)
-	}
-	rc.textCache[key] = entry
-	return entry
+	return rc.cacheShapedText(key, p, txt, st, width)
 }
 
 func (rc *diagramRenderCache) shapeBadgeText(p *ui.Painter, t kit.Tokens, badge string, width float32) *cachedShapedText {
 	key := textShapeKey{kind: 5, text: badge, width: int32(width * 4)}
-	if rc.textCache != nil {
-		if entry, ok := rc.textCache[key]; ok {
-			return entry
-		}
+	if entry, ok := rc.textCache[key]; ok {
+		return entry
 	}
 	badgeStyle := s.Of(
 		kit.MonoMicroAttrs(t, badge),
@@ -1088,9 +996,12 @@ func (rc *diagramRenderCache) shapeBadgeText(p *ui.Painter, t kit.Tokens, badge 
 		s.SingleLine(true),
 		s.Ellipsis("\u2026"),
 	)
-	tl := p.ShapeText(badge, badgeStyle, width)
+	return rc.cacheShapedText(key, p, badge, badgeStyle, width)
+}
+
+func (rc *diagramRenderCache) cacheShapedText(key textShapeKey, p *ui.Painter, txt string, st s.Attr, width float32) *cachedShapedText {
 	var entry *cachedShapedText
-	if tl != nil {
+	if tl := p.ShapeText(txt, st, width); tl != nil {
 		entry = &cachedShapedText{
 			w: tl.Width,
 			h: tl.Height,
@@ -1142,7 +1053,6 @@ func resolveEdgeVisualCached(
 
 func paintDiagram(
 	p *ui.Painter,
-	box ui.Rect,
 	t kit.Tokens,
 	layout DiagramLayout,
 	rc *diagramRenderCache,
@@ -1152,10 +1062,8 @@ func paintDiagram(
 	pulse float32,
 	reduceMotion bool,
 ) {
-	ox, oy := box.X, box.Y
-
 	for _, g := range layout.Groups {
-		paintGroupFrame(p, ox, oy, g)
+		paintGroupFrame(p, g)
 	}
 
 	var connected map[string]bool
@@ -1176,49 +1084,42 @@ func paintDiagram(
 	}
 
 	draws := rc.draws[:0]
-	hasActive := false
-	hasHovered := false
+	hasActive, hasHovered := false, false
 	for i, e := range layout.Edges {
 		col, sw, active := resolveEdgeVisualCached(e, nodeStates, hoveredID, layout.Colors, &rc.tones)
 		hov := hoveredID != "" && (e.From == hoveredID || e.To == hoveredID)
-		if active {
-			hasActive = true
-		}
-		if hov {
-			hasHovered = true
-		}
-		draws = append(draws, edgeDraw{edgeIdx: i, edge: e, col: col, strokeW: sw, active: active, hovered: hov})
+		hasActive = hasActive || active
+		hasHovered = hasHovered || hov
+		draws = append(draws, edgeDraw{edgeIdx: i, col: col, strokeW: sw, active: active, hovered: hov})
 	}
 	rc.draws = draws
 
 	for _, d := range draws {
-		if d.active || d.hovered {
-			continue
+		if !d.active && !d.hovered {
+			paintCachedEdge(p, rc, d.edgeIdx, kit.Color(d.col), d.strokeW)
 		}
-		paintCachedEdge(p, rc, d.edgeIdx, kit.Color(d.col), d.strokeW)
 	}
 	if hasActive {
 		for _, d := range draws {
-			if !d.active || d.hovered {
-				continue
+			if d.active && !d.hovered {
+				paintCachedEdge(p, rc, d.edgeIdx, kit.Color(d.col), d.strokeW)
 			}
-			paintCachedEdge(p, rc, d.edgeIdx, kit.Color(d.col), d.strokeW)
 		}
 	}
 	if hasHovered {
 		for _, d := range draws {
-			if !d.hovered {
-				continue
+			if d.hovered {
+				paintCachedEdge(p, rc, d.edgeIdx, kit.Color(d.col), d.strokeW)
 			}
-			paintCachedEdge(p, rc, d.edgeIdx, kit.Color(d.col), d.strokeW)
 		}
 	}
 	for _, g := range layout.Groups {
-		paintGroupTitle(p, ox, oy, rc, g)
+		paintGroupTitle(p, rc, g)
 	}
 	for _, d := range draws {
-		if d.edge.Label != "" && d.edge.LabelRect.W > 0 {
-			paintEdgeLabelPill(p, ox, oy, rc, layout.Colors, d.edge, d.active || d.hovered)
+		e := layout.Edges[d.edgeIdx]
+		if e.Label != "" && e.LabelRect.W > 0 {
+			paintEdgeLabelPill(p, rc, layout.Colors, e, d.active || d.hovered)
 		}
 	}
 	for i, n := range layout.Nodes {
@@ -1226,17 +1127,17 @@ func paintDiagram(
 		isSelected := n.ID == selectedID
 		isConnected := hoveredID == "" || connected[n.ID]
 		st, hasState := nodeStates[n.ID]
-		paintNode(p, ox, oy, t, layout.Colors, rc, i, n, st, hasState, isHovered, isSelected, isConnected, pulse, reduceMotion)
+		paintNode(p, t, layout.Colors, rc, i, n, st, hasState, isHovered, isSelected, isConnected, pulse, reduceMotion)
 	}
 }
 
-func paintGroupFrame(p *ui.Painter, ox, oy float32, g GroupLayout) {
-	rect := ui.Rect{X: ox + g.Rect.X, Y: oy + g.Rect.Y, W: g.Rect.W, H: g.Rect.H}
+func paintGroupFrame(p *ui.Painter, g GroupLayout) {
+	rect := ui.Rect{X: g.Rect.X, Y: g.Rect.Y, W: g.Rect.W, H: g.Rect.H}
 	p.Fill(rect, kit.Color(g.Colors.GroupBg), 6)
 	p.StrokeDashed(rect, kit.Color(g.Colors.GroupBorder), 6, 1)
 }
 
-func paintGroupTitle(p *ui.Painter, ox, oy float32, rc *diagramRenderCache, g GroupLayout) {
+func paintGroupTitle(p *ui.Painter, rc *diagramRenderCache, g GroupLayout) {
 	if g.Label == "" {
 		return
 	}
@@ -1244,25 +1145,13 @@ func paintGroupTitle(p *ui.Painter, ox, oy float32, rc *diagramRenderCache, g Gr
 	if tl == nil {
 		return
 	}
-	tx := ox + g.HeaderRect.X
-	ty := oy + g.HeaderRect.Y + (g.HeaderRect.H-tl.h)/2
-	backdrop := ui.Rect{
-		X: tx - 4,
-		Y: ty - 2,
-		W: tl.w + 8,
-		H: tl.h + 4,
-	}
-	p.Fill(backdrop, kit.Color(g.Colors.GroupBg), 3)
+	tx := g.HeaderRect.X
+	ty := g.HeaderRect.Y + (g.HeaderRect.H-tl.h)/2
+	p.Fill(ui.Rect{X: tx - 4, Y: ty - 2, W: tl.w + 8, H: tl.h + 4}, kit.Color(g.Colors.GroupBg), 3)
 	tl.draw(p, tx, ty, kit.Color(g.Colors.GroupTitle))
 }
 
-func paintCachedEdge(
-	p *ui.Painter,
-	rc *diagramRenderCache,
-	idx int,
-	col s.Color,
-	strokeW float32,
-) {
+func paintCachedEdge(p *ui.Painter, rc *diagramRenderCache, idx int, col s.Color, strokeW float32) {
 	curve := rc.edgeCurves[idx]
 	if curve == nil {
 		return
@@ -1275,31 +1164,27 @@ func paintCachedEdge(
 
 func paintEdgeLabelPill(
 	p *ui.Painter,
-	ox, oy float32,
 	rc *diagramRenderCache,
 	colors DiagramColors,
 	e EdgeLayout,
 	highlighted bool,
 ) {
-	lr := ui.Rect{X: ox + e.LabelRect.X, Y: oy + e.LabelRect.Y, W: e.LabelRect.W, H: e.LabelRect.H}
+	lr := ui.Rect{X: e.LabelRect.X, Y: e.LabelRect.Y, W: e.LabelRect.W, H: e.LabelRect.H}
 	p.Fill(lr, kit.Color(colors.EdgeLabelBg), lr.H/2)
 	borderCol := kit.Color(colors.EdgeLabelBorder)
 	if highlighted {
 		borderCol = kit.Color(colors.EdgeHighlight)
 	}
-	p.Border(ui.Rect{X: lr.X - 0.5, Y: lr.Y - 0.5, W: lr.W + 1, H: lr.H + 1}, borderCol, 1, lr.H/2+0.5)
+	strokeCenteredRect(p, lr, borderCol, 1, lr.H/2)
 
 	tl := rc.shapeText(p, 2, e.Label, rc.edgeLabelStyle, max(lr.W-8, 20))
 	if tl != nil {
-		tx := lr.X + (lr.W-tl.w)/2
-		ty := lr.Y + (lr.H-tl.h)/2
-		tl.draw(p, tx, ty, kit.Color(colors.EdgeLabelText))
+		tl.draw(p, lr.X+(lr.W-tl.w)/2, lr.Y+(lr.H-tl.h)/2, kit.Color(colors.EdgeLabelText))
 	}
 }
 
 func paintNode(
 	p *ui.Painter,
-	ox, oy float32,
 	t kit.Tokens,
 	colors DiagramColors,
 	rc *diagramRenderCache,
@@ -1325,7 +1210,7 @@ func paintNode(
 		}
 	}
 
-	r := ui.Rect{X: ox + n.Rect.X, Y: oy + n.Rect.Y, W: n.Rect.W, H: n.Rect.H}
+	r := ui.Rect{X: n.Rect.X, Y: n.Rect.Y, W: n.Rect.W, H: n.Rect.H}
 	fillCol := kit.Color(n.Colors.Fill)
 	borderCol := kit.Color(n.Colors.Border)
 	strokeW := float32(1.5)
@@ -1347,8 +1232,6 @@ func paintNode(
 		paintNodePulseRing(p, r, n.Shape, kit.Color(n.Colors.AccentBar), pulse, reduceMotion)
 	}
 
-	hw := strokeW / 2
-	borderRect := ui.Rect{X: r.X - hw, Y: r.Y - hw, W: r.W + strokeW, H: r.H + strokeW}
 	outline := rc.nodeOutlines[nodeIdx]
 	switch n.Shape {
 	case ShapeDiamond:
@@ -1363,14 +1246,14 @@ func paintNode(
 		}
 	case ShapePill:
 		p.Fill(r, fillCol, r.H/2)
-		p.Border(borderRect, borderCol, strokeW, r.H/2+hw)
+		strokeCenteredRect(p, r, borderCol, strokeW, r.H/2)
 	case ShapeBox:
 		p.Fill(r, fillCol, 2)
-		p.Border(borderRect, borderCol, strokeW, 2+hw)
+		strokeCenteredRect(p, r, borderCol, strokeW, 2)
 		paintNodeAccentBar(p, r, kit.Color(n.Colors.AccentBar))
 	default:
 		p.Fill(r, fillCol, 6)
-		p.Border(borderRect, borderCol, strokeW, 6+hw)
+		strokeCenteredRect(p, r, borderCol, strokeW, 6)
 		paintNodeAccentBar(p, r, kit.Color(n.Colors.AccentBar))
 	}
 
@@ -1392,26 +1275,21 @@ func paintNodePulseRing(p *ui.Painter, r ui.Rect, shape NodeShape, accent s.Colo
 	ringCol := accent.Alpha(alpha)
 	if shape == ShapeDiamond {
 		cx, cy := outer.X+outer.W/2, outer.Y+outer.H/2
-		topX, topY := cx, outer.Y
-		rightX, rightY := outer.X+outer.W, cy
-		botX, botY := cx, outer.Y+outer.H
-		leftX, leftY := outer.X, cy
-		paintLineSegment(p, topX, topY, rightX, rightY, 1.25, ringCol)
-		paintLineSegment(p, rightX, rightY, botX, botY, 1.25, ringCol)
-		paintLineSegment(p, botX, botY, leftX, leftY, 1.25, ringCol)
-		paintLineSegment(p, leftX, leftY, topX, topY, 1.25, ringCol)
+		pts := [4][2]float32{{cx, outer.Y}, {outer.X + outer.W, cy}, {cx, outer.Y + outer.H}, {outer.X, cy}}
+		for i := range pts {
+			a, b := pts[i], pts[(i+1)&3]
+			paintLineSegment(p, a[0], a[1], b[0], b[1], 1.25, ringCol)
+		}
 		return
 	}
-	const ringW float32 = 1.25
-	const hw float32 = ringW / 2
-	var rad float32 = 6
+	rad := float32(6)
 	switch shape {
 	case ShapePill:
 		rad = outer.H / 2
 	case ShapeBox:
 		rad = 3
 	}
-	p.Border(ui.Rect{X: outer.X - hw, Y: outer.Y - hw, W: outer.W + ringW, H: outer.H + ringW}, ringCol, ringW, rad+hw)
+	strokeCenteredRect(p, outer, ringCol, 1.25, rad)
 }
 
 func paintNodeStatusDot(
@@ -1433,8 +1311,7 @@ func paintNodeStatusDot(
 	}
 	rad := float32(3)
 	if status == NodeStatusPending {
-		outerR := rad + 0.6
-		p.Border(ui.Rect{X: cx - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}, kit.Color(t.Palette.TextHint), 1.2, outerR)
+		strokeCenteredRect(p, ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, kit.Color(t.Palette.TextHint), 1.2, rad)
 		return
 	}
 	dotCol := kit.Color(n.Colors.AccentBar)
@@ -1443,10 +1320,17 @@ func paintNodeStatusDot(
 	}
 	if !reduceMotion && (status == NodeStatusRunning || status == NodeStatusWaitingHuman) {
 		haloRad := rad + 1.5 + pulse*2.5
-		outerR := haloRad + 0.5
-		p.Border(ui.Rect{X: cx - outerR, Y: cy - outerR, W: outerR * 2, H: outerR * 2}, dotCol.Alpha(0.50-pulse*0.35), 1.0, outerR)
+		strokeCenteredRect(
+			p, ui.Rect{X: cx - haloRad, Y: cy - haloRad, W: haloRad * 2, H: haloRad * 2},
+			dotCol.Alpha(0.50-pulse*0.35), 1.0, haloRad,
+		)
 	}
 	p.Fill(ui.Rect{X: cx - rad, Y: cy - rad, W: rad * 2, H: rad * 2}, dotCol, rad)
+}
+
+func strokeCenteredRect(p *ui.Painter, r ui.Rect, col s.Color, strokeW, radius float32) {
+	hw := strokeW / 2
+	p.Border(ui.Rect{X: r.X - hw, Y: r.Y - hw, W: r.W + strokeW, H: r.H + strokeW}, col, strokeW, radius+hw)
 }
 
 func paintNodeAccentBar(p *ui.Painter, r ui.Rect, accent s.Color) {
@@ -1489,15 +1373,13 @@ func paintNodeTextAndBadge(p *ui.Painter, r ui.Rect, t kit.Tokens, rc *diagramRe
 	curY := contentTop + (contentH-totalH)/2
 
 	for _, line := range n.LabelLines {
-		tl := rc.shapeText(p, 3, line, rc.nodeTitleStyle, maxTextW)
-		if tl != nil {
+		if tl := rc.shapeText(p, 3, line, rc.nodeTitleStyle, maxTextW); tl != nil {
 			tl.draw(p, r.X+(r.W-tl.w)/2, curY, titleCol)
 		}
 		curY += 16
 	}
 	if hasSub {
-		tl := rc.shapeText(p, 4, n.SubtitleLine, rc.nodeSubStyle, maxTextW)
-		if tl != nil {
+		if tl := rc.shapeText(p, 4, n.SubtitleLine, rc.nodeSubStyle, maxTextW); tl != nil {
 			tl.draw(p, r.X+(r.W-tl.w)/2, curY, subCol)
 		}
 	}
@@ -1508,8 +1390,7 @@ func paintNodeTextAndBadge(p *ui.Painter, r ui.Rect, t kit.Tokens, rc *diagramRe
 			pillCap = max(r.W-30, 24)
 		}
 		textCap := min(max(r.W*0.58, 36), max(pillCap-8, 16))
-		tl := rc.shapeBadgeText(p, t, n.Badge, textCap)
-		if tl != nil {
+		if tl := rc.shapeBadgeText(p, t, n.Badge, textCap); tl != nil {
 			bw := min(tl.w+8, pillCap)
 			bh := float32(14)
 			bx := r.X + r.W - bw - 5

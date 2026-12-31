@@ -443,12 +443,7 @@ func (r *ExternalRunner) ExecStage(ctx context.Context, req StageExecRequest) (S
 	r.mu.Lock()
 	logs := r.logs
 	r.mu.Unlock()
-	var appender *store.LogAppender
-	if logs != nil && req.FactoryID != "" && req.StageRunID != "" {
-		if app, aerr := logs.OpenAppender(req.FactoryID, req.StageRunID); aerr == nil {
-			appender = app
-		}
-	}
+	appender := openStageLogAppender(logs, req.FactoryID, req.StageRunID)
 	listener := &streamListener{
 		factoryID:  req.FactoryID,
 		stageRunID: req.StageRunID,
@@ -744,15 +739,7 @@ func (r *ExternalRunner) handleNotification(_ context.Context, method string, pa
 	r.mu.Unlock()
 
 	if listener != nil {
-		if listener.appender != nil {
-			if raw, err := json.Marshal(ev); err == nil {
-				_, _ = listener.appender.Append(raw)
-			}
-		} else if logs != nil && listener.factoryID != "" && listener.stageRunID != "" {
-			if raw, err := json.Marshal(ev); err == nil {
-				_, _ = logs.Append(listener.factoryID, listener.stageRunID, raw)
-			}
-		}
+		appendStageStreamEvent(listener.appender, logs, listener.factoryID, listener.stageRunID, ev)
 		if listener.cb != nil {
 			listener.cb(ev)
 		}

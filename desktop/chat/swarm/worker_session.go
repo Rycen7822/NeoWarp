@@ -32,14 +32,14 @@ func normalizeWorkerStepOrder(items []swarmcore.WorkerStepItem) []swarmcore.Work
 	if len(items) < 2 {
 		return items
 	}
-	needsReorder := false
+	var out []swarmcore.WorkerStepItem
 	for i := 0; i < len(items); {
 		j := i + 1
 		for j < len(items) && items[j].StepIndex == items[i].StepIndex {
 			j++
 		}
 		if j-i > 1 {
-			seenNonThink := false
+			seenNonThink, needsReorder := false, false
 			for k := i; k < j; k++ {
 				if items[k].Kind == "thinking" {
 					if seenNonThink {
@@ -51,35 +51,25 @@ func normalizeWorkerStepOrder(items []swarmcore.WorkerStepItem) []swarmcore.Work
 				}
 			}
 			if needsReorder {
-				break
-			}
-		}
-		i = j
-	}
-	if !needsReorder {
-		return items
-	}
-	out := slices.Clone(items)
-	for i := 0; i < len(out); {
-		j := i + 1
-		for j < len(out) && out[j].StepIndex == out[i].StepIndex {
-			j++
-		}
-		if j-i > 1 {
-			var think, rest []swarmcore.WorkerStepItem
-			for k := i; k < j; k++ {
-				if out[k].Kind == "thinking" {
-					think = append(think, out[k])
-				} else {
-					rest = append(rest, out[k])
+				if out == nil {
+					out = slices.Clone(items)
 				}
-			}
-			if len(think) > 0 && len(rest) > 0 {
+				var think, rest []swarmcore.WorkerStepItem
+				for k := i; k < j; k++ {
+					if out[k].Kind == "thinking" {
+						think = append(think, out[k])
+					} else {
+						rest = append(rest, out[k])
+					}
+				}
 				copy(out[i:], think)
 				copy(out[i+len(think):], rest)
 			}
 		}
 		i = j
+	}
+	if out == nil {
+		return items
 	}
 	return out
 }

@@ -2,7 +2,6 @@ package kit
 
 import (
 	"strconv"
-	"sync"
 
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	s "github.com/egoist/mygo/style"
@@ -37,10 +36,8 @@ type diffStatsColors struct {
 }
 
 var (
-	badgeColorMu      sync.RWMutex
-	badgeColorCache   = make(map[badgeColorCacheKey]badgeColorPair, 32)
-	diffStatsColorMu  sync.RWMutex
-	diffStatsColorMap = make(map[diffStatsColorCacheKey]diffStatsColors, 16)
+	badgeColorCache     = newBoundedCache[badgeColorCacheKey, badgeColorPair](fontAttrCacheLimit, 32)
+	diffStatsColorCache = newBoundedCache[diffStatsColorCacheKey, diffStatsColors](fontAttrCacheLimit, 16)
 )
 
 type BadgeTone uint8
@@ -95,12 +92,9 @@ func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, fg theme.RGBA) {
 	default:
 		return p.Surface2, p.TextMain
 	}
-	badgeColorMu.RLock()
-	if cached, ok := badgeColorCache[key]; ok {
-		badgeColorMu.RUnlock()
+	if cached, ok := badgeColorCache.get(key); ok {
 		return cached.bg, cached.fg
 	}
-	badgeColorMu.RUnlock()
 
 	switch tone {
 	case BadgeAccent:
@@ -111,13 +105,7 @@ func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, fg theme.RGBA) {
 		bg = key.bgHint
 	}
 	fg = theme.ForegroundColorWithMinimumContrast(key.fgHint, theme.Blend(base, bg), theme.MinContrastText)
-
-	badgeColorMu.Lock()
-	if len(badgeColorCache) >= fontAttrCacheLimit {
-		clear(badgeColorCache)
-	}
-	badgeColorCache[key] = badgeColorPair{bg: bg, fg: fg}
-	badgeColorMu.Unlock()
+	badgeColorCache.put(key, badgeColorPair{bg: bg, fg: fg})
 	return bg, fg
 }
 
@@ -202,12 +190,9 @@ func resolveDiffStatsColors(p theme.DerivedPalette) diffStatsColors {
 		ansiGrn: p.Raw.ANSI.Normal.Green,
 		ansiRed: p.Raw.ANSI.Normal.Red,
 	}
-	diffStatsColorMu.RLock()
-	if cached, ok := diffStatsColorMap[key]; ok {
-		diffStatsColorMu.RUnlock()
+	if cached, ok := diffStatsColorCache.get(key); ok {
 		return cached
 	}
-	diffStatsColorMu.RUnlock()
 
 	addBg := theme.WithOpacity(p.StatusGreen, 14)
 	delBg := theme.WithOpacity(p.StatusError, 14)
@@ -217,19 +202,12 @@ func resolveDiffStatsColors(p theme.DerivedPalette) diffStatsColors {
 	delFg := theme.ForegroundColorWithMinimumContrast(
 		p.Raw.ANSI.Normal.Red, theme.Blend(p.Surface1, delBg), theme.MinContrastText,
 	)
-	out := diffStatsColors{
+	return diffStatsColorCache.put(key, diffStatsColors{
 		addBg: Color(addBg),
 		delBg: Color(delBg),
 		addFg: Color(addFg),
 		delFg: Color(delFg),
-	}
-	diffStatsColorMu.Lock()
-	if len(diffStatsColorMap) >= fontAttrCacheLimit {
-		clear(diffStatsColorMap)
-	}
-	diffStatsColorMap[key] = out
-	diffStatsColorMu.Unlock()
-	return out
+	})
 }
 
 func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {

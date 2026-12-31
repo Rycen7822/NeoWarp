@@ -577,10 +577,6 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 	r := t.Ruler
 	sepW := float32(r.PanelSeparatorWidth)
 	captionSize := max(kit.CompactFontSize(t.UIFont), 11.5)
-	bgAttr := s.Background(kit.ChatSurface(p))
-	hoverAttr := s.Hover(s.Background(kit.ChatSurfaceHover(p)))
-	borderColAttr := s.BorderColor(kit.Color(p.Outline))
-	iconColAttr := s.TextColor(kit.Color(p.TextHint))
 	textStyleAttr := s.Of(
 		kit.ApplyUIFont(t.UIFont),
 		s.FontSize(captionSize),
@@ -592,7 +588,7 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 		s.Width(28),
 		s.Align(s.Center),
 		s.Justify(s.Center),
-		iconColAttr,
+		s.TextColor(kit.Color(p.TextHint)),
 		s.NoShrink(true),
 	)
 	barBaseAttr := s.Of(
@@ -602,10 +598,10 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 		s.Align(s.Center),
 		s.Gap(8),
 		s.Padding(0, 10),
-		bgAttr,
-		borderColAttr,
+		s.Background(kit.ChatSurface(p)),
+		s.BorderColor(kit.Color(p.Outline)),
 	)
-	barExpandAttr := s.Of(s.Cursor(s.CursorPointer), hoverAttr)
+	barExpandAttr := s.Of(s.Cursor(s.CursorPointer), s.Hover(s.Background(kit.ChatSurfaceHover(p))))
 	nextDiffLabel := t.T(i18n.KeyReviewNextDiffChange)
 
 	return func(sep ui.Element, ds *editor.DiffSeparator) {
@@ -733,30 +729,18 @@ func parseLenientUnifiedPatch(path, unified string) (editor.FilePatch, bool) {
 		hasExplicitStart = false
 	}
 
-	rest := unified
-	if strings.HasSuffix(rest, "\n") {
-		rest = rest[:len(rest)-1]
-	}
-	for {
+	rest := strings.TrimSuffix(unified, "\n")
+	for hasMore := true; hasMore; {
 		var raw string
-		nl := strings.IndexByte(rest, '\n')
-		if nl < 0 {
-			raw = rest
-		} else {
-			raw = rest[:nl]
-		}
+		raw, rest, hasMore = strings.Cut(rest, "\n")
 		line := strings.TrimSuffix(raw, "\r")
 		trimmed := strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(line, "diff --git "):
+		case strings.HasPrefix(line, "diff --git "),
+			strings.HasPrefix(line, "--- "),
+			strings.HasPrefix(line, "+++ "):
 			flush()
-			goto nextLine
-		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
-			if len(curLines) == 0 {
-				goto nextLine
-			}
-			flush()
-			goto nextLine
+			continue
 		case strings.HasPrefix(line, "@@"):
 			flush()
 			if os, ns, sec, ok := parseSimpleHunkHeader(line); ok {
@@ -764,11 +748,11 @@ func parseLenientUnifiedPatch(path, unified string) (editor.FilePatch, bool) {
 			} else {
 				curSection = strings.TrimSpace(strings.Trim(line, "@"))
 			}
-			goto nextLine
+			continue
 		case strings.HasPrefix(trimmed, "... [") && strings.HasSuffix(trimmed, "] ..."):
 			flush()
 			curSection = strings.TrimSpace(strings.Trim(trimmed, ". "))
-			goto nextLine
+			continue
 		}
 		switch {
 		case len(line) > 0 && (line[0] == '+' || line[0] == '-' || line[0] == ' ' || line[0] == '\\'):
@@ -778,11 +762,6 @@ func parseLenientUnifiedPatch(path, unified string) (editor.FilePatch, bool) {
 				curLines = append(curLines, " ")
 			}
 		}
-	nextLine:
-		if nl < 0 {
-			break
-		}
-		rest = rest[nl+1:]
 	}
 	flush()
 	if len(fp.Hunks) == 0 {

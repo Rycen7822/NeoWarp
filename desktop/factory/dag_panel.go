@@ -51,50 +51,16 @@ func ProjectBlueprintDAG(detail *RunDetail, tokens kit.Tokens) (diagram.DiagramS
 	for _, key := range order {
 		meta := bp.Stages[key]
 		sr, hasRun := stageByKey[key]
-
-		label := firstNonEmpty(meta.DisplayName, key)
-		isolation := firstNonEmpty(sr.WorkspaceIsolation, meta.WorkspaceIsolation, "isolated")
-		isoBadge := localizedIsolation(t, isolation)
-		statusStr := "pending"
-		if hasRun && strings.TrimSpace(sr.Status) != "" {
-			statusStr = sr.Status
-		}
-		nodeStatus := mapStageToDiagramStatus(statusStr)
-		tone := diagram.StatusTone(nodeStatus)
-
-		var subParts []string
-		if hasRun {
-			subParts = append(subParts, formatVisitRetry(t, sr.VisitNum, sr.AttemptNum))
-			if sr.WeightedTokens > 0 || sr.ElapsedMS > 0 {
-				subParts = append(subParts, t.Tf(
-					i18n.KeyFactoryDAGStageStatsFmt,
-					formatCompactInt(sr.WeightedTokens),
-					formatElapsedMS(sr.ElapsedMS),
-				))
-			}
-		} else if meta.Worker != "" {
-			subParts = append(subParts, meta.Worker)
-		}
-		subtitle := strings.Join(subParts, " · ")
-
-		shape := stageDiagramShape(meta, statusStr)
+		ns, statusStr := buildStageNodeState(t, detail.CurrentStageKey, key, meta, sr, hasRun)
 		nodes = append(nodes, diagram.NodeSpec{
 			ID:       key,
-			Label:    label,
-			Subtitle: subtitle,
-			Shape:    shape,
-			Tone:     tone,
-			Badge:    isoBadge,
+			Label:    firstNonEmpty(meta.DisplayName, key),
+			Subtitle: ns.Detail,
+			Shape:    stageDiagramShape(meta, statusStr),
+			Tone:     diagram.StatusTone(ns.Status),
+			Badge:    ns.Badge,
 		})
-
-		isActive := key == detail.CurrentStageKey || nodeStatus == diagram.NodeStatusRunning || nodeStatus == diagram.NodeStatusWaitingHuman
-		nodeStates[key] = diagram.NodeRunState{
-			Status:     nodeStatus,
-			Badge:      isoBadge,
-			Detail:     subtitle,
-			Active:     isActive,
-			ActiveEdge: visited[key] || isActive,
-		}
+		nodeStates[key] = ns
 	}
 
 	edges := projectBlueprintEdges(bp, order, visited, detail.CurrentStageKey)
@@ -217,6 +183,45 @@ func runHasStages(detail *RunDetail) bool {
 	return false
 }
 
+func buildStageNodeState(
+	t kit.Tokens,
+	currentStageKey, key string,
+	meta BlueprintStageMeta,
+	sr StageRunView,
+	hasRun bool,
+) (diagram.NodeRunState, string) {
+	isolation := firstNonEmpty(sr.WorkspaceIsolation, meta.WorkspaceIsolation, "isolated")
+	statusStr := "pending"
+	if hasRun && strings.TrimSpace(sr.Status) != "" {
+		statusStr = sr.Status
+	}
+	nodeStatus := mapStageToDiagramStatus(statusStr)
+	var subtitle string
+	if hasRun {
+		visitStr := formatVisitRetry(t, sr.VisitNum, sr.AttemptNum)
+		if sr.WeightedTokens > 0 || sr.ElapsedMS > 0 {
+			subtitle = visitStr + " · " + t.Tf(
+				i18n.KeyFactoryDAGStageStatsFmt,
+				formatCompactInt(sr.WeightedTokens),
+				formatElapsedMS(sr.ElapsedMS),
+			)
+		} else {
+			subtitle = visitStr
+		}
+	} else if meta.Worker != "" {
+		subtitle = meta.Worker
+	}
+	visited := hasRun && (sr.VisitNum > 0 || sr.AttemptNum > 0 || !strings.EqualFold(sr.Status, "pending"))
+	isActive := key == currentStageKey || nodeStatus == diagram.NodeStatusRunning || nodeStatus == diagram.NodeStatusWaitingHuman
+	return diagram.NodeRunState{
+		Status:     nodeStatus,
+		Badge:      localizedIsolation(t, isolation),
+		Detail:     subtitle,
+		Active:     isActive,
+		ActiveEdge: visited || isActive,
+	}, statusStr
+}
+
 func projectBlueprintNodeStates(detail *RunDetail, tokens kit.Tokens) map[string]diagram.NodeRunState {
 	t := kit.ResolveTokensOrDefault(tokens)
 	if detail == nil {
@@ -230,39 +235,8 @@ func projectBlueprintNodeStates(detail *RunDetail, tokens kit.Tokens) map[string
 	}
 	nodeStates := make(map[string]diagram.NodeRunState, len(order))
 	for _, key := range order {
-		meta := bp.Stages[key]
 		sr, hasRun := stageByKey[key]
-		isolation := firstNonEmpty(sr.WorkspaceIsolation, meta.WorkspaceIsolation, "isolated")
-		isoBadge := localizedIsolation(t, isolation)
-		statusStr := "pending"
-		if hasRun && strings.TrimSpace(sr.Status) != "" {
-			statusStr = sr.Status
-		}
-		nodeStatus := mapStageToDiagramStatus(statusStr)
-		var subtitle string
-		if hasRun {
-			visitStr := formatVisitRetry(t, sr.VisitNum, sr.AttemptNum)
-			if sr.WeightedTokens > 0 || sr.ElapsedMS > 0 {
-				subtitle = visitStr + " · " + t.Tf(
-					i18n.KeyFactoryDAGStageStatsFmt,
-					formatCompactInt(sr.WeightedTokens),
-					formatElapsedMS(sr.ElapsedMS),
-				)
-			} else {
-				subtitle = visitStr
-			}
-		} else if meta.Worker != "" {
-			subtitle = meta.Worker
-		}
-		visited := hasRun && (sr.VisitNum > 0 || sr.AttemptNum > 0 || !strings.EqualFold(sr.Status, "pending"))
-		isActive := key == detail.CurrentStageKey || nodeStatus == diagram.NodeStatusRunning || nodeStatus == diagram.NodeStatusWaitingHuman
-		nodeStates[key] = diagram.NodeRunState{
-			Status:     nodeStatus,
-			Badge:      isoBadge,
-			Detail:     subtitle,
-			Active:     isActive,
-			ActiveEdge: visited || isActive,
-		}
+		nodeStates[key], _ = buildStageNodeState(t, detail.CurrentStageKey, key, bp.Stages[key], sr, hasRun)
 	}
 	return nodeStates
 }

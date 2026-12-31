@@ -56,7 +56,6 @@ type MarkdownStreamBuffer struct {
 	raw                  strings.Builder
 	mdCommitted          strings.Builder
 	tailMDSeg            strings.Builder
-	tailMDSegActive      bool
 	tailMDSegBlockIdx    int
 	activeBlock          strings.Builder
 	activeInFence        bool
@@ -213,13 +212,14 @@ func (b *MarkdownStreamBuffer) Segments() []MarkdownSegment {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	extra := 0
-	if b.tailMDSegActive && b.tailMDSeg.Len() > 0 {
-		extra++
+	hasTailMD := b.tailMDSeg.Len() > 0
+	extra := 1
+	if hasTailMD {
+		extra = 2
 	}
-	out := make([]MarkdownSegment, len(b.segments), len(b.segments)+extra+1)
+	out := make([]MarkdownSegment, len(b.segments), len(b.segments)+extra)
 	copy(out, b.segments)
-	if b.tailMDSegActive && b.tailMDSeg.Len() > 0 {
+	if hasTailMD {
 		out = append(out, MarkdownSegment{
 			Kind:       SegmentMarkdown,
 			Text:       b.tailMDSeg.String(),
@@ -379,8 +379,7 @@ func (b *MarkdownStreamBuffer) checkActiveOversizeLocked() {
 }
 
 func (b *MarkdownStreamBuffer) flushTailMarkdownSegmentLocked() {
-	if !b.tailMDSegActive || b.tailMDSeg.Len() == 0 {
-		b.tailMDSegActive = false
+	if b.tailMDSeg.Len() == 0 {
 		return
 	}
 	b.segments = append(b.segments, MarkdownSegment{
@@ -389,7 +388,6 @@ func (b *MarkdownStreamBuffer) flushTailMarkdownSegmentLocked() {
 		BlockIndex: b.tailMDSegBlockIdx,
 	})
 	b.tailMDSeg.Reset()
-	b.tailMDSegActive = false
 }
 
 func (b *MarkdownStreamBuffer) drainDowngradedLocked(s string, flushAll bool) string {
@@ -438,8 +436,7 @@ func (b *MarkdownStreamBuffer) flushActiveBlockLocked() {
 		return
 	}
 	b.mdCommitted.WriteString(text)
-	if !b.tailMDSegActive {
-		b.tailMDSegActive = true
+	if b.tailMDSeg.Len() == 0 {
 		b.tailMDSegBlockIdx = b.nextBlockIdx
 	}
 	b.tailMDSeg.WriteString(text)

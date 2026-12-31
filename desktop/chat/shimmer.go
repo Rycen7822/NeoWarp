@@ -88,19 +88,26 @@ func bindWindowHiddenRepaint(el ui.Element) ui.Reader[bool] {
 }
 
 func canScheduleAnimFrame(p *ui.Painter, r ui.Rect, hidden ui.Reader[bool]) bool {
-	if p.ReduceMotion() {
-		return false
-	}
-	if hidden != nil && hidden.Peek() {
+	if p.ReduceMotion() || (hidden != nil && hidden.Peek()) {
 		return false
 	}
 	vis := p.Visible()
-	if vis.W > 0 && vis.H > 0 {
-		if r.X+r.W <= vis.X || r.X >= vis.X+vis.W || r.Y+r.H <= vis.Y || r.Y >= vis.Y+vis.H {
-			return false
-		}
+	return vis.W <= 0 || vis.H <= 0 ||
+		(r.X+r.W > vis.X && r.X < vis.X+vis.W && r.Y+r.H > vis.Y && r.Y < vis.Y+vis.H)
+}
+
+func requestAnimFrame(p *ui.Painter, r ui.Rect, hidden ui.Reader[bool], fps float32) {
+	if canScheduleAnimFrame(p, r, hidden) {
+		p.AnimationFrameRate(fps)
 	}
-	return true
+}
+
+func animIconBox(size float32, live bool) (ui.Element, ui.Reader[bool]) {
+	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
+	if !live {
+		return box, nil
+	}
+	return box, bindWindowHiddenRepaint(box)
 }
 
 func bindTextShimmer(
@@ -276,8 +283,7 @@ func compactingPulseState(elapsedMS float64) (compress, outerAlpha, coreAlpha fl
 
 func renderCompactingLoader(size float32, ct chatTokens) {
 	var brackets ui.Path
-	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
-	hidden := bindWindowHiddenRepaint(box)
+	box, hidden := animIconBox(size, true)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
 		if side <= 2 {
@@ -294,9 +300,7 @@ func renderCompactingLoader(size float32, ct chatTokens) {
 		if reduce {
 			compress, outerAlpha, coreAlpha = 0.5, 0.22, 0.7
 		} else {
-			if canScheduleAnimFrame(p, r, hidden) {
-				p.AnimationFrameRate(matrixLoaderFPS)
-			}
+			requestAnimFrame(p, r, hidden, matrixLoaderFPS)
 			compress, outerAlpha, coreAlpha = compactingPulseState(float64(p.Now().UnixMilli()))
 		}
 
@@ -345,8 +349,7 @@ func renderCompactingLoader(size float32, ct chatTokens) {
 }
 
 func renderActivityMatrixLoader(size float32, ct chatTokens) {
-	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
-	hidden := bindWindowHiddenRepaint(box)
+	box, hidden := animIconBox(size, true)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
 		if side <= 2 {
@@ -362,9 +365,7 @@ func renderActivityMatrixLoader(size float32, ct chatTokens) {
 
 		reduce := p.ReduceMotion()
 		nowMS := float64(p.Now().UnixMilli())
-		if !reduce && canScheduleAnimFrame(p, r, hidden) {
-			p.AnimationFrameRate(matrixLoaderFPS)
-		}
+		requestAnimFrame(p, r, hidden, matrixLoaderFPS)
 
 		for row := range 3 {
 			for col := range 3 {
@@ -759,11 +760,7 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 		detailPath  ui.Path
 		segPath     ui.Path
 	)
-	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
-	var hidden ui.Reader[bool]
-	if live {
-		hidden = bindWindowHiddenRepaint(box)
-	}
+	box, hidden := animIconBox(size, live)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
 		if side <= 2 {
@@ -794,9 +791,7 @@ func renderThinkingBrainIcon(size float32, ct chatTokens, live bool) {
 		var anim thinkingBrainAnimState
 		animate := live && !p.ReduceMotion()
 		if animate {
-			if canScheduleAnimFrame(p, r, hidden) {
-				p.AnimationFrameRate(thinkingBrainFPS)
-			}
+			requestAnimFrame(p, r, hidden, thinkingBrainFPS)
 			anim = thinkingBrainStateAt(float64(p.Now().UnixMilli()))
 		} else {
 			anim = thinkingBrainAnimState{
@@ -969,11 +964,7 @@ func renderSearchLensIcon(size float32, ct chatTokens, live bool, override s.Col
 		staticDots  ui.Path
 		dynPath     ui.Path
 	)
-	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
-	var hidden ui.Reader[bool]
-	if live {
-		hidden = bindWindowHiddenRepaint(box)
-	}
+	box, hidden := animIconBox(size, live)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
 		if side <= 2 {
@@ -1018,9 +1009,7 @@ func renderSearchLensIcon(size float32, ct chatTokens, live bool, override s.Col
 			p.FillPath(&staticDots, ink.Alpha(0.25))
 			return
 		}
-		if canScheduleAnimFrame(p, r, hidden) {
-			p.AnimationFrameRate(searchLensFPS)
-		}
+		requestAnimFrame(p, r, hidden, searchLensFPS)
 		anim := searchLensStateAt(float64(p.Now().UnixMilli()))
 
 		beamR := sc
@@ -1131,11 +1120,7 @@ func renderCommandTerminalIcon(size float32, ct chatTokens, live bool, override 
 		dots        ui.Path
 		promptPath  ui.Path
 	)
-	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
-	var hidden ui.Reader[bool]
-	if live {
-		hidden = bindWindowHiddenRepaint(box)
-	}
+	box, hidden := animIconBox(size, live)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
 		if side <= 2 {
@@ -1187,9 +1172,7 @@ func renderCommandTerminalIcon(size float32, ct chatTokens, live bool, override 
 		if !live || p.ReduceMotion() {
 			return
 		}
-		if canScheduleAnimFrame(p, r, hidden) {
-			p.AnimationFrameRate(cmdTerminalFPS)
-		}
+		requestAnimFrame(p, r, hidden, cmdTerminalFPS)
 		anim := cmdTerminalStateAt(float64(p.Now().UnixMilli()))
 
 		if anim.prompt.coreAlpha > 0.005 && anim.prompt.coreTo > anim.prompt.coreFrom+0.001 {

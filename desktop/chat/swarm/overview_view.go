@@ -250,7 +250,7 @@ func taskSpinnerStartAngle(nowMS int64, reduceMotion bool) float64 {
 func renderTaskStatusGlyph(t kit.Tokens, status string) {
 	p := t.Palette
 	box := ui.Box().Style(s.Width(14), s.Height(14), s.Margin(2, 0, 0, 0), s.NoShrink(true))
-	var isPaused func() bool
+	isPaused := alwaysUnpaused
 	if status == "running" {
 		isPaused = bindWindowMotionPause(box)
 	}
@@ -272,7 +272,7 @@ func renderTaskStatusGlyph(t kit.Tokens, status string) {
 			col = kit.Color(p.TextSub)
 		} else if status == "running" {
 			reduce := pa.ReduceMotion()
-			paused := isPaused != nil && isPaused()
+			paused := isPaused()
 			startAngle = taskSpinnerStartAngle(pa.Now().UnixMilli(), reduce || paused)
 			if !reduce && !paused {
 				pa.AnimationFrameRate(taskSpinnerFPS)

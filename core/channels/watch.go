@@ -156,38 +156,28 @@ func (m *WatchManager) nextWakeDelay() (time.Duration, bool) {
 
 	var minWait time.Duration
 	hasWait := false
+	addWait := func(d time.Duration) {
+		if !hasWait || d < minWait {
+			minWait = d
+			hasWait = true
+		}
+	}
 	for _, e := range m.entries {
 		if e.rec.Paused || e.syncing {
 			continue
 		}
-		var rem time.Duration
-		if e.lastEvalAt.IsZero() {
-			rem = m.tickInterval
-		} else {
-			rem = m.effectiveInterval(e, now) - now.Sub(e.lastEvalAt)
-			if rem < m.tickInterval {
-				rem = m.tickInterval
-			}
+		rem := m.tickInterval
+		if !e.lastEvalAt.IsZero() {
+			rem = max(m.effectiveInterval(e, now)-now.Sub(e.lastEvalAt), m.tickInterval)
 		}
-		if !hasWait || rem < minWait {
-			minWait = rem
-			hasWait = true
-		}
+		addWait(rem)
 	}
 	if m.store != nil {
-		var purgeRem time.Duration
-		if m.lastPurgeAt.IsZero() {
-			purgeRem = defaultDedupPurgeEvery
-		} else {
-			purgeRem = defaultDedupPurgeEvery - now.Sub(m.lastPurgeAt)
-			if purgeRem < time.Second {
-				purgeRem = time.Second
-			}
+		purgeRem := defaultDedupPurgeEvery
+		if !m.lastPurgeAt.IsZero() {
+			purgeRem = max(defaultDedupPurgeEvery-now.Sub(m.lastPurgeAt), time.Second)
 		}
-		if !hasWait || purgeRem < minWait {
-			minWait = purgeRem
-			hasWait = true
-		}
+		addWait(purgeRem)
 	}
 	return minWait, hasWait
 }
@@ -259,12 +249,6 @@ func (m *WatchManager) Start(ctx context.Context) error {
 			if timer == nil {
 				timer = time.NewTimer(wait)
 			} else {
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
 				timer.Reset(wait)
 			}
 			select {

@@ -2,7 +2,9 @@
 package factory
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -630,9 +632,9 @@ func (st *State) ApplyStageLogs(gen uint64, stageRunID, text string) bool {
 	if prev, ok := cur[stageRunID]; ok && prev == text {
 		return true
 	}
-	next := make(map[string]string, min(len(cur)+1, maxStageLogsCacheEntries))
-	for k, v := range cur {
-		next[k] = v
+	next := maps.Clone(cur)
+	if next == nil {
+		next = make(map[string]string, 1)
 	}
 	next[stageRunID] = text
 	st.mu.Lock()
@@ -677,21 +679,11 @@ func runDetailsEqual(a, b *RunDetail) bool {
 	if a == b {
 		return true
 	}
-	if a == nil || b == nil {
+	if a == nil || b == nil || a.RunSummary != b.RunSummary ||
+		!bytes.Equal(a.BlueprintSnapshotJSON, b.BlueprintSnapshotJSON) {
 		return false
 	}
-	if a.RunSummary != b.RunSummary || len(a.Stages) != len(b.Stages) {
-		return false
-	}
-	if string(a.BlueprintSnapshotJSON) != string(b.BlueprintSnapshotJSON) {
-		return false
-	}
-	for i := range a.Stages {
-		if !stageRunViewsEqual(a.Stages[i], b.Stages[i]) {
-			return false
-		}
-	}
-	return true
+	return slices.EqualFunc(a.Stages, b.Stages, stageRunViewsEqual)
 }
 
 func stageRunViewsEqual(a, b StageRunView) bool {

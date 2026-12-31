@@ -2355,9 +2355,7 @@ func TestLocalAnimWeakContextCleanupAndMatchedSlideBound(t *testing.T) {
 	for i := 0; i < matchedSlideMaxEntries+20; i++ {
 		_ = MatchedSlide(dynSlideKey(i))
 	}
-	matchedSlideMu.RLock()
-	n := len(matchedSlideCache)
-	matchedSlideMu.RUnlock()
+	n := matchedSlideCache.len()
 	if n > matchedSlideMaxEntries {
 		t.Fatalf("matchedSlideCache len = %d, exceeds %d", n, matchedSlideMaxEntries)
 	}

@@ -2,7 +2,6 @@ package kit
 
 import (
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -19,10 +18,7 @@ type monoMicroKey struct {
 	ascii      bool
 }
 
-var (
-	monoMicroMu  sync.RWMutex
-	monoMicroMap = make(map[monoMicroKey]s.Attr, 16)
-)
+var monoMicroCache = newBoundedCache[monoMicroKey, s.Attr](fontAttrCacheLimit, 16)
 
 const (
 	RadiusXS float32 = 2
@@ -161,12 +157,9 @@ func MonoMicroAttrs(t Tokens, text string) s.Attr {
 		}
 	}
 	key := monoMicroKey{uiFont: uiNorm, termFamily: fam, ascii: ascii}
-	monoMicroMu.RLock()
-	if attr, ok := monoMicroMap[key]; ok {
-		monoMicroMu.RUnlock()
+	if attr, ok := monoMicroCache.get(key); ok {
 		return attr
 	}
-	monoMicroMu.RUnlock()
 
 	var attr s.Attr
 	if !ascii {
@@ -184,13 +177,7 @@ func MonoMicroAttrs(t Tokens, text string) s.Attr {
 			s.FontFeatures(TabularFeature),
 		)
 	}
-	monoMicroMu.Lock()
-	if len(monoMicroMap) >= fontAttrCacheLimit {
-		clear(monoMicroMap)
-	}
-	monoMicroMap[key] = attr
-	monoMicroMu.Unlock()
-	return attr
+	return monoMicroCache.put(key, attr)
 }
 
 // MicroLabel renders a muted section/field label (uppercase monospace for ASCII, UI sans for non-ASCII).
@@ -337,16 +324,14 @@ func Button(props ButtonProps) ui.Element {
 	if props.Disabled {
 		attrs = append(attrs, s.Opacity(0.45))
 	} else {
-		var hoverAttr, pressAttr s.Attr
-		if props.Variant == ButtonPrimary {
+		hoverAttr := s.Hover(s.Background(hoverBg))
+		pressAttr := s.Pressed(s.Background(pressedBg), s.Scale(0.97))
+		switch props.Variant {
+		case ButtonPrimary:
 			hoverAttr = s.Hover(s.Background(hoverBg), s.BorderColor(hoverBg))
 			pressAttr = s.Pressed(s.Background(pressedBg), s.Scale(0.97), s.BorderColor(pressedBg))
-		} else if props.Variant == ButtonGhost {
+		case ButtonGhost:
 			hoverAttr = s.Hover(s.Background(hoverBg), s.TextColor(Color(p.TextMain)))
-			pressAttr = s.Pressed(s.Background(pressedBg), s.Scale(0.97))
-		} else {
-			hoverAttr = s.Hover(s.Background(hoverBg))
-			pressAttr = s.Pressed(s.Background(pressedBg), s.Scale(0.97))
 		}
 		attrs = append(attrs, s.Cursor(s.CursorPointer), hoverAttr, pressAttr, ButtonPressMotion())
 	}

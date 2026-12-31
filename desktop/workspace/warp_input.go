@@ -155,8 +155,7 @@ func (w *Workspace) inputStateFor(paneID string) *paneInputState {
 	if st, ok := w.paneInputs[paneID]; ok {
 		return st
 	}
-	pal := w.Palette()
-	ed := w.newPaneInputEditor(paneID, pal)
+	ed := w.newPaneInputEditor(paneID)
 	st := &paneInputState{
 		paneID:         paneID,
 		histIdx:        -1,
@@ -202,7 +201,7 @@ func buildWarpInputEditorThemeWithUI(pal theme.DerivedPalette, uiTh *ui.Theme) *
 	return edTh
 }
 
-func (w *Workspace) newPaneInputEditor(paneID string, _ theme.DerivedPalette) *editor.State {
+func (w *Workspace) newPaneInputEditor(paneID string) *editor.State {
 	edTh := w.warpInputEditorTheme()
 
 	f := w.terminalFontSpec()

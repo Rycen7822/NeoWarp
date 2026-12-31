@@ -298,11 +298,40 @@ func (l hiveLayout) memberAnchor(member, cellID string) (float32, float32, bool)
 	return 0, 0, false
 }
 
+type canvasTransform struct {
+	scale atomic.Uint32
+	offX  atomic.Uint32
+	offY  atomic.Uint32
+}
+
+func (ct *canvasTransform) store(sc, ox, oy float32) {
+	ct.scale.Store(math.Float32bits(sc))
+	ct.offX.Store(math.Float32bits(ox))
+	ct.offY.Store(math.Float32bits(oy))
+}
+
+func (ct *canvasTransform) toLayout(px, py float32) (float32, float32) {
+	sc := math.Float32frombits(ct.scale.Load())
+	if sc <= 0 {
+		sc = 1
+	}
+	return (px - math.Float32frombits(ct.offX.Load())) / sc,
+		(py - math.Float32frombits(ct.offY.Load())) / sc
+}
+
+func fitCanvasScale(boxW, boxH, contentW, contentH float32) float32 {
+	sc := min(float32(1.05), min(boxW/max(contentW, 1), boxH/max(contentH, 1)))
+	if sc <= 0 {
+		return 1
+	}
+	return sc
+}
+
 func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 	p := t.Palette
 	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
-	var scaleBits, offXBits, offYBits, baseWBits, baseHBits, viewWBits, viewHBits atomic.Uint32
-	scaleBits.Store(math.Float32bits(1))
+	var xform canvasTransform
+	var baseWBits, baseHBits, viewWBits, viewHBits atomic.Uint32
 	var lastX, lastY float32
 	var hasPtr bool
 
@@ -311,14 +340,6 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			math.Float32frombits(baseHBits.Load()),
 			math.Float32frombits(viewWBits.Load()),
 			math.Float32frombits(viewHBits.Load())
-	}
-	toLayout := func(px, py float32) (float32, float32) {
-		sc := math.Float32frombits(scaleBits.Load())
-		if sc <= 0 {
-			sc = 1
-		}
-		return (px - math.Float32frombits(offXBits.Load())) / sc,
-			(py - math.Float32frombits(offYBits.Load())) / sc
 	}
 
 	type hiveCacheKey struct {
@@ -386,7 +407,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			}
 			snap := st.Snapshot.Peek()
 			_, layout := getHive(snap, st.GraphSeq.Peek())
-			lx, ly := toLayout(lastX, lastY)
+			lx, ly := xform.toLayout(lastX, lastY)
 			if member, ok := layout.hitTestMember(lx, ly); ok {
 				selectWorkerAction(st, actions, member)
 			}
@@ -400,33 +421,34 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			if userSc <= 0 {
 				userSc = 1
 			}
-			baseSc := min(float32(1.05), min(box.W/max(layout.width, 1), box.H/max(layout.height, 1)))
-			if baseSc <= 0 {
-				baseSc = 1
-			}
+			baseSc := fitCanvasScale(box.W, box.H, layout.width, layout.height)
 			sc := baseSc * userSc
-			baseW := layout.width * baseSc
-			baseH := layout.height * baseSc
 			offX := (box.W-layout.width*sc)/2 + v.X
 			offY := (box.H-layout.height*sc)/2 + v.Y
-			scaleBits.Store(math.Float32bits(sc))
-			offXBits.Store(math.Float32bits(offX))
-			offYBits.Store(math.Float32bits(offY))
-			baseWBits.Store(math.Float32bits(baseW))
-			baseHBits.Store(math.Float32bits(baseH))
+			xform.store(sc, offX, offY)
+			baseWBits.Store(math.Float32bits(layout.width * baseSc))
+			baseHBits.Store(math.Float32bits(layout.height * baseSc))
 			viewWBits.Store(math.Float32bits(box.W))
 			viewHBits.Store(math.Float32bits(box.H))
 
-			paused := isPaused != nil && isPaused()
 			m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 			pa.Transform(m, func() {
-				paintHiveScene(pa, t, g, &layout, paused)
+				paintHiveScene(pa, t, g, &layout, isPaused())
 			})
 		})
 
-		ui.Watch(func() uint64 { return st.Snapshot.Get().Revision }, func(_, _ uint64) { canvas.Repaint() })
-		ui.Watch(st.GraphSeq.Get, func(_, _ int) { canvas.Repaint() })
-		ui.Watch(zp.State.Get, func(_, _ kit.ZoomPanValue) { canvas.Repaint() })
+		type hiveWatchKey struct {
+			rev uint64
+			seq int
+			zp  kit.ZoomPanValue
+		}
+		ui.Watch(func() hiveWatchKey {
+			return hiveWatchKey{
+				rev: st.Snapshot.Get().Revision,
+				seq: st.GraphSeq.Get(),
+				zp:  zp.State.Get(),
+			}
+		}, func(_, _ hiveWatchKey) { canvas.Repaint() })
 
 		ui.Row().Style(
 			s.Position(s.Absolute),

@@ -410,12 +410,9 @@ func (r *NativeHostRunner) consumeAgentStream(
 	hbInterval := r.heartbeatInterval
 	r.mu.Unlock()
 
-	var logAppender *store.LogAppender
-	if logs != nil && req.FactoryID != "" && req.StageRunID != "" {
-		if app, err := logs.OpenAppender(req.FactoryID, req.StageRunID); err == nil {
-			logAppender = app
-			defer func() { _ = logAppender.Close() }()
-		}
+	logAppender := openStageLogAppender(logs, req.FactoryID, req.StageRunID)
+	if logAppender != nil {
+		defer func() { _ = logAppender.Close() }()
 	}
 
 	lastSeq := req.AfterSeq
@@ -522,17 +519,9 @@ func (r *NativeHostRunner) consumeAgentStream(
 				Payload:     ev.Payload,
 				TimestampMS: tsMS,
 			}
-			if logAppender != nil {
-				if encoded, err := json.Marshal(streamEv); err == nil {
-					if off, err := logAppender.Append(encoded); err == nil {
-						totalBytes = off
-					}
-				}
-			} else if logs != nil && req.FactoryID != "" && req.StageRunID != "" {
-				if encoded, err := json.Marshal(streamEv); err == nil {
-					if off, err := logs.Append(req.FactoryID, req.StageRunID, encoded); err == nil {
-						totalBytes = off
-					}
+			if off, logged, attempted := appendStageStreamEvent(logAppender, logs, req.FactoryID, req.StageRunID, streamEv); attempted {
+				if logged {
+					totalBytes = off
 				}
 			} else {
 				totalBytes += int64(len(ev.Text) + len(ev.Payload))
@@ -685,4 +674,37 @@ func classifyEventStream(kind string) string {
 	default:
 		return "stdout"
 	}
+}
+
+func openStageLogAppender(logs *store.LogStore, factoryID, stageRunID string) *store.LogAppender {
+	if logs == nil || factoryID == "" || stageRunID == "" {
+		return nil
+	}
+	app, err := logs.OpenAppender(factoryID, stageRunID)
+	if err != nil {
+		return nil
+	}
+	return app
+}
+
+func appendStageStreamEvent(
+	appender *store.LogAppender,
+	logs *store.LogStore,
+	factoryID, stageRunID string,
+	ev StreamEvent,
+) (int64, bool, bool) {
+	if appender == nil && (logs == nil || factoryID == "" || stageRunID == "") {
+		return 0, false, false
+	}
+	encoded, err := json.Marshal(ev)
+	if err != nil {
+		return 0, false, true
+	}
+	var off int64
+	if appender != nil {
+		off, err = appender.Append(encoded)
+	} else {
+		off, err = logs.Append(factoryID, stageRunID, encoded)
+	}
+	return off, err == nil, true
 }

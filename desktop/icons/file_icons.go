@@ -1,6 +1,7 @@
 package icons
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"math"
@@ -126,19 +127,7 @@ func isASCIIWhitespace(c byte) bool {
 }
 
 func extractBaseSpan(rawPath string) string {
-	s := rawPath
-	start := 0
-	for start < len(s) && isASCIIWhitespace(s[start]) {
-		start++
-	}
-	end := len(s)
-	for end > start && isASCIIWhitespace(s[end-1]) {
-		end--
-	}
-	s = s[start:end]
-	if len(s) > 0 && (s[0] >= 0x80 || s[len(s)-1] >= 0x80) {
-		s = strings.TrimSpace(s)
-	}
+	s := strings.TrimSpace(rawPath)
 	for len(s) > 0 && (s[len(s)-1] == '/' || s[len(s)-1] == '\\') {
 		s = s[:len(s)-1]
 	}
@@ -154,7 +143,6 @@ func extractBaseSpan(rawPath string) string {
 }
 
 func classifyLowerASCII(s string) (needsLower, asciiOnly bool) {
-	asciiOnly = true
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 0x80 {
@@ -167,18 +155,23 @@ func classifyLowerASCII(s string) (needsLower, asciiOnly bool) {
 	return needsLower, true
 }
 
+func lowerASCIIBuf(dst *[96]byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return dst[:len(s)]
+}
+
 func lookupFileIconByBytes(idx *symbolThemeIndex, buf []byte) (string, bool) {
 	if id, ok := idx.fileNames[string(buf)]; ok {
 		return id, true
 	}
 	for start := 0; start < len(buf); {
-		dot := -1
-		for i := start; i < len(buf); i++ {
-			if buf[i] == '.' {
-				dot = i - start
-				break
-			}
-		}
+		dot := bytes.IndexByte(buf[start:], '.')
 		if dot < 0 {
 			break
 		}
@@ -213,32 +206,46 @@ func lookupFileIconByString(idx *symbolThemeIndex, base string) (string, bool) {
 	return "", false
 }
 
+func lookupFolderByString(idx *symbolThemeIndex, base string, expanded bool) (string, bool) {
+	if expanded {
+		if id, ok := idx.folderNamesExpanded[base]; ok {
+			return id, true
+		}
+	}
+	id, ok := idx.folderNames[base]
+	return id, ok
+}
+
+func lookupFolderByBytes(idx *symbolThemeIndex, buf []byte, expanded bool) (string, bool) {
+	if expanded {
+		if id, ok := idx.folderNamesExpanded[string(buf)]; ok {
+			return id, true
+		}
+	}
+	id, ok := idx.folderNames[string(buf)]
+	return id, ok
+}
+
 // ResolveFileIconID returns the Symbols theme icon definition ID for filePath.
 func ResolveFileIconID(filePath string) string {
 	idx := loadSymbolTheme()
-	base := extractBaseSpan(filePath)
-	if base != "" {
+	if base := extractBaseSpan(filePath); base != "" {
 		needsLower, asciiOnly := classifyLowerASCII(base)
-		if !needsLower {
-			if id, ok := lookupFileIconByString(idx, base); ok {
-				return id
-			}
-		} else if asciiOnly && len(base) <= 96 {
+		var (
+			id string
+			ok bool
+		)
+		switch {
+		case !needsLower:
+			id, ok = lookupFileIconByString(idx, base)
+		case asciiOnly && len(base) <= 96:
 			var buf [96]byte
-			for i := 0; i < len(base); i++ {
-				c := base[i]
-				if c >= 'A' && c <= 'Z' {
-					c += 'a' - 'A'
-				}
-				buf[i] = c
-			}
-			if id, ok := lookupFileIconByBytes(idx, buf[:len(base)]); ok {
-				return id
-			}
-		} else {
-			if id, ok := lookupFileIconByString(idx, strings.ToLower(base)); ok {
-				return id
-			}
+			id, ok = lookupFileIconByBytes(idx, lowerASCIIBuf(&buf, base))
+		default:
+			id, ok = lookupFileIconByString(idx, strings.ToLower(base))
+		}
+		if ok {
+			return id
 		}
 	}
 	return idx.defaultFile
@@ -247,46 +254,23 @@ func ResolveFileIconID(filePath string) string {
 // ResolveFolderIconID returns the Symbols theme icon definition ID for folderPath.
 func ResolveFolderIconID(folderPath string, expanded bool) string {
 	idx := loadSymbolTheme()
-	base := extractBaseSpan(folderPath)
-	if base != "" {
+	if base := extractBaseSpan(folderPath); base != "" {
 		needsLower, asciiOnly := classifyLowerASCII(base)
-		if !needsLower {
-			if expanded {
-				if id, ok := idx.folderNamesExpanded[base]; ok {
-					return id
-				}
-			}
-			if id, ok := idx.folderNames[base]; ok {
-				return id
-			}
-		} else if asciiOnly && len(base) <= 96 {
+		var (
+			id string
+			ok bool
+		)
+		switch {
+		case !needsLower:
+			id, ok = lookupFolderByString(idx, base, expanded)
+		case asciiOnly && len(base) <= 96:
 			var buf [96]byte
-			for i := 0; i < len(base); i++ {
-				c := base[i]
-				if c >= 'A' && c <= 'Z' {
-					c += 'a' - 'A'
-				}
-				buf[i] = c
-			}
-			b := buf[:len(base)]
-			if expanded {
-				if id, ok := idx.folderNamesExpanded[string(b)]; ok {
-					return id
-				}
-			}
-			if id, ok := idx.folderNames[string(b)]; ok {
-				return id
-			}
-		} else {
-			lb := strings.ToLower(base)
-			if expanded {
-				if id, ok := idx.folderNamesExpanded[lb]; ok {
-					return id
-				}
-			}
-			if id, ok := idx.folderNames[lb]; ok {
-				return id
-			}
+			id, ok = lookupFolderByBytes(idx, lowerASCIIBuf(&buf, base), expanded)
+		default:
+			id, ok = lookupFolderByString(idx, strings.ToLower(base), expanded)
+		}
+		if ok {
+			return id
 		}
 	}
 	if expanded {
@@ -322,6 +306,13 @@ func evictOldestSymbolSVGLocked() {
 	}
 }
 
+func touchSymbolEntry(ent *symbolSVGEntry) {
+	ep := symbolSVGClock.Load()
+	if ent.lastTouch.Load() != ep {
+		ent.lastTouch.Store(ep)
+	}
+}
+
 // LookupSymbolSVG loads and caches the colored *ui.SVG for a Symbols icon definition ID.
 func LookupSymbolSVG(id string) (*ui.SVG, bool) {
 	if id == "" {
@@ -331,10 +322,7 @@ func LookupSymbolSVG(id string) (*ui.SVG, bool) {
 	ent, ok := symbolSVGs[id]
 	if ok {
 		svg := ent.svg
-		ep := symbolSVGClock.Load()
-		if ent.lastTouch.Load() != ep {
-			ent.lastTouch.Store(ep)
-		}
+		touchSymbolEntry(ent)
 		symbolSVGMu.RUnlock()
 		return svg, svg != nil
 	}
@@ -356,10 +344,7 @@ func LookupSymbolSVG(id string) (*ui.SVG, bool) {
 
 	symbolSVGMu.Lock()
 	if existing, hit := symbolSVGs[id]; hit {
-		ep := symbolSVGClock.Load()
-		if existing.lastTouch.Load() != ep {
-			existing.lastTouch.Store(ep)
-		}
+		touchSymbolEntry(existing)
 		svg := existing.svg
 		symbolSVGMu.Unlock()
 		return svg, svg != nil

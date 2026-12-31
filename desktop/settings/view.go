@@ -29,6 +29,13 @@ type navEntry struct {
 	subLabelKey i18n.Key
 }
 
+func lowerASCIIByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+
 func containsFoldLower(s, lowerQ string) bool {
 	n := len(lowerQ)
 	if n == 0 {
@@ -37,41 +44,21 @@ func containsFoldLower(s, lowerQ string) bool {
 	if len(s) < n {
 		return false
 	}
-	asciiQ := true
 	for i := 0; i < n; i++ {
 		if lowerQ[i] >= 0x80 {
-			asciiQ = false
-			break
+			return strings.Contains(s, lowerQ) || strings.Contains(strings.ToLower(s), lowerQ)
 		}
-	}
-	if !asciiQ {
-		if strings.Contains(s, lowerQ) {
-			return true
-		}
-		return strings.Contains(strings.ToLower(s), lowerQ)
 	}
 	first := lowerQ[0]
-	limit := len(s) - n
-	for i := 0; i <= limit; i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != first {
+	for i := 0; i <= len(s)-n; i++ {
+		if lowerASCIIByte(s[i]) != first {
 			continue
 		}
-		match := true
-		for j := 1; j < n; j++ {
-			sc := s[i+j]
-			if sc >= 'A' && sc <= 'Z' {
-				sc += 'a' - 'A'
-			}
-			if sc != lowerQ[j] {
-				match = false
-				break
-			}
+		j := 1
+		for j < n && lowerASCIIByte(s[i+j]) == lowerQ[j] {
+			j++
 		}
-		if match {
+		if j == n {
 			return true
 		}
 	}

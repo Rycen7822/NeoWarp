@@ -591,7 +591,11 @@ type pooledGunzip struct {
 	gr *gzip.Reader
 }
 
-var outputBlobGunzipPool sync.Pool
+var outputBlobGunzipPool = sync.Pool{
+	New: func() any {
+		return &pooledGunzip{}
+	},
+}
 
 const maxDecompressPreallocHint = 16 << 20
 
@@ -600,12 +604,7 @@ func DecompressOutputBlob(blob []byte) ([]byte, bool) {
 	if len(blob) < 2 || blob[0] != 0x1f || blob[1] != 0x8b {
 		return blob, false
 	}
-	var pg *pooledGunzip
-	if v := outputBlobGunzipPool.Get(); v != nil {
-		pg = v.(*pooledGunzip)
-	} else {
-		pg = &pooledGunzip{}
-	}
+	pg := outputBlobGunzipPool.Get().(*pooledGunzip)
 	pg.br.Reset(blob)
 	var err error
 	if pg.gr == nil {
@@ -620,18 +619,11 @@ func DecompressOutputBlob(blob []byte) ([]byte, bool) {
 	}
 	hint := len(blob) * 3
 	if len(blob) >= 18 {
-		isize := int(binary.LittleEndian.Uint32(blob[len(blob)-4:]))
-		if isize > hint && isize <= maxDecompressPreallocHint {
+		if isize := int(binary.LittleEndian.Uint32(blob[len(blob)-4:])); isize > hint && isize <= maxDecompressPreallocHint {
 			hint = isize
 		}
 	}
-	if hint < 512 {
-		hint = 512
-	}
-	if hint > maxDecompressPreallocHint {
-		hint = maxDecompressPreallocHint
-	}
-	buf := bytes.NewBuffer(make([]byte, 0, hint))
+	buf := bytes.NewBuffer(make([]byte, 0, min(max(hint, 512), maxDecompressPreallocHint)))
 	_, copyErr := io.Copy(buf, pg.gr)
 	closeErr := pg.gr.Close()
 	pg.br.Reset(nil)

@@ -72,42 +72,7 @@ func Toolbelt(props Props) {
 			).
 			Children(func() {
 				ui.Show(state.RichInputOpen, func() {
-					uiTheme := theme.ToUIThemeWithRuler(p, r)
-					editorTheme := theme.ToEditorTheme(p, uiTheme)
-					editorTheme.Background = kit.Color(p.Raw.Background)
-					uiFont := kit.NormalizeUIFont(t.UIFont)
-					termFont := kit.NormalizeTerminalFont(t.TerminalFont)
-					placeholder := cmp.Or(props.Placeholder, t.T(i18n.KeyToolbeltComposeMultilinePromptCtrlEnter))
-
-					ed := state.ensureEditor()
-					ed.Theme = editorTheme
-					ed.Placeholder = placeholder
-					ed.Font = editor.Font{
-						Family: termFont.Family,
-						Size:   max(termFont.Size-1, uiFont.Size),
-						Weight: termFont.Weight,
-					}
-					ed.OnInput = func(ev editor.InputEvent) bool {
-						if ev.Kind != editor.InputKeyDown {
-							return false
-						}
-						if IsSendShortcut(ev.Mods, ev.Key) {
-							state.SendDraft(props.OnSend)
-							return true
-						}
-						if IsRichInputShortcut(ev.Mods, ev.Key) {
-							state.ToggleRichInput()
-							return true
-						}
-						if ev.Key == ui.KeyEscape && ev.Mods == 0 {
-							state.CloseRichInput()
-							if props.OnFocusTerminal != nil {
-								props.OnFocusTerminal()
-							}
-							return true
-						}
-						return false
-					}
+					ed := configureRichInputEditor(t, state, props)
 
 					ui.Box().
 						Role(ui.RoleRegion).
@@ -370,4 +335,44 @@ func renderGitStatusBar(
 			})
 		})
 	})
+}
+
+func configureRichInputEditor(t kit.Tokens, state *State, props Props) *editor.State {
+	p := t.Palette
+	uiTheme := theme.ToUIThemeWithRuler(p, t.Ruler)
+	editorTheme := theme.ToEditorTheme(p, uiTheme)
+	editorTheme.Background = kit.Color(p.Raw.Background)
+	uiFont := kit.NormalizeUIFont(t.UIFont)
+	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
+
+	ed := state.ensureEditor()
+	ed.Theme = editorTheme
+	ed.Placeholder = cmp.Or(props.Placeholder, t.T(i18n.KeyToolbeltComposeMultilinePromptCtrlEnter))
+	ed.Font = editor.Font{
+		Family: termFont.Family,
+		Size:   max(termFont.Size-1, uiFont.Size),
+		Weight: termFont.Weight,
+	}
+	ed.OnInput = func(ev editor.InputEvent) bool {
+		if ev.Kind != editor.InputKeyDown {
+			return false
+		}
+		if IsSendShortcut(ev.Mods, ev.Key) {
+			state.SendDraft(props.OnSend)
+			return true
+		}
+		if IsRichInputShortcut(ev.Mods, ev.Key) {
+			state.ToggleRichInput()
+			return true
+		}
+		if ev.Key == ui.KeyEscape && ev.Mods == 0 {
+			state.CloseRichInput()
+			if props.OnFocusTerminal != nil {
+				props.OnFocusTerminal()
+			}
+			return true
+		}
+		return false
+	}
+	return ed
 }

@@ -77,7 +77,7 @@ type preparedFuzzyTerm struct {
 }
 
 func prepareFuzzyTerm(term string) preparedFuzzyTerm {
-	if isAllASCIIString(term) {
+	if IsASCII(term) {
 		var buf [64]byte
 		if len(term) <= len(buf) {
 			for i := 0; i < len(term); i++ {
@@ -229,7 +229,7 @@ func fuzzyPreparedTermScore(target string, term preparedFuzzyTerm) (int, bool) {
 		if target == "" {
 			return 0, false
 		}
-		if isAllASCIIString(target) {
+		if IsASCII(target) {
 			return fuzzyTermScoreASCII(target, term.lowerASCII)
 		}
 		return fuzzyTermScoreRunes(target, []rune(term.lowerASCII))
@@ -264,15 +264,6 @@ func fuzzyTermScoreRunes(target string, term []rune) (int, bool) {
 		return best, true
 	}
 	return fuzzyFromBytePos(target, n, term, 0, 0, 0)
-}
-
-func isAllASCIIString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
 }
 
 func foldASCIIByte(b byte) byte {
@@ -416,13 +407,7 @@ func foldRuneEqual(a, b rune) bool {
 		return true
 	}
 	if a < utf8.RuneSelf && b < utf8.RuneSelf {
-		if a >= 'A' && a <= 'Z' {
-			a += 'a' - 'A'
-		}
-		if b >= 'A' && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		return a == b
+		return foldASCIIByte(byte(a)) == foldASCIIByte(byte(b))
 	}
 	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
 		if r == b {

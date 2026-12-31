@@ -1,7 +1,9 @@
 package diagram
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -428,19 +430,14 @@ func clusterLayerByGroup(
 		}
 	}
 	if !hasGroup {
-		if weights != nil {
-			sort.SliceStable(layer, func(i, j int) bool {
-				wi, wj := weights[layer[i]], weights[layer[j]]
-				if math.Abs(wi-wj) > 1e-6 {
-					return wi < wj
+		slices.SortStableFunc(layer, func(a, b int) int {
+			if weights != nil {
+				if diff := weights[a] - weights[b]; math.Abs(diff) > 1e-6 {
+					return cmp.Compare(weights[a], weights[b])
 				}
-				return layer[i] < layer[j]
-			})
-		} else {
-			sort.SliceStable(layer, func(i, j int) bool {
-				return layer[i] < layer[j]
-			})
-		}
+			}
+			return cmp.Compare(a, b)
+		})
 		return layer
 	}
 	grouped := make(map[string][]int)

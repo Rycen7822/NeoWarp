@@ -497,6 +497,12 @@ var openhandsFrameBufPool = sync.Pool{
 	},
 }
 
+func putOpenHandsFrameBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= 64<<10 {
+		openhandsFrameBufPool.Put(buf)
+	}
+}
+
 func (p *Peer) sendFrame(v any) error {
 	p.mu.Lock()
 	closed := p.closed
@@ -506,18 +512,13 @@ func (p *Peer) sendFrame(v any) error {
 	}
 	buf := openhandsFrameBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
+	defer putOpenHandsFrameBuf(buf)
 	if err := json.NewEncoder(buf).Encode(v); err != nil {
-		if buf.Cap() <= 64<<10 {
-			openhandsFrameBufPool.Put(buf)
-		}
 		return err
 	}
 	p.writeMu.Lock()
 	_, err := p.w.Write(buf.Bytes())
 	p.writeMu.Unlock()
-	if buf.Cap() <= 64<<10 {
-		openhandsFrameBufPool.Put(buf)
-	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrPeerClosed, err)
 	}

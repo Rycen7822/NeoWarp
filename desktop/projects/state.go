@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"cmp"
 	"errors"
 	"path"
 	"runtime"
@@ -939,28 +940,22 @@ func CompactPathTail(dir string) string {
 }
 
 var (
-	relMinLabels = func() [60]string {
-		var t [60]string
-		for i := range t {
-			t[i] = strconv.Itoa(i) + "m"
-		}
-		return t
-	}()
-	relHourLabels = func() [24]string {
-		var t [24]string
-		for i := range t {
-			t[i] = strconv.Itoa(i) + "h"
-		}
-		return t
-	}()
-	relDayLabels = func() [32]string {
-		var t [32]string
-		for i := range t {
-			t[i] = strconv.Itoa(i) + "d"
-		}
-		return t
-	}()
+	relMinLabels  [60]string
+	relHourLabels [24]string
+	relDayLabels  [32]string
 )
+
+func init() {
+	fillSuffixLabels(relMinLabels[:], "m")
+	fillSuffixLabels(relHourLabels[:], "h")
+	fillSuffixLabels(relDayLabels[:], "d")
+}
+
+func fillSuffixLabels(dst []string, suffix string) {
+	for i := range dst {
+		dst[i] = strconv.Itoa(i) + suffix
+	}
+}
 
 func RelativeTime(t, now time.Time) string {
 	if t.IsZero() {
@@ -1255,6 +1250,16 @@ func sortProjects(list []rpcv1.Project, mode string, latest map[string]time.Time
 	})
 }
 
+func compareBoolDesc(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if a {
+		return -1
+	}
+	return 1
+}
+
 func sortWorkspaces(list []rpcv1.Workspace) {
 	if len(list) <= 1 {
 		return
@@ -1268,25 +1273,12 @@ func sortWorkspaces(list []rpcv1.Workspace) {
 		buf[i] = indexedWS{ws: ws, ts: parseTimestamp(ws.LastActivityAt)}
 	}
 	slices.SortStableFunc(buf, func(a, b indexedWS) int {
-		if a.ws.Pinned != b.ws.Pinned {
-			if a.ws.Pinned {
-				return -1
-			}
-			return 1
-		}
-		if a.ws.IsMain != b.ws.IsMain {
-			if a.ws.IsMain {
-				return -1
-			}
-			return 1
-		}
-		if !a.ts.Equal(b.ts) {
-			if a.ts.After(b.ts) {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ws.ID, b.ws.ID)
+		return cmp.Or(
+			compareBoolDesc(a.ws.Pinned, b.ws.Pinned),
+			compareBoolDesc(a.ws.IsMain, b.ws.IsMain),
+			b.ts.Compare(a.ts),
+			strings.Compare(a.ws.ID, b.ws.ID),
+		)
 	})
 	for i := range buf {
 		list[i] = buf[i].ws
@@ -1305,52 +1297,50 @@ func parseDigits2(s string, off int) (int, bool) {
 	return int(a)*10 + int(b), true
 }
 
-func parseTimestamp(raw string) time.Time {
-	s := strings.TrimSpace(raw)
-	if len(s) >= 20 && s[4] == '-' && s[7] == '-' && (s[10] == 'T' || s[10] == 't') &&
-		s[13] == ':' && s[16] == ':' && (s[len(s)-1] == 'Z' || s[len(s)-1] == 'z') {
-		y1, ok1 := parseDigits2(s, 0)
-		y2, ok2 := parseDigits2(s, 2)
-		mon, ok3 := parseDigits2(s, 5)
-		day, ok4 := parseDigits2(s, 8)
-		hr, ok5 := parseDigits2(s, 11)
-		mn, ok6 := parseDigits2(s, 14)
-		sec, ok7 := parseDigits2(s, 17)
-		if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 &&
-			mon >= 1 && mon <= 12 && day >= 1 && day <= 31 && hr <= 23 && mn <= 59 && sec <= 59 {
-			nsec := 0
-			validFrac := true
-			if len(s) > 20 {
-				if s[19] != '.' || len(s) == 21 {
-					validFrac = false
-				} else {
-					frac := s[20 : len(s)-1]
-					if len(frac) > 9 {
-						validFrac = false
-					} else {
-						mult := 100000000
-						for i := 0; i < len(frac); i++ {
-							d := frac[i] - '0'
-							if d > 9 {
-								validFrac = false
-								break
-							}
-							nsec += int(d) * mult
-							mult /= 10
-						}
-					}
-				}
+func parseRFC3339UTC(s string) (time.Time, bool) {
+	if len(s) < 20 || s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != 't') ||
+		s[13] != ':' || s[16] != ':' || (s[len(s)-1] != 'Z' && s[len(s)-1] != 'z') {
+		return time.Time{}, false
+	}
+	y1, ok1 := parseDigits2(s, 0)
+	y2, ok2 := parseDigits2(s, 2)
+	mon, ok3 := parseDigits2(s, 5)
+	day, ok4 := parseDigits2(s, 8)
+	hr, ok5 := parseDigits2(s, 11)
+	mn, ok6 := parseDigits2(s, 14)
+	sec, ok7 := parseDigits2(s, 17)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 ||
+		mon < 1 || mon > 12 || day < 1 || day > 31 || hr > 23 || mn > 59 || sec > 59 {
+		return time.Time{}, false
+	}
+	nsec := 0
+	if len(s) > 20 {
+		frac := s[20 : len(s)-1]
+		if s[19] != '.' || len(frac) == 0 || len(frac) > 9 {
+			return time.Time{}, false
+		}
+		for i, mult := 0, 100_000_000; i < len(frac); i, mult = i+1, mult/10 {
+			d := frac[i] - '0'
+			if d > 9 {
+				return time.Time{}, false
 			}
-			if validFrac {
-				t := time.Date(y1*100+y2, time.Month(mon), day, hr, mn, sec, nsec, time.UTC)
-				if int(t.Month()) == mon && t.Day() == day {
-					return t
-				}
-			}
+			nsec += int(d) * mult
 		}
 	}
+	t := time.Date(y1*100+y2, time.Month(mon), day, hr, mn, sec, nsec, time.UTC)
+	if int(t.Month()) != mon || t.Day() != day {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func parseTimestamp(raw string) time.Time {
+	s := strings.TrimSpace(raw)
 	if s == "" {
 		return time.Time{}
+	}
+	if ts, ok := parseRFC3339UTC(s); ok {
+		return ts
 	}
 	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return ts.UTC()

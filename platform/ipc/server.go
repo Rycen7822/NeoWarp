@@ -144,21 +144,10 @@ type desktopBinding struct {
 
 type notifyItem struct {
 	raw      []byte
-	pooled   *rpcv1.EncodedFrame
 	releaser interface{ Release() }
 }
 
-func (it notifyItem) bytes() []byte {
-	if it.pooled != nil {
-		return it.pooled.Bytes()
-	}
-	return it.raw
-}
-
 func (it notifyItem) release() {
-	if it.pooled != nil {
-		it.pooled.Release()
-	}
 	if it.releaser != nil {
 		it.releaser.Release()
 	}
@@ -806,7 +795,7 @@ func (s *Server) PublishEvent(topic, eventType string, payload any) (uint64, err
 		s.eventSeq.Store(seq)
 		if len(targets) == 0 {
 			frame.Release()
-		} else if tryEnqueueNotificationItem(targets[0], notifyItem{pooled: frame}) {
+		} else if tryEnqueueNotificationItem(targets[0], notifyItem{raw: frame.Bytes(), releaser: frame}) {
 			overflowed = append(overflowed, targets[0])
 		}
 		s.eventMu.Unlock()
@@ -925,7 +914,7 @@ func (s *Server) NotifyTopic(topic, method string, params any) error {
 		if err != nil {
 			return err
 		}
-		s.enqueueNotificationItem(targets[0], notifyItem{pooled: frame})
+		s.enqueueNotificationItem(targets[0], notifyItem{raw: frame.Bytes(), releaser: frame})
 		return nil
 	}
 	frame, err := s.encodeNotification(method, params)
@@ -1000,7 +989,7 @@ func (s *Server) NotifyConn(sc *Conn, method string, params any) error {
 	if err != nil {
 		return err
 	}
-	s.enqueueNotificationItem(sc, notifyItem{pooled: frame})
+	s.enqueueNotificationItem(sc, notifyItem{raw: frame.Bytes(), releaser: frame})
 	return nil
 }
 
@@ -1145,7 +1134,7 @@ func (s *Server) runConnWriter(sc *Conn) {
 			return
 		case item := <-sc.notifyCh:
 			if len(sc.notifyCh) == 0 {
-				err := s.writeRawFrame(sc, item.bytes())
+				err := s.writeRawFrame(sc, item.raw)
 				item.release()
 				if err != nil {
 					sc.close()
@@ -1153,12 +1142,12 @@ func (s *Server) runConnWriter(sc *Conn) {
 				}
 				continue
 			}
-			batch = append(batch[:0], item.bytes()...)
+			batch = append(batch[:0], item.raw...)
 			item.release()
 			for len(batch) < maxBatchBytes {
 				select {
 				case next := <-sc.notifyCh:
-					batch = append(batch, next.bytes()...)
+					batch = append(batch, next.raw...)
 					next.release()
 				default:
 					goto flushBatch
@@ -1223,7 +1212,7 @@ func (s *Server) NotifyConnFrame(conn *Conn, frame *rpcv1.EncodedFrame) error {
 		frame.Release()
 		return nil
 	}
-	s.enqueueNotificationItem(conn, notifyItem{pooled: frame})
+	s.enqueueNotificationItem(conn, notifyItem{raw: frame.Bytes(), releaser: frame})
 	return nil
 }
 

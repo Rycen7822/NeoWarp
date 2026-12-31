@@ -1207,78 +1207,57 @@ func compareNodeOrder(aIsDir bool, aName string, bIsDir bool, bName string) int 
 	return strings.Compare(aName, bName)
 }
 
-func findSortedNode(nodes []*treeNode, isDir bool, name string) int {
-	lo, hi := 0, len(nodes)
-	for lo < hi {
-		mid := int(uint(lo+hi) >> 1)
-		cmp := compareNodeOrder(nodes[mid].isDir, nodes[mid].name, isDir, name)
-		if cmp < 0 {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
+func matchSortedEntry(nodes []*treeNode, seen []bool, cursor *int, isDir bool, name string) int {
+	if c := *cursor; c < len(nodes) && nodes[c].name == name && !seen[c] {
+		*cursor = c + 1
+		return c
 	}
-	if lo < len(nodes) && nodes[lo].isDir == isDir && nodes[lo].name == name {
-		return lo
+	idx, ok := slices.BinarySearchFunc(nodes, name, func(n *treeNode, target string) int {
+		return compareNodeOrder(n.isDir, n.name, isDir, target)
+	})
+	if !ok || seen[idx] {
+		return -1
 	}
-	return -1
+	return idx
 }
 
 func dirEntriesMatchNodes(entries []DirEntry, prev []*treeNode) bool {
-	validCount := 0
-	for _, ent := range entries {
-		name := strings.TrimSpace(ent.Name)
-		if name == "" || name == "." || name == ".." {
-			continue
-		}
-		validCount++
-	}
-	if validCount != len(prev) {
+	if len(entries) < len(prev) {
 		return false
-	}
-	if validCount == 0 {
-		return true
 	}
 	numDirs := 0
 	for numDirs < len(prev) && prev[numDirs].isDir {
 		numDirs++
 	}
 	var stackSeen [512]bool
-	var seen []bool
+	seen := stackSeen[:0]
 	if len(prev) <= len(stackSeen) {
 		seen = stackSeen[:len(prev)]
 	} else {
 		seen = make([]bool, len(prev))
 	}
-	dirCursor := 0
-	fileCursor := numDirs
+	dirCursor, fileCursor, matched := 0, 0, 0
 	for _, ent := range entries {
 		name := strings.TrimSpace(ent.Name)
 		if name == "" || name == "." || name == ".." {
 			continue
 		}
+		if matched == len(prev) {
+			return false
+		}
 		idx := -1
 		if ent.IsDir {
-			if dirCursor < numDirs && prev[dirCursor].name == name && !seen[dirCursor] {
-				idx = dirCursor
-				dirCursor++
-			} else {
-				idx = findSortedNode(prev[:numDirs], true, name)
-			}
-		} else {
-			if fileCursor < len(prev) && prev[fileCursor].name == name && !seen[fileCursor] {
-				idx = fileCursor
-				fileCursor++
-			} else if relIdx := findSortedNode(prev[numDirs:], false, name); relIdx >= 0 {
-				idx = numDirs + relIdx
-			}
+			idx = matchSortedEntry(prev[:numDirs], seen[:numDirs], &dirCursor, true, name)
+		} else if rel := matchSortedEntry(prev[numDirs:], seen[numDirs:], &fileCursor, false, name); rel >= 0 {
+			idx = numDirs + rel
 		}
-		if idx < 0 || seen[idx] {
+		if idx < 0 {
 			return false
 		}
 		seen[idx] = true
+		matched++
 	}
-	return true
+	return matched == len(prev)
 }
 
 func hasChildDir(entries []DirEntry, name string) bool {
@@ -2096,6 +2075,20 @@ func (m *TreeModel) rebuildFlatOnlyLocked() {
 	m.walkAndBuildLocked(false)
 }
 
+func (m *TreeModel) makeVisibleRow(n *treeNode, depth int, expanded bool) VisibleRow {
+	return VisibleRow{
+		Path:        n.path,
+		FullPath:    n.fullPath,
+		Name:        n.name,
+		Depth:       depth,
+		IsDir:       n.isDir,
+		Expanded:    expanded,
+		Loading:     n.isDir && m.loadingDirs[n.path],
+		HasChildren: n.isDir && (!n.loaded || len(n.children) > 0),
+		Category:    n.category,
+	}
+}
+
 func (m *TreeModel) walkAndBuildLocked(indexAll bool) {
 	queryLower := strings.ToLower(m.filterQuery)
 	if queryLower == "" {
@@ -2105,17 +2098,7 @@ func (m *TreeModel) walkAndBuildLocked(indexAll bool) {
 				if indexAll {
 					m.byPath[n.path] = n
 				}
-				m.flat = append(m.flat, VisibleRow{
-					Path:        n.path,
-					FullPath:    n.fullPath,
-					Name:        n.name,
-					Depth:       depth,
-					IsDir:       n.isDir,
-					Expanded:    n.expanded,
-					Loading:     n.isDir && m.loadingDirs[n.path],
-					HasChildren: n.isDir && (!n.loaded || len(n.children) > 0),
-					Category:    n.category,
-				})
+				m.flat = append(m.flat, m.makeVisibleRow(n, depth, n.expanded))
 				if n.isDir && n.expanded && len(n.children) > 0 {
 					walk(n.children, depth+1)
 				}
@@ -2136,17 +2119,7 @@ func (m *TreeModel) walkAndBuildLocked(indexAll bool) {
 			}
 			selfMatch := containsFold(n.path, queryLower, queryASCII)
 			insertAt := len(m.flat)
-			m.flat = append(m.flat, VisibleRow{
-				Path:        n.path,
-				FullPath:    n.fullPath,
-				Name:        n.name,
-				Depth:       depth,
-				IsDir:       n.isDir,
-				Expanded:    n.isDir && len(n.children) > 0,
-				Loading:     n.isDir && m.loadingDirs[n.path],
-				HasChildren: n.isDir && (!n.loaded || len(n.children) > 0),
-				Category:    n.category,
-			})
+			m.flat = append(m.flat, m.makeVisibleRow(n, depth, n.isDir && len(n.children) > 0))
 			childMatch := false
 			if n.isDir && len(n.children) > 0 {
 				childMatch = walkFiltered(n.children, depth+1)
@@ -2160,6 +2133,13 @@ func (m *TreeModel) walkAndBuildLocked(indexAll bool) {
 		return anyMatch
 	}
 	walkFiltered(m.root.children, 0)
+}
+
+func lowerASCIIByte(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
 }
 
 func isASCII(s string) bool {
@@ -2177,36 +2157,21 @@ func containsFold(s, lowerNeedle string, needleASCII bool) bool {
 		return true
 	}
 	if !needleASCII {
-		if strings.Contains(s, lowerNeedle) {
-			return true
-		}
-		return strings.Contains(strings.ToLower(s), lowerNeedle)
+		return strings.Contains(s, lowerNeedle) || strings.Contains(strings.ToLower(s), lowerNeedle)
 	}
 	if len(s) < n {
 		return false
 	}
 	first := lowerNeedle[0]
-	limit := len(s) - n
-	for i := 0; i <= limit; i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != first {
+	for i := 0; i <= len(s)-n; i++ {
+		if lowerASCIIByte(s[i]) != first {
 			continue
 		}
-		match := true
-		for j := 1; j < n; j++ {
-			sc := s[i+j]
-			if sc >= 'A' && sc <= 'Z' {
-				sc += 'a' - 'A'
-			}
-			if sc != lowerNeedle[j] {
-				match = false
-				break
-			}
+		j := 1
+		for j < n && lowerASCIIByte(s[i+j]) == lowerNeedle[j] {
+			j++
 		}
-		if match {
+		if j == n {
 			return true
 		}
 	}
@@ -2271,21 +2236,9 @@ func compareFoldName(a, b string) int {
 	for i := 0; i < n; i++ {
 		ca, cb := a[i], b[i]
 		if ca >= 0x80 || cb >= 0x80 {
-			la, lb := strings.ToLower(a), strings.ToLower(b)
-			if la < lb {
-				return -1
-			}
-			if la > lb {
-				return 1
-			}
-			return 0
+			return strings.Compare(strings.ToLower(a), strings.ToLower(b))
 		}
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
+		ca, cb = lowerASCIIByte(ca), lowerASCIIByte(cb)
 		if ca != cb {
 			if ca < cb {
 				return -1

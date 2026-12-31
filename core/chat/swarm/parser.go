@@ -107,6 +107,57 @@ func lookupTranscriptPrefixCheckpoint(
 	return best, found
 }
 
+func evictOldestCacheEntry[V any](entries map[string]V, seq func(V) uint64) {
+	var oldestKey string
+	var oldestSeq uint64
+	for k, v := range entries {
+		if s := seq(v); oldestKey == "" || s < oldestSeq {
+			oldestKey = k
+			oldestSeq = s
+		}
+	}
+	if oldestKey != "" {
+		delete(entries, oldestKey)
+	}
+}
+
+func matchesFileTailAt(f *os.File, offset int64, tail []byte) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	if offset < int64(len(tail)) {
+		return false
+	}
+	var tb [32]byte
+	n, _ := f.ReadAt(tb[:len(tail)], offset-int64(len(tail)))
+	return n == len(tail) && bytes.Equal(tb[:len(tail)], tail)
+}
+
+func readBoundedJSONLLine(
+	r *bufio.Reader, scratch []byte, maxBytes int,
+) (line, nextScratch []byte, n int64, hasNewline bool, err error) {
+	frag, rerr := r.ReadSlice('\n')
+	n = int64(len(frag))
+	hasNewline = len(frag) > 0 && frag[len(frag)-1] == '\n'
+	if !errors.Is(rerr, bufio.ErrBufferFull) {
+		return bytes.TrimSpace(frag), scratch, n, hasNewline, rerr
+	}
+	scratch = append(scratch[:0], frag...)
+	for {
+		more, merr := r.ReadSlice('\n')
+		n += int64(len(more))
+		if len(more) > 0 && more[len(more)-1] == '\n' {
+			hasNewline = true
+		}
+		if len(scratch)+len(more) <= maxBytes {
+			scratch = append(scratch, more...)
+		}
+		if !errors.Is(merr, bufio.ErrBufferFull) {
+			return bytes.TrimSpace(scratch), scratch, n, hasNewline, merr
+		}
+	}
+}
+
 func saveTranscriptPrefixCheckpoints(
 	path string, head []byte, fileSize int64, cps []transcriptStepCheckpoint,
 ) {
@@ -124,17 +175,9 @@ func saveTranscriptPrefixCheckpoints(
 	}
 	if _, exists := workerTranscriptPrefixCache.entries[path]; !exists &&
 		len(workerTranscriptPrefixCache.entries) >= maxWorkerTranscriptPrefixCacheEntries {
-		var oldestKey string
-		var oldestSeq uint64
-		for k, v := range workerTranscriptPrefixCache.entries {
-			if oldestKey == "" || v.usedSeq < oldestSeq {
-				oldestKey = k
-				oldestSeq = v.usedSeq
-			}
-		}
-		if oldestKey != "" {
-			delete(workerTranscriptPrefixCache.entries, oldestKey)
-		}
+		evictOldestCacheEntry(workerTranscriptPrefixCache.entries, func(v *workerTranscriptPrefixEntry) uint64 {
+			return v.usedSeq
+		})
 	}
 	ent := &workerTranscriptPrefixEntry{
 		headLen:     len(head),
@@ -928,31 +971,34 @@ func buildKnownMembersSig(knownMembers map[string]bool) string {
 	return strings.Join(names, "\x00")
 }
 
-func cloneBoardPosts(posts []Post) []Post {
-	return slices.Clone(posts)
+func lookupBoardPostsCache(
+	path, knownSig string, head []byte, fileSize, modNano int64,
+) (boardPostsCacheEntry, bool) {
+	boardPostsCache.mu.Lock()
+	defer boardPostsCache.mu.Unlock()
+	ent := boardPostsCache.entries[path]
+	if ent == nil || ent.knownSig != knownSig || ent.headLen != len(head) ||
+		!bytes.Equal(ent.head64[:ent.headLen], head) || ent.offset <= 0 ||
+		!(fileSize > ent.offset || (fileSize == ent.offset && modNano == ent.modNano)) {
+		return boardPostsCacheEntry{}, false
+	}
+	boardPostsCache.seq++
+	ent.usedSeq = boardPostsCache.seq
+	return *ent, true
 }
 
 func saveBoardPostsCache(
 	path, knownSig string,
-	head []byte,
-	tail []byte,
+	head, tail []byte,
 	offset, modNano int64,
 	posts []Post,
 ) {
 	boardPostsCache.mu.Lock()
 	defer boardPostsCache.mu.Unlock()
 	if _, exists := boardPostsCache.entries[path]; !exists && len(boardPostsCache.entries) >= maxBoardPostsCacheEntries {
-		var oldestKey string
-		var oldestSeq uint64
-		for k, v := range boardPostsCache.entries {
-			if oldestKey == "" || v.usedSeq < oldestSeq {
-				oldestKey = k
-				oldestSeq = v.usedSeq
-			}
-		}
-		if oldestKey != "" {
-			delete(boardPostsCache.entries, oldestKey)
-		}
+		evictOldestCacheEntry(boardPostsCache.entries, func(v *boardPostsCacheEntry) uint64 {
+			return v.usedSeq
+		})
 	}
 	ent := &boardPostsCacheEntry{
 		knownSig: knownSig,
@@ -960,7 +1006,7 @@ func saveBoardPostsCache(
 		tailLen:  len(tail),
 		offset:   offset,
 		modNano:  modNano,
-		posts:    cloneBoardPosts(posts),
+		posts:    slices.Clone(posts),
 	}
 	copy(ent.head64[:], head)
 	copy(ent.tail32[:], tail)
@@ -992,61 +1038,19 @@ func readBoardPosts(path string, knownMembers map[string]bool) []Post {
 	var headBuf [64]byte
 	headLen, _ := f.ReadAt(headBuf[:], 0)
 
-	var (
-		basePosts []Post
-		startOff  int64
-		candEnt   *boardPostsCacheEntry
-		candOff   int64
-		candTail  [32]byte
-		candTLen  int
-		candPosts []Post
-	)
-	boardPostsCache.mu.Lock()
-	if ent := boardPostsCache.entries[path]; ent != nil &&
-		ent.knownSig == knownSig &&
-		ent.headLen == headLen &&
-		bytes.Equal(ent.head64[:headLen], headBuf[:headLen]) &&
-		ent.offset > 0 &&
-		(fileSize > ent.offset || (fileSize == ent.offset && modNano == ent.modNano)) {
-		boardPostsCache.seq++
-		ent.usedSeq = boardPostsCache.seq
-		candEnt = ent
-		candOff = ent.offset
-		candTail = ent.tail32
-		candTLen = ent.tailLen
-		candPosts = ent.posts
-	}
-	boardPostsCache.mu.Unlock()
-
-	if candEnt != nil {
-		tailMatch := candTLen == 0
-		if candTLen > 0 && candOff >= int64(candTLen) {
-			var tb [32]byte
-			if n, _ := f.ReadAt(tb[:candTLen], candOff-int64(candTLen)); n == candTLen &&
-				bytes.Equal(tb[:candTLen], candTail[:candTLen]) {
-				tailMatch = true
-			}
-		}
-		if tailMatch {
-			if fileSize == candOff {
-				return cloneBoardPosts(candPosts)
-			}
-			basePosts = cloneBoardPosts(candPosts)
-			startOff = candOff
-		}
-	}
-
-	if startOff > 0 {
-		if _, err := f.Seek(startOff, io.SeekStart); err != nil {
-			startOff = 0
-			basePosts = nil
-		}
-	}
-
 	var out []Post
-	if len(basePosts) > 0 {
-		out = basePosts
-	} else {
+	var startOff int64
+	if cand, ok := lookupBoardPostsCache(path, knownSig, headBuf[:headLen], fileSize, modNano); ok &&
+		matchesFileTailAt(f, cand.offset, cand.tail32[:cand.tailLen]) {
+		if fileSize == cand.offset {
+			return slices.Clone(cand.posts)
+		}
+		if _, err := f.Seek(cand.offset, io.SeekStart); err == nil {
+			out = slices.Clone(cand.posts)
+			startOff = cand.offset
+		}
+	}
+	if out == nil {
 		initCap := min(max(int(fileSize/320), 16), 32768)
 		out = make([]Post, 0, initCap)
 	}
@@ -1069,30 +1073,9 @@ func readBoardPosts(path string, knownMembers map[string]bool) []Post {
 	lineScratch := (*bp)[:0]
 
 	for {
-		frag, rerr := reader.ReadSlice('\n')
-		curOff += int64(len(frag))
-		hasNewline := len(frag) > 0 && frag[len(frag)-1] == '\n'
-		var rawLine []byte
-		if errors.Is(rerr, bufio.ErrBufferFull) {
-			lineScratch = append(lineScratch[:0], frag...)
-			for {
-				more, merr := reader.ReadSlice('\n')
-				curOff += int64(len(more))
-				if len(more) > 0 && more[len(more)-1] == '\n' {
-					hasNewline = true
-				}
-				if len(lineScratch)+len(more) <= maxBoardLineBytes {
-					lineScratch = append(lineScratch, more...)
-				}
-				if !errors.Is(merr, bufio.ErrBufferFull) {
-					rerr = merr
-					break
-				}
-			}
-			rawLine = bytes.TrimSpace(lineScratch)
-		} else {
-			rawLine = bytes.TrimSpace(frag)
-		}
+		rawLine, nextScratch, n, hasNewline, rerr := readBoundedJSONLLine(reader, lineScratch, maxBoardLineBytes)
+		lineScratch = nextScratch
+		curOff += n
 		if len(rawLine) > 0 {
 			var raw diskBoardPost
 			if json.Unmarshal(rawLine, &raw) == nil {
@@ -1119,16 +1102,16 @@ func readBoardPosts(path string, knownMembers map[string]bool) []Post {
 			break
 		}
 	}
+	if cap(lineScratch) <= 256<<10 {
+		*bp = lineScratch[:0]
+	}
 
 	if completeOff > 0 {
 		var tailBuf [32]byte
-		tailLen := 0
-		tStart := completeOff - 32
-		if tStart < 0 {
-			tStart = 0
-		}
-		if n, _ := f.ReadAt(tailBuf[:completeOff-tStart], tStart); n > 0 {
-			tailLen = n
+		tStart := max(int64(0), completeOff-32)
+		tailLen, _ := f.ReadAt(tailBuf[:completeOff-tStart], tStart)
+		if tailLen < 0 {
+			tailLen = 0
 		}
 		saveBoardPostsCache(path, knownSig, headBuf[:headLen], tailBuf[:tailLen], completeOff, modNano, out[:completeCount])
 	}
@@ -1218,23 +1201,14 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 	var recordedCPs []transcriptStepCheckpoint
 	usedCheckpoint := false
 
-	if cp, ok := lookupTranscriptPrefixCheckpoint(path, headBuf[:headLen], fileSize, afterStep); ok && cp.offset > 0 {
-		tailMatch := cp.tailLen == 0
-		if cp.tailLen > 0 && cp.offset >= int64(cp.tailLen) {
-			var tb [32]byte
-			if n, _ := f.ReadAt(tb[:cp.tailLen], cp.offset-int64(cp.tailLen)); n == cp.tailLen &&
-				bytes.Equal(tb[:cp.tailLen], cp.tail32[:cp.tailLen]) {
-				tailMatch = true
-			}
-		}
-		if tailMatch {
-			if _, serr := f.Seek(cp.offset, io.SeekStart); serr == nil {
-				curOffset = cp.offset
-				page.Model = cp.model
-				page.Usage = cp.usage
-				lastStep = cp.lastStep
-				usedCheckpoint = true
-			}
+	if cp, ok := lookupTranscriptPrefixCheckpoint(path, headBuf[:headLen], fileSize, afterStep); ok &&
+		cp.offset > 0 && matchesFileTailAt(f, cp.offset, cp.tail32[:cp.tailLen]) {
+		if _, serr := f.Seek(cp.offset, io.SeekStart); serr == nil {
+			curOffset = cp.offset
+			page.Model = cp.model
+			page.Usage = cp.usage
+			lastStep = cp.lastStep
+			usedCheckpoint = true
 		}
 	}
 
@@ -1262,26 +1236,9 @@ func ReadWorkerTranscript(appDataRoot, workerConvID string, afterStep, limit int
 	lineScratch := (*bp)[:0]
 	for {
 		lineStart := curOffset
-		frag, rerr := reader.ReadSlice('\n')
-		curOffset += int64(len(frag))
-		var rawLine []byte
-		if errors.Is(rerr, bufio.ErrBufferFull) {
-			lineScratch = append(lineScratch[:0], frag...)
-			for {
-				more, merr := reader.ReadSlice('\n')
-				curOffset += int64(len(more))
-				if len(lineScratch)+len(more) <= maxBoardLineBytes {
-					lineScratch = append(lineScratch, more...)
-				}
-				if !errors.Is(merr, bufio.ErrBufferFull) {
-					rerr = merr
-					break
-				}
-			}
-			rawLine = bytes.TrimSpace(lineScratch)
-		} else {
-			rawLine = bytes.TrimSpace(frag)
-		}
+		rawLine, nextScratch, n, _, rerr := readBoundedJSONLLine(reader, lineScratch, maxBoardLineBytes)
+		lineScratch = nextScratch
+		curOffset += n
 		if len(rawLine) == 0 {
 			if rerr != nil {
 				break

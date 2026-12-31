@@ -301,17 +301,8 @@ func (c *avatarCache) onContextGC(wp weak.Pointer[ui.Context], nowMS int64) {
 }
 
 func (c *avatarCache) pruneStaleLocked(nowMS, ttlMS int64) {
-	cutoff := nowMS - ttlMS
-	for k, v := range c.sprites {
-		if v.lastTouchMS < cutoff {
-			delete(c.sprites, k)
-		}
-	}
-	for k, v := range c.actors {
-		if v.lastTouchMS < cutoff {
-			delete(c.actors, k)
-		}
-	}
+	pruneStaleMap(c.sprites, nowMS, ttlMS, 0, func(v *spriteSlot) int64 { return v.lastTouchMS })
+	pruneStaleMap(c.actors, nowMS, ttlMS, 0, func(v *avatarActor) int64 { return v.lastTouchMS })
 }
 
 func (c *avatarCache) pruneOnPanelUnmount(nowMS int64) {
@@ -368,8 +359,8 @@ func framePoseSignature(f bloub.Frame, cssSize float32) uint64 {
 	return h
 }
 
-func sweepStale[K comparable, V any](m map[K]V, nowMS, ttlMS int64, touchMS func(V) int64) {
-	if len(m) < staleSweepThreshold {
+func pruneStaleMap[K comparable, V any](m map[K]V, nowMS, ttlMS int64, minLen int, touchMS func(V) int64) {
+	if len(m) < minLen {
 		return
 	}
 	cutoff := nowMS - ttlMS
@@ -422,7 +413,7 @@ func (c *avatarCache) renderSpritePaused(
 
 	actor := c.actors[key]
 	if actor == nil {
-		sweepStale(c.actors, nowMS, staleAvatarTTLMS, func(v *avatarActor) int64 { return v.lastTouchMS })
+		pruneStaleMap(c.actors, nowMS, staleAvatarTTLMS, staleSweepThreshold, func(v *avatarActor) int64 { return v.lastTouchMS })
 		if len(c.actors) >= maxCachedActors {
 			evictOldest(c.actors, func(v *avatarActor) int64 { return v.lastTouchMS })
 		}
@@ -434,7 +425,7 @@ func (c *avatarCache) renderSpritePaused(
 	sk := spriteKey{member: key, pxSize: pxSize, dark: dark, retired: av.retired}
 	slot := c.sprites[sk]
 	if slot == nil {
-		sweepStale(c.sprites, nowMS, staleAvatarTTLMS, func(v *spriteSlot) int64 { return v.lastTouchMS })
+		pruneStaleMap(c.sprites, nowMS, staleAvatarTTLMS, staleSweepThreshold, func(v *spriteSlot) int64 { return v.lastTouchMS })
 		if len(c.sprites) >= maxCachedSprites {
 			evictOldest(c.sprites, func(v *spriteSlot) int64 { return v.lastTouchMS })
 		}
@@ -518,10 +509,12 @@ func quantizeAvatarPixels(drawSize, scale float32) int {
 	return px + (px & 1)
 }
 
+func alwaysUnpaused() bool { return false }
+
 func bindWindowMotionPause(el ui.Element) func() bool {
 	c := ui.Current()
 	if c == nil {
-		return nil
+		return alwaysUnpaused
 	}
 	swarmAvatars.registerContext(c)
 	active := c.WindowActive()
@@ -603,8 +596,7 @@ func renderMemberAvatarBox(t kit.Tokens, m swarmcore.Member, size float32, showB
 	box := ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
 	isPaused := bindWindowMotionPause(box)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		paused := isPaused != nil && isPaused()
-		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, m.Name, av, showBadge, paused)
+		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, m.Name, av, showBadge, isPaused())
 	})
 }
 
@@ -617,8 +609,7 @@ func renderReactiveAvatarBox(t kit.Tokens, st *PanelState, name string, size flo
 	isPaused := bindWindowMotionPause(box)
 	ui.Watch(stateMemo.Get, func(_, _ memberAvatarState) { box.Repaint() })
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		paused := isPaused != nil && isPaused()
-		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, stateMemo.Peek(), showBadge, paused)
+		paintAvatarResolved(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, stateMemo.Peek(), showBadge, isPaused())
 	})
 }
 
@@ -648,7 +639,7 @@ func renderAllTeamAvatarBox(t kit.Tokens, members []swarmcore.Member, size float
 		if len(picks) == 0 {
 			return
 		}
-		paused := isPaused != nil && isPaused()
+		paused := isPaused()
 		half := (min(r.W, r.H) - 6) / 2
 		for i, m := range picks {
 			cx := r.X + 3 + half/2 + float32(i%2)*half

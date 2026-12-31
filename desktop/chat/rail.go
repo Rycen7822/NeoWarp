@@ -58,6 +58,13 @@ func NewOutlineEntry(messageID string, seq int64, role Role, rawText string, cre
 	}
 }
 
+type rowOutlineCache struct {
+	source  string
+	title   string
+	preview string
+	valid   bool
+}
+
 func outlineEntryFromUserRow(r *MessageRow, seq int64) OutlineEntry {
 	raw := r.Text.Peek()
 	var createdUnix int64
@@ -65,27 +72,22 @@ func outlineEntryFromUserRow(r *MessageRow, seq int64) OutlineEntry {
 		createdUnix = r.CreatedAt.UTC().Unix()
 	}
 	r.textMu.Lock()
-	if r.outlineCached && r.outlineSource == raw {
-		title := r.outlineTitle
-		prev := r.outlinePreview
-		r.textMu.Unlock()
+	c := r.outlineCache
+	r.textMu.Unlock()
+	if c.valid && c.source == raw {
 		return OutlineEntry{
 			MessageID:     r.ID,
 			Sequence:      seq,
 			Role:          r.Role,
-			Title:         title,
-			Preview:       prev,
+			Title:         c.title,
+			Preview:       c.preview,
 			CreatedAtUnix: createdUnix,
 		}
 	}
-	r.textMu.Unlock()
 
 	ent := NewOutlineEntry(r.ID, seq, r.Role, raw, r.CreatedAt)
 	r.textMu.Lock()
-	r.outlineSource = raw
-	r.outlineTitle = ent.Title
-	r.outlinePreview = ent.Preview
-	r.outlineCached = true
+	r.outlineCache = rowOutlineCache{source: raw, title: ent.Title, preview: ent.Preview, valid: true}
 	r.textMu.Unlock()
 	return ent
 }
@@ -546,14 +548,23 @@ func renderMessageRail(
 
 	focusedSel := ui.NewSelector(focusedIdx)
 	hoveredSel := ui.NewSelector(hoveredIdx)
-	tickStyleExpActive := s.Of(s.Width(20), s.Background(ct.FgBase))
-	tickStyleExpIdle := s.Of(s.Width(12), s.Background(ct.FgBase.Alpha(0.50)))
-	tickStyleColActive := s.Of(s.Width(10), s.Background(ct.FgBase.Alpha(0.30)))
-	tickStyleColIdle := s.Of(s.Width(8), s.Background(ct.FgBase.Alpha(0.18)))
-	tickStyleExpActiveAnim := s.Of(railTickMotionAttr, tickStyleExpActive)
-	tickStyleExpIdleAnim := s.Of(railTickMotionAttr, tickStyleExpIdle)
-	tickStyleColActiveAnim := s.Of(railTickMotionAttr, tickStyleColActive)
-	tickStyleColIdleAnim := s.Of(railTickMotionAttr, tickStyleColIdle)
+	baseTickStyles := [2][2]s.Attr{
+		{
+			s.Of(s.Width(8), s.Background(ct.FgBase.Alpha(0.18))),
+			s.Of(s.Width(10), s.Background(ct.FgBase.Alpha(0.30))),
+		},
+		{
+			s.Of(s.Width(12), s.Background(ct.FgBase.Alpha(0.50))),
+			s.Of(s.Width(20), s.Background(ct.FgBase)),
+		},
+	}
+	var tickStyles [2][2][2]s.Attr
+	for e := range 2 {
+		for a := range 2 {
+			tickStyles[e][a][0] = baseTickStyles[e][a]
+			tickStyles[e][a][1] = s.Of(railTickMotionAttr, baseTickStyles[e][a])
+		}
+	}
 	tickHitStyle := s.Of(
 		s.Width(24),
 		s.Height(11),
@@ -717,31 +728,17 @@ func renderMessageRail(
 						ui.Box().Label("Rail tick "+it.msgID).Style(
 							tickBarStaticStyle,
 							s.Dynamic(func() s.Attr {
-								noAnim := railKeyStep.Get()
-								exp := railExpanded.Get()
-								active := focusedSel.Is(tickIdx) || hoveredSel.Is(tickIdx)
-								if exp {
-									if active {
-										if noAnim {
-											return tickStyleExpActive
-										}
-										return tickStyleExpActiveAnim
-									}
-									if noAnim {
-										return tickStyleExpIdle
-									}
-									return tickStyleExpIdleAnim
+								e, a, anim := 0, 0, 0
+								if railExpanded.Get() {
+									e = 1
 								}
-								if active {
-									if noAnim {
-										return tickStyleColActive
-									}
-									return tickStyleColActiveAnim
+								if focusedSel.Is(tickIdx) || hoveredSel.Is(tickIdx) {
+									a = 1
 								}
-								if noAnim {
-									return tickStyleColIdle
+								if !railKeyStep.Get() {
+									anim = 1
 								}
-								return tickStyleColIdleAnim
+								return tickStyles[e][a][anim]
 							}),
 						)
 					})

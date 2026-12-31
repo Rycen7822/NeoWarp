@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -709,32 +710,26 @@ func (s *CardKitService) touchCardLocked(cardID string) {
 		id string
 		at time.Time
 	}
-	ages := make([]cardAge, 0, len(s.cardLastUsed))
+	ages := make([]cardAge, 0, len(s.cardLastUsed)-1)
 	for id, at := range s.cardLastUsed {
-		if id == cardID {
-			continue
+		if id != cardID {
+			ages = append(ages, cardAge{id: id, at: at})
 		}
-		ages = append(ages, cardAge{id: id, at: at})
 	}
-	for len(s.cardLastUsed) > evictTrackedCardsTo && len(ages) > 0 {
-		oldestIdx := 0
-		for i := 1; i < len(ages); i++ {
-			if ages[i].at.Before(ages[oldestIdx].at) {
-				oldestIdx = i
-			}
+	slices.SortFunc(ages, func(a, b cardAge) int { return a.at.Compare(b.at) })
+	for _, cand := range ages {
+		if len(s.cardLastUsed) <= evictTrackedCardsTo {
+			break
 		}
-		cand := ages[oldestIdx].id
-		ages[oldestIdx] = ages[len(ages)-1]
-		ages = ages[:len(ages)-1]
-		if e, hasLock := s.cardLocks[cand]; hasLock {
+		if e := s.cardLocks[cand.id]; e != nil {
 			if e.refs > 0 {
 				continue
 			}
-			delete(s.cardLocks, cand)
+			delete(s.cardLocks, cand.id)
 		}
-		delete(s.cardLimiters, cand)
-		delete(s.seqHighWater, cand)
-		delete(s.cardLastUsed, cand)
+		delete(s.cardLimiters, cand.id)
+		delete(s.seqHighWater, cand.id)
+		delete(s.cardLastUsed, cand.id)
 	}
 }
 

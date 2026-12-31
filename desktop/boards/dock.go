@@ -628,23 +628,27 @@ func (d *DockState) ensureRuntime(
 
 func (d *DockState) pruneRuntimes(active []bothome.BoardRecord) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if len(d.runtimes) == 0 && len(d.pendingSnaps) == 0 {
-		d.mu.Unlock()
 		return
 	}
-	pruneBoardRuntimes(d.runtimes, active)
-	if len(d.pendingSnaps) > 0 {
-		keep := make(map[string]struct{}, len(active))
-		for _, rec := range active {
-			keep[rec.ID] = struct{}{}
-		}
-		for id := range d.pendingSnaps {
-			if _, ok := keep[id]; !ok {
-				delete(d.pendingSnaps, id)
+	keep := make(map[string]struct{}, len(active))
+	for _, rec := range active {
+		keep[rec.ID] = struct{}{}
+	}
+	for id, entry := range d.runtimes {
+		if _, ok := keep[id]; !ok {
+			if entry != nil && entry.rt != nil {
+				entry.rt.CancelInFlight()
 			}
+			delete(d.runtimes, id)
 		}
 	}
-	d.mu.Unlock()
+	for id := range d.pendingSnaps {
+		if _, ok := keep[id]; !ok {
+			delete(d.pendingSnaps, id)
+		}
+	}
 }
 
 func (d *DockState) hasRuntime(boardID string) bool {
@@ -1685,24 +1689,6 @@ func boardDisplayTitle(t kit.Tokens, board bothome.BoardRecord) string {
 		return id
 	}
 	return t.T(i18n.KeyBoardTitle)
-}
-
-func pruneBoardRuntimes(runtimes map[string]*boardRuntimeEntry, active []bothome.BoardRecord) {
-	if len(runtimes) == 0 {
-		return
-	}
-	keep := make(map[string]bool, len(active))
-	for _, b := range active {
-		keep[b.ID] = true
-	}
-	for id, entry := range runtimes {
-		if !keep[id] {
-			if entry != nil && entry.rt != nil {
-				entry.rt.CancelInFlight()
-			}
-			delete(runtimes, id)
-		}
-	}
 }
 
 func ensureBoardRuntimeLocked(

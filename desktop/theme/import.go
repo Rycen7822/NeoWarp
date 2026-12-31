@@ -127,12 +127,8 @@ func DiscoverCustomThemes(dataDir string) ([]CustomThemeEntry, error) {
 	byID := make(map[string]CustomThemeEntry)
 	var errs []error
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
-			continue
-		}
-		fullPath := filepath.Join(themesDir, entry.Name())
-		info, lerr := os.Lstat(fullPath)
-		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		fullPath, ok := regularThemeJSONPath(themesDir, entry)
+		if !ok {
 			continue
 		}
 		res, ierr := ImportThemeFile(fullPath)
@@ -140,15 +136,7 @@ func DiscoverCustomThemes(dataDir string) ([]CustomThemeEntry, error) {
 			errs = append(errs, fmt.Errorf("theme: discover %s: %w", entry.Name(), ierr))
 			continue
 		}
-		byID[res.Input.ID] = CustomThemeEntry{
-			ID:       res.Input.ID,
-			Name:     res.Input.Name,
-			Path:     fullPath,
-			IsLight:  res.Input.IsLight,
-			Input:    res.Input,
-			Palette:  res.Palette,
-			Warnings: res.Warnings,
-		}
+		byID[res.Input.ID] = customThemeEntryFromImport(fullPath, res)
 	}
 
 	if len(byID) == 0 {
@@ -201,6 +189,30 @@ func probeCustomThemeID(data []byte, sourceName string) (string, bool) {
 	return slugifyThemeID(name), true
 }
 
+func regularThemeJSONPath(themesDir string, entry os.DirEntry) (string, bool) {
+	if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
+		return "", false
+	}
+	fullPath := filepath.Join(themesDir, entry.Name())
+	info, err := os.Lstat(fullPath)
+	if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+	return fullPath, true
+}
+
+func customThemeEntryFromImport(fullPath string, res ImportResult) CustomThemeEntry {
+	return CustomThemeEntry{
+		ID:       res.Input.ID,
+		Name:     res.Input.Name,
+		Path:     fullPath,
+		IsLight:  res.Input.IsLight,
+		Input:    res.Input,
+		Palette:  res.Palette,
+		Warnings: res.Warnings,
+	}
+}
+
 func findCustomThemeByID(dataDir, targetID string) (CustomThemeEntry, bool) {
 	trimmed := strings.TrimSpace(dataDir)
 	if trimmed == "" || targetID == "" {
@@ -214,12 +226,8 @@ func findCustomThemeByID(dataDir, targetID string) (CustomThemeEntry, bool) {
 	var matched CustomThemeEntry
 	found := false
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
-			continue
-		}
-		fullPath := filepath.Join(themesDir, entry.Name())
-		info, lerr := os.Lstat(fullPath)
-		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		fullPath, ok := regularThemeJSONPath(themesDir, entry)
+		if !ok {
 			continue
 		}
 		data, rerr := os.ReadFile(fullPath)
@@ -233,15 +241,7 @@ func findCustomThemeByID(dataDir, targetID string) (CustomThemeEntry, bool) {
 		if ierr != nil || res.Input.ID != targetID {
 			continue
 		}
-		matched = CustomThemeEntry{
-			ID:       res.Input.ID,
-			Name:     res.Input.Name,
-			Path:     fullPath,
-			IsLight:  res.Input.IsLight,
-			Input:    res.Input,
-			Palette:  res.Palette,
-			Warnings: res.Warnings,
-		}
+		matched = customThemeEntryFromImport(fullPath, res)
 		found = true
 	}
 	return matched, found

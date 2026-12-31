@@ -757,14 +757,7 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 func (s *Server) emitChunkedFrame(am *attachedMirror, sessionID string, f core.MirrorFrame) bool {
 	payload := f.Payload
 	if am.binaryV2 {
-		if len(payload) <= MaxFrameChunkBytes {
-			raw, release := encodeBinaryFrameV2Pooled(
-				sessionID, f.Epoch, f.Sequence, uint8(f.Kind),
-				f.Dimensions.Cols, f.Dimensions.Rows, 0, 1, payload,
-			)
-			return s.rpc.NotifyConnPooled(am.conn, raw, release) == nil
-		}
-		total := (len(payload) + MaxFrameChunkBytes - 1) / MaxFrameChunkBytes
+		total := max(1, (len(payload)+MaxFrameChunkBytes-1)/MaxFrameChunkBytes)
 		for i := 0; i < total; i++ {
 			start := i * MaxFrameChunkBytes
 			end := min(start+MaxFrameChunkBytes, len(payload))

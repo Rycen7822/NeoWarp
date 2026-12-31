@@ -22,25 +22,17 @@ func ElidePathStart(path string, maxRunes int) string {
 	}
 	if IsASCII(path) {
 		total := len(path)
-		for i := 0; i < total-1; i++ {
-			if path[i] != '/' && path[i] != '\\' {
+		for i := max(0, total-(maxRunes-1)); i < total-1; i++ {
+			if !isPathSep(rune(path[i])) {
 				continue
 			}
-			if 1+(total-i) <= maxRunes {
-				hasNonSep := false
-				for j := i + 1; j < total; j++ {
-					if path[j] != '/' && path[j] != '\\' {
-						hasNonSep = true
-						break
-					}
-				}
-				if hasNonSep {
+			for j := i + 1; j < total; j++ {
+				if !isPathSep(rune(path[j])) {
 					return ellipsisPrefix + path[i:]
 				}
 			}
 		}
-		keep := maxRunes - 1
-		return ellipsisPrefix + path[total-keep:]
+		return ellipsisPrefix + path[total-(maxRunes-1):]
 	}
 	runes := []rune(path)
 	total := len(runes)
@@ -48,17 +40,13 @@ func ElidePathStart(path string, maxRunes int) string {
 		return path
 	}
 
-	for i := 0; i < total-1; i++ {
-		if !isPathSep(runes[i]) {
-			continue
-		}
-		if 1+(total-i) <= maxRunes && hasNonSepAfter(runes, i) {
+	for i := max(0, total-(maxRunes-1)); i < total-1; i++ {
+		if isPathSep(runes[i]) && hasNonSepAfter(runes, i) {
 			return ellipsisPrefix + string(runes[i:])
 		}
 	}
 
-	keep := maxRunes - 1
-	return ellipsisPrefix + string(runes[total-keep:])
+	return ellipsisPrefix + string(runes[total-(maxRunes-1):])
 }
 
 // ElidePathStartWidth shortens path from the start so measure(result) <= maxW (defaults to rune count).

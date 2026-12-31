@@ -44,25 +44,7 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 		return st.ActiveRun.Get() != nil && strings.TrimSpace(st.SelectedStageKey.Get()) != ""
 	})
 
-	type inspectorHeaderModel struct {
-		runID        string
-		stageRunID   string
-		displayName  string
-		isolation    string
-		status       string
-		visitNum     int
-		attemptNum   int
-		gitCommitSHA string
-		canFork      bool
-		canRewind    bool
-	}
-	headerMemo := ui.NewMemoFunc(func() inspectorHeaderModel {
-		run := st.ActiveRun.Get()
-		stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
-		if run == nil || stageKey == "" {
-			return inspectorHeaderModel{}
-		}
-		stage, meta := resolveSelectedStage(run, stageKey)
+	headerMemo := stageMemo(st, func(run *RunDetail, stageKey string, stage StageRunView, meta BlueprintStageMeta) inspectorHeaderModel {
 		return inspectorHeaderModel{
 			runID:        run.RunID,
 			stageRunID:   stage.StageRunID,
@@ -75,22 +57,8 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 			canFork:      stage.CanFork,
 			canRewind:    stage.CanRewind,
 		}
-	}, func(a, b inspectorHeaderModel) bool { return a == b })
-
-	type inspectorMetaModel struct {
-		worker         string
-		gitCommitSHA   string
-		weightedTokens int64
-		elapsedMS      int64
-		errorMessage   string
-	}
-	metaMemo := ui.NewMemoFunc(func() inspectorMetaModel {
-		run := st.ActiveRun.Get()
-		stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
-		if run == nil || stageKey == "" {
-			return inspectorMetaModel{}
-		}
-		stage, meta := resolveSelectedStage(run, stageKey)
+	})
+	metaMemo := stageMemo(st, func(_ *RunDetail, _ string, stage StageRunView, meta BlueprintStageMeta) inspectorMetaModel {
 		return inspectorMetaModel{
 			worker:         firstNonEmpty(stage.Worker, meta.Worker),
 			gitCommitSHA:   stage.GitCommitSHA,
@@ -98,22 +66,8 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 			elapsedMS:      stage.ElapsedMS,
 			errorMessage:   stage.ErrorMessage,
 		}
-	}, func(a, b inspectorMetaModel) bool { return a == b })
-
-	type diffTabModel struct {
-		stageRunID   string
-		stageKey     string
-		diffFilePath string
-		diffPatch    string
-		gitCommitSHA string
-	}
-	diffTabMemo := ui.NewMemoFunc(func() diffTabModel {
-		run := st.ActiveRun.Get()
-		stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
-		if run == nil || stageKey == "" {
-			return diffTabModel{}
-		}
-		stage, _ := resolveSelectedStage(run, stageKey)
+	})
+	diffTabMemo := stageMemo(st, func(_ *RunDetail, _ string, stage StageRunView, _ BlueprintStageMeta) diffTabModel {
 		return diffTabModel{
 			stageRunID:   stage.StageRunID,
 			stageKey:     stage.StageKey,
@@ -121,83 +75,33 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 			diffPatch:    stage.DiffPatch,
 			gitCommitSHA: stage.GitCommitSHA,
 		}
-	}, func(a, b diffTabModel) bool { return a == b })
-
-	type chatTabModel struct {
-		stageRunID     string
-		stageKey       string
-		conversationID string
-		lastDurableSeq int64
-	}
-	chatTabMemo := ui.NewMemoFunc(func() chatTabModel {
-		run := st.ActiveRun.Get()
-		stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
-		if run == nil || stageKey == "" {
-			return chatTabModel{}
-		}
-		stage, _ := resolveSelectedStage(run, stageKey)
+	})
+	chatTabMemo := stageMemo(st, func(_ *RunDetail, _ string, stage StageRunView, _ BlueprintStageMeta) chatTabModel {
 		return chatTabModel{
 			stageRunID:     stage.StageRunID,
 			stageKey:       stage.StageKey,
 			conversationID: stage.ConversationID,
 			lastDurableSeq: stage.LastDurableSeq,
 		}
-	}, func(a, b chatTabModel) bool { return a == b })
-
-	type l1TabModel struct {
-		factoryID    string
-		stageRunID   string
-		l1StderrTail string
-	}
-	l1TabMemo := ui.NewMemoFunc(func() l1TabModel {
-		run := st.ActiveRun.Get()
-		stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
-		if run == nil || stageKey == "" {
-			return l1TabModel{}
-		}
-		stage, _ := resolveSelectedStage(run, stageKey)
+	})
+	l1TabMemo := stageMemo(st, func(run *RunDetail, _ string, stage StageRunView, _ BlueprintStageMeta) l1TabModel {
 		return l1TabModel{
 			factoryID:    run.FactoryID,
 			stageRunID:   stage.StageRunID,
 			l1StderrTail: stage.L1StderrTail,
 		}
-	}, func(a, b l1TabModel) bool { return a == b })
-
-	type outputTabModel struct {
-		finalOutputJSON string
-	}
-	outputTabMemo := ui.NewMemoFunc(func() outputTabModel {
-		run := st.ActiveRun.Get()
-		stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
-		if run == nil || stageKey == "" {
-			return outputTabModel{}
-		}
-		stage, _ := resolveSelectedStage(run, stageKey)
-		return outputTabModel{finalOutputJSON: stage.FinalOutputJSON}
-	}, func(a, b outputTabModel) bool { return a == b })
+	})
+	outputTabMemo := stageMemo(st, func(_ *RunDetail, _ string, stage StageRunView, _ BlueprintStageMeta) string {
+		return stage.FinalOutputJSON
+	})
 
 	root.Children(func() {
 		ui.Show(hasSelection, func() {
 			ui.Dynamic(func() {
-				hm := headerMemo.Get()
-				renderInspectorHeader(t, st, props.Actions, hm.runID, hm.displayName, hm.isolation, StageRunView{
-					StageRunID:   hm.stageRunID,
-					Status:       hm.status,
-					VisitNum:     hm.visitNum,
-					AttemptNum:   hm.attemptNum,
-					GitCommitSHA: hm.gitCommitSHA,
-					CanFork:      hm.canFork,
-					CanRewind:    hm.canRewind,
-				})
+				renderInspectorHeader(t, st, props.Actions, headerMemo.Get())
 			})
 			ui.Dynamic(func() {
-				mm := metaMemo.Get()
-				renderInspectorMetadataRow(t, mm.worker, StageRunView{
-					GitCommitSHA:   mm.gitCommitSHA,
-					WeightedTokens: mm.weightedTokens,
-					ElapsedMS:      mm.elapsedMS,
-					ErrorMessage:   mm.errorMessage,
-				})
+				renderInspectorMetadataRow(t, metaMemo.Get())
 			})
 			ui.Dynamic(func() {
 				renderInspectorTabs(t, st, st.InspectorTab.Get())
@@ -214,20 +118,9 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 				ui.Dynamic(func() {
 					switch st.InspectorTab.Get() {
 					case TabDiff:
-						dm := diffTabMemo.Get()
-						renderStageDiffTab(t, st, props.Actions, StageRunView{
-							StageRunID:   dm.stageRunID,
-							StageKey:     dm.stageKey,
-							DiffFilePath: dm.diffFilePath,
-							DiffPatch:    dm.diffPatch,
-							GitCommitSHA: dm.gitCommitSHA,
-						})
+						renderStageDiffTab(t, st, props.Actions, diffTabMemo.Get())
 					case TabL1Logs:
-						lm := l1TabMemo.Get()
-						renderStageL1LogsTab(t, st, props.Actions, lm.factoryID, StageRunView{
-							StageRunID:   lm.stageRunID,
-							L1StderrTail: lm.l1StderrTail,
-						})
+						renderStageL1LogsTab(t, st, props.Actions, l1TabMemo.Get())
 					case TabL2Findings:
 						run := st.ActiveRun.Get()
 						stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
@@ -236,16 +129,9 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 							renderStageL2FindingsTab(t, stage)
 						}
 					case TabOutput:
-						om := outputTabMemo.Get()
-						renderStageOutputTab(t, StageRunView{FinalOutputJSON: om.finalOutputJSON})
+						renderStageOutputTab(t, outputTabMemo.Get())
 					default:
-						cm := chatTabMemo.Get()
-						renderStageChatTab(t, props.Actions, StageRunView{
-							StageRunID:     cm.stageRunID,
-							StageKey:       cm.stageKey,
-							ConversationID: cm.conversationID,
-							LastDurableSeq: cm.lastDurableSeq,
-						})
+						renderStageChatTab(t, props.Actions, chatTabMemo.Get())
 					}
 				})
 			})
@@ -265,13 +151,65 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 	return root
 }
 
-func renderInspectorHeader(
-	t kit.Tokens,
+type inspectorHeaderModel struct {
+	runID        string
+	stageRunID   string
+	displayName  string
+	isolation    string
+	status       string
+	visitNum     int
+	attemptNum   int
+	gitCommitSHA string
+	canFork      bool
+	canRewind    bool
+}
+
+type inspectorMetaModel struct {
+	worker         string
+	gitCommitSHA   string
+	weightedTokens int64
+	elapsedMS      int64
+	errorMessage   string
+}
+
+type diffTabModel struct {
+	stageRunID   string
+	stageKey     string
+	diffFilePath string
+	diffPatch    string
+	gitCommitSHA string
+}
+
+type chatTabModel struct {
+	stageRunID     string
+	stageKey       string
+	conversationID string
+	lastDurableSeq int64
+}
+
+type l1TabModel struct {
+	factoryID    string
+	stageRunID   string
+	l1StderrTail string
+}
+
+func stageMemo[T comparable](
 	st *State,
-	actions Actions,
-	runID, displayName, isolation string,
-	stage StageRunView,
-) {
+	project func(run *RunDetail, stageKey string, stage StageRunView, meta BlueprintStageMeta) T,
+) *ui.Memo[T] {
+	return ui.NewMemo(func() T {
+		run := st.ActiveRun.Get()
+		stageKey := strings.TrimSpace(st.SelectedStageKey.Get())
+		if run == nil || stageKey == "" {
+			var zero T
+			return zero
+		}
+		stage, meta := resolveSelectedStage(run, stageKey)
+		return project(run, stageKey, stage, meta)
+	})
+}
+
+func renderInspectorHeader(t kit.Tokens, st *State, actions Actions, hm inspectorHeaderModel) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 
@@ -286,7 +224,7 @@ func renderInspectorHeader(
 		s.BorderWidth(0, 0, sep, 0),
 		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
-		ui.Text(displayName).Style(
+		ui.Text(hm.displayName).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontWeight(s.Semibold),
 			s.TextColor(kit.Color(p.TextMain)),
@@ -294,25 +232,25 @@ func renderInspectorHeader(
 		)
 		kit.Badge(kit.BadgeProps{
 			Tokens: t,
-			Text:   localizedStageStatus(t, stage.Status),
-			Tone:   stageBadgeTone(stage.Status),
+			Text:   localizedStageStatus(t, hm.status),
+			Tone:   stageBadgeTone(hm.status),
 		})
 		kit.Badge(kit.BadgeProps{
 			Tokens: t,
-			Text:   localizedIsolation(t, isolation),
+			Text:   localizedIsolation(t, hm.isolation),
 			Tone:   kit.BadgeMuted,
 		})
 		kit.Badge(kit.BadgeProps{
 			Tokens:  t,
-			Text:    formatVisitRetry(t, stage.VisitNum, stage.AttemptNum),
+			Text:    formatVisitRetry(t, hm.visitNum, hm.attemptNum),
 			Tone:    kit.BadgeNeutral,
 			Tabular: true,
 		})
 		ui.Spacer()
 
-		hasCommit := strings.TrimSpace(stage.GitCommitSHA) != ""
-		canFork := hasCommit && stage.CanFork
-		canRewind := hasCommit && stage.CanRewind
+		hasCommit := strings.TrimSpace(hm.gitCommitSHA) != ""
+		canFork := hasCommit && hm.canFork
+		canRewind := hasCommit && hm.canRewind
 		kit.Button(kit.ButtonProps{
 			Tokens:   t,
 			Text:     t.T(i18n.KeyFactoryFork),
@@ -324,7 +262,7 @@ func renderInspectorHeader(
 			Disabled: !canFork,
 			OnClick: func() {
 				if actions.OnForkStage != nil {
-					actions.OnForkStage(runID, stage.StageRunID, stage.GitCommitSHA)
+					actions.OnForkStage(hm.runID, hm.stageRunID, hm.gitCommitSHA)
 				}
 			},
 		})
@@ -339,7 +277,7 @@ func renderInspectorHeader(
 			Disabled: !canRewind,
 			OnClick: func() {
 				if actions.OnRewindStage != nil {
-					actions.OnRewindStage(runID, stage.StageRunID, stage.GitCommitSHA)
+					actions.OnRewindStage(hm.runID, hm.stageRunID, hm.gitCommitSHA)
 				}
 			},
 		})
@@ -349,18 +287,13 @@ func renderInspectorHeader(
 	})
 }
 
-func renderInspectorMetadataRow(t kit.Tokens, worker string, stage StageRunView) {
+func renderInspectorMetadataRow(t kit.Tokens, mm inspectorMetaModel) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
-	sha := shortCommitSHA(stage.GitCommitSHA)
-	if sha == "" {
-		sha = "-"
-	}
-	if worker == "" {
-		worker = "-"
-	}
-	elapsed := formatElapsedMS(stage.ElapsedMS)
-	tokensText := formatCompactInt(stage.WeightedTokens)
+	sha := firstNonEmpty(shortCommitSHA(mm.gitCommitSHA), "-")
+	worker := firstNonEmpty(mm.worker, "-")
+	elapsed := formatElapsedMS(mm.elapsedMS)
+	tokensText := formatCompactInt(mm.weightedTokens)
 
 	ui.Row().Style(
 		s.Width(s.Fill),
@@ -377,10 +310,10 @@ func renderInspectorMetadataRow(t kit.Tokens, worker string, stage StageRunView)
 		renderKVCell(t, t.T(i18n.KeyFactoryCheckpointSHA), sha)
 		renderKVCell(t, t.T(i18n.KeyFactoryTokensLabel), tokensText)
 		renderKVCell(t, t.T(i18n.KeyFactoryElapsedLabel), elapsed)
-		if strings.TrimSpace(stage.ErrorMessage) != "" {
+		if strings.TrimSpace(mm.errorMessage) != "" {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
 				kit.MicroLabel(t, t.T(i18n.KeyFactoryErrorLabel))
-				ui.Text(stage.ErrorMessage).Style(
+				ui.Text(mm.errorMessage).Style(
 					kit.ApplyUIFont(t.UIFont),
 					s.FontSize(kit.CompactFontSize(t.UIFont)),
 					s.TextColor(kit.Color(p.UIDangerText(p.UIChatCanvas()))),
@@ -436,10 +369,9 @@ func renderInspectorTabs(t kit.Tokens, st *State, active InspectorTab) {
 	})
 }
 
-func renderStageChatTab(t kit.Tokens, actions Actions, stage StageRunView) {
+func renderStageChatTab(t kit.Tokens, actions Actions, cm chatTabModel) {
 	p := t.Palette
-	hasSession := strings.TrimSpace(stage.ConversationID) != ""
-	if !hasSession {
+	if strings.TrimSpace(cm.conversationID) == "" {
 		ui.Text(t.T(i18n.KeyFactoryNoStageChat)).Style(
 			kit.ApplyUIFont(t.UIFont),
 			s.FontSize(kit.CompactFontSize(t.UIFont)),
@@ -449,7 +381,7 @@ func renderStageChatTab(t kit.Tokens, actions Actions, stage StageRunView) {
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(10)).Children(func() {
-		sessionText := t.Tf(i18n.KeyFactoryChatSessionFmt, stage.ConversationID, stage.LastDurableSeq)
+		sessionText := t.Tf(i18n.KeyFactoryChatSessionFmt, cm.conversationID, cm.lastDurableSeq)
 		kit.TabularText(
 			sessionText,
 			kit.MonoMicroAttrs(t, sessionText),
@@ -464,24 +396,29 @@ func renderStageChatTab(t kit.Tokens, actions Actions, stage StageRunView) {
 			Compact: true,
 			OnClick: func() {
 				if actions.OnOpenStageChat != nil {
-					actions.OnOpenStageChat(stage)
+					actions.OnOpenStageChat(StageRunView{
+						StageRunID:     cm.stageRunID,
+						StageKey:       cm.stageKey,
+						ConversationID: cm.conversationID,
+						LastDurableSeq: cm.lastDurableSeq,
+					})
 				}
 			},
 		})
 	})
 }
 
-func renderStageDiffTab(t kit.Tokens, st *State, actions Actions, stage StageRunView) {
+func renderStageDiffTab(t kit.Tokens, st *State, actions Actions, dm diffTabModel) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
-	hasPatch := strings.TrimSpace(stage.DiffPatch) != ""
-	hasCommit := strings.TrimSpace(stage.GitCommitSHA) != ""
+	hasPatch := strings.TrimSpace(dm.diffPatch) != ""
+	hasCommit := strings.TrimSpace(dm.gitCommitSHA) != ""
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-		if stage.DiffFilePath != "" {
+		if dm.diffFilePath != "" {
 			kit.TabularText(
-				stage.DiffFilePath,
-				kit.MonoMicroAttrs(t, stage.DiffFilePath),
+				dm.diffFilePath,
+				kit.MonoMicroAttrs(t, dm.diffFilePath),
 				s.TextColor(kit.Color(p.TextSub)),
 			)
 		}
@@ -496,7 +433,13 @@ func renderStageDiffTab(t kit.Tokens, st *State, actions Actions, stage StageRun
 			Disabled: !hasPatch && !hasCommit,
 			OnClick: func() {
 				if actions.OnOpenStageDiff != nil {
-					actions.OnOpenStageDiff(stage)
+					actions.OnOpenStageDiff(StageRunView{
+						StageRunID:   dm.stageRunID,
+						StageKey:     dm.stageKey,
+						DiffFilePath: dm.diffFilePath,
+						DiffPatch:    dm.diffPatch,
+						GitCommitSHA: dm.gitCommitSHA,
+					})
 				}
 			},
 		})
@@ -511,7 +454,7 @@ func renderStageDiffTab(t kit.Tokens, st *State, actions Actions, stage StageRun
 		return
 	}
 
-	diffState := st.getOrBuildStageDiffState(t, stage.StageRunID, stage.DiffFilePath, stage.DiffPatch)
+	diffState := st.getOrBuildStageDiffState(t, dm.stageRunID, dm.diffFilePath, dm.diffPatch)
 	ui.Box().Label("Stage diff preview").Style(
 		s.Width(s.Fill),
 		s.MaxHeight(260),
@@ -561,7 +504,7 @@ func buildFlatStageDiffState(t kit.Tokens, filePath, patch string) *editor.DiffS
 	return ds
 }
 
-func renderStageL1LogsTab(t kit.Tokens, st *State, actions Actions, factoryID string, stage StageRunView) {
+func renderStageL1LogsTab(t kit.Tokens, st *State, actions Actions, lm l1TabModel) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 
@@ -572,7 +515,7 @@ func renderStageL1LogsTab(t kit.Tokens, st *State, actions Actions, factoryID st
 			Tone:   kit.BadgeMuted,
 		})
 		ui.Spacer()
-		if stage.StageRunID != "" {
+		if lm.stageRunID != "" {
 			kit.Button(kit.ButtonProps{
 				Tokens:  t,
 				Text:    t.T(i18n.KeyFactoryRefreshLogs),
@@ -582,7 +525,7 @@ func renderStageL1LogsTab(t kit.Tokens, st *State, actions Actions, factoryID st
 				Compact: true,
 				OnClick: func() {
 					if actions.OnLoadStageLogs != nil {
-						actions.OnLoadStageLogs(factoryID, stage.StageRunID)
+						actions.OnLoadStageLogs(lm.factoryID, lm.stageRunID)
 					}
 				},
 			})
@@ -591,8 +534,8 @@ func renderStageL1LogsTab(t kit.Tokens, st *State, actions Actions, factoryID st
 
 	ui.Dynamic(func() {
 		logsCache := st.StageLogsCache.Get()
-		logText := strings.TrimSpace(stage.L1StderrTail)
-		if cached := strings.TrimSpace(logsCache[stage.StageRunID]); cached != "" {
+		logText := strings.TrimSpace(lm.l1StderrTail)
+		if cached := strings.TrimSpace(logsCache[lm.stageRunID]); cached != "" {
 			logText = cached
 		}
 		if logText == "" {
@@ -690,10 +633,10 @@ func renderStageL2FindingsTab(t kit.Tokens, stage StageRunView) {
 	})
 }
 
-func renderStageOutputTab(t kit.Tokens, stage StageRunView) {
+func renderStageOutputTab(t kit.Tokens, finalOutputJSON string) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
-	formatted := formatPrettyJSON(stage.FinalOutputJSON)
+	formatted := formatPrettyJSON(finalOutputJSON)
 	if formatted == "" {
 		ui.Text(t.T(i18n.KeyFactoryNoFinalOutput)).Style(
 			kit.ApplyUIFont(t.UIFont),

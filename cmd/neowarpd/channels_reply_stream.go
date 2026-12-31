@@ -1263,12 +1263,6 @@ func (d *Daemon) runPendingReplyRetryLoop(rt *channelsRuntime) {
 		if timer == nil {
 			timer = time.NewTimer(channelPendingReplyRetryPeriod)
 		} else {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			timer.Reset(channelPendingReplyRetryPeriod)
 		}
 		select {

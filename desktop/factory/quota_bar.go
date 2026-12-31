@@ -73,8 +73,6 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
 	chartState := st.ensureQuotaChartState(t)
-	var hasPrimary bool
-	var prevPrimary QuotaScopeView
 	var tokensSynced bool
 	ui.Watch(func() QuotaScopeView {
 		return selectPrimaryQuotaScope(st.Quotas.Get())
@@ -83,11 +81,6 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 			tokensSynced = true
 			chartState.SetTokens(t)
 		}
-		if hasPrimary && prevPrimary == primary {
-			return
-		}
-		hasPrimary = true
-		prevPrimary = primary
 		_ = chartState.SetSpec(BuildQuotaChartSpec(primary, t), chart.LayoutOptions{Width: 460, Height: 108})
 	})
 

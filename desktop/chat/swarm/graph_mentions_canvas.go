@@ -6,7 +6,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -237,19 +236,9 @@ func (l mentionsLayout) hitTestNode(x, y float32) (string, bool) {
 }
 
 func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
-	var scaleBits, offXBits, offYBits atomic.Uint32
-	scaleBits.Store(math.Float32bits(1))
+	var xform canvasTransform
 	var lastX, lastY float32
 	var hasPtr bool
-
-	toLayout := func(px, py float32) (float32, float32) {
-		sc := math.Float32frombits(scaleBits.Load())
-		if sc <= 0 {
-			sc = 1
-		}
-		return (px - math.Float32frombits(offXBits.Load())) / sc,
-			(py - math.Float32frombits(offYBits.Load())) / sc
-	}
 
 	type mentionsCacheKey struct {
 		rev         uint64
@@ -294,7 +283,7 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		if ev.Kind == ui.PointerMove || ev.Kind == ui.PointerPress {
 			lastX, lastY = ev.X, ev.Y
 			hasPtr = true
-			lx, ly := toLayout(ev.X, ev.Y)
+			lx, ly := xform.toLayout(ev.X, ev.Y)
 			layout := getMentionsLayout()
 			if hit, ok := layout.hitTestNode(lx, ly); ok {
 				if st.GraphHoveredNode.Peek() != hit {
@@ -309,7 +298,7 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		if !hasPtr {
 			return
 		}
-		lx, ly := toLayout(lastX, lastY)
+		lx, ly := xform.toLayout(lastX, lastY)
 		layout := getMentionsLayout()
 		if hit, ok := layout.hitTestNode(lx, ly); ok {
 			selectWorkerAction(st, actions, hit)
@@ -319,28 +308,33 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 	canvas.Draw(func(pa *ui.Painter, box ui.Rect) {
 		layout := getMentionsLayout()
 		hovered := st.GraphHoveredNode.Peek()
-		sc := min(float32(1.05), min(box.W/max(layout.width, 1), box.H/max(layout.height, 1)))
-		if sc <= 0 {
-			sc = 1
-		}
+		sc := fitCanvasScale(box.W, box.H, layout.width, layout.height)
 		offX := (box.W - layout.width*sc) / 2
 		offY := (box.H - layout.height*sc) / 2
-		scaleBits.Store(math.Float32bits(sc))
-		offXBits.Store(math.Float32bits(offX))
-		offYBits.Store(math.Float32bits(offY))
+		xform.store(sc, offX, offY)
 
-		paused := isPaused != nil && isPaused()
 		m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 		pa.Transform(m, func() {
-			paintMentionsScene(pa, t, layout, hovered, paused)
+			paintMentionsScene(pa, t, layout, hovered, isPaused())
 		})
 	})
 
-	ui.Watch(func() uint64 { return st.Snapshot.Get().Revision }, func(_, _ uint64) { canvas.Repaint() })
-	ui.Watch(st.GraphSeq.Get, func(_, _ int) { canvas.Repaint() })
-	ui.Watch(st.GraphHideInactive.Get, func(_, _ bool) { canvas.Repaint() })
-	ui.Watch(st.GraphExpandAll.Get, func(_, _ bool) { canvas.Repaint() })
-	ui.Watch(st.GraphHoveredNode.Get, func(_, _ string) { canvas.Repaint() })
+	type mentionsWatchKey struct {
+		rev          uint64
+		seq          int
+		hideInactive bool
+		expandAll    bool
+		hovered      string
+	}
+	ui.Watch(func() mentionsWatchKey {
+		return mentionsWatchKey{
+			rev:          st.Snapshot.Get().Revision,
+			seq:          st.GraphSeq.Get(),
+			hideInactive: st.GraphHideInactive.Get(),
+			expandAll:    st.GraphExpandAll.Get(),
+			hovered:      st.GraphHoveredNode.Get(),
+		}
+	}, func(_, _ mentionsWatchKey) { canvas.Repaint() })
 }
 
 func paintMentionsScene(pa *ui.Painter, t kit.Tokens, layout *mentionsLayout, hovered string, paused bool) {

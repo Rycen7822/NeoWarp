@@ -286,7 +286,11 @@ func (f *pooledBinaryFrame) Release() {
 	}
 }
 
-var binaryFrameV2Pool sync.Pool
+var binaryFrameV2Pool = sync.Pool{
+	New: func() any {
+		return &pooledBinaryFrame{}
+	},
+}
 
 func encodeBinaryFrameV2Pooled(
 	sessionID string,
@@ -295,35 +299,20 @@ func encodeBinaryFrameV2Pooled(
 	cols, rows, chunkIdx, chunkCnt int,
 	payload []byte,
 ) ([]byte, interface{ Release() }) {
-	sidLen := len(sessionID)
-	bodyLen := binaryFrameV2FixedLen + sidLen + len(payload)
-	totalLen := ipc.BinaryFrameHeaderSize + bodyLen
-	var (
-		pf  *pooledBinaryFrame
-		buf []byte
-	)
-	if totalLen <= maxPooledBinaryFrameCap {
-		if v := binaryFrameV2Pool.Get(); v != nil {
-			pf = v.(*pooledBinaryFrame)
-			if cap(pf.buf) >= totalLen {
-				buf = pf.buf[:totalLen]
-			}
-		}
-		if buf == nil {
-			buf = make([]byte, totalLen)
-			if pf == nil {
-				pf = &pooledBinaryFrame{}
-			}
-		}
-		pf.buf = buf
-	} else {
-		buf = make([]byte, totalLen)
-	}
-	fillBinaryFrameV2(buf, sessionID, epoch, seq, kind, cols, rows, chunkIdx, chunkCnt, payload)
-	if pf == nil {
+	totalLen := ipc.BinaryFrameHeaderSize + binaryFrameV2FixedLen + len(sessionID) + len(payload)
+	if totalLen > maxPooledBinaryFrameCap {
+		buf := make([]byte, totalLen)
+		fillBinaryFrameV2(buf, sessionID, epoch, seq, kind, cols, rows, chunkIdx, chunkCnt, payload)
 		return buf, nil
 	}
-	return buf, pf
+	pf := binaryFrameV2Pool.Get().(*pooledBinaryFrame)
+	if cap(pf.buf) < totalLen {
+		pf.buf = make([]byte, totalLen)
+	} else {
+		pf.buf = pf.buf[:totalLen]
+	}
+	fillBinaryFrameV2(pf.buf, sessionID, epoch, seq, kind, cols, rows, chunkIdx, chunkCnt, payload)
+	return pf.buf, pf
 }
 
 func fillBinaryFrameV2(

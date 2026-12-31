@@ -361,10 +361,10 @@ func (h *ADEHost) OpenChatSession(id, title string) *chatui.SessionState {
 		}
 		h.chatDecoders[cleanID] = earlyDec
 	}
-	enqueued := h.enqueueChatEventsLocked(cleanID, st, earlyEvents...)
+	enqueued := h.enqueueChatEventsLocked(cleanID, st, earlyEvents)
 	h.mu.Unlock()
 	if enqueued {
-		h.scheduleChatEventDrain(cleanID, st, earlyEvents)
+		h.scheduleChatEventDrain(cleanID, st)
 	}
 	return st
 }
@@ -457,25 +457,12 @@ func (h *ADEHost) ForEachChatSession(fn func(*chatui.SessionState)) {
 }
 
 func (h *ADEHost) clearChatMapsLocked() {
-	var owned []*chatui.SessionState
-	var ownedIDs []string
-	if len(h.chatSessions) > 0 {
-		owned = make([]*chatui.SessionState, 0, len(h.chatSessions))
-		ownedIDs = make([]string, 0, len(h.chatSessions))
-		for id, st := range h.chatSessions {
-			if id != "" {
-				ownedIDs = append(ownedIDs, id)
-			}
-			if st != nil {
-				owned = append(owned, st)
-			}
-		}
-	}
+	oldSessions := h.chatSessions
 	h.chatSessions = nil
 	h.chatDecoders = nil
 	h.chatResyncInFlight = nil
 	h.clearADEWireAuxLocked()
-	h.clearChatSyncMetaFor(owned, ownedIDs)
+	h.clearChatSyncMetaFor(oldSessions)
 }
 
 // CloseChatSession removes id and stops an idle on-demand neowarpd if nothing remains active.

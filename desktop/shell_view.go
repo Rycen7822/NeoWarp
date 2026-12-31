@@ -1011,45 +1011,8 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		})
 	}
 
-	items := make([]kit.TabItem, 0, len(rawItems)+1)
 	sh.mu.Lock()
-	orderMatches := len(sh.tabOrder) == len(rawItems)
-	if orderMatches && len(rawItems) > 0 {
-		var stackSeen [32]bool
-		var seen []bool
-		if len(rawItems) <= len(stackSeen) {
-			seen = stackSeen[:len(rawItems)]
-		} else {
-			seen = make([]bool, len(rawItems))
-		}
-		for _, id := range sh.tabOrder {
-			idx, ok := byIdx[id]
-			if !ok || seen[idx] {
-				orderMatches = false
-				break
-			}
-			seen[idx] = true
-			items = append(items, rawItems[idx])
-		}
-	}
-	if !orderMatches {
-		items = items[:0]
-		present := make([]string, len(rawItems))
-		for i := range rawItems {
-			present[i] = rawItems[i].ID
-		}
-		orderedIDs := sh.syncTabOrderLocked(present, func(id string) string {
-			if idx, ok := byIdx[id]; ok {
-				return rawItems[idx].GroupID
-			}
-			return ""
-		})
-		for _, id := range orderedIDs {
-			if idx, ok := byIdx[id]; ok {
-				items = append(items, rawItems[idx])
-			}
-		}
-	}
+	items := sh.orderTitleBarTabsLocked(rawItems, byIdx)
 	sh.mu.Unlock()
 	if settingsOpen {
 		items = append(items, kit.TabItem{
@@ -1057,6 +1020,49 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			Title:    sh.tr.T(i18n.KeySettingsTitle),
 			Closable: true,
 		})
+	}
+	return items
+}
+
+func (sh *Shell) orderTitleBarTabsLocked(rawItems []kit.TabItem, byIdx map[string]int) []kit.TabItem {
+	items := make([]kit.TabItem, 0, len(rawItems)+1)
+	if len(sh.tabOrder) == len(rawItems) {
+		var stackSeen [32]bool
+		seen := stackSeen[:0]
+		if len(rawItems) <= len(stackSeen) {
+			seen = stackSeen[:len(rawItems)]
+		} else {
+			seen = make([]bool, len(rawItems))
+		}
+		matched := true
+		for _, id := range sh.tabOrder {
+			idx, ok := byIdx[id]
+			if !ok || seen[idx] {
+				matched = false
+				break
+			}
+			seen[idx] = true
+			items = append(items, rawItems[idx])
+		}
+		if matched {
+			return items
+		}
+		items = items[:0]
+	}
+	present := make([]string, len(rawItems))
+	for i := range rawItems {
+		present[i] = rawItems[i].ID
+	}
+	orderedIDs := sh.syncTabOrderLocked(present, func(id string) string {
+		if idx, ok := byIdx[id]; ok {
+			return rawItems[idx].GroupID
+		}
+		return ""
+	})
+	for _, id := range orderedIDs {
+		if idx, ok := byIdx[id]; ok {
+			items = append(items, rawItems[idx])
+		}
 	}
 	return items
 }

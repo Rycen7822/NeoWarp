@@ -288,7 +288,7 @@ func (h *ADEHost) deleteChatSyncMeta(sess *chatui.SessionState) {
 	clearChatSubscribeForSession(sess.SessionID)
 }
 
-func (h *ADEHost) clearChatSyncMetaFor(sessions []*chatui.SessionState, sessionIDs []string) {
+func (h *ADEHost) clearChatSyncMetaFor(sessions map[string]*chatui.SessionState) {
 	if h == nil {
 		return
 	}
@@ -302,14 +302,14 @@ func (h *ADEHost) clearChatSyncMetaFor(sessions []*chatui.SessionState, sessionI
 			clearChatSubscribeForSession(sess.SessionID)
 		}
 	}
-	for _, sess := range sessions {
+	for id, sess := range sessions {
 		if sess != nil {
 			deleteChatDrainState(sess)
 			clearChatSubscribeForSession(sess.SessionID)
 		}
-	}
-	for _, id := range sessionIDs {
-		clearChatSubscribeForSession(id)
+		if id != "" {
+			clearChatSubscribeForSession(id)
+		}
 	}
 }
 

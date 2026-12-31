@@ -305,18 +305,12 @@ func storePreparedSVGCache(raw string, prep PreparedSVG) {
 	defer preparedSVGCacheMu.Unlock()
 	if elem, ok := preparedSVGCacheMap[raw]; ok {
 		ent := elem.Value.(*preparedSVGCacheEntry)
-		preparedSVGCacheBytes -= ent.bytes
-		ent.prep = stored
-		ent.bytes = entryBytes
-		preparedSVGCacheBytes += entryBytes
+		preparedSVGCacheBytes += entryBytes - ent.bytes
+		ent.prep, ent.bytes = stored, entryBytes
 		preparedSVGCacheOrder.MoveToFront(elem)
 	} else {
-		elem := preparedSVGCacheOrder.PushFront(&preparedSVGCacheEntry{
-			key:   raw,
-			prep:  stored,
-			bytes: entryBytes,
-		})
-		preparedSVGCacheMap[raw] = elem
+		ent := &preparedSVGCacheEntry{key: raw, prep: stored, bytes: entryBytes}
+		preparedSVGCacheMap[raw] = preparedSVGCacheOrder.PushFront(ent)
 		preparedSVGCacheBytes += entryBytes
 	}
 	for preparedSVGCacheOrder.Len() > maxPreparedSVGCacheEntries || preparedSVGCacheBytes > maxPreparedSVGCacheBytes {
@@ -324,8 +318,7 @@ func storePreparedSVGCache(raw string, prep PreparedSVG) {
 		if back == nil {
 			break
 		}
-		ent := back.Value.(*preparedSVGCacheEntry)
-		preparedSVGCacheOrder.Remove(back)
+		ent := preparedSVGCacheOrder.Remove(back).(*preparedSVGCacheEntry)
 		delete(preparedSVGCacheMap, ent.key)
 		preparedSVGCacheBytes -= ent.bytes
 	}

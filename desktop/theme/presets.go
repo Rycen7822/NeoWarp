@@ -182,6 +182,17 @@ func Resolve(id, customPath string) (*ResolvedTheme, []string, error) {
 	return ResolveBuiltin(id), nil, nil
 }
 
+func resolvedFromCustomEntry(entry CustomThemeEntry) *ResolvedTheme {
+	pal := entry.Palette
+	if pal.Raw.Background.A == 0 {
+		pal = Derive(entry.Input)
+	}
+	return &ResolvedTheme{
+		palette: pal,
+		ruler:   DefaultLayoutRuler(),
+	}
+}
+
 func ResolveWithCustomThemes(id, customPath string, customThemes []CustomThemeEntry) (*ResolvedTheme, []string, error) {
 	if strings.TrimSpace(customPath) != "" {
 		return Resolve(id, customPath)
@@ -190,14 +201,7 @@ func ResolveWithCustomThemes(id, customPath string, customThemes []CustomThemeEn
 	if normID != "" {
 		for i := range customThemes {
 			if customThemes[i].ID == normID {
-				pal := customThemes[i].Palette
-				if pal.Raw.Background.A == 0 {
-					pal = Derive(customThemes[i].Input)
-				}
-				return &ResolvedTheme{
-					palette: pal,
-					ruler:   DefaultLayoutRuler(),
-				}, customThemes[i].Warnings, nil
+				return resolvedFromCustomEntry(customThemes[i]), customThemes[i].Warnings, nil
 			}
 		}
 	}
@@ -212,10 +216,7 @@ func ResolveWithDataDir(id, customPath, dataDir string) (*ResolvedTheme, []strin
 	normID := normalizeThemeID(id)
 	if normID != "" && strings.TrimSpace(dataDir) != "" {
 		if entry, ok := findCustomThemeByID(dataDir, normID); ok {
-			return &ResolvedTheme{
-				palette: entry.Palette,
-				ruler:   DefaultLayoutRuler(),
-			}, entry.Warnings, nil
+			return resolvedFromCustomEntry(entry), entry.Warnings, nil
 		}
 	}
 	return ResolveBuiltin(id), nil, nil

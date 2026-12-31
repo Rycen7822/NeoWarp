@@ -46,6 +46,10 @@ func truncateBoardPreview(text string) string {
 	runes := 0
 	cutIdx := len(text)
 	for i := 0; i < len(text); {
+		if runes >= boardPostPreviewRunes {
+			cutIdx = i
+			break
+		}
 		b := text[i]
 		if b == '\n' {
 			if lines >= boardPostPreviewMaxLines {
@@ -54,22 +58,12 @@ func truncateBoardPreview(text string) string {
 			}
 			lines++
 			runes++
-			if runes > boardPostPreviewRunes {
-				cutIdx = i
-				break
-			}
 			i++
 			continue
 		}
-		var sz int
-		if b < utf8.RuneSelf {
-			sz = 1
-		} else {
+		sz := 1
+		if b >= utf8.RuneSelf {
 			_, sz = utf8.DecodeRuneInString(text[i:])
-		}
-		if runes >= boardPostPreviewRunes {
-			cutIdx = i
-			break
 		}
 		runes++
 		i += sz

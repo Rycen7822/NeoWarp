@@ -127,70 +127,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 		if state.LandedRowID != nil {
 			landedSel = ui.NewSelector(state.LandedRowID)
 		}
-		if state.Find != nil {
-			type findRevealSnap struct {
-				open      bool
-				query     string
-				activeIdx int
-				total     int
-				msgID     string
-			}
-			syncActiveFindRow := func(open bool, res FindResult) {
-				if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
-					return
-				}
-				targetID := res.Matches[res.ActiveIndex].MessageID
-				if targetID == "" {
-					return
-				}
-				var target *MessageRow
-				for _, r := range state.Rows.Peek() {
-					if r != nil && r.ID == targetID {
-						target = r
-						break
-					}
-				}
-				if target == nil {
-					return
-				}
-				if target.Role == RoleUser {
-					if open && !target.UserExpanded.Peek() {
-						target.UserExpanded.Set(true)
-					}
-					return
-				}
-				for _, blk := range target.Tools.Peek() {
-					if findResultMatchesBlock(res, target.ID, blk) {
-						key := toolBlockDisclosureKey(target, blk)
-						sig := state.DisclosureOpenSignal(key, true)
-						if !sig.Peek() {
-							sig.Set(true)
-						}
-					}
-				}
-			}
-			syncActiveFindRow(state.Find.Open.Peek(), state.Find.Result.Peek())
-			ui.Watch(func() findRevealSnap {
-				open := state.Find.Open.Get()
-				res := state.Find.Result.Get()
-				msgID := ""
-				if res.Total > 0 && res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
-					msgID = res.Matches[res.ActiveIndex].MessageID
-				}
-				return findRevealSnap{
-					open:      open,
-					query:     res.Query,
-					activeIdx: res.ActiveIndex,
-					total:     res.Total,
-					msgID:     msgID,
-				}
-			}, func(snap, _ findRevealSnap) {
-				if snap.msgID == "" {
-					return
-				}
-				syncActiveFindRow(snap.open, state.Find.Result.Peek())
-			})
-		}
+		watchFindReveal(state)
 
 		renderCenteredRow := func(body func()) {
 			ui.Column().Style(
@@ -860,8 +797,7 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 	sinStep := math.Sin(sweepStep)
 	kFactor := (4.0 / 3.0) * math.Tan(sweepStep/4.0)
 	var arc ui.Path
-	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
-	hidden := bindWindowHiddenRepaint(box)
+	box, hidden := animIconBox(size, true)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H/2
@@ -881,9 +817,7 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 		if !p.ReduceMotion() {
 			phase := float64(p.Now().UnixMilli()%900) / 900.0
 			startAngle += phase * 2 * math.Pi
-			if canScheduleAnimFrame(p, r, hidden) {
-				p.AnimationFrameRate(spinnerFPS)
-			}
+			requestAnimFrame(p, r, hidden, spinnerFPS)
 		}
 		rf := float64(rad)
 		c0, s0 := math.Cos(startAngle), math.Sin(startAngle)
@@ -1112,4 +1046,72 @@ func localizedRecoveryStatus(t kit.Tokens, status string) string {
 		return t.T(key)
 	}
 	return status
+}
+
+func activeFindMatchMessageID(res FindResult) string {
+	if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+		return ""
+	}
+	return res.Matches[res.ActiveIndex].MessageID
+}
+
+func watchFindReveal(state *SessionState) {
+	if state == nil || state.Find == nil {
+		return
+	}
+	type findRevealSnap struct {
+		open      bool
+		query     string
+		activeIdx int
+		total     int
+		msgID     string
+	}
+	syncActiveFindRow := func(open bool, res FindResult) {
+		targetID := activeFindMatchMessageID(res)
+		if targetID == "" {
+			return
+		}
+		target := state.Row(targetID)
+		if target == nil {
+			for _, r := range state.Rows.Peek() {
+				if r != nil && r.ID == targetID {
+					target = r
+					break
+				}
+			}
+		}
+		if target == nil {
+			return
+		}
+		if target.Role == RoleUser {
+			if open && !target.UserExpanded.Peek() {
+				target.UserExpanded.Set(true)
+			}
+			return
+		}
+		for _, blk := range target.Tools.Peek() {
+			if findResultMatchesBlock(res, target.ID, blk) {
+				sig := state.DisclosureOpenSignal(toolBlockDisclosureKey(target, blk), true)
+				if !sig.Peek() {
+					sig.Set(true)
+				}
+			}
+		}
+	}
+	syncActiveFindRow(state.Find.Open.Peek(), state.Find.Result.Peek())
+	ui.Watch(func() findRevealSnap {
+		open := state.Find.Open.Get()
+		res := state.Find.Result.Get()
+		return findRevealSnap{
+			open:      open,
+			query:     res.Query,
+			activeIdx: res.ActiveIndex,
+			total:     res.Total,
+			msgID:     activeFindMatchMessageID(res),
+		}
+	}, func(snap, _ findRevealSnap) {
+		if snap.msgID != "" {
+			syncActiveFindRow(snap.open, state.Find.Result.Peek())
+		}
+	})
 }

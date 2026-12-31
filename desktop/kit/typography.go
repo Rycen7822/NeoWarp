@@ -13,12 +13,51 @@ import (
 
 const fontAttrCacheLimit = 64
 
+type boundedCache[K comparable, V any] struct {
+	mu    sync.RWMutex
+	limit int
+	items map[K]V
+}
+
+func newBoundedCache[K comparable, V any](limit, initCap int) boundedCache[K, V] {
+	return boundedCache[K, V]{
+		limit: limit,
+		items: make(map[K]V, initCap),
+	}
+}
+
+func (c *boundedCache[K, V]) get(key K) (V, bool) {
+	c.mu.RLock()
+	v, ok := c.items[key]
+	c.mu.RUnlock()
+	return v, ok
+}
+
+func (c *boundedCache[K, V]) len() int {
+	c.mu.RLock()
+	n := len(c.items)
+	c.mu.RUnlock()
+	return n
+}
+
+func (c *boundedCache[K, V]) put(key K, val V) V {
+	c.mu.Lock()
+	if existing, ok := c.items[key]; ok {
+		c.mu.Unlock()
+		return existing
+	}
+	if len(c.items) >= c.limit {
+		clear(c.items)
+	}
+	c.items[key] = val
+	c.mu.Unlock()
+	return val
+}
+
 var (
-	uiFontAttrMu   sync.RWMutex
-	uiFontAttrMap  = make(map[config.FontSpec]s.Attr, 16)
-	termFontAttrMu sync.RWMutex
-	termFontMap    = make(map[config.FontSpec]s.Attr, 16)
-	tabularAttr    = s.Of(s.FontFeatures(TabularFeature), s.NoWrap(true))
+	uiFontAttrCache   = newBoundedCache[config.FontSpec, s.Attr](fontAttrCacheLimit, 16)
+	termFontAttrCache = newBoundedCache[config.FontSpec, s.Attr](fontAttrCacheLimit, 16)
+	tabularAttr       = s.Of(s.FontFeatures(TabularFeature), s.NoWrap(true))
 )
 
 const (
@@ -86,12 +125,9 @@ func NormalizeTerminalFont(spec config.FontSpec) config.FontSpec {
 
 func ApplyUIFont(spec config.FontSpec) s.Attr {
 	norm := NormalizeUIFont(spec)
-	uiFontAttrMu.RLock()
-	if attr, ok := uiFontAttrMap[norm]; ok {
-		uiFontAttrMu.RUnlock()
+	if attr, ok := uiFontAttrCache.get(norm); ok {
 		return attr
 	}
-	uiFontAttrMu.RUnlock()
 
 	var attr s.Attr
 	switch {
@@ -104,14 +140,7 @@ func ApplyUIFont(spec config.FontSpec) s.Attr {
 	default:
 		attr = s.Of(s.FontSize(norm.Size), s.FontWeight(s.Weight(norm.Weight)))
 	}
-
-	uiFontAttrMu.Lock()
-	if len(uiFontAttrMap) >= fontAttrCacheLimit {
-		clear(uiFontAttrMap)
-	}
-	uiFontAttrMap[norm] = attr
-	uiFontAttrMu.Unlock()
-	return attr
+	return uiFontAttrCache.put(norm, attr)
 }
 
 func ApplyUIFontTheme(th *ui.Theme, spec config.FontSpec) {
@@ -125,26 +154,16 @@ func ApplyUIFontTheme(th *ui.Theme, spec config.FontSpec) {
 
 func ApplyTerminalFont(spec config.FontSpec) s.Attr {
 	norm := NormalizeTerminalFont(spec)
-	termFontAttrMu.RLock()
-	if attr, ok := termFontMap[norm]; ok {
-		termFontAttrMu.RUnlock()
+	if attr, ok := termFontAttrCache.get(norm); ok {
 		return attr
 	}
-	termFontAttrMu.RUnlock()
-
 	attr := s.Of(
 		s.Font(norm.Family),
 		s.FontSize(norm.Size),
 		s.FontWeight(s.Weight(norm.Weight)),
 		s.LineHeight(norm.LineHeight),
 	)
-	termFontAttrMu.Lock()
-	if len(termFontMap) >= fontAttrCacheLimit {
-		clear(termFontMap)
-	}
-	termFontMap[norm] = attr
-	termFontAttrMu.Unlock()
-	return attr
+	return termFontAttrCache.put(norm, attr)
 }
 
 func ToTerminalFont(spec config.FontSpec) terminal.Font {

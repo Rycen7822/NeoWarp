@@ -281,8 +281,7 @@ type (
 )
 
 var (
-	matchedSlideMu        sync.RWMutex
-	matchedSlideCache     = make(map[matchedCacheKey]s.Attr, 32)
+	matchedSlideCache     = newBoundedCache[matchedCacheKey, s.Attr](matchedSlideMaxEntries, 32)
 	projectsActiveSlide   = cachedMatchedSlide(projectsActiveMatch{}, true, false)
 	projectsActiveInstant = cachedMatchedSlide(projectsActiveMatch{}, true, true)
 	botsActiveSlide       = cachedMatchedSlide(botsActiveMatch{}, true, false)
@@ -543,12 +542,9 @@ func BindDelayedBool(src func() bool, delay time.Duration) *ui.Signal[bool] {
 
 func cachedMatchedSlide(key any, pose, instant bool) s.Attr {
 	ck := matchedCacheKey{key: key, pose: pose, instant: instant}
-	matchedSlideMu.RLock()
-	if cached, ok := matchedSlideCache[ck]; ok {
-		matchedSlideMu.RUnlock()
+	if cached, ok := matchedSlideCache.get(ck); ok {
 		return cached
 	}
-	matchedSlideMu.RUnlock()
 	dur := 160 * time.Millisecond
 	if instant {
 		dur = -1
@@ -561,15 +557,5 @@ func cachedMatchedSlide(key any, pose, instant bool) s.Attr {
 		Match:     key,
 		Animation: ui.Animation{Duration: dur, Ease: EaseInOut},
 	})
-	matchedSlideMu.Lock()
-	if existing, ok := matchedSlideCache[ck]; ok {
-		matchedSlideMu.Unlock()
-		return existing
-	}
-	if len(matchedSlideCache) >= matchedSlideMaxEntries {
-		clear(matchedSlideCache)
-	}
-	matchedSlideCache[ck] = attr
-	matchedSlideMu.Unlock()
-	return attr
+	return matchedSlideCache.put(ck, attr)
 }

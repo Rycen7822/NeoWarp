@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -767,14 +765,13 @@ type Peer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu         sync.Mutex
-	closed     bool
-	readErr    error
-	pending    map[string]chan callResult
-	pendingInt map[int64]chan callResult
-	done       chan struct{}
-	closeOnce  sync.Once
-	reqWG      sync.WaitGroup
+	mu        sync.Mutex
+	closed    bool
+	readErr   error
+	pending   map[int64]chan callResult
+	done      chan struct{}
+	closeOnce sync.Once
+	reqWG     sync.WaitGroup
 
 	notifMu      sync.Mutex
 	notifCond    *sync.Cond
@@ -795,16 +792,15 @@ func NewPeer(r io.Reader, w io.Writer, handler RequestHandler, opts ...PeerOptio
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Peer{
-		r:          r,
-		w:          w,
-		handler:    handler,
-		opts:       cfg,
-		ctx:        ctx,
-		cancel:     cancel,
-		pending:    make(map[string]chan callResult),
-		pendingInt: make(map[int64]chan callResult, 16),
-		done:       make(chan struct{}),
-		notifDone:  make(chan struct{}),
+		r:         r,
+		w:         w,
+		handler:   handler,
+		opts:      cfg,
+		ctx:       ctx,
+		cancel:    cancel,
+		pending:   make(map[int64]chan callResult, 16),
+		done:      make(chan struct{}),
+		notifDone: make(chan struct{}),
 	}
 	p.notifCond = sync.NewCond(&p.notifMu)
 	return p
@@ -825,14 +821,7 @@ func (p *Peer) Run() error {
 		if termErr != nil && !errors.Is(termErr, io.EOF) {
 			p.readErr = termErr
 		}
-		for k, ch := range p.pending {
-			close(ch)
-			delete(p.pending, k)
-		}
-		for k, ch := range p.pendingInt {
-			close(ch)
-			delete(p.pendingInt, k)
-		}
+		p.closePendingLocked()
 		p.mu.Unlock()
 		close(p.done)
 	}()
@@ -885,14 +874,7 @@ func (p *Peer) Close() error {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
 		p.closed = true
-		for k, ch := range p.pending {
-			close(ch)
-			delete(p.pending, k)
-		}
-		for k, ch := range p.pendingInt {
-			close(ch)
-			delete(p.pendingInt, k)
-		}
+		p.closePendingLocked()
 		p.mu.Unlock()
 		p.cancel()
 		if p.opts.Closer != nil {
@@ -951,7 +933,7 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		callResultChanPool.Put(ch)
 		return ErrClosed
 	}
-	p.pendingInt[id] = ch
+	p.pending[id] = ch
 	p.mu.Unlock()
 
 	if err := p.sendFrame(rpcCallFrame{
@@ -960,7 +942,7 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		Method:  method,
 		Params:  params,
 	}); err != nil {
-		if p.removePendingInt(id) {
+		if p.removePending(id) {
 			callResultChanPool.Put(ch)
 		}
 		return err
@@ -974,7 +956,7 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		callResultChanPool.Put(ch)
 		return decodeCallResult(method, res, out)
 	case <-ctx.Done():
-		if p.removePendingInt(id) {
+		if p.removePending(id) {
 			callResultChanPool.Put(ch)
 		}
 		return ctx.Err()
@@ -991,11 +973,18 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 	}
 }
 
-func (p *Peer) removePendingInt(id int64) bool {
+func (p *Peer) closePendingLocked() {
+	for k, ch := range p.pending {
+		close(ch)
+		delete(p.pending, k)
+	}
+}
+
+func (p *Peer) removePending(id int64) bool {
 	p.mu.Lock()
-	_, ok := p.pendingInt[id]
+	_, ok := p.pending[id]
 	if ok {
-		delete(p.pendingInt, id)
+		delete(p.pending, id)
 	}
 	p.mu.Unlock()
 	return ok
@@ -1007,6 +996,12 @@ var wireFrameBufPool = sync.Pool{
 	},
 }
 
+func putWireFrameBuf(buf *bytes.Buffer) {
+	if buf.Cap() <= 64<<10 {
+		wireFrameBufPool.Put(buf)
+	}
+}
+
 func (p *Peer) sendFrame(v any) error {
 	p.mu.Lock()
 	closed := p.closed
@@ -1016,18 +1011,13 @@ func (p *Peer) sendFrame(v any) error {
 	}
 	buf := wireFrameBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
+	defer putWireFrameBuf(buf)
 	if err := json.NewEncoder(buf).Encode(v); err != nil {
-		if buf.Cap() <= 64<<10 {
-			wireFrameBufPool.Put(buf)
-		}
 		return err
 	}
 	p.writeMu.Lock()
 	_, err := p.w.Write(buf.Bytes())
 	p.writeMu.Unlock()
-	if buf.Cap() <= 64<<10 {
-		wireFrameBufPool.Put(buf)
-	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrClosed, err)
 	}
@@ -1080,22 +1070,16 @@ func (p *Peer) dispatchLine(line []byte) {
 	if !hasID {
 		return
 	}
-	var ch chan callResult
-	if intID, ok := parseIntID(rawID); ok {
-		p.mu.Lock()
-		ch = p.pendingInt[intID]
-		if ch != nil {
-			delete(p.pendingInt, intID)
-		}
-		p.mu.Unlock()
+	intID, ok := parseIntID(rawID)
+	if !ok {
+		return
 	}
-	if ch == nil {
-		idKey := normalizeIDKey(rawID)
-		p.mu.Lock()
-		ch = p.pending[idKey]
-		delete(p.pending, idKey)
-		p.mu.Unlock()
+	p.mu.Lock()
+	ch := p.pending[intID]
+	if ch != nil {
+		delete(p.pending, intID)
 	}
+	p.mu.Unlock()
 	if ch != nil {
 		var resCopy json.RawMessage
 		if len(env.Result) > 0 {
@@ -1106,10 +1090,10 @@ func (p *Peer) dispatchLine(line []byte) {
 }
 
 func parseIntID(raw []byte) (int64, bool) {
-	if len(raw) == 0 || raw[0] < '0' || raw[0] > '9' {
-		return 0, false
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		raw = raw[1 : len(raw)-1]
 	}
-	if len(raw) > 1 && raw[0] == '0' {
+	if len(raw) == 0 || (len(raw) > 1 && raw[0] == '0') {
 		return 0, false
 	}
 	var v int64
@@ -1193,14 +1177,6 @@ func trimJSON(raw []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return trimmed, true
-}
-
-func normalizeIDKey(raw json.RawMessage) string {
-	s := strings.TrimSpace(string(raw))
-	if unq, err := strconv.Unquote(s); err == nil {
-		return unq
-	}
-	return s
 }
 
 func readBoundedNDJSONLine(r *bufio.Reader, maxBytes int) ([]byte, bool, int, error) {

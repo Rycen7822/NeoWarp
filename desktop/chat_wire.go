@@ -3493,11 +3493,7 @@ func coalescePendingWireEvents(batch []journal.WireEvent) []journal.WireEvent {
 	return out
 }
 
-func (h *ADEHost) scheduleChatEventDrain(
-	sessID string,
-	sess *chatui.SessionState,
-	_ []journal.WireEvent,
-) {
+func (h *ADEHost) scheduleChatEventDrain(sessID string, sess *chatui.SessionState) {
 	if sess == nil || pendingChatUI.isClosed(sess) {
 		return
 	}

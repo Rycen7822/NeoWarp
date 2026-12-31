@@ -1797,7 +1797,7 @@ func (h *ADEHost) enqueueChatEventLocked(
 func (h *ADEHost) enqueueChatEventsLocked(
 	sessID string,
 	sess *chatui.SessionState,
-	events ...journal.WireEvent,
+	events []journal.WireEvent,
 ) bool {
 	if h == nil || sess == nil || len(events) == 0 || pendingChatUI.isClosed(sess) {
 		return false
@@ -1980,10 +1980,10 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 			}
 			h.chatResyncInFlight[sessID] = true
 		}
-		enqueued := h.enqueueChatEventsLocked(sessID, sess, pendingEarly...)
+		enqueued := h.enqueueChatEventsLocked(sessID, sess, pendingEarly)
 		h.mu.Unlock()
 		if enqueued {
-			h.scheduleChatEventDrain(sessID, sess, pendingEarly)
+			h.scheduleChatEventDrain(sessID, sess)
 		}
 		if shouldResync {
 			startLiveGen := h.chatLiveEventGen(sess)
@@ -1991,20 +1991,15 @@ func (h *ADEHost) handleChatEventNotification(params json.RawMessage) {
 		}
 		return
 	}
-	var enqueued bool
-	if len(pendingEarly) == 0 {
-		enqueued = h.enqueueChatEventLocked(sessID, sess, decoded)
-	} else {
-		enqueued = h.enqueueChatEventsLocked(sessID, sess, pendingEarly...)
-		if h.enqueueChatEventLocked(sessID, sess, decoded) {
-			enqueued = true
-		}
+	if len(pendingEarly) > 0 {
+		h.enqueueChatEventsLocked(sessID, sess, pendingEarly)
 	}
+	enqueued := h.enqueueChatEventLocked(sessID, sess, decoded)
 	shouldUnpin := h.updateDrainingBusyLocked(sessID, decoded)
 	h.mu.Unlock()
 	h.resetChatResyncThrottle(sessID)
 	if enqueued {
-		h.scheduleChatEventDrain(sessID, sess, nil)
+		h.scheduleChatEventDrain(sessID, sess)
 	}
 	if shouldUnpin {
 		go h.UnpinDrainingSession(sessID)
