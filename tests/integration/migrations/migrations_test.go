@@ -107,6 +107,9 @@ func TestMigrationsApplyIdempotentAllLiveTablesAndForeignKeysClean(t *testing.T)
 		"projects",
 		"project_host_setups",
 		"workspaces",
+		"channel_surfaces",
+		"channel_chat_bindings",
+		"channel_event_dedup",
 	}
 
 	got := make(map[string]bool)

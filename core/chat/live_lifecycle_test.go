@@ -3126,7 +3126,7 @@ func openChatTestDB(t *testing.T) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
-	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;"} {
+	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;", "PRAGMA busy_timeout=5000;"} {
 		if _, err := db.Exec(p); err != nil {
 			t.Fatalf("exec %q: %v", p, err)
 		}
@@ -5298,14 +5298,7 @@ func (a *titleSyncFakeAdapter) Open(_ context.Context, cfg adapters.SessionConfi
 
 func TestBidirectionalSessionTitleSyncAndUserProtection(t *testing.T) {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "title.db"))
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	if _, err := migrations.Apply(db); err != nil {
-		t.Fatalf("migrations.Apply: %v", err)
-	}
+	db := openChatTestDB(t)
 
 	if _, err := db.ExecContext(ctx, `
 		CREATE TABLE chat_session_options (
@@ -5326,6 +5319,7 @@ func TestBidirectionalSessionTitleSyncAndUserProtection(t *testing.T) {
 	var titleWires []chatjournal.WireEvent
 
 	var svc *Service
+	var err error
 	svc, err = NewService(ServiceOptions{
 		DB:                 db,
 		AttachmentsDir:     t.TempDir(),

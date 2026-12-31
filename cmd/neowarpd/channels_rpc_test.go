@@ -25,6 +25,22 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+type testChannelSealer struct{}
+
+func (testChannelSealer) Available() bool { return true }
+
+func (testChannelSealer) Seal(plain []byte) ([]byte, error) {
+	out := make([]byte, len(plain))
+	for i, b := range plain {
+		out[i] = b ^ 0x5A
+	}
+	return out, nil
+}
+
+func (testChannelSealer) Unseal(ciphertext []byte) ([]byte, error) {
+	return testChannelSealer{}.Seal(ciphertext)
+}
+
 func TestChannelDaemonRPCsPreviewOfflineAndDrainShutdown(t *testing.T) {
 	if os.Getenv("NEOWARP_DAEMON_MOCK_CHANNEL") == "1" {
 		runDaemonMockChannelHelper()
@@ -73,7 +89,9 @@ func TestChannelDaemonRPCsPreviewOfflineAndDrainShutdown(t *testing.T) {
 		t.Fatalf("PinBoard: %v", err)
 	}
 
-	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{})
+	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{
+		ChannelSecretSealer: testChannelSealer{},
+	})
 	if err != nil {
 		t.Fatalf("newDaemonWithOptions: %v", err)
 	}
@@ -307,7 +325,9 @@ func TestChannelBotBindingAndProactiveApprovalPush(t *testing.T) {
 		t.Fatalf("write manifest: %v", err)
 	}
 
-	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{})
+	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{
+		ChannelSecretSealer: testChannelSealer{},
+	})
 	if err != nil {
 		t.Fatalf("newDaemonWithOptions: %v", err)
 	}
@@ -701,7 +721,9 @@ func TestChannelReplyHeartbeatStallErrorsAndCrashRecovery(t *testing.T) {
 		t.Fatalf("write manifest: %v", err)
 	}
 
-	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{})
+	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir}, nil, nil, daemonOptions{
+		ChannelSecretSealer: testChannelSealer{},
+	})
 	if err != nil {
 		t.Fatalf("newDaemonWithOptions: %v", err)
 	}

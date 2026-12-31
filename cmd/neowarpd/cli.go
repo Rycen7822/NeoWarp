@@ -162,7 +162,16 @@ func callControlPlaneWithHandoffRetry(
 	}
 
 	for {
-		client, spawned, dialErr := dialOrSpawnControlPlane(ctx, target, stderr)
+		var (
+			client  *ipc.Client
+			spawned bool
+			dialErr error
+		)
+		if inHandoffRecovery {
+			client, dialErr = dialOnceControlPlane(ctx, target, stderr)
+		} else {
+			client, spawned, dialErr = dialOrSpawnControlPlane(ctx, target, stderr)
+		}
 		if dialErr != nil {
 			if !inHandoffRecovery || ctx.Err() != nil ||
 				errors.Is(dialErr, context.Canceled) || errors.Is(dialErr, context.DeadlineExceeded) ||
@@ -304,6 +313,10 @@ func isCLIDrainingRPCError(err error) bool {
 func isCLITransientDisconnectError(err error) bool {
 	if err == nil {
 		return false
+	}
+	var rpcErr *rpcv1.Error
+	if errors.As(err, &rpcErr) && rpcErr.Code == rpcv1.CodeCancelled {
+		return true
 	}
 	if errors.Is(err, ipc.ErrClientClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true

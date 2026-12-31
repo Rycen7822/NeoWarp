@@ -27,6 +27,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/bots/relay"
 	botsservice "github.com/Rycen7822/NeoWarp/core/bots/service"
+	"github.com/Rycen7822/NeoWarp/core/channels"
 	"github.com/Rycen7822/NeoWarp/core/chat"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/acp"
@@ -174,6 +175,7 @@ type daemonOptions struct {
 	AgentHost           *agenthost.Manager
 	EdgeHost            *edge.Manager
 	EdgeGateway         *rpcv1.EdgeGatewayConfig
+	ChannelSecretSealer channels.Sealer
 	OnReloadConfigHooks []func(dataDir string) (string, int, error)
 }
 

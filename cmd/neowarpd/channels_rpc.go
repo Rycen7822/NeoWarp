@@ -793,7 +793,7 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 	settings := d.loadSettingsForDaemon(ctx)
 
 	chStore := channels.NewStore(db)
-	secrets := channels.NewSecretStore(dataDir, nil)
+	secrets := channels.NewSecretStore(dataDir, d.opts.ChannelSecretSealer)
 	host := channels.NewHost(channels.HostOptions{})
 	_, _ = host.LoadManifests(dataDir)
 

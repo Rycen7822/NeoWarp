@@ -116,6 +116,7 @@ type liveSessionEntry struct {
 	remote                 *agenthost.RemoteSession
 	staleAgentHost         bool
 	mcpDirty               bool
+	resetGen               uint64
 	providerKind           string
 	wslDistro              string
 	perm                   adapters.PermissionMode
@@ -1228,8 +1229,9 @@ func (s *Service) openOrGetLiveSession(
 
 	s.liveMu.Lock()
 	existing := s.liveSessions[sessID]
+	curResetGen := s.liveResetGen[sessID]
 	s.liveMu.Unlock()
-	if existing != nil && existing.session != nil && existing.providerKind == wantProvider {
+	if existing != nil && existing.session != nil && existing.providerKind == wantProvider && existing.resetGen == curResetGen {
 		if in.Steer || !s.isHostedEntryStale(existing) {
 			return existing.session, existing, false, nil
 		}
@@ -1246,9 +1248,10 @@ func (s *Service) openOrGetLiveSession(
 	var staleToClose adapters.LiveSession
 	s.liveMu.Lock()
 	existing = s.liveSessions[sessID]
+	curResetGen = s.liveResetGen[sessID]
 	s.liveMu.Unlock()
 	if existing != nil && existing.session != nil {
-		if existing.providerKind == wantProvider {
+		if existing.providerKind == wantProvider && existing.resetGen == curResetGen {
 			shouldRollover := !in.Steer && (s.isHostedEntryStale(existing) || s.isEntryMCPDirty(existing)) &&
 				!s.isLiveTurnOrCompacting(sessID) && s.pendingPromptCount(sessID) == 0
 			if !shouldRollover {
@@ -1291,6 +1294,9 @@ func (s *Service) openOrGetLiveSession(
 	var launchEnv map[string]string
 	var skillDirs []string
 	ensureCWD := false
+	s.liveMu.Lock()
+	openResetGen := s.liveResetGen[sessID]
+	s.liveMu.Unlock()
 	if s.opts.ResolveSessionLaunch != nil {
 		ov := s.opts.ResolveSessionLaunch(ctx, in.Session, wantProvider)
 		if cleanDistro := strings.TrimSpace(ov.WSLDistro); cleanDistro != "" {
@@ -1334,6 +1340,7 @@ func (s *Service) openOrGetLiveSession(
 	}
 	projectKey := projectKeyForSession(in.Session)
 	entry := &liveSessionEntry{
+		resetGen:     openResetGen,
 		providerKind: wantProvider,
 		wslDistro:    wslDistro,
 		perm:         initialPerm,
@@ -1519,19 +1526,45 @@ func (s *Service) ReopenSessionRuntime(sessionID string) {
 	}
 }
 
-// ResetLiveSession closes any cached live adapter process for sessionID without
-// closing the persisted chat session so the next turn launches with fresh overrides.
+// ResetLiveSession closes any idle cached live adapter process for sessionID,
+// or marks an active one stale so the next turn launches with fresh overrides.
 func (s *Service) ResetLiveSession(sessionID string) {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
 		return
 	}
 	s.liveMu.Lock()
+	s.liveResetGen[sid]++
 	entry := s.liveSessions[sid]
-	delete(s.liveSessions, sid)
+	turn := s.liveTurns[sid]
 	s.liveMu.Unlock()
-	if entry != nil && entry.session != nil {
-		_ = entry.session.Close(context.Background())
+	if entry == nil || entry.session == nil {
+		return
+	}
+	if turn != nil {
+		turn.mu.Lock()
+		defer turn.mu.Unlock()
+	}
+	var toClose adapters.LiveSession
+	s.liveMu.Lock()
+	cur := s.liveSessions[sid]
+	turnUnchanged := s.liveTurns[sid] == turn
+	gen := s.dispatchGen[sid]
+	dispatchActive := false
+	for _, hGen := range s.activeDispatches[sid] {
+		if hGen == gen {
+			dispatchActive = true
+			break
+		}
+	}
+	turnBusy := turn != nil && ((turn.active && !turn.finished) || turn.compacting)
+	if cur == entry && cur.session != nil && turnUnchanged && !turnBusy && !dispatchActive {
+		delete(s.liveSessions, sid)
+		toClose = cur.session
+	}
+	s.liveMu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close(context.Background())
 	}
 }
 
@@ -4918,11 +4951,13 @@ func (s *Service) maybeRolloverStaleHostedSession(sessionID string) {
 	var remote *agenthost.RemoteSession
 	var markedStale bool
 	var mcpDirty bool
+	var resetStale bool
 	if entry != nil {
 		sess = entry.session
 		remote = entry.remote
 		markedStale = entry.staleAgentHost
 		mcpDirty = entry.mcpDirty
+		resetStale = entry.resetGen != s.liveResetGen[sid]
 	}
 	s.liveMu.Unlock()
 	if entry == nil || sess == nil {
@@ -4930,7 +4965,7 @@ func (s *Service) maybeRolloverStaleHostedSession(sessionID string) {
 	}
 	staleHost := remote != nil && s.opts.AgentHost != nil &&
 		(markedStale || s.opts.AgentHost.IsHostHashStale(remote.HostRef().BinaryHash))
-	if !staleHost && !mcpDirty {
+	if !staleHost && !mcpDirty && !resetStale {
 		return
 	}
 	if s.isLiveTurnOrCompacting(sid) || s.hasActiveDispatch(sid) || s.pendingPromptCount(sid) > 0 {
