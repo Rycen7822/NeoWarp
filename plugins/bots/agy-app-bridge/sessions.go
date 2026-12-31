@@ -139,8 +139,14 @@ func querySessionsSQLite(ctx context.Context, dbPath string, limit int) ([]sessi
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() {
+		shrinkCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_, _ = db.ExecContext(shrinkCtx, "PRAGMA shrink_memory;")
+		cancel()
+		_ = db.Close()
+	}()
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(0)
 
 	rows, err := db.QueryContext(ctx, `
 		SELECT conversation_id, title, status, not_fully_idle, killed,
@@ -189,7 +195,7 @@ func sqliteReadOnlyDSN(dbPath string) string {
 		slashed = "/" + slashed
 	}
 	u := url.URL{Scheme: "file", Path: slashed}
-	return u.String() + "?mode=ro&_pragma=busy_timeout(2000)"
+	return u.String() + "?mode=ro&_pragma=busy_timeout(2000)&_pragma=cache_size(-2048)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(0)"
 }
 
 func querySessionsViaSidecar(ctx context.Context, dataDir, targetKey string, limit int) ([]sessionSummary, bool) {

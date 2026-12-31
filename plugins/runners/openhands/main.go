@@ -162,5 +162,6 @@ func runServe() int {
 }
 
 func main() {
+	applyDefaultRuntimeLimits(2, 30, 48<<20)
 	os.Exit(runServe())
 }

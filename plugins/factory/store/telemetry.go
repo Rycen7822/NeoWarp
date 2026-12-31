@@ -13,8 +13,12 @@ import (
 	"unicode/utf8"
 )
 
-// DefaultTelemetryFlushInterval is the 500ms async micro-batch cadence for telemetry.db.
-const DefaultTelemetryFlushInterval = 500 * time.Millisecond
+// Default tuning constants for Tier 3 telemetry.db FTS5 storage.
+const (
+	DefaultTelemetryFlushInterval      = 500 * time.Millisecond
+	DefaultTelemetryWriterCacheSizeKiB = -4096
+	DefaultTelemetryReaderCacheSizeKiB = -2048
+)
 
 // TelemetryOptions configures the Tier 3 FTS5 trigram telemetry.db store.
 type TelemetryOptions struct {
@@ -94,7 +98,7 @@ func OpenTelemetry(ctx context.Context, opts TelemetryOptions) (*TelemetryStore,
 	flushEvery := positiveOr(opts.FlushInterval, DefaultTelemetryFlushInterval)
 
 	mmapSize := defaultMmapSizeBytes()
-	writer, err := openSQLitePool(buildTelemetryURI(absPath, false, busyMs, mmapSize), 1)
+	writer, err := openSQLitePool(buildTelemetryURI(absPath, false, busyMs, mmapSize), 1, 1)
 	if err != nil {
 		return nil, fmt.Errorf("open telemetry writer: %w", err)
 	}
@@ -122,7 +126,7 @@ func OpenTelemetry(ctx context.Context, opts TelemetryOptions) (*TelemetryStore,
 		return nil, err
 	}
 
-	reader, err = openSQLitePool(buildTelemetryURI(absPath, true, busyMs, mmapSize), 2)
+	reader, err = openSQLitePool(buildTelemetryURI(absPath, true, busyMs, mmapSize), 2, 1)
 	if err != nil {
 		return nil, fmt.Errorf("open telemetry reader: %w", err)
 	}
@@ -422,9 +426,15 @@ func buildTelemetryURI(absPath string, readOnly bool, busyMs int, mmapSize int64
 		fmt.Sprintf("mmap_size(%d)", mmapSize),
 	}
 	if readOnly {
-		pragmas = append([]string{"query_only(ON)", "cache_size(-8192)"}, pragmas...)
+		pragmas = append([]string{
+			"query_only(ON)",
+			fmt.Sprintf("cache_size(%d)", DefaultTelemetryReaderCacheSizeKiB),
+		}, pragmas...)
 	} else {
-		pragmas = append([]string{"cache_size(-16384)", "synchronous(NORMAL)"}, pragmas...)
+		pragmas = append([]string{
+			fmt.Sprintf("cache_size(%d)", DefaultTelemetryWriterCacheSizeKiB),
+			"synchronous(NORMAL)",
+		}, pragmas...)
 	}
 	return buildSQLiteURI(absPath, readOnly, pragmas...)
 }

@@ -30,6 +30,7 @@ type applyOutput struct {
 }
 
 func main() {
+	applyDefaultRuntimeLimits(2, 30, 64<<20)
 	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 

@@ -507,6 +507,7 @@ func settingString(m map[string]any, key, fallback string) string {
 }
 
 func main() {
+	applyDefaultRuntimeLimits(2, 30, 48<<20)
 	rpcOut := os.Stdout
 	os.Stdout = os.Stderr
 

@@ -146,6 +146,7 @@ func serveStreams(r io.Reader, w io.Writer, exec DockerExecutor) int {
 }
 
 func main() {
+	applyDefaultRuntimeLimits(2, 30, 48<<20)
 	if len(os.Args) > 1 {
 		switch strings.ToLower(strings.TrimSpace(os.Args[1])) {
 		case "version", "--version", "-v":

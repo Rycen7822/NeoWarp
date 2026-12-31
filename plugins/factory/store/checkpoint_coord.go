@@ -64,7 +64,7 @@ func startCheckpointCoord(ctx context.Context, cfg checkpointConfig) (*checkpoin
 	cfg.starvedThreshold = positiveOr(cfg.starvedThreshold, DefaultCheckpointStarvedAfter)
 	cfg.busyMs = positiveOr(cfg.busyMs, busyTimeoutMs(0))
 
-	db, err := openSQLitePool(buildCheckpointURI(cfg.dbPath, cfg.busyMs), 1)
+	db, err := openSQLitePool(buildCheckpointURI(cfg.dbPath, cfg.busyMs), 1, 1)
 	if err != nil {
 		return nil, fmt.Errorf("open checkpoint sqlite: %w", err)
 	}
@@ -103,6 +103,14 @@ func (c *checkpointCoord) Stop() error {
 		<-c.doneCh
 	})
 	return c.db.Close()
+}
+
+func (c *checkpointCoord) ShrinkMemory(ctx context.Context) error {
+	if c == nil || c.db == nil {
+		return nil
+	}
+	_, err := c.db.ExecContext(ctx, "PRAGMA shrink_memory;")
+	return err
 }
 
 func (c *checkpointCoord) Metrics() checkpointMetrics {

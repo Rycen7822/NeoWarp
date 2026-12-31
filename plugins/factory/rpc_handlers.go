@@ -26,6 +26,14 @@ import (
 
 // HandleRPC dispatches all inbound factory.v1 Host-to-Plugin JSON-RPC 2.0 requests.
 func (p *Plugin) HandleRPC(ctx context.Context, method string, raw json.RawMessage) (any, *wire.RPCError) {
+	res, rpcErr := p.dispatchRPC(ctx, method, raw)
+	if method != wire.MethodFactoryShutdown {
+		p.scheduleIdleShrink()
+	}
+	return res, rpcErr
+}
+
+func (p *Plugin) dispatchRPC(ctx context.Context, method string, raw json.RawMessage) (any, *wire.RPCError) {
 	switch method {
 	case wire.MethodFactoryInitialize:
 		return p.handleInitialize(ctx, raw)

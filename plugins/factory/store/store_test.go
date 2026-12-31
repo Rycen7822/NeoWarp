@@ -1047,3 +1047,89 @@ func TestReopenExistingV1BackfillsSecondaryIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestShrinkMemoryAndDesktopCacheLimits(t *testing.T) {
+	if DefaultWriterCacheSizeKiB != -16384 || DefaultReaderCacheSizeKiB != -4096 || DefaultCkptCacheSizeKiB != -4096 {
+		t.Fatalf("unexpected store cache constants: writer=%d reader=%d ckpt=%d",
+			DefaultWriterCacheSizeKiB, DefaultReaderCacheSizeKiB, DefaultCkptCacheSizeKiB)
+	}
+	if DefaultTelemetryWriterCacheSizeKiB != -4096 || DefaultTelemetryReaderCacheSizeKiB != -2048 {
+		t.Fatalf("unexpected telemetry cache constants: writer=%d reader=%d",
+			DefaultTelemetryWriterCacheSizeKiB, DefaultTelemetryReaderCacheSizeKiB)
+	}
+
+	ctx := context.Background()
+	s := openTestStore(t, func(o *OpenOptions) {
+		o.ReadMaxOpenConns = 6
+	})
+	factoryID, _ := seedFactoryAndAgent(t, s)
+
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = s.InReadTx(ctx, func(rctx context.Context, tx *ReadTx) error {
+				var cnt int
+				return tx.QueryRowContext(rctx, `SELECT COUNT(*) FROM factories WHERE id = ?`, factoryID).Scan(&cnt)
+			})
+		}()
+	}
+	wg.Wait()
+
+	if stats := s.reader.Stats(); stats.MaxOpenConnections != 6 || stats.Idle > 1 {
+		t.Fatalf("reader pool stats = %+v, want MaxOpenConnections=6 and Idle<=1", stats)
+	}
+
+	if err := s.ShrinkMemory(ctx); err != nil {
+		t.Fatalf("ShrinkMemory on open store: %v", err)
+	}
+
+	var cnt int
+	if err := s.InReadTx(ctx, func(rctx context.Context, tx *ReadTx) error {
+		return tx.QueryRowContext(rctx, `SELECT COUNT(*) FROM factories WHERE id = ?`, factoryID).Scan(&cnt)
+	}); err != nil || cnt != 1 {
+		t.Fatalf("read after ShrinkMemory = (%d, %v), want (1, nil)", cnt, err)
+	}
+
+	telDir := t.TempDir()
+	tel, err := OpenTelemetry(ctx, TelemetryOptions{DataDir: telDir})
+	if err != nil {
+		t.Fatalf("OpenTelemetry: %v", err)
+	}
+	var telReaderCache int
+	if err := tel.reader.QueryRowContext(ctx, "PRAGMA cache_size;").Scan(&telReaderCache); err != nil {
+		_ = tel.Close()
+		t.Fatalf("telemetry reader cache_size: %v", err)
+	}
+	if telReaderCache != DefaultTelemetryReaderCacheSizeKiB {
+		_ = tel.Close()
+		t.Fatalf("telemetry reader cache_size = %d, want %d", telReaderCache, DefaultTelemetryReaderCacheSizeKiB)
+	}
+	if stats := tel.reader.Stats(); stats.Idle > 1 {
+		_ = tel.Close()
+		t.Fatalf("telemetry reader Idle = %d, want <= 1", stats.Idle)
+	}
+	telPath := tel.Path()
+	if err := tel.Close(); err != nil {
+		t.Fatalf("close telemetry: %v", err)
+	}
+	telWriterDB, err := openSQLitePool(buildTelemetryURI(telPath, false, 2000, defaultMmapSizeBytes()), 1, 1)
+	if err != nil {
+		t.Fatalf("open telemetry writer verify: %v", err)
+	}
+	var telWriterCache int
+	err = telWriterDB.QueryRowContext(ctx, "PRAGMA cache_size;").Scan(&telWriterCache)
+	_ = telWriterDB.Close()
+	if err != nil || telWriterCache != DefaultTelemetryWriterCacheSizeKiB {
+		t.Fatalf("telemetry writer cache_size = (%d, %v), want (%d, nil)",
+			telWriterCache, err, DefaultTelemetryWriterCacheSizeKiB)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close store: %v", err)
+	}
+	if err := s.ShrinkMemory(ctx); !errors.Is(err, ErrClosed) {
+		t.Fatalf("ShrinkMemory after Close = %v, want ErrClosed", err)
+	}
+}

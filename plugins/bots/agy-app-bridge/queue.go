@@ -214,21 +214,45 @@ func pollUntil(ctx context.Context, wait, interval time.Duration, check func() (
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if interval <= 0 {
+		interval = 50 * time.Millisecond
+	}
+	maxInterval := max(interval*4, 250*time.Millisecond)
 	deadline := time.Now().Add(wait)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
+	cur := interval
+	timer := time.NewTimer(cur)
+	defer func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}()
+	for polls := 0; ; polls++ {
 		done, err := check()
 		if err != nil || done {
 			return done, err
 		}
-		if time.Now().After(deadline) {
+		rem := time.Until(deadline)
+		if rem <= 0 {
 			return false, nil
 		}
+		if polls >= 4 && cur < maxInterval {
+			cur = min(cur*2, maxInterval)
+		}
+		sleepFor := min(cur, rem)
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(sleepFor)
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

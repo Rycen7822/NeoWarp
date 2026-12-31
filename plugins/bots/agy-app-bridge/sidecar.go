@@ -11,16 +11,20 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
 )
 
 const (
-	sidecarPollInterval  = 350 * time.Millisecond
-	sidecarMaxStderr     = 4096
-	sidecarSendTimeout   = 15 * time.Second
-	sidecarMaxSendWindow = 60 * time.Second
+	sidecarPollInterval     = 350 * time.Millisecond
+	sidecarIdleMaxInterval  = time.Second
+	sidecarBackoffAfterIdle = 6
+	sidecarShrinkAfterIdle  = 12
+	sidecarMaxStderr        = 4096
+	sidecarSendTimeout      = 15 * time.Second
+	sidecarMaxSendWindow    = 60 * time.Second
 )
 
 var reBatAgyExe = regexp.MustCompile(`(?i)"([^"]+agy\.exe)"\s+agentapi`)
@@ -63,17 +67,28 @@ func runSidecar(ctx context.Context, configPath string) error {
 	defer func() { _ = os.Remove(qp.heartbeat) }()
 
 	var (
-		lastHB  time.Time
-		baseCmd []string
-		cmdPath string
+		lastHB       time.Time
+		baseCmd      []string
+		cmdPath      string
+		idleTicks    int
+		needsShrink  bool
+		pollInterval = sidecarPollInterval
 	)
-	ticker := time.NewTicker(sidecarPollInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(pollInterval)
+	defer func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+	}()
 
 	for {
 		if shouldStopSidecar(ctx, qp.uninstallSig, managedMarker) {
 			return nil
 		}
+		didWork := false
 		if lastHB.IsZero() || time.Since(lastHB) >= hbInterval {
 			baseCmd, cmdPath = resolveAgentAPICommand()
 			writeSidecarHeartbeat(qp.heartbeat, cfg, cmdPath)
@@ -82,6 +97,7 @@ func runSidecar(ctx context.Context, configPath string) error {
 		if cfg.AntigravityDataDir != "" {
 			if _, err := os.Stat(qp.sessionsReq); err == nil {
 				handleSidecarSessionsReq(ctx, qp.sessionsReq, qp.sessionsResp, cfg.AntigravityDataDir)
+				didWork = true
 			}
 		}
 		if entries, err := os.ReadDir(qp.outbox); err == nil {
@@ -90,6 +106,9 @@ func runSidecar(ctx context.Context, configPath string) error {
 				if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && !strings.HasSuffix(e.Name(), ".tmp") {
 					files = append(files, filepath.Join(qp.outbox, e.Name()))
 				}
+			}
+			if len(files) > 0 {
+				didWork = true
 			}
 			if len(files) > 0 && len(baseCmd) == 0 {
 				baseCmd, cmdPath = resolveAgentAPICommand()
@@ -102,10 +121,31 @@ func runSidecar(ctx context.Context, configPath string) error {
 				processSidecarMessage(ctx, msgPath, qp.receipts, baseCmd)
 			}
 		}
+		if didWork {
+			idleTicks = 0
+			needsShrink = true
+			pollInterval = sidecarPollInterval
+		} else {
+			idleTicks++
+			if idleTicks >= sidecarBackoffAfterIdle && pollInterval < sidecarIdleMaxInterval {
+				pollInterval = min(pollInterval*2, sidecarIdleMaxInterval)
+			}
+			if needsShrink && idleTicks >= sidecarShrinkAfterIdle {
+				debug.FreeOSMemory()
+				needsShrink = false
+			}
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(pollInterval)
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

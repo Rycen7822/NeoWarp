@@ -104,7 +104,7 @@ func (s *Store) BackupSnapshot(ctx context.Context, destPath string) (BackupResu
 		"trusted_schema(OFF)",
 		"mmap_size(0)",
 	)
-	snapDB, err := openSQLitePool(snapURI, 1)
+	snapDB, err := openSQLitePool(snapURI, 1, 1)
 	if err != nil {
 		return BackupResult{}, fmt.Errorf("open snapshot connection: %w", err)
 	}
@@ -247,7 +247,7 @@ func (s *Store) estimateLiveBytes(ctx context.Context) (int64, error) {
 
 func verifySnapshotIntegrity(ctx context.Context, snapPath string) error {
 	uri := buildSQLiteURI(snapPath, true, "query_only(ON)", "trusted_schema(OFF)", "mmap_size(0)")
-	db, err := openSQLitePool(uri, 1)
+	db, err := openSQLitePool(uri, 1, 1)
 	if err != nil {
 		return fmt.Errorf("open snapshot for verification: %w", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,9 +31,9 @@ const (
 	DefaultLane1FlushInterval = 150 * time.Millisecond
 	DefaultLane1MaxBatch      = 64
 	DefaultJournalSizeLimit   = int64(134217728)
-	DefaultWriterCacheSizeKiB = -65536
-	DefaultReaderCacheSizeKiB = -16384
-	DefaultCkptCacheSizeKiB   = -8192
+	DefaultWriterCacheSizeKiB = -16384
+	DefaultReaderCacheSizeKiB = -4096
+	DefaultCkptCacheSizeKiB   = -4096
 	DefaultPOSIXMmapSizeBytes = int64(268435456)
 	DefaultPageSizeBytes      = 4096
 )
@@ -372,7 +373,7 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		syncMode = "FULL"
 	}
 
-	writer, err := openSQLitePool(buildWriterURI(dbPath, busyMs, syncMode, mmapSize), 1)
+	writer, err := openSQLitePool(buildWriterURI(dbPath, busyMs, syncMode, mmapSize), 1, 1)
 	if err != nil {
 		return nil, fmt.Errorf("open writer sqlite: %w", err)
 	}
@@ -407,7 +408,7 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, fmt.Errorf("apply control.db migrations: %w", err)
 	}
 
-	reader, err = openSQLitePool(buildReaderURI(dbPath, busyMs, mmapSize), readConns)
+	reader, err = openSQLitePool(buildReaderURI(dbPath, busyMs, mmapSize), readConns, 1)
 	if err != nil {
 		return nil, fmt.Errorf("open reader sqlite: %w", err)
 	}
@@ -772,6 +773,48 @@ func (s *Store) CheckpointPassive(ctx context.Context) (CheckpointResult, error)
 // CheckpointTruncate runs PRAGMA wal_checkpoint(TRUNCATE) directly on the writer connection.
 func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error) {
 	return s.execWriterCheckpoint(ctx, "TRUNCATE")
+}
+
+// ShrinkMemory runs PRAGMA shrink_memory across SQLite pools and releases unused Go memory to the OS.
+func (s *Store) ShrinkMemory(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	var errs []error
+	if err := s.gate.enterRead(); err != nil {
+		return err
+	}
+	if s.reader != nil && s.reader.Stats().OpenConnections > 0 {
+		if _, err := s.reader.ExecContext(ctx, "PRAGMA shrink_memory;"); err != nil {
+			errs = append(errs, fmt.Errorf("shrink reader memory: %w", err))
+		}
+	}
+	if s.ckpt != nil {
+		if err := s.ckpt.ShrinkMemory(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("shrink checkpoint memory: %w", err))
+		}
+	}
+	s.gate.leaveRead()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.submitLane0(ctx, true, func(jctx context.Context, tx *WriteTx) error {
+		_, err := tx.ExecContext(jctx, "PRAGMA shrink_memory;")
+		return err
+	}); err != nil {
+		if errors.Is(err, ErrClosed) {
+			return ErrClosed
+		}
+		errs = append(errs, fmt.Errorf("shrink writer memory: %w", err))
+	}
+
+	debug.FreeOSMemory()
+	return errors.Join(errs...)
 }
 
 func (s *Store) execWriterCheckpoint(ctx context.Context, mode string) (CheckpointResult, error) {
@@ -1157,13 +1200,13 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
-func openSQLitePool(dsn string, conns int) (*sql.DB, error) {
+func openSQLitePool(dsn string, maxOpen, maxIdle int) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(conns)
-	db.SetMaxIdleConns(conns)
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxIdle)
 	db.SetConnMaxLifetime(0)
 	return db, nil
 }

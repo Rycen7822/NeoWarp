@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ const (
 	mcpToolName        = "agy_bridge"
 	rateWindow         = 60 * time.Second
 	rateLimit          = 4
+	mcpIdleShrinkDelay = 5 * time.Second
 )
 
 type mcpServer struct {
@@ -30,6 +32,10 @@ type mcpServer struct {
 
 	rateMu sync.Mutex
 	rates  map[string][]time.Time
+
+	shrinkMu    sync.Mutex
+	shrinkTimer *time.Timer
+	shrinkGen   uint64
 }
 
 type mcpRequest struct {
@@ -81,7 +87,36 @@ func rpcToolResult(id json.RawMessage, text string, isErr bool) mcpResponse {
 	})
 }
 
+func (s *mcpServer) scheduleIdleShrink() {
+	s.shrinkMu.Lock()
+	defer s.shrinkMu.Unlock()
+	if s.shrinkTimer != nil {
+		s.shrinkTimer.Stop()
+	}
+	s.shrinkGen++
+	gen := s.shrinkGen
+	s.shrinkTimer = time.AfterFunc(mcpIdleShrinkDelay, func() {
+		s.shrinkMu.Lock()
+		active := s.shrinkGen == gen
+		s.shrinkMu.Unlock()
+		if active {
+			debug.FreeOSMemory()
+		}
+	})
+}
+
+func (s *mcpServer) stopIdleShrink() {
+	s.shrinkMu.Lock()
+	defer s.shrinkMu.Unlock()
+	s.shrinkGen++
+	if s.shrinkTimer != nil {
+		s.shrinkTimer.Stop()
+		s.shrinkTimer = nil
+	}
+}
+
 func (s *mcpServer) serveStdio(ctx context.Context, r io.Reader, w io.Writer) error {
+	defer s.stopIdleShrink()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	enc := json.NewEncoder(w)
@@ -198,6 +233,7 @@ func (s *mcpServer) executeAction(ctx context.Context, args map[string]any) (any
 			"targets":               statuses,
 		}, nil
 	case "sessions":
+		defer s.scheduleIdleShrink()
 		t, _, err := s.pickTarget(ctx, strVal(params["target"]), false)
 		if err != nil {
 			return nil, err
@@ -209,6 +245,7 @@ func (s *mcpServer) executeAction(ctx context.Context, args map[string]any) (any
 			Limit:             intVal(params["limit"]),
 		})
 	case "read_tail":
+		defer s.scheduleIdleShrink()
 		convID, err := validateConversationID(strVal(params["conversation_id"]))
 		if err != nil {
 			return nil, err

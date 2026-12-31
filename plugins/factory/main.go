@@ -20,6 +20,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/plugins/factory/control"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/engine"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/handoff"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/internal/procutil"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/policy"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/runnerhost"
@@ -32,6 +33,8 @@ const (
 	PluginID = "factory"
 	// PluginVersion is the semantic version reported during factory.initialize.
 	PluginVersion = "0.1.0"
+
+	defaultIdleShrinkDelay = 15 * time.Second
 )
 
 // Plugin owns the SQLite store, controller boot lease, policy/hook servers, engine, and RPC dispatch.
@@ -70,6 +73,11 @@ type Plugin struct {
 	pricing                *control.PricingTable
 	cleanup                control.EmergencyStopCleanup
 	extensions             map[string]wire.RequestHandler
+	idleShrinkDelay        time.Duration
+	shrinkTimer            *time.Timer
+	shrinkCtx              context.Context
+	shrinkCancel           context.CancelFunc
+	shrinkWG               sync.WaitGroup
 
 	eventSeq   atomic.Int64
 	shutdownCh chan struct{}
@@ -84,6 +92,7 @@ func NewPlugin() *Plugin {
 		skillScanner:       policy.NewSkillScanner(),
 		safetyPreset:       wire.SafetyBalanced,
 		extensions:         make(map[string]wire.RequestHandler),
+		idleShrinkDelay:    defaultIdleShrinkDelay,
 		shutdownCh:         make(chan struct{}),
 	}
 }
@@ -371,6 +380,7 @@ func (p *Plugin) ensureStore(
 	leaseCtx, leaseCancel := context.WithCancel(context.Background())
 	leaseDone := make(chan struct{})
 	go runLeaseRenewLoop(leaseCtx, lease, targetInterval, leaseDone)
+	shrinkCtx, shrinkCancel := context.WithCancel(context.Background())
 
 	p.mu.Lock()
 	p.st = st
@@ -380,6 +390,8 @@ func (p *Plugin) ensureStore(
 	p.leaseCancel = leaseCancel
 	p.leaseDone = leaseDone
 	p.leaseRenewInterval = targetInterval
+	p.shrinkCtx = shrinkCtx
+	p.shrinkCancel = shrinkCancel
 	p.brakeCtrl = control.NewAutomaticBrakeController(st, nil)
 	p.silenceWatchdog = control.NewSilenceWatchdog(st, control.SilenceWatchdogConfig{}, nil)
 	p.dataDir = trimmed
@@ -581,12 +593,17 @@ func (p *Plugin) closeStoreLocked(ctx context.Context, drain bool) error {
 	controlSrv := p.controlSrv
 	hookSrv := p.hookServer
 	hookPath := p.hookEndpointPath
+	shrinkTimer := p.shrinkTimer
+	shrinkCancel := p.shrinkCancel
 	p.st = nil
 	p.logs = nil
 	p.cas = nil
 	p.lease = nil
 	p.leaseCancel = nil
 	p.leaseDone = nil
+	p.shrinkTimer = nil
+	p.shrinkCtx = nil
+	p.shrinkCancel = nil
 	p.eng = nil
 	p.engCtx = nil
 	p.engCancel = nil
@@ -634,6 +651,13 @@ func (p *Plugin) closeStoreLocked(ctx context.Context, drain bool) error {
 			errs = append(errs, err)
 		}
 	}
+	if shrinkTimer != nil {
+		shrinkTimer.Stop()
+	}
+	if shrinkCancel != nil {
+		shrinkCancel()
+	}
+	p.shrinkWG.Wait()
 	if lease != nil {
 		stopCtx, cancel := context.WithTimeout(ctxOrBg(ctx), time.Second)
 		if drain {
@@ -682,7 +706,43 @@ func (p *Plugin) currentSafetyPreset() model.SafetyPreset {
 	return model.TightenSafetyPreset(model.SafetyPreset(preset))
 }
 
+func (p *Plugin) scheduleIdleShrink() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.shuttingDown || p.st == nil || p.shrinkCtx == nil {
+		return
+	}
+	if p.shrinkTimer != nil {
+		p.shrinkTimer.Stop()
+	}
+	delay := p.idleShrinkDelay
+	if delay <= 0 {
+		delay = defaultIdleShrinkDelay
+	}
+	st := p.st
+	shrinkCtx := p.shrinkCtx
+	p.shrinkTimer = time.AfterFunc(delay, func() {
+		p.runIdleShrink(shrinkCtx, st)
+	})
+}
+
+func (p *Plugin) runIdleShrink(ctx context.Context, st *store.Store) {
+	p.mu.Lock()
+	if p.shuttingDown || p.st != st || ctx.Err() != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.shrinkWG.Add(1)
+	p.mu.Unlock()
+	defer p.shrinkWG.Done()
+
+	shrinkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_ = st.ShrinkMemory(shrinkCtx)
+}
+
 func (p *Plugin) onEngineEvent(eventType string, payload any) {
+	p.scheduleIdleShrink()
 	raw, _ := json.Marshal(payload)
 	kind := wire.EventRunUpdated
 	switch {
@@ -989,6 +1049,7 @@ func runServe() int {
 }
 
 func main() {
+	procutil.ApplyDefaultRuntimeLimits(4, 35, 128<<20)
 	sub := "serve"
 	if len(os.Args) > 1 {
 		sub = strings.ToLower(strings.TrimSpace(os.Args[1]))
