@@ -3,6 +3,7 @@ package swarm
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
@@ -30,6 +31,15 @@ type PanelProps struct {
 }
 
 func RenderPanel(props PanelProps) ui.Element {
+	swarmAvatars.activePanels.Add(1)
+	if c := ui.Current(); c != nil {
+		swarmAvatars.registerContext(c)
+	}
+	ui.OnCleanup(func() {
+		if swarmAvatars.activePanels.Add(-1) <= 0 {
+			swarmAvatars.pruneOnPanelUnmount(time.Now().UnixMilli())
+		}
+	})
 	t := kit.ResolveTokensOrDefault(props.Tokens)
 	p := t.Palette
 	st := props.State

@@ -2,7 +2,7 @@ package kit
 
 import (
 	"cmp"
-	"fmt"
+	"strconv"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -104,7 +104,7 @@ func FormatFindMatchCounter(query string, m FindMatchState) string {
 		return "0/0"
 	}
 	cur := clampInt(m.Current, 0, m.Total)
-	return fmt.Sprintf("%d/%d", cur, m.Total)
+	return strconv.Itoa(cur) + "/" + strconv.Itoa(m.Total)
 }
 
 type FindBarProps struct {

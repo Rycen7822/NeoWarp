@@ -70,6 +70,26 @@ func (st *CommandPaletteState) ClosePalette() {
 	}
 }
 
+type preparedFuzzyTerm struct {
+	runes      []rune
+	lowerASCII string
+	asciiOnly  bool
+}
+
+func prepareFuzzyTerm(term string) preparedFuzzyTerm {
+	if isAllASCIIString(term) {
+		var buf [64]byte
+		if len(term) <= len(buf) {
+			for i := 0; i < len(term); i++ {
+				buf[i] = foldASCIIByte(term[i])
+			}
+			return preparedFuzzyTerm{lowerASCII: string(buf[:len(term)]), asciiOnly: true}
+		}
+		return preparedFuzzyTerm{lowerASCII: strings.ToLower(term), asciiOnly: true}
+	}
+	return preparedFuzzyTerm{runes: []rune(term)}
+}
+
 // FuzzyScore computes a multi-term case-insensitive subsequence score favoring prefixes, word starts, and runs.
 func FuzzyScore(target, query string) (int, bool) {
 	terms := strings.Fields(query)
@@ -78,7 +98,7 @@ func FuzzyScore(target, query string) (int, bool) {
 	}
 	total := 0
 	for _, term := range terms {
-		sc, ok := fuzzyTermScore(target, []rune(term))
+		sc, ok := fuzzyPreparedTermScore(target, prepareFuzzyTerm(term))
 		if !ok {
 			return 0, false
 		}
@@ -98,14 +118,15 @@ func FilterCommands(items []CommandItem, query string) []ScoredCommand {
 		return out
 	}
 
-	termRunes := make([][]rune, len(terms))
-	for i, term := range terms {
-		termRunes[i] = []rune(term)
+	var preparedBuf [4]preparedFuzzyTerm
+	prepared := preparedBuf[:0]
+	for _, term := range terms {
+		prepared = append(prepared, prepareFuzzyTerm(term))
 	}
 
 	out := make([]ScoredCommand, 0, len(items))
 	for _, it := range items {
-		score, titleHit, ok := scoreCommandItem(it, termRunes)
+		score, titleHit, ok := scoreCommandItem(it, prepared)
 		if !ok {
 			continue
 		}
@@ -164,15 +185,15 @@ func MoveSelection(filtered []ScoredCommand, current, delta int) int {
 	return idx
 }
 
-func scoreCommandItem(it CommandItem, terms [][]rune) (score int, titleHit bool, ok bool) {
+func scoreCommandItem(it CommandItem, terms []preparedFuzzyTerm) (score int, titleHit bool, ok bool) {
 	const (
 		titleTierBonus   = 10000
 		keywordTierBonus = 5000
 	)
 	for _, term := range terms {
-		tScore, tOK := fuzzyTermScore(it.Title, term)
-		kScore, kOK := fuzzyTermScore(it.Keywords, term)
-		sScore, sOK := fuzzyTermScore(it.Subtitle, term)
+		tScore, tOK := fuzzyPreparedTermScore(it.Title, term)
+		kScore, kOK := fuzzyPreparedTermScore(it.Keywords, term)
+		sScore, sOK := fuzzyPreparedTermScore(it.Subtitle, term)
 		if !tOK && !kOK && !sOK {
 			return 0, false, false
 		}
@@ -200,16 +221,28 @@ func scoreCommandItem(it CommandItem, terms [][]rune) (score int, titleHit bool,
 	return score, titleHit, true
 }
 
-func fuzzyTermScore(target string, term []rune) (int, bool) {
+func fuzzyPreparedTermScore(target string, term preparedFuzzyTerm) (int, bool) {
+	if term.asciiOnly {
+		if len(term.lowerASCII) == 0 {
+			return 0, true
+		}
+		if target == "" {
+			return 0, false
+		}
+		if isAllASCIIString(target) {
+			return fuzzyTermScoreASCII(target, term.lowerASCII)
+		}
+		return fuzzyTermScoreRunes(target, []rune(term.lowerASCII))
+	}
+	return fuzzyTermScoreRunes(target, term.runes)
+}
+
+func fuzzyTermScoreRunes(target string, term []rune) (int, bool) {
 	if len(term) == 0 {
 		return 0, true
 	}
 	if target == "" {
 		return 0, false
-	}
-
-	if isAllASCIIString(target) && isAllASCIIRunes(term) {
-		return fuzzyTermScoreASCII(target, term)
 	}
 
 	n := utf8.RuneCountInString(target)
@@ -242,15 +275,6 @@ func isAllASCIIString(s string) bool {
 	return true
 }
 
-func isAllASCIIRunes(rs []rune) bool {
-	for _, r := range rs {
-		if r >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
-}
-
 func foldASCIIByte(b byte) byte {
 	if b >= 'A' && b <= 'Z' {
 		return b + ('a' - 'A')
@@ -269,17 +293,20 @@ func isWordStartASCII(prev, cur byte, pos int) bool {
 	return prev >= 'a' && prev <= 'z' && cur >= 'A' && cur <= 'Z'
 }
 
-func fuzzyTermScoreASCII(target string, term []rune) (int, bool) {
+func fuzzyTermScoreASCII(target, lowerTerm string) (int, bool) {
 	n := len(target)
-	tLen := len(term)
-	t0 := foldASCIIByte(byte(term[0]))
+	tLen := len(lowerTerm)
+	if tLen > n {
+		return 0, false
+	}
+	t0 := lowerTerm[0]
 	best := 0
 	found := false
 	var prev byte
 	for i := 0; i < n; i++ {
 		c := target[i]
 		if foldASCIIByte(c) == t0 && isWordStartASCII(prev, c, i) {
-			if sc, ok := fuzzyFromPosASCII(target, term, i, prev); ok && (!found || sc > best) {
+			if sc, ok := fuzzyFromPosASCII(target, lowerTerm, i, prev); ok && (!found || sc > best) {
 				best = sc
 				found = true
 			}
@@ -289,15 +316,12 @@ func fuzzyTermScoreASCII(target string, term []rune) (int, bool) {
 	if found {
 		return best, true
 	}
-	if tLen > n {
-		return 0, false
-	}
-	return fuzzyFromPosASCII(target, term, 0, 0)
+	return fuzzyFromPosASCII(target, lowerTerm, 0, 0)
 }
 
-func fuzzyFromPosASCII(target string, term []rune, start int, initPrev byte) (int, bool) {
+func fuzzyFromPosASCII(target, lowerTerm string, start int, initPrev byte) (int, bool) {
 	n := len(target)
-	tLen := len(term)
+	tLen := len(lowerTerm)
 	if n-start < tLen {
 		return 0, false
 	}
@@ -306,7 +330,7 @@ func fuzzyFromPosASCII(target string, term []rune, start int, initPrev byte) (in
 	last := -2
 	first := -1
 	prev := initPrev
-	want := foldASCIIByte(byte(term[0]))
+	want := lowerTerm[0]
 
 	for pos := start; pos < n; pos++ {
 		c := target[pos]
@@ -332,7 +356,7 @@ func fuzzyFromPosASCII(target string, term []rune, start int, initPrev byte) (in
 				}
 				return score, true
 			}
-			want = foldASCIIByte(byte(term[at]))
+			want = lowerTerm[at]
 		}
 		prev = c
 	}

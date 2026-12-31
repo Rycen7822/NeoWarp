@@ -2,10 +2,45 @@ package kit
 
 import (
 	"strconv"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+)
+
+type badgeColorCacheKey struct {
+	tone   BadgeTone
+	base   theme.RGBA
+	fgHint theme.RGBA
+	bgHint theme.RGBA
+}
+
+type badgeColorPair struct {
+	bg theme.RGBA
+	fg theme.RGBA
+}
+
+type diffStatsColorCacheKey struct {
+	surface theme.RGBA
+	green   theme.RGBA
+	errCol  theme.RGBA
+	ansiGrn theme.RGBA
+	ansiRed theme.RGBA
+}
+
+type diffStatsColors struct {
+	addBg s.Color
+	delBg s.Color
+	addFg s.Color
+	delFg s.Color
+}
+
+var (
+	badgeColorMu      sync.RWMutex
+	badgeColorCache   = make(map[badgeColorCacheKey]badgeColorPair, 32)
+	diffStatsColorMu  sync.RWMutex
+	diffStatsColorMap = make(map[diffStatsColorCacheKey]diffStatsColors, 16)
 )
 
 type BadgeTone uint8
@@ -36,38 +71,54 @@ func badgeColors(p theme.DerivedPalette, tone BadgeTone) (bg, fg theme.RGBA) {
 	switch tone {
 	case BadgeMuted:
 		return p.Surface2, p.TextSub
+	case BadgeNeutral:
+		return p.Surface2, p.TextMain
+	}
+	var key badgeColorCacheKey
+	key.tone = tone
+	key.base = base
+	switch tone {
 	case BadgeAccent:
-		accent := p.UIAccentFill()
-		bg = theme.WithOpacity(accent, 14)
-		fg = theme.ForegroundColorWithMinimumContrast(accent, theme.Blend(base, bg), theme.MinContrastText)
-		return bg, fg
+		key.fgHint = p.UIAccentFill()
 	case BadgeSuccess:
-		bg = theme.WithOpacity(p.StatusGreen, 16)
-		fg = theme.ForegroundColorWithMinimumContrast(p.StatusGreen, theme.Blend(base, bg), theme.MinContrastText)
-		return bg, fg
+		key.fgHint = p.StatusGreen
 	case BadgeWarning:
-		bg = theme.WithOpacity(p.StatusWarning, 16)
-		fg = theme.ForegroundColorWithMinimumContrast(p.StatusWarning, theme.Blend(base, bg), theme.MinContrastText)
-		return bg, fg
+		key.fgHint = p.StatusWarning
 	case BadgeError:
-		bg = theme.WithOpacity(p.StatusError, 16)
-		fg = theme.ForegroundColorWithMinimumContrast(p.StatusError, theme.Blend(base, bg), theme.MinContrastText)
-		return bg, fg
+		key.fgHint = p.StatusError
 	case BadgeDiffAdd:
-		bg = p.Diff.AddedLine
-		fg = theme.ForegroundColorWithMinimumContrast(
-			p.Raw.ANSI.Normal.Green, theme.Blend(base, bg), theme.MinContrastText,
-		)
-		return bg, fg
+		key.bgHint = p.Diff.AddedLine
+		key.fgHint = p.Raw.ANSI.Normal.Green
 	case BadgeDiffRemove:
-		bg = p.Diff.RemovedLine
-		fg = theme.ForegroundColorWithMinimumContrast(
-			p.Raw.ANSI.Normal.Red, theme.Blend(base, bg), theme.MinContrastText,
-		)
-		return bg, fg
+		key.bgHint = p.Diff.RemovedLine
+		key.fgHint = p.Raw.ANSI.Normal.Red
 	default:
 		return p.Surface2, p.TextMain
 	}
+	badgeColorMu.RLock()
+	if cached, ok := badgeColorCache[key]; ok {
+		badgeColorMu.RUnlock()
+		return cached.bg, cached.fg
+	}
+	badgeColorMu.RUnlock()
+
+	switch tone {
+	case BadgeAccent:
+		bg = theme.WithOpacity(key.fgHint, 14)
+	case BadgeSuccess, BadgeWarning, BadgeError:
+		bg = theme.WithOpacity(key.fgHint, 16)
+	case BadgeDiffAdd, BadgeDiffRemove:
+		bg = key.bgHint
+	}
+	fg = theme.ForegroundColorWithMinimumContrast(key.fgHint, theme.Blend(base, bg), theme.MinContrastText)
+
+	badgeColorMu.Lock()
+	if len(badgeColorCache) >= fontAttrCacheLimit {
+		clear(badgeColorCache)
+	}
+	badgeColorCache[key] = badgeColorPair{bg: bg, fg: fg}
+	badgeColorMu.Unlock()
+	return bg, fg
 }
 
 func Badge(props BadgeProps) ui.Element {
@@ -143,18 +194,47 @@ func FormatDiffDeletion(count int) string {
 	return "\u2212" + strconv.Itoa(count)
 }
 
-func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {
-	t := ResolveTokens(tokens)
-	p := t.Palette
-	base := p.Surface1
+func resolveDiffStatsColors(p theme.DerivedPalette) diffStatsColors {
+	key := diffStatsColorCacheKey{
+		surface: p.Surface1,
+		green:   p.StatusGreen,
+		errCol:  p.StatusError,
+		ansiGrn: p.Raw.ANSI.Normal.Green,
+		ansiRed: p.Raw.ANSI.Normal.Red,
+	}
+	diffStatsColorMu.RLock()
+	if cached, ok := diffStatsColorMap[key]; ok {
+		diffStatsColorMu.RUnlock()
+		return cached
+	}
+	diffStatsColorMu.RUnlock()
+
 	addBg := theme.WithOpacity(p.StatusGreen, 14)
 	delBg := theme.WithOpacity(p.StatusError, 14)
 	addFg := theme.ForegroundColorWithMinimumContrast(
-		p.Raw.ANSI.Normal.Green, theme.Blend(base, addBg), theme.MinContrastText,
+		p.Raw.ANSI.Normal.Green, theme.Blend(p.Surface1, addBg), theme.MinContrastText,
 	)
 	delFg := theme.ForegroundColorWithMinimumContrast(
-		p.Raw.ANSI.Normal.Red, theme.Blend(base, delBg), theme.MinContrastText,
+		p.Raw.ANSI.Normal.Red, theme.Blend(p.Surface1, delBg), theme.MinContrastText,
 	)
+	out := diffStatsColors{
+		addBg: Color(addBg),
+		delBg: Color(delBg),
+		addFg: Color(addFg),
+		delFg: Color(delFg),
+	}
+	diffStatsColorMu.Lock()
+	if len(diffStatsColorMap) >= fontAttrCacheLimit {
+		clear(diffStatsColorMap)
+	}
+	diffStatsColorMap[key] = out
+	diffStatsColorMu.Unlock()
+	return out
+}
+
+func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {
+	t := ResolveTokens(tokens)
+	cols := resolveDiffStatsColors(t.Palette)
 	addText := FormatDiffAddition(added)
 	delText := FormatDiffDeletion(removed)
 
@@ -168,16 +248,16 @@ func DiffStatsBadge(tokens Tokens, added, removed int) ui.Element {
 			MonoMicroAttrs(t, addText),
 			s.Padding(2, 5),
 			s.Radius(RadiusSM),
-			s.Background(Color(addBg)),
-			s.TextColor(Color(addFg)),
+			s.Background(cols.addBg),
+			s.TextColor(cols.addFg),
 		)
 		TabularText(
 			delText,
 			MonoMicroAttrs(t, delText),
 			s.Padding(2, 5),
 			s.Radius(RadiusSM),
-			s.Background(Color(delBg)),
-			s.TextColor(Color(delFg)),
+			s.Background(cols.delBg),
+			s.TextColor(cols.delFg),
 		)
 	})
 }

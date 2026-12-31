@@ -3,8 +3,12 @@ package swarm
 import (
 	"image"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
+	"weak"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/swarm/bloub"
@@ -245,14 +249,75 @@ type spriteSlot struct {
 }
 
 type avatarCache struct {
-	mu      sync.Mutex
-	actors  map[string]*avatarActor
-	sprites map[spriteKey]*spriteSlot
+	mu           sync.Mutex
+	actors       map[string]*avatarActor
+	sprites      map[spriteKey]*spriteSlot
+	ctxs         map[weak.Pointer[ui.Context]]struct{}
+	activePanels atomic.Int32
 }
 
 var swarmAvatars = &avatarCache{
 	actors:  make(map[string]*avatarActor),
 	sprites: make(map[spriteKey]*spriteSlot),
+	ctxs:    make(map[weak.Pointer[ui.Context]]struct{}),
+}
+
+func cleanupSwarmAvatarsForContext(wp weak.Pointer[ui.Context]) {
+	swarmAvatars.onContextGC(wp, time.Now().UnixMilli())
+}
+
+func (c *avatarCache) registerContext(ctx *ui.Context) {
+	if ctx == nil {
+		return
+	}
+	wp := weak.Make(ctx)
+	c.mu.Lock()
+	if c.ctxs == nil {
+		c.ctxs = make(map[weak.Pointer[ui.Context]]struct{})
+	}
+	if _, ok := c.ctxs[wp]; !ok {
+		c.ctxs[wp] = struct{}{}
+		runtime.AddCleanup(ctx, cleanupSwarmAvatarsForContext, wp)
+	}
+	c.mu.Unlock()
+}
+
+func (c *avatarCache) onContextGC(wp weak.Pointer[ui.Context], nowMS int64) {
+	c.mu.Lock()
+	delete(c.ctxs, wp)
+	for k := range c.ctxs {
+		if k.Value() == nil {
+			delete(c.ctxs, k)
+		}
+	}
+	if len(c.ctxs) == 0 && c.activePanels.Load() <= 0 {
+		clear(c.sprites)
+		clear(c.actors)
+		c.mu.Unlock()
+		return
+	}
+	c.pruneStaleLocked(nowMS, 15_000)
+	c.mu.Unlock()
+}
+
+func (c *avatarCache) pruneStaleLocked(nowMS, ttlMS int64) {
+	cutoff := nowMS - ttlMS
+	for k, v := range c.sprites {
+		if v.lastTouchMS < cutoff {
+			delete(c.sprites, k)
+		}
+	}
+	for k, v := range c.actors {
+		if v.lastTouchMS < cutoff {
+			delete(c.actors, k)
+		}
+	}
+}
+
+func (c *avatarCache) pruneOnPanelUnmount(nowMS int64) {
+	c.mu.Lock()
+	c.pruneStaleLocked(nowMS, 15_000)
+	c.mu.Unlock()
 }
 
 type memberAvatarState struct {
@@ -458,6 +523,7 @@ func bindWindowMotionPause(el ui.Element) func() bool {
 	if c == nil {
 		return nil
 	}
+	swarmAvatars.registerContext(c)
 	active := c.WindowActive()
 	hidden := c.WindowHidden()
 	ui.Watch(func() bool {
@@ -601,12 +667,6 @@ func statusDotColor(pal theme.DerivedPalette, st swarmcore.Status) s.Color {
 	default:
 		return kit.Color(pal.StatusWarning.Solid())
 	}
-}
-
-func strokeRoundedRect(p *ui.Painter, r ui.Rect, radius, width float32, col s.Color) {
-	var path ui.Path
-	addRoundedRectPath(&path, r, radius)
-	p.StrokePath(&path, width, col)
 }
 
 func addRoundedRectPath(path *ui.Path, r ui.Rect, radius float32) {

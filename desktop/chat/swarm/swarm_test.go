@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/chat/swarm/bloub"
@@ -813,6 +814,15 @@ func TestBloubMatrixAvatarIdentityStatesAndAutoCycling(t *testing.T) {
 	bmpPaused, fpsPaused := cache.renderSpritePaused("w3-web", activeAv, 40, 80, true, 2100, false, true)
 	if bmpPaused != bmpWork || fpsPaused != 0 {
 		t.Fatalf("paused avatar must reuse cached bitmap at 0 FPS: same=%v fps=%v", bmpPaused == bmpWork, fpsPaused)
+	}
+
+	ctx := new(ui.Context)
+	wp := weak.Make(ctx)
+	cache.ctxs = map[weak.Pointer[ui.Context]]struct{}{wp: {}}
+	cache.onContextGC(wp, 3000)
+	if len(cache.sprites) != 0 || len(cache.actors) != 0 {
+		t.Fatalf("expected avatarCache cleared after last context GC, got sprites=%d actors=%d",
+			len(cache.sprites), len(cache.actors))
 	}
 }
 

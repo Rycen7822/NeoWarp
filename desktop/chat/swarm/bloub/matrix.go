@@ -264,14 +264,6 @@ func (f *sdfField) sample(px, py float64) (d, gx, gy float64) {
 		bilerpGrid(f.gy, idx00, idx01, w00, w10, w01, w11)
 }
 
-func (f *sdfField) sampleDist(px, py float64) float64 {
-	idx00, idx01, w00, w10, w01, w11, ok := f.bilerpIdx(px, py)
-	if !ok {
-		return math.Sqrt(px*px+py*py) - (f.extent - sdfExtraExtent)
-	}
-	return bilerpGrid(f.dist, idx00, idx01, w00, w10, w01, w11)
-}
-
 type eyeSeg struct {
 	ax, ay   float64
 	bx, by   float64
@@ -620,6 +612,7 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	sdfExtent := sdf.extent
 	sdfInvStep := sdf.invStep
 	sdfMaxIdx := float64(sdfSize - 1)
+	shiftVOff := bodyThickness * sdfInvStep
 	stepU := stepPX * sdfInvStep
 	stepV := stepPY * sdfInvStep
 	stepFX := stepPX * invPitch
@@ -750,9 +743,7 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 					}
 					lampMix = bodyLampCoverage + (lamp-bodyLampCoverage)*sampling
 				}
-				cxCell := px - ux*pitch
-				cyCell := py - uy*pitch
-				contrast := 1.0 + bodyLampFalloff*(reflX*cxCell+reflY*cyCell)
+				contrast := 1.0 + bodyLampFalloff*(reflDot-(reflX*ux+reflY*uy)*pitch)
 				siteGain := contrast * vis * lampMix
 				br = (pR + siteR*siteGain) * recess
 				bg = (pG + siteG*siteGain) * recess
@@ -764,7 +755,27 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 			} else {
 				side := outer
 				if outer > -localPixel && outer < bodyThickness+bodyShadowWidth {
-					if shifted := sdf.sampleDist(px, py-bodyThickness) - bodyRim; shifted < side {
+					vs := v - shiftVOff
+					var shiftedDist float64
+					if u > 0 && u < sdfMaxIdx && vs > 0 && vs < sdfMaxIdx {
+						si0 := int(u)
+						sj0 := int(vs)
+						sfx := u - float64(si0)
+						sfy := vs - float64(sj0)
+						sIdx00 := sj0*sdfSize + si0
+						sIdx01 := sIdx00 + sdfSize
+						somx := 1.0 - sfx
+						somy := 1.0 - sfy
+						_ = sdfDist[sIdx01+1]
+						shiftedDist = somx*somy*float64(sdfDist[sIdx00]) +
+							sfx*somy*float64(sdfDist[sIdx00+1]) +
+							somx*sfy*float64(sdfDist[sIdx01]) +
+							sfx*sfy*float64(sdfDist[sIdx01+1])
+					} else {
+						spy := py - bodyThickness
+						shiftedDist = math.Sqrt(px*px+spy*spy) - (sdfExtent - sdfExtraExtent)
+					}
+					if shifted := shiftedDist - bodyRim; shifted < side {
 						side = shifted
 					}
 				}
@@ -883,9 +894,7 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 							}
 							lampMix = bodyLampCoverage + (lamp-bodyLampCoverage)*sampling
 						}
-						cxCell := px - ux*pitch
-						cyCell := py - uy*pitch
-						contrast := 1.0 + bodyLampFalloff*(reflX*cxCell+reflY*cyCell)
+						contrast := 1.0 + bodyLampFalloff*(reflDot-(reflX*ux+reflY*uy)*pitch)
 						siteGain := contrast * vis * lampMix
 						gR := (pR + siteR*siteGain) * recess
 						gG := (pG + siteG*siteGain) * recess

@@ -14,13 +14,38 @@ func ElidePathStart(path string, maxRunes int) string {
 	if maxRunes <= 0 {
 		return ""
 	}
-	runes := []rune(path)
-	total := len(runes)
-	if total <= maxRunes {
+	if len(path) <= maxRunes {
 		return path
 	}
 	if maxRunes == 1 {
 		return ellipsisPrefix
+	}
+	if IsASCII(path) {
+		total := len(path)
+		for i := 0; i < total-1; i++ {
+			if path[i] != '/' && path[i] != '\\' {
+				continue
+			}
+			if 1+(total-i) <= maxRunes {
+				hasNonSep := false
+				for j := i + 1; j < total; j++ {
+					if path[j] != '/' && path[j] != '\\' {
+						hasNonSep = true
+						break
+					}
+				}
+				if hasNonSep {
+					return ellipsisPrefix + path[i:]
+				}
+			}
+		}
+		keep := maxRunes - 1
+		return ellipsisPrefix + path[total-keep:]
+	}
+	runes := []rune(path)
+	total := len(runes)
+	if total <= maxRunes {
+		return path
 	}
 
 	for i := 0; i < total-1; i++ {

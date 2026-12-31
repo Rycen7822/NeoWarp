@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -15,10 +16,13 @@ import (
 )
 
 type mentionPillLayout struct {
-	node swarmcore.MentionNode
-	rect ui.Rect
-	cx   float32
-	cy   float32
+	node       swarmcore.MentionNode
+	rect       ui.Rect
+	cx         float32
+	cy         float32
+	borderPath ui.Path
+	av         memberAvatarState
+	memName    string
 }
 
 type mentionEdgeGeom struct {
@@ -29,6 +33,9 @@ type mentionEdgeGeom struct {
 	p3x, p3y   float32
 	midX, midY float32
 	width      float32
+	path       ui.Path
+	arrow      ui.Path
+	countLabel string
 }
 
 type mentionsLayout struct {
@@ -37,6 +44,7 @@ type mentionsLayout struct {
 	nodes  []mentionPillLayout
 	edges  []mentionEdgeGeom
 	byName map[string]mentionPillLayout
+	labels map[graphLabelKey]shapedGraphLabel
 }
 
 func computeMentionsLayout(g swarmcore.MentionsGraph) mentionsLayout {
@@ -133,6 +141,29 @@ func computeMentionsLayout(g swarmcore.MentionsGraph) mentionsLayout {
 		nodes:  nodes,
 		edges:  edges,
 		byName: byName,
+		labels: make(map[graphLabelKey]shapedGraphLabel, len(nodes)+len(edges)),
+	}
+}
+
+func populateMentionsRenderCache(layout *mentionsLayout, snap swarmcore.Snapshot) {
+	for i := range layout.nodes {
+		pl := &layout.nodes[i]
+		pl.borderPath = ui.Path{}
+		addRoundedRectPath(&pl.borderPath, pl.rect, pl.rect.H/2)
+		mem := resolveMemberOrDefault(snap, pl.node.Name, pl.node.Group)
+		pl.memName = mem.Name
+		pl.av = resolveAvatarState(mem)
+	}
+	for i := range layout.edges {
+		eg := &layout.edges[i]
+		eg.path = ui.Path{}
+		eg.path.MoveTo(eg.p0x, eg.p0y)
+		eg.path.CubeTo(eg.c1x, eg.c1y, eg.c2x, eg.c2y, eg.p3x, eg.p3y)
+		if eg.edge.ViaAll {
+			eg.path.Dash(0, 5, 4)
+		}
+		eg.arrow = buildArrowHeadPath(eg.c2x, eg.c2y, eg.p3x, eg.p3y, max(float32(6), eg.width+3))
+		eg.countLabel = strconv.Itoa(eg.edge.Count)
 	}
 }
 
@@ -231,7 +262,7 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		cachedKey    mentionsCacheKey
 		cachedLayout mentionsLayout
 	)
-	getMentionsLayout := func() mentionsLayout {
+	getMentionsLayout := func() *mentionsLayout {
 		snap := st.Snapshot.Peek()
 		opts := swarmcore.GraphOptions{
 			MaxSeq:       st.GraphSeq.Peek(),
@@ -246,10 +277,11 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		}
 		if !hasCache || cachedKey != key {
 			cachedLayout = computeMentionsLayout(swarmcore.BuildMentionsGraph(snap, opts))
+			populateMentionsRenderCache(&cachedLayout, snap)
 			cachedKey = key
 			hasCache = true
 		}
-		return cachedLayout
+		return &cachedLayout
 	}
 
 	canvas := ui.Box().Role(ui.RoleRegion).Label("Swarm mentions graph").Style(
@@ -297,11 +329,10 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		offXBits.Store(math.Float32bits(offX))
 		offYBits.Store(math.Float32bits(offY))
 
-		snap := st.Snapshot.Peek()
 		paused := isPaused != nil && isPaused()
 		m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 		pa.Transform(m, func() {
-			paintMentionsScene(pa, t, snap, layout, hovered, paused)
+			paintMentionsScene(pa, t, layout, hovered, paused)
 		})
 	})
 
@@ -312,67 +343,66 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 	ui.Watch(st.GraphHoveredNode.Get, func(_, _ string) { canvas.Repaint() })
 }
 
-func paintMentionsScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, layout mentionsLayout, hovered string, paused bool) {
+func paintMentionsScene(pa *ui.Painter, t kit.Tokens, layout *mentionsLayout, hovered string, paused bool) {
 	p := t.Palette
-	for _, eg := range layout.edges {
+	subCol := kit.Color(p.TextSub)
+	subBase := subCol.Alpha(0.55)
+	subDim := subCol.Alpha(0.18)
+	subDash := subCol.Alpha(0.45)
+	warnCol := kit.Color(p.StatusWarning.Solid())
+	accentCol := kit.Color(p.UIAccentFill().Solid())
+	surfaceCol := kit.ChatSurface(p)
+	outlineCol := kit.Color(p.Outline)
+	greenCol := kit.Color(p.StatusGreen.Solid())
+	mainCol := kit.Color(p.TextMain)
+
+	for i := range layout.edges {
+		eg := &layout.edges[i]
 		isHi := eg.edge.JustSent || (hovered != "" && (eg.edge.From == hovered || eg.edge.To == hovered))
-		col := kit.Color(p.TextSub).Alpha(0.55)
+		col := subBase
 		if hovered != "" && !isHi {
-			col = kit.Color(p.TextSub).Alpha(0.18)
+			col = subDim
 		} else if eg.edge.JustSent {
-			col = kit.Color(p.StatusWarning.Solid())
+			col = warnCol
 		} else if isHi {
-			col = kit.Color(p.UIAccentFill().Solid())
+			col = accentCol
 		}
-		var path ui.Path
-		path.MoveTo(eg.p0x, eg.p0y)
-		path.CubeTo(eg.c1x, eg.c1y, eg.c2x, eg.c2y, eg.p3x, eg.p3y)
-		if eg.edge.ViaAll {
-			path.Dash(0, 5, 4)
-		}
-		pa.StrokePath(&path, eg.width, col)
-		paintArrowHead(pa, eg.c2x, eg.c2y, eg.p3x, eg.p3y, max(float32(6), eg.width+3), col)
+		pa.StrokePath(&eg.path, eg.width, col)
+		pa.FillPath(&eg.arrow, col)
 
 		if eg.edge.Count > 1 || isHi {
-			paintCenteredLabel(pa, t, fmt.Sprintf("%d", eg.edge.Count), eg.midX, eg.midY-7, 36,
-				kit.MicroFontMinSize, s.FontWeight(s.Medium), kit.Color(p.TextSub))
+			paintCachedCenteredLabel(pa, t, layout.labels, eg.countLabel, eg.midX, eg.midY-7, 36,
+				kit.MicroFontMinSize, s.Medium, subCol)
 		}
 	}
 
-	for _, pl := range layout.nodes {
+	for i := range layout.nodes {
+		pl := &layout.nodes[i]
 		r := pl.rect
 		rad := r.H / 2
 		if pl.node.NoMentionPost {
 			outer := ui.Rect{X: r.X - 4, Y: r.Y - 4, W: r.W + 8, H: r.H + 8}
-			pa.StrokeDashed(outer, kit.Color(p.TextSub).Alpha(0.45), rad+4, 1)
+			pa.StrokeDashed(outer, subDash, rad+4, 1)
 		}
-		pa.Fill(r, kit.ChatSurface(p), rad)
-		borderCol := kit.Color(p.Outline)
+		pa.Fill(r, surfaceCol, rad)
+		borderCol := outlineCol
 		if pl.node.Name == hovered {
-			borderCol = kit.Color(p.UIAccentFill().Solid())
+			borderCol = accentCol
 		} else if pl.node.JustSent {
-			borderCol = kit.Color(p.StatusWarning.Solid())
+			borderCol = warnCol
 		}
-		strokeRoundedRect(pa, r, rad, 1.3, borderCol)
+		pa.StrokePath(&pl.borderPath, 1.3, borderCol)
 
-		mem := resolveMemberOrDefault(snap, pl.node.Name, pl.node.Group)
-		paintAvatarResolved(pa, r.X+16, r.Y+r.H/2, 18, p, mem.Name, resolveAvatarState(mem), false, paused)
-		dotCol := kit.Color(p.TextSub)
+		paintAvatarResolved(pa, r.X+16, r.Y+r.H/2, 18, p, pl.memName, pl.av, false, paused)
+		dotCol := subCol
 		if pl.node.Group == swarmcore.GroupActive {
-			dotCol = kit.Color(p.StatusGreen.Solid())
+			dotCol = greenCol
 		}
 		pa.Fill(ui.Rect{X: r.X + 25, Y: r.Y + 6, W: 5, H: 5}, dotCol, 2.5)
 
-		st := s.Of(
-			kit.ApplyTerminalFont(t.TerminalFont),
-			s.FontSize(kit.MicroFontMinSize),
-			s.FontWeight(s.Medium),
-			s.SingleLine(true),
-			s.Ellipsis("…"),
-		)
-		tl := pa.ShapeText(pl.node.Name, st, max(r.W-40, 24))
-		if tl != nil {
-			pa.Text(tl, r.X+33, r.Y+(r.H-tl.Height)/2, kit.Color(p.TextMain))
+		if entry, ok := shapeCachedGraphLabel(pa, t, layout.labels, pl.node.Name, max(r.W-40, 24),
+			kit.MicroFontMinSize, s.Medium, true); ok {
+			entry.draw(pa, r.X+33, r.Y+(r.H-entry.height)/2, mainCol)
 		}
 	}
 }

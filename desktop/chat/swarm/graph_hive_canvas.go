@@ -1,8 +1,8 @@
 package swarm
 
 import (
-	"fmt"
 	"math"
+	"strconv"
 	"sync/atomic"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
@@ -16,16 +16,45 @@ import (
 type hiveAxial struct{ q, r int }
 
 type hiveHexHit struct {
-	cellID string
-	cx, cy float32
-	radius float32
-	dots   []hiveDotHit
+	cellID        string
+	cx, cy        float32
+	radius        float32
+	dots          []hiveDotHit
+	hexPath       ui.Path
+	progPath      ui.Path
+	hasProg       bool
+	titleLabel    string
+	countLabel    string
+	overflowLabel string
+	coordState    memberAvatarState
+	coordName     string
 }
 
 type hiveDotHit struct {
 	name   string
+	label  string
 	cx, cy float32
 	size   float32
+	av     memberAvatarState
+}
+
+type hiveArcCache struct {
+	path  ui.Path
+	arrow ui.Path
+}
+
+type graphLabelKey struct {
+	text     string
+	maxW     int32
+	fontSize int32
+	weight   int
+	mono     bool
+}
+
+type shapedGraphLabel struct {
+	width  float32
+	height float32
+	draw   func(pa *ui.Painter, x, y float32, col s.Color)
 }
 
 type hiveLayout struct {
@@ -34,6 +63,9 @@ type hiveLayout struct {
 	cells     []hiveHexHit
 	cellBy    map[string]hiveHexHit
 	memberPos map[string][2]float32
+	msgArcs   []hiveArcCache
+	waitArcs  []hiveArcCache
+	labels    map[graphLabelKey]shapedGraphLabel
 }
 
 func hiveAxialSlots(surrounding int) []hiveAxial {
@@ -126,6 +158,72 @@ func computeHiveLayout(g swarmcore.HiveGraph) hiveLayout {
 		cells:     raw,
 		cellBy:    byID,
 		memberPos: memberPos,
+		labels:    make(map[graphLabelKey]shapedGraphLabel, len(raw)*4),
+	}
+}
+
+func populateHiveRenderCache(layout *hiveLayout, snap swarmcore.Snapshot, g swarmcore.HiveGraph, t kit.Tokens) {
+	for i, cell := range g.Cells {
+		if i >= len(layout.cells) {
+			break
+		}
+		h := &layout.cells[i]
+		pts := flatTopHexVertices(h.cx, h.cy, h.radius)
+		h.hexPath = ui.Path{}
+		for k, pt := range pts {
+			if k == 0 {
+				h.hexPath.MoveTo(pt[0], pt[1])
+			} else {
+				h.hexPath.LineTo(pt[0], pt[1])
+			}
+		}
+		h.hexPath.Close()
+		h.hasProg = cell.Progress > 0
+		if h.hasProg {
+			h.progPath = buildHexProgressPath(pts, cell.Progress)
+		}
+		if cell.IsCoordinator {
+			coord := resolveMemberOrDefault(snap, "coordinator", swarmcore.GroupCoordinator)
+			h.coordName = coord.Name
+			h.coordState = resolveAvatarState(coord)
+			h.titleLabel = t.T(i18n.KeyChatSwarmCoordinator)
+			h.countLabel = t.Tf(i18n.KeyChatSwarmDoneCountFmt, cell.Done, cell.Total)
+			continue
+		}
+		h.titleLabel = truncateStr(cell.Title, 20)
+		h.countLabel = strconv.Itoa(cell.Done) + "/" + strconv.Itoa(cell.Total)
+		if cell.OverflowCount > 0 {
+			h.overflowLabel = "+" + strconv.Itoa(cell.OverflowCount)
+		}
+		for j := range h.dots {
+			if j >= len(cell.Members) {
+				break
+			}
+			md := cell.Members[j]
+			mem := resolveMemberOrDefault(snap, md.Name, md.Group)
+			h.dots[j].label = truncateStr(md.Name, 9)
+			h.dots[j].av = resolveAvatarState(mem)
+		}
+	}
+	layout.msgArcs = make([]hiveArcCache, 0, len(g.MessageEdges))
+	for idx, me := range g.MessageEdges {
+		sx, sy, okS := layout.memberAnchor(me.FromMember, me.FromCellID)
+		ex, ey, okE := layout.memberAnchor(me.ToMember, me.ToCellID)
+		if okS && okE {
+			if arc, ok := buildHiveCurvedArc(sx, sy, ex, ey, idx, false); ok {
+				layout.msgArcs = append(layout.msgArcs, arc)
+			}
+		}
+	}
+	layout.waitArcs = make([]hiveArcCache, 0, len(g.WaitEdges))
+	for idx, we := range g.WaitEdges {
+		sx, sy, okS := layout.memberAnchor(we.FromMember, we.FromCellID)
+		ex, ey, okE := layout.memberAnchor(we.ToMember, we.ToCellID)
+		if okS && okE {
+			if arc, ok := buildHiveCurvedArc(sx, sy, ex, ey, idx+1, true); ok {
+				layout.waitArcs = append(layout.waitArcs, arc)
+			}
+		}
 	}
 }
 
@@ -247,6 +345,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		if !hasCache || cachedKey != key {
 			cachedGraph = swarmcore.BuildHiveGraph(snap, seq)
 			cachedLayout = computeHiveLayout(cachedGraph)
+			populateHiveRenderCache(&cachedLayout, snap, cachedGraph, t)
 			cachedKey = key
 			hasCache = true
 		}
@@ -321,7 +420,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 			paused := isPaused != nil && isPaused()
 			m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 			pa.Transform(m, func() {
-				paintHiveScene(pa, t, snap, g, layout, paused)
+				paintHiveScene(pa, t, g, &layout, paused)
 			})
 		})
 
@@ -371,99 +470,81 @@ func renderHiveZoomBtn(t kit.Tokens, label, iconName string, onClick func()) {
 	})
 }
 
-func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swarmcore.HiveGraph, layout hiveLayout, paused bool) {
+func paintHiveScene(pa *ui.Painter, t kit.Tokens, g swarmcore.HiveGraph, layout *hiveLayout, paused bool) {
 	p := t.Palette
+	surfaceCol := kit.ChatSurface(p)
+	outlineCol := kit.Color(p.Outline)
+	warnCol := kit.Color(p.StatusWarning.Solid())
+	greenCol := kit.Color(p.StatusGreen.Solid())
+	mainCol := kit.Color(p.TextMain)
+	subCol := kit.Color(p.TextSub)
+	compactSize := kit.CompactFontSize(t.UIFont)
+
 	for i, cell := range g.Cells {
 		if i >= len(layout.cells) {
 			break
 		}
-		h := layout.cells[i]
-		pts := flatTopHexVertices(h.cx, h.cy, h.radius)
-
-		var hexPath ui.Path
-		for k, pt := range pts {
-			if k == 0 {
-				hexPath.MoveTo(pt[0], pt[1])
-			} else {
-				hexPath.LineTo(pt[0], pt[1])
-			}
-		}
-		hexPath.Close()
-		pa.FillPath(&hexPath, kit.ChatSurface(p))
-		baseBorder := kit.Color(p.Outline)
+		h := &layout.cells[i]
+		pa.FillPath(&h.hexPath, surfaceCol)
+		baseBorder := outlineCol
 		if cell.JustSent {
-			baseBorder = kit.Color(p.StatusWarning.Solid())
+			baseBorder = warnCol
 		}
-		pa.StrokePath(&hexPath, 1.4, baseBorder)
+		pa.StrokePath(&h.hexPath, 1.4, baseBorder)
 
-		if cell.Progress > 0 {
-			paintHexProgressStroke(pa, pts, cell.Progress, kit.Color(p.StatusGreen.Solid()), 2.2)
+		if h.hasProg {
+			pa.StrokePath(&h.progPath, 2.2, greenCol)
 		}
 
 		if cell.IsCoordinator {
-			coord := resolveMemberOrDefault(snap, "coordinator", swarmcore.GroupCoordinator)
-			paintAvatarResolved(pa, h.cx, h.cy-16, 40, p, coord.Name, resolveAvatarState(coord), false, paused)
-			paintCenteredLabel(pa, t, t.T(i18n.KeyChatSwarmCoordinator), h.cx, h.cy+16, h.radius*1.4,
-				kit.CompactFontSize(t.UIFont), s.FontWeight(s.Semibold), kit.Color(p.TextMain))
-			sub := t.Tf(i18n.KeyChatSwarmDoneCountFmt, cell.Done, cell.Total)
-			paintCenteredLabel(pa, t, sub, h.cx, h.cy+34, h.radius*1.4,
-				kit.MicroFontMinSize, s.FontWeight(s.Regular), kit.Color(p.TextSub))
+			paintAvatarResolved(pa, h.cx, h.cy-16, 40, p, h.coordName, h.coordState, false, paused)
+			paintCachedCenteredLabel(pa, t, layout.labels, h.titleLabel, h.cx, h.cy+16, h.radius*1.4,
+				compactSize, s.Semibold, mainCol)
+			paintCachedCenteredLabel(pa, t, layout.labels, h.countLabel, h.cx, h.cy+34, h.radius*1.4,
+				kit.MicroFontMinSize, s.Regular, subCol)
 			continue
 		}
 
-		paintCenteredLabel(pa, t, truncateStr(cell.Title, 20), h.cx, h.cy-h.radius*0.62, h.radius*1.3,
-			kit.MicroFontMinSize, s.FontWeight(s.Semibold), kit.Color(p.TextMain))
-		paintCenteredLabel(pa, t, fmt.Sprintf("%d/%d", cell.Done, cell.Total), h.cx, h.cy-h.radius*0.40, h.radius*1.2,
-			kit.MicroFontMinSize, s.FontWeight(s.Regular), kit.Color(p.TextSub))
+		paintCachedCenteredLabel(pa, t, layout.labels, h.titleLabel, h.cx, h.cy-h.radius*0.62, h.radius*1.3,
+			kit.MicroFontMinSize, s.Semibold, mainCol)
+		paintCachedCenteredLabel(pa, t, layout.labels, h.countLabel, h.cx, h.cy-h.radius*0.40, h.radius*1.2,
+			kit.MicroFontMinSize, s.Regular, subCol)
 
-		for j, dot := range h.dots {
-			if j >= len(cell.Members) {
-				break
-			}
-			md := cell.Members[j]
-			mem := resolveMemberOrDefault(snap, md.Name, md.Group)
-			paintAvatarResolved(pa, dot.cx, dot.cy, dot.size, p, mem.Name, resolveAvatarState(mem), false, paused)
-			paintCenteredLabel(pa, t, truncateStr(md.Name, 9), dot.cx, dot.cy+dot.size/2+7, 44,
-				9.5, s.FontWeight(s.Regular), kit.Color(p.TextSub))
+		for j := range h.dots {
+			dot := &h.dots[j]
+			paintAvatarResolved(pa, dot.cx, dot.cy, dot.size, p, dot.name, dot.av, false, paused)
+			paintCachedCenteredLabel(pa, t, layout.labels, dot.label, dot.cx, dot.cy+dot.size/2+7, 44,
+				9.5, s.Regular, subCol)
 		}
-		if cell.OverflowCount > 0 {
+		if h.overflowLabel != "" {
 			overflowX := h.cx + h.radius*0.44
 			overflowY := h.cy + 34
 			if len(h.dots) == 3 {
 				overflowX = h.cx + h.radius*0.34
 				overflowY = h.cy + 36
 			}
-			paintCenteredLabel(pa, t, fmt.Sprintf("+%d", cell.OverflowCount), overflowX, overflowY, 38,
-				kit.MicroFontMinSize, s.FontWeight(s.Medium), kit.Color(p.TextSub))
+			paintCachedCenteredLabel(pa, t, layout.labels, h.overflowLabel, overflowX, overflowY, 38,
+				kit.MicroFontMinSize, s.Medium, subCol)
 		}
 	}
 
-	msgCol := kit.Color(p.StatusWarning.Solid()).Alpha(0.88)
-	for idx, me := range g.MessageEdges {
-		sx, sy, okS := layout.memberAnchor(me.FromMember, me.FromCellID)
-		ex, ey, okE := layout.memberAnchor(me.ToMember, me.ToCellID)
-		if !okS || !okE {
-			continue
-		}
-		paintHiveCurvedArc(pa, sx, sy, ex, ey, idx, false, msgCol)
+	msgCol := warnCol.Alpha(0.88)
+	for i := range layout.msgArcs {
+		pa.StrokePath(&layout.msgArcs[i].path, 1.6, msgCol)
+		pa.FillPath(&layout.msgArcs[i].arrow, msgCol)
 	}
 
-	waitCol := kit.Color(p.StatusWarning.Solid())
-	for idx, we := range g.WaitEdges {
-		sx, sy, okS := layout.memberAnchor(we.FromMember, we.FromCellID)
-		ex, ey, okE := layout.memberAnchor(we.ToMember, we.ToCellID)
-		if !okS || !okE {
-			continue
-		}
-		paintHiveCurvedArc(pa, sx, sy, ex, ey, idx+1, true, waitCol)
+	for i := range layout.waitArcs {
+		pa.StrokePath(&layout.waitArcs[i].path, 1.6, warnCol)
+		pa.FillPath(&layout.waitArcs[i].arrow, warnCol)
 	}
 }
 
-func paintHiveCurvedArc(pa *ui.Painter, sx, sy, ex, ey float32, idx int, dashed bool, col s.Color) {
+func buildHiveCurvedArc(sx, sy, ex, ey float32, idx int, dashed bool) (hiveArcCache, bool) {
 	dx, dy := ex-sx, ey-sy
 	dist := float32(math.Hypot(float64(dx), float64(dy)))
 	if dist < 24 {
-		return
+		return hiveArcCache{}, false
 	}
 	ux, uy := dx/dist, dy/dist
 	startPad := float32(18)
@@ -479,14 +560,14 @@ func paintHiveCurvedArc(pa *ui.Painter, sx, sy, ex, ey float32, idx int, dashed 
 	}
 	cx, cy := mx+px*bend, my+py*bend
 
-	var ep ui.Path
-	ep.MoveTo(x0, y0)
-	ep.QuadTo(cx, cy, x1, y1)
+	var arc hiveArcCache
+	arc.path.MoveTo(x0, y0)
+	arc.path.QuadTo(cx, cy, x1, y1)
 	if dashed {
-		ep.Dash(0, 5, 4)
+		arc.path.Dash(0, 5, 4)
 	}
-	pa.StrokePath(&ep, 1.6, col)
-	paintArrowHead(pa, cx, cy, x1, y1, 6.5, col)
+	arc.arrow = buildArrowHeadPath(cx, cy, x1, y1, 6.5)
+	return arc, true
 }
 
 func flatTopHexVertices(cx, cy, r float32) [6][2]float32 {
@@ -498,13 +579,13 @@ func flatTopHexVertices(cx, cy, r float32) [6][2]float32 {
 	return pts
 }
 
-func paintHexProgressStroke(pa *ui.Painter, pts [6][2]float32, progress float32, col s.Color, width float32) {
+func buildHexProgressPath(pts [6][2]float32, progress float32) ui.Path {
+	var path ui.Path
 	prog := max(float32(0), min(float32(1), progress))
 	if prog <= 0 {
-		return
+		return path
 	}
 	totalSegs := float32(6) * prog
-	var path ui.Path
 	path.MoveTo(pts[0][0], pts[0][1])
 	for i := 0; i < 6 && totalSegs > 0; i++ {
 		next := pts[(i+1)%6]
@@ -518,47 +599,91 @@ func paintHexProgressStroke(pa *ui.Painter, pts [6][2]float32, progress float32,
 			totalSegs = 0
 		}
 	}
-	pa.StrokePath(&path, width, col)
+	return path
 }
 
-func paintCenteredLabel(
+func shapeCachedGraphLabel(
 	pa *ui.Painter,
 	t kit.Tokens,
-	text string,
-	cx, cy, maxW, fontSize float32,
-	weightAttr s.Attr,
-	col s.Color,
-) {
+	cache map[graphLabelKey]shapedGraphLabel,
+	lbl string,
+	maxW, fontSize float32,
+	weight s.Weight,
+	mono bool,
+) (shapedGraphLabel, bool) {
+	w := max(maxW, 24)
+	key := graphLabelKey{
+		text:     lbl,
+		maxW:     int32(math.Round(float64(w * 2))),
+		fontSize: int32(math.Round(float64(fontSize * 4))),
+		weight:   int(weight),
+		mono:     mono,
+	}
+	if cache != nil {
+		if entry, ok := cache[key]; ok {
+			return entry, true
+		}
+	}
+	fontAttr := kit.ApplyUIFont(t.UIFont)
+	if mono {
+		fontAttr = kit.ApplyTerminalFont(t.TerminalFont)
+	}
 	st := s.Of(
-		kit.ApplyUIFont(t.UIFont),
+		fontAttr,
 		s.FontSize(fontSize),
-		weightAttr,
+		s.FontWeight(weight),
 		s.SingleLine(true),
 		s.Ellipsis("…"),
 	)
-	tl := pa.ShapeText(text, st, max(maxW, 24))
+	tl := pa.ShapeText(lbl, st, w)
 	if tl == nil {
-		return
+		return shapedGraphLabel{}, false
 	}
-	pa.Text(tl, cx-tl.Width/2, cy-tl.Height/2, col)
+	entry := shapedGraphLabel{
+		width:  tl.Width,
+		height: tl.Height,
+		draw: func(p *ui.Painter, x, y float32, col s.Color) {
+			p.Text(tl, x, y, col)
+		},
+	}
+	if cache != nil {
+		cache[key] = entry
+	}
+	return entry, true
 }
 
-func paintArrowHead(pa *ui.Painter, fx, fy, tx, ty, size float32, col s.Color) {
+func paintCachedCenteredLabel(
+	pa *ui.Painter,
+	t kit.Tokens,
+	cache map[graphLabelKey]shapedGraphLabel,
+	lbl string,
+	cx, cy, maxW, fontSize float32,
+	weight s.Weight,
+	col s.Color,
+) {
+	entry, ok := shapeCachedGraphLabel(pa, t, cache, lbl, maxW, fontSize, weight, false)
+	if !ok {
+		return
+	}
+	entry.draw(pa, cx-entry.width/2, cy-entry.height/2, col)
+}
+
+func buildArrowHeadPath(fx, fy, tx, ty, size float32) ui.Path {
+	var tri ui.Path
 	dx, dy := tx-fx, ty-fy
 	dist := float32(math.Hypot(float64(dx), float64(dy)))
 	if dist < 0.001 {
-		return
+		return tri
 	}
 	ux, uy := dx/dist, dy/dist
 	px, py := -uy, ux
 	baseX, baseY := tx-ux*size, ty-uy*size
 	half := size * 0.48
-	var tri ui.Path
 	tri.MoveTo(tx, ty)
 	tri.LineTo(baseX+px*half, baseY+py*half)
 	tri.LineTo(baseX-px*half, baseY-py*half)
 	tri.Close()
-	pa.FillPath(&tri, col)
+	return tri
 }
 
 func truncateStr(text string, maxRunes int) string {
