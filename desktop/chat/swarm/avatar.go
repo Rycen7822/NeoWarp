@@ -27,7 +27,11 @@ const (
 	avatarRetiredOpacity   = 0.72
 	maxCachedActors        = 64
 	maxCachedSprites       = 96
+	idleCachedActors       = 24
+	idleCachedSprites      = 16
+	idleChassisKeep        = 12
 	staleAvatarTTLMS       = int64(90_000)
+	idleAvatarTTLMS        = int64(15_000)
 	staleSweepThreshold    = 32
 )
 
@@ -237,15 +241,16 @@ type spriteKey struct {
 }
 
 type spriteSlot struct {
-	bmp          *ui.Bitmap
-	bufs         [2]*image.RGBA
-	bufIdx       int
-	rendered     bool
-	lastRenderMS int64
-	lastState    bloub.StateID
-	lastReduce   bool
-	lastFrameSig uint64
-	lastTouchMS  int64
+	bmp           *ui.Bitmap
+	bufs          [2]*image.RGBA
+	bufIdx        int
+	rendered      bool
+	lastRenderMS  int64
+	lastState     bloub.StateID
+	lastReduce    bool
+	lastFrameSig  uint64
+	lastTransform bloub.Transform
+	lastTouchMS   int64
 }
 
 type avatarCache struct {
@@ -294,9 +299,10 @@ func (c *avatarCache) onContextGC(wp weak.Pointer[ui.Context], nowMS int64) {
 		clear(c.sprites)
 		clear(c.actors)
 		c.mu.Unlock()
+		bloub.ClearChassisCache()
 		return
 	}
-	c.pruneStaleLocked(nowMS, 15_000)
+	c.pruneStaleLocked(nowMS, idleAvatarTTLMS)
 	c.mu.Unlock()
 }
 
@@ -307,8 +313,30 @@ func (c *avatarCache) pruneStaleLocked(nowMS, ttlMS int64) {
 
 func (c *avatarCache) pruneOnPanelUnmount(nowMS int64) {
 	c.mu.Lock()
-	c.pruneStaleLocked(nowMS, 15_000)
+	c.pruneStaleLocked(nowMS, idleAvatarTTLMS)
 	c.mu.Unlock()
+}
+
+func (c *avatarCache) trimIdle(nowMS int64) {
+	c.mu.Lock()
+	c.pruneStaleLocked(nowMS, idleAvatarTTLMS)
+	for len(c.sprites) > idleCachedSprites {
+		evictOldest(c.sprites, func(v *spriteSlot) int64 { return v.lastTouchMS })
+	}
+	for len(c.actors) > idleCachedActors {
+		evictOldest(c.actors, func(v *avatarActor) int64 { return v.lastTouchMS })
+	}
+	for _, slot := range c.sprites {
+		slot.bufs[0] = nil
+		slot.bufs[1] = nil
+	}
+	c.mu.Unlock()
+	bloub.TrimChassisCache(idleChassisKeep)
+}
+
+// TrimAvatarCaches trims stale avatar sprites, staging buffers, and chassis caches when idle.
+func TrimAvatarCaches() {
+	swarmAvatars.trimIdle(time.Now().UnixMilli())
 }
 
 type memberAvatarState struct {
@@ -326,7 +354,7 @@ func resolveAvatarState(m swarmcore.Member) memberAvatarState {
 	}
 }
 
-func framePoseSignature(f bloub.Frame, cssSize float32) uint64 {
+func frameEyesSignature(eyes []bloub.RenderedEye, cssSize float32) uint64 {
 	const (
 		offset64 = uint64(14695981039346656037)
 		prime64  = uint64(1099511628211)
@@ -340,13 +368,8 @@ func framePoseSignature(f bloub.Frame, cssSize float32) uint64 {
 	}
 	h := offset64
 	h = mix(h, uint64(math.Round(float64(cssSize)*16.0)))
-	h = mix(h, q(f.Transform.X))
-	h = mix(h, q(f.Transform.Y))
-	h = mix(h, q(f.Transform.ScaleX))
-	h = mix(h, q(f.Transform.ScaleY))
-	h = mix(h, q(f.Transform.Roll))
-	h = mix(h, uint64(len(f.Eyes)))
-	for _, ey := range f.Eyes {
+	h = mix(h, uint64(len(eyes)))
+	for _, ey := range eyes {
 		n := len(ey.Points)
 		h = mix(h, uint64(n))
 		step := max(1, n/8)
@@ -357,6 +380,36 @@ func framePoseSignature(f bloub.Frame, cssSize float32) uint64 {
 		}
 	}
 	return h
+}
+
+func avatarBodyMatrix(cx, cy, drawSize float32, tf bloub.Transform) (ui.Matrix, bool) {
+	if tf.ScaleX <= 1e-6 || tf.ScaleY <= 1e-6 {
+		return ui.Identity, false
+	}
+	if math.Abs(tf.X) < 1e-4 && math.Abs(tf.Y) < 1e-4 &&
+		math.Abs(tf.ScaleX-1) < 1e-4 && math.Abs(tf.ScaleY-1) < 1e-4 &&
+		math.Abs(tf.Roll) < 1e-4 {
+		return ui.Identity, false
+	}
+	cosR := float32(math.Cos(tf.Roll))
+	sinR := float32(math.Sin(tf.Roll))
+	sx := float32(tf.ScaleX)
+	sy := float32(tf.ScaleY)
+	a := cosR * sx
+	b := sinR * sx
+	c := -sinR * sy
+	d := cosR * sy
+	unit := drawSize / float32(bloub.ViewExtent)
+	tx := float32(tf.X) * unit
+	ty := float32(tf.Y) * unit
+	return ui.Matrix{
+		A: a,
+		B: b,
+		C: c,
+		D: d,
+		X: cx - a*cx - c*cy + tx,
+		Y: cy - b*cx - d*cy + ty,
+	}, true
 }
 
 func pruneStaleMap[K comparable, V any](m map[K]V, nowMS, ttlMS int64, minLen int, touchMS func(V) int64) {
@@ -380,7 +433,8 @@ func (c *avatarCache) renderSprite(
 	nowMS int64,
 	reduceMotion bool,
 ) (*ui.Bitmap, float32) {
-	return c.renderSpritePaused(name, av, cssSize, pxSize, dark, nowMS, reduceMotion, false)
+	bmp, _, fps := c.renderSpritePaused(name, av, cssSize, pxSize, dark, nowMS, reduceMotion, false)
+	return bmp, fps
 }
 
 func (c *avatarCache) renderSpritePaused(
@@ -392,7 +446,7 @@ func (c *avatarCache) renderSpritePaused(
 	nowMS int64,
 	reduceMotion bool,
 	paused bool,
-) (*ui.Bitmap, float32) {
+) (*ui.Bitmap, bloub.Transform, float32) {
 	key := normalizeMemberKey(name)
 	nowSec := float64(nowMS) / 1000.0
 
@@ -435,13 +489,13 @@ func (c *avatarCache) renderSpritePaused(
 	slot.lastTouchMS = nowMS
 
 	if paused && slot.rendered && slot.lastState == av.state && slot.lastReduce == reduceMotion {
-		return slot.bmp, 0
+		return slot.bmp, slot.lastTransform, 0
 	}
 
 	due := !slot.rendered || slot.lastState != av.state || slot.lastReduce != reduceMotion ||
 		(minIntervalMS > 0 && nowMS-slot.lastRenderMS >= minIntervalMS)
 	if !due {
-		return slot.bmp, fps
+		return slot.bmp, slot.lastTransform, fps
 	}
 
 	actor.advance(nowSec, av.state, av.working, reduceMotion)
@@ -450,10 +504,11 @@ func (c *avatarCache) renderSpritePaused(
 		sampleSec = bloub.PosterTime(av.state)
 	}
 	frame := actor.engine.Sample(sampleSec, float64(cssSize))
-	sig := framePoseSignature(frame, cssSize)
+	slot.lastTransform = frame.Transform
+	sig := frameEyesSignature(frame.Eyes, cssSize)
 	if slot.rendered && slot.lastState == av.state && slot.lastReduce == reduceMotion && slot.lastFrameSig == sig {
 		slot.lastRenderMS = nowMS
-		return slot.bmp, fps
+		return slot.bmp, slot.lastTransform, fps
 	}
 
 	slot.bufIdx = 1 - slot.bufIdx
@@ -466,7 +521,12 @@ func (c *avatarCache) renderSpritePaused(
 	if av.retired {
 		opacity = avatarRetiredOpacity
 	}
-	bloub.RenderMatrix(dst, frame, bloub.RenderMatrixOptions{
+	localFrame := bloub.Frame{
+		Transform: bloub.Transform{ScaleX: 1, ScaleY: 1},
+		Shape:     frame.Shape,
+		Eyes:      frame.Eyes,
+	}
+	bloub.RenderMatrix(dst, localFrame, bloub.RenderMatrixOptions{
 		ColorID: actor.color,
 		Dark:    dark,
 		CSSSize: float64(cssSize),
@@ -482,7 +542,7 @@ func (c *avatarCache) renderSpritePaused(
 	slot.lastState = av.state
 	slot.lastReduce = reduceMotion
 	slot.lastFrameSig = sig
-	return slot.bmp, fps
+	return slot.bmp, slot.lastTransform, fps
 }
 
 func evictOldest[K comparable, V any](m map[K]V, touchMS func(V) int64) {
@@ -573,9 +633,17 @@ func paintAvatarResolved(
 		return
 	}
 	pxSize := quantizeAvatarPixels(drawSize, p.Scale())
-	bmp, fps := swarmAvatars.renderSpritePaused(name, av, drawSize, pxSize, !pal.Raw.IsLight, p.Now().UnixMilli(), p.ReduceMotion(), paused)
+	bmp, tf, fps := swarmAvatars.renderSpritePaused(
+		name, av, drawSize, pxSize, !pal.Raw.IsLight, p.Now().UnixMilli(), p.ReduceMotion(), paused,
+	)
 	if bmp != nil {
-		p.Image(bmp, drawRect, ui.Contain)
+		if m, ok := avatarBodyMatrix(cx, cy, drawSize, tf); ok {
+			p.Transform(m, func() {
+				p.Image(bmp, drawRect, ui.Contain)
+			})
+		} else {
+			p.Image(bmp, drawRect, ui.Contain)
+		}
 	}
 	if fps > 0 {
 		p.AnimationFrameRate(fps)

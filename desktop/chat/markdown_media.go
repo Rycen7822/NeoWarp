@@ -170,6 +170,12 @@ func (c *ImageLRU) BindOptions(opts *markdown.Options) {
 	c.mu.Unlock()
 }
 
+func releaseDecodedBitmapPixels(src ui.ImageSource) {
+	if bmp, ok := src.(*ui.Bitmap); ok && bmp != nil {
+		bmp.ReleasePixels()
+	}
+}
+
 // WrapLoadImage tracks decoded URLs in the LRU and evicts old entries via Options.SetImage(url, nil).
 func (c *ImageLRU) WrapLoadImage(
 	loader func(url string) (ui.ImageSource, error),
@@ -182,6 +188,7 @@ func (c *ImageLRU) WrapLoadImage(
 		if err != nil || src == nil {
 			return src, err
 		}
+		releaseDecodedBitmapPixels(src)
 		c.Put(url, src)
 		return src, nil
 	}
@@ -397,6 +404,49 @@ func (c *ImageLRU) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.order.Len() + len(c.oversizedByURL)
+}
+
+// TrimIdle evicts oversized images and trims the LRU down to half its capacity and byte budget.
+func (c *ImageLRU) TrimIdle() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	var evicted []string
+	if c.oversized != nil {
+		for c.oversized.Len() > 0 {
+			back := c.oversized.Back()
+			if back == nil {
+				break
+			}
+			ent := back.Value.(*imageLRUEntry)
+			c.oversized.Remove(back)
+			delete(c.oversizedByURL, ent.url)
+			evicted = append(evicted, ent.url)
+		}
+		c.oversizedBytes = 0
+	}
+	targetCap := max(1, c.cap/2)
+	targetBytes := c.maxBytes / 2
+	for c.order.Len() > targetCap || (targetBytes > 0 && c.totalBytes > targetBytes) {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		ent := back.Value.(*imageLRUEntry)
+		c.order.Remove(back)
+		delete(c.entries, ent.url)
+		c.totalBytes -= ent.bytes
+		evicted = append(evicted, ent.url)
+	}
+	liveOpts := c.liveOptionsLocked()
+	c.mu.Unlock()
+
+	for _, o := range liveOpts {
+		for _, oldURL := range evicted {
+			o.SetImage(oldURL, nil)
+		}
+	}
 }
 
 func (c *ImageLRU) Clear() {
@@ -1274,6 +1324,7 @@ func renderChatMarkdownImageBlock(
 					if err != nil || src == nil {
 						return
 					}
+					releaseDecodedBitmapPixels(src)
 					cache.Put(dest, src)
 				}()
 			}
@@ -1319,6 +1370,7 @@ func renderChatMarkdownImageBlock(
 						if err != nil || src == nil {
 							return
 						}
+						releaseDecodedBitmapPixels(src)
 						if cache != nil {
 							cache.Put(dest, src)
 							return

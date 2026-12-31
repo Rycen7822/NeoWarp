@@ -25,6 +25,7 @@ import (
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
@@ -4052,5 +4053,187 @@ func TestTearOutTabCleansSourceSwarmAndSessionMaps(t *testing.T) {
 	src.mu.RUnlock()
 	if leakedTabs != 0 {
 		t.Fatalf("src.Close leaked tab maps/order: %d", leakedTabs)
+	}
+}
+
+func TestAdaptiveBackoffSchedules(t *testing.T) {
+	checkSeq := func(name string, base, maxInt time.Duration, want []time.Duration) {
+		t.Helper()
+		cur := base
+		for i, w := range want {
+			cur = nextAdaptiveInterval(cur, base, maxInt)
+			if cur != w {
+				t.Fatalf("%s step %d = %v, want %v", name, i, cur, w)
+			}
+		}
+	}
+	checkSeq("files-local", filesPollLocalBase, filesPollMaxInterval, []time.Duration{
+		4 * time.Second, 8 * time.Second, 15 * time.Second, 15 * time.Second,
+	})
+	checkSeq("files-remote", filesPollRemoteBase, filesPollMaxInterval, []time.Duration{
+		6 * time.Second, 12 * time.Second, 15 * time.Second, 15 * time.Second,
+	})
+	checkSeq("git-local", 1500*time.Millisecond, gitPollMaxInterval, []time.Duration{
+		3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second,
+		48 * time.Second, 60 * time.Second, 60 * time.Second,
+	})
+	checkSeq("config-watch", defaultConfigWatchPeriod, defaultConfigWatchMaxPeriod, []time.Duration{
+		5 * time.Second, 10 * time.Second, 10 * time.Second,
+	})
+
+	wantSwarm := []time.Duration{
+		2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 20 * time.Second,
+	}
+	step := 0
+	for i, w := range wantSwarm {
+		var d time.Duration
+		d, step = paneSwarmDiscoverDelay(step)
+		if d != w {
+			t.Fatalf("swarm step %d = %v, want %v", i, d, w)
+		}
+	}
+}
+
+func TestFilesAndGitPollersSuppressWhenWindowInactive(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	wsDir := t.TempDir()
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{Branch: "main"},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	var fileReads atomic.Int32
+	sh.wb.filesModel.SetHost(sh.wb.host, sh.wb.mapper, files.DirReaderFunc(func(_ context.Context, _ string) ([]files.DirEntry, error) {
+		fileReads.Add(1)
+		return []files.DirEntry{{Name: "main.go"}}, nil
+	}))
+	if err := sh.wb.filesModel.SetRoot(context.Background(), wsDir); err != nil {
+		t.Fatalf("SetRoot: %v", err)
+	}
+	sh.wb.filesPollInterval = 25 * time.Millisecond
+	sh.wb.gitPollInterval = 25 * time.Millisecond
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.OpenLeftPane(LeftFiles)
+	sh.ToggleGitReview()
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return fileReads.Load() >= 2 && gitSvc.callCount() >= 1 }) {
+		t.Fatalf("pollers did not start while window active: files=%d git=%d", fileReads.Load(), gitSvc.callCount())
+	}
+
+	sh.setWindowInactive(true)
+	tt.Frame()
+	waitUntilFrame(tt, 2*time.Second, func() bool {
+		sh.wb.gitRefreshMu.Lock()
+		inFlight := sh.wb.gitRefreshInFlight
+		sh.wb.gitRefreshMu.Unlock()
+		return !inFlight && !sh.wb.filesRefreshInFlight.Load()
+	})
+	pausedFiles := fileReads.Load()
+	pausedGit := gitSvc.callCount()
+	time.Sleep(85 * time.Millisecond)
+	tt.Frame()
+	if got := fileReads.Load(); got != pausedFiles {
+		t.Fatalf("files poller ran while window inactive: before=%d after=%d", pausedFiles, got)
+	}
+	if got := gitSvc.callCount(); got != pausedGit {
+		t.Fatalf("git poller ran while window inactive: before=%d after=%d", pausedGit, got)
+	}
+
+	sh.setWindowInactive(false)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool { return fileReads.Load() > pausedFiles && gitSvc.callCount() > pausedGit }) {
+		t.Fatalf("pollers did not resume after window focus: files=%d/%d git=%d/%d",
+			fileReads.Load(), pausedFiles, gitSvc.callCount(), pausedGit)
+	}
+}
+
+func TestWindowPausedTriggersBackgroundReclaimAndTrimsIdleCaches(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	wsDir := t.TempDir()
+	samplePath := filepath.Join(wsDir, "sample.txt")
+	if err := os.WriteFile(samplePath, []byte("hello idle trim\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: wsDir,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	now := time.Now()
+	sh.fileIndex.mu.Lock()
+	sh.fileIndex.entries = map[string]*fileIndexEntry{
+		"stale":    {items: []chatui.PickerItem{{ID: "f:a"}}, updatedAt: now.Add(-workspaceFileIndexTTL - time.Second)},
+		"fresh":    {items: []chatui.PickerItem{{ID: "f:b"}}, updatedAt: now.Add(-time.Second)},
+		"scanning": {scanning: true, updatedAt: now.Add(-time.Hour)},
+	}
+	sh.fileIndex.mu.Unlock()
+
+	link, err := preview.ResolveLink(samplePath, wsDir, sh.wb.host, sh.wb.mapper)
+	if err != nil {
+		t.Fatalf("ResolveLink: %v", err)
+	}
+	if err := sh.wb.previewState.OpenLink(context.Background(), link); err != nil {
+		t.Fatalf("OpenLink: %v", err)
+	}
+	if sh.wb.previewState.Mode() == preview.ModeEmpty {
+		t.Fatal("expected previewState populated before trimIdleCaches")
+	}
+
+	sh.trimIdleCaches()
+	tt.Frame()
+
+	sh.fileIndex.mu.Lock()
+	_, hasStale := sh.fileIndex.entries["stale"]
+	_, hasFresh := sh.fileIndex.entries["fresh"]
+	_, hasScanning := sh.fileIndex.entries["scanning"]
+	sh.fileIndex.mu.Unlock()
+	if hasStale || !hasFresh || !hasScanning {
+		t.Fatalf("unexpected fileIndex entries after trimIdleCaches: stale=%v fresh=%v scanning=%v",
+			hasStale, hasFresh, hasScanning)
+	}
+	if sh.wb.previewState.Mode() != preview.ModeEmpty {
+		t.Fatalf("expected hidden preview buffer cleared by trimIdleCaches, got mode=%v", sh.wb.previewState.Mode())
+	}
+
+	if err := sh.OpenPreviewPath(context.Background(), samplePath, wsDir); err != nil {
+		t.Fatalf("OpenPreviewPath: %v", err)
+	}
+	tt.Frame()
+	sh.trimIdleCaches()
+	tt.Frame()
+	if sh.wb.previewState.Mode() == preview.ModeEmpty {
+		t.Fatal("trimIdleCaches must not clear an actively visible preview pane")
+	}
+
+	sh.applyWindowPausedUI(true)
+	sh.reclaimMu.Lock()
+	hasTimer := sh.reclaimTimer != nil
+	forceWS := sh.pendingForceWSTrim
+	sh.reclaimMu.Unlock()
+	if !hasTimer || !forceWS {
+		t.Fatalf("applyWindowPausedUI(true) must schedule background memory reclaim: timer=%v forceWS=%v", hasTimer, forceWS)
 	}
 }

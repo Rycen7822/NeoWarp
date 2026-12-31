@@ -1596,6 +1596,83 @@ func (s *SessionState) ClosePopovers() bool {
 	return closed
 }
 
+// ReleaseColdUIState clears rebuildable UI caches for inactive chat tabs without losing content or scroll state.
+func (s *SessionState) ReleaseColdUIState() {
+	if s == nil {
+		return
+	}
+	s.mdCacheMu.Lock()
+	var droppedOpts []*markdown.Options
+	for _, opt := range s.reasoningMdOpts {
+		if opt != nil {
+			droppedOpts = append(droppedOpts, opt)
+		}
+	}
+	for _, opt := range s.userMdOpts {
+		if opt != nil {
+			droppedOpts = append(droppedOpts, opt)
+		}
+	}
+	clear(s.reasoningMdOpts)
+	clear(s.userMdOpts)
+	s.userMdBase = weak.Pointer[markdown.Options]{}
+	s.mdCacheMu.Unlock()
+	for _, opt := range droppedOpts {
+		unregisterChatMarkdownMeta(opt)
+	}
+
+	s.visibleRowsSnap.Store(nil)
+	s.ClosePopovers()
+	if s.SubagentSwitcherOpen != nil && s.SubagentSwitcherOpen.Peek() {
+		s.SubagentSwitcherOpen.Set(false)
+	}
+	if s.Picker != nil {
+		s.Picker.Close()
+		if s.Picker.Items != nil && len(s.Picker.Items.Peek()) > 0 {
+			s.Picker.Items.Set(nil)
+		}
+	}
+	if (s.Lightbox != nil && s.Lightbox.Peek() != nil) || (s.Gallery != nil && len(s.Gallery.Peek()) > 0) {
+		s.CloseLightbox()
+	}
+	if s.Find != nil {
+		s.Find.invalidate()
+		if s.Find.Open != nil && s.Find.Open.Peek() {
+			s.Find.Open.Set(false)
+		}
+		if s.Find.AnchorRowID != nil && s.Find.AnchorRowID.Peek() != "" {
+			s.Find.AnchorRowID.Set("")
+		}
+		if s.Find.Result != nil {
+			res := s.Find.Result.Peek()
+			if len(res.Matches) > 0 || res.Total > 0 || res.ActiveIndex != -1 {
+				res.Matches = nil
+				res.Total = 0
+				res.ActiveIndex = -1
+				res.Phase = "complete"
+				s.Find.Result.Set(res)
+			}
+		}
+	}
+	if s.Rows != nil {
+		for _, r := range s.Rows.Peek() {
+			if r == nil {
+				continue
+			}
+			r.textMu.Lock()
+			r.outlineCache = rowOutlineCache{}
+			r.textMu.Unlock()
+		}
+	}
+	if s.Workers != nil {
+		for _, w := range s.Workers.Peek() {
+			if w.Transcript != nil && w.Transcript != s {
+				w.Transcript.ReleaseColdUIState()
+			}
+		}
+	}
+}
+
 // BindContext binds c via a per-mount slot and returns a CAS cleanup callback.
 func (s *SessionState) BindContext(c *ui.Context) func() {
 	if s == nil {

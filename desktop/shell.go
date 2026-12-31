@@ -31,6 +31,7 @@ import (
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	factoryui "github.com/Rycen7822/NeoWarp/desktop/factory"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
@@ -205,13 +206,14 @@ type Shell struct {
 	bridge              *DesktopBridge
 	selfControlSyncMu   sync.Mutex
 
-	livestreamMu        sync.Mutex
-	livestreamReg       *livestream.Registry
-	livestreamSuspended atomic.Bool
-	surfaceDeactGen     atomic.Uint64
-	liveUIPolicy        *ui.Signal[openui.LivePolicy]
-	windowPaused        *ui.Signal[bool]
-	windowPausedAtomic  atomic.Bool
+	livestreamMu         sync.Mutex
+	livestreamReg        *livestream.Registry
+	livestreamSuspended  atomic.Bool
+	surfaceDeactGen      atomic.Uint64
+	liveUIPolicy         *ui.Signal[openui.LivePolicy]
+	windowPaused         *ui.Signal[bool]
+	windowPausedAtomic   atomic.Bool
+	windowInactiveAtomic atomic.Bool
 
 	rightBoardOpen           *ui.Signal[bool]
 	rightBoardWidth          *ui.Signal[float32]
@@ -274,6 +276,7 @@ type Shell struct {
 	wakeConnect         atomic.Bool
 	configWatchMu       sync.Mutex
 	configWatchCancel   context.CancelFunc
+	configWatchNudge    chan struct{}
 	configWatchReady    chan struct{}
 	configWatchDone     chan struct{}
 	configWatchPeriod   time.Duration
@@ -301,10 +304,86 @@ const (
 	startupWorkingSetTrimDelay = 12 * time.Second
 )
 
+func (sh *Shell) setWindowInactive(inactive bool) {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	prev := sh.windowInactiveAtomic.Swap(inactive)
+	if prev && !inactive {
+		sh.nudgeForegroundPollers()
+	}
+}
+
+func (sh *Shell) isWindowPollingSuppressed() bool {
+	if sh == nil {
+		return true
+	}
+	return sh.windowPausedAtomic.Load() || sh.windowInactiveAtomic.Load()
+}
+
+func (sh *Shell) nudgeForegroundPollers() {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	sh.nudgeFilesPoller()
+	sh.nudgeGitPoller()
+	sh.nudgeConfigWatcher()
+	if sh.workspace != nil {
+		if paneID := strings.TrimSpace(sh.workspace.ActivePaneID()); paneID != "" {
+			sh.nudgePaneSwarmDiscovery(paneID)
+		}
+	}
+}
+
+func (sh *Shell) trimIdleCaches() {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	sh.fileIndex.trimStale(time.Now())
+	chatui.SharedChatImageLRU().TrimIdle()
+	icons.TrimSymbolSVGCache()
+	swarmui.TrimAvatarCaches()
+	sh.postUI(sh.trimIdleUICaches)
+}
+
+func (sh *Shell) trimIdleUICaches() {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	if sh.wb != nil && sh.wb.previewState != nil && sh.wb.previewState.Mode() != preview.ModeEmpty {
+		previewVisible := sh.mode != nil && sh.inspector != nil &&
+			sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PanePreview
+		if !previewVisible {
+			sh.wb.previewState.ClearPreview()
+		}
+	}
+	if sh.wb != nil && sh.wb.reviewState != nil {
+		sh.wb.reviewState.TrimIdleDiffs()
+	}
+	if sh.wb != nil && sh.wb.ade != nil && sh.chatTabs != nil {
+		activeChat := ""
+		if !sh.SettingsActive() {
+			activeChat = sh.ActiveChatTabID()
+		}
+		splitSess := sh.SplitChatSession()
+		for _, entry := range sh.chatTabs.Peek() {
+			if entry.ID == activeChat {
+				continue
+			}
+			sess := sh.wb.ade.ChatSession(entry.SessionID)
+			if sess == nil || sess == splitSess {
+				continue
+			}
+			sess.ReleaseColdUIState()
+		}
+	}
+}
+
 func (sh *Shell) reclaimMemory() {
 	if sh.closed.Load() {
 		return
 	}
+	sh.trimIdleCaches()
 	sh.reclaimMu.Lock()
 	forceTrimWS := sh.pendingForceWSTrim
 	sh.pendingForceWSTrim = false
@@ -584,9 +663,11 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		OnMetadataChange: func() {
 			sh.syncActiveTabMetadata()
 		},
-		OnFocusChange: func(_ string) {
+		OnFocusChange: func(paneID string) {
 			sh.syncActiveTabMetadata()
 			sh.syncFindActivePane()
+			sh.nudgePaneSwarmDiscovery(paneID)
+			sh.nudgeFilesPoller()
 		},
 		OnClickCWD: func(paneID, cwd string) {
 			if sh.wb == nil {
@@ -957,6 +1038,7 @@ func (sh *Shell) refreshPaneGitAfterCommand(paneID string) {
 	if sh.wb == nil || sh.workspace == nil {
 		return
 	}
+	sh.notifyGitPollActivity()
 	activePaneID := sh.workspace.ActivePaneID()
 	if paneID != "" && activePaneID != "" && paneID != activePaneID {
 		return
@@ -1745,6 +1827,10 @@ func (sh *Shell) SelectTab(tabID string) error {
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadataMode(false)
 	sh.syncFindActivePane()
+	if paneID := sh.workspace.ActivePaneID(); paneID != "" {
+		sh.nudgePaneSwarmDiscovery(paneID)
+	}
+	sh.nudgeFilesPoller()
 	sh.postUI(sh.focusActiveTerminal)
 	return nil
 }
@@ -2336,6 +2422,7 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 	setWinPaused := func(paused bool) {
 		sh.postWindowPausedUI(paused)
 		if paused {
+			sh.setWindowInactive(true)
 			sh.scheduleBackgroundMemoryReclaim()
 		}
 	}
@@ -2348,14 +2435,20 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 		win.OnHide(func() { setWinPaused(true) }),
 		win.OnRestore(func() {
 			setWinPaused(false)
+			sh.setWindowInactive(false)
 			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
 		}),
 		win.OnShow(func() {
 			setWinPaused(false)
+			sh.setWindowInactive(false)
 			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
 		}),
 		win.OnFocus(func() {
+			sh.setWindowInactive(false)
 			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
+		}),
+		win.OnBlur(func() {
+			sh.setWindowInactive(true)
 		}),
 	}
 	unsub := mygo.Theme.OnUpdated(func() {

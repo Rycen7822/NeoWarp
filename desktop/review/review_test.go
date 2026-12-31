@@ -1207,4 +1207,28 @@ func TestWorktreeDiffLazyMaterializeAndReuseUnchanged(t *testing.T) {
 	if st.worktree.cards[1].diffState == nil {
 		t.Fatal("expanding auto-collapsed card must materialize DiffState")
 	}
+
+	st.SetCardExpanded("wt:large.go", false)
+	st.SetToolChanges([]domain.ToolChange{{
+		Path:      "tool.go",
+		Additions: 1,
+		Deletions: 1,
+		Diff:      "--- a/tool.go\n+++ b/tool.go\n@@ -1,2 +1,2 @@\n-old\n+new\n",
+	}})
+	st.SetViewMode(ViewToolClaimedEdits)
+	st.SetCardExpanded(st.toolEdits.cards[0].id, false)
+	st.TrimIdleDiffs()
+	if st.worktree.cards[0].diffState == nil {
+		t.Fatal("TrimIdleDiffs must keep DiffState on expanded worktree card")
+	}
+	if st.worktree.cards[1].diffState != nil {
+		t.Fatal("TrimIdleDiffs must release DiffState on collapsed worktree card")
+	}
+	if st.toolEdits.cards[0].diffState != nil {
+		t.Fatal("TrimIdleDiffs must release DiffState on collapsed tool card")
+	}
+	st.SetViewMode(ViewWorktreeTruth)
+	if !st.ToggleCard("wt:large.go") || st.worktree.cards[1].diffState == nil {
+		t.Fatal("re-expanding trimmed card must lazily rebuild DiffState")
+	}
 }

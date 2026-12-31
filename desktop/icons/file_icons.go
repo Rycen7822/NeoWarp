@@ -16,7 +16,10 @@ import (
 //go:embed symbols/symbol-icon-theme.json symbols/icons/files/*.svg symbols/icons/folders/*.svg
 var symbolsFS embed.FS
 
-const maxSymbolSVGCache = 96
+const (
+	maxSymbolSVGCache  = 96
+	idleSymbolSVGCache = 24
+)
 
 type symbolThemeDoc struct {
 	IconDefinitions map[string]struct {
@@ -310,6 +313,15 @@ func touchSymbolEntry(ent *symbolSVGEntry) {
 	ep := symbolSVGClock.Load()
 	if ent.lastTouch.Load() != ep {
 		ent.lastTouch.Store(ep)
+	}
+}
+
+// TrimSymbolSVGCache trims the parsed symbol SVG cache down to a small hot working set.
+func TrimSymbolSVGCache() {
+	symbolSVGMu.Lock()
+	defer symbolSVGMu.Unlock()
+	for len(symbolSVGs) > idleSymbolSVGCache {
+		evictOldestSymbolSVGLocked()
 	}
 }
 

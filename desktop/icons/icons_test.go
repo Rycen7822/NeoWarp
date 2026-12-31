@@ -53,6 +53,13 @@ func TestSymbolSVGCacheBounded(t *testing.T) {
 	if cached > maxSymbolSVGCache {
 		t.Fatalf("symbolSVGs len = %d, exceeds bound %d", cached, maxSymbolSVGCache)
 	}
+	TrimSymbolSVGCache()
+	symbolSVGMu.RLock()
+	trimmed := len(symbolSVGs)
+	symbolSVGMu.RUnlock()
+	if trimmed > idleSymbolSVGCache {
+		t.Fatalf("symbolSVGs len after TrimSymbolSVGCache = %d, want <= %d", trimmed, idleSymbolSVGCache)
+	}
 	if svg, ok := LookupSymbolSVG("go"); !ok || svg == nil {
 		t.Fatal("expected re-lookup after eviction to succeed")
 	}

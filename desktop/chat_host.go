@@ -1989,6 +1989,30 @@ func (sh *Shell) queryCachedWorkspaceFiles(sess *chatui.SessionState, wsRoot str
 	}
 }
 
+func (idx *workspaceFileIndex) trimStale(now time.Time) int {
+	if idx == nil {
+		return 0
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	removed := 0
+	for k, e := range idx.entries {
+		if e == nil {
+			delete(idx.entries, k)
+			removed++
+			continue
+		}
+		if e.scanning {
+			continue
+		}
+		if e.updatedAt.IsZero() || now.Sub(e.updatedAt) >= workspaceFileIndexTTL {
+			delete(idx.entries, k)
+			removed++
+		}
+	}
+	return removed
+}
+
 func (idx *workspaceFileIndex) evictLRULocked(keepKey string) {
 	for len(idx.entries) > workspaceFileIndexMaxEntries {
 		oldestKey := ""

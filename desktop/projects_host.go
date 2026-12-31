@@ -1443,6 +1443,7 @@ func (sh *Shell) syncRemoteFilesRootAsync(target workspaceFilesTarget) {
 		return
 	}
 	seq := sh.wb.filesSyncSeq.Add(1)
+	sh.nudgeFilesPoller()
 	sh.wb.filesModel.SetHost(target.host, target.mapper, target.reader)
 	sh.wb.filesModel.SetOperator(target.operator)
 	_ = sh.wb.filesModel.ApplyRootEntries(target.rootPath, nil)
@@ -1667,6 +1668,7 @@ func (sh *Shell) resetEmptyFilesHost(
 		return
 	}
 	sh.wb.filesSyncSeq.Add(1)
+	sh.nudgeFilesPoller()
 	sh.wb.filesModel.Clear(host, mapper, reader)
 	sh.wb.filesModel.SetOperator(op)
 }

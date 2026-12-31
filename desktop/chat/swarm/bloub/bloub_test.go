@@ -108,6 +108,47 @@ func TestRenderMatrixProducesLitEyesAndSilhouette(t *testing.T) {
 	}
 }
 
+func TestChassisCachePixelEquivalenceAndTrim(t *testing.T) {
+	ClearChassisCache()
+	eng := NewEngine(ShapeGhost, ExprCurious, StateWork, 0, 0.1)
+	frame := eng.Sample(1.2, 40)
+	local := Frame{
+		Transform: Transform{ScaleX: 1, ScaleY: 1},
+		Shape:     frame.Shape,
+		Eyes:      frame.Eyes,
+	}
+	opts := RenderMatrixOptions{ColorID: ColorPurple, Dark: true, CSSSize: 40, Opacity: 0.72}
+
+	cold := image.NewRGBA(image.Rect(0, 0, 80, 80))
+	warm := image.NewRGBA(image.Rect(0, 0, 80, 80))
+	RenderMatrix(cold, local, opts)
+	RenderMatrix(warm, local, opts)
+	for i := range cold.Pix {
+		if cold.Pix[i] != warm.Pix[i] {
+			t.Fatalf("cold vs warm chassis mismatch at byte %d: %d != %d", i, cold.Pix[i], warm.Pix[i])
+		}
+	}
+
+	for _, id := range AllShapeIDs {
+		sh := LookupShape(id)
+		RenderMatrix(warm, Frame{Transform: Transform{ScaleX: 1, ScaleY: 1}, Shape: sh, Eyes: frame.Eyes}, opts)
+	}
+	TrimChassisCache(4)
+	chassisMu.RLock()
+	idLen, posedLen := len(identityChassis), len(posedChassis)
+	chassisMu.RUnlock()
+	if idLen > 4 || posedLen != 0 {
+		t.Fatalf("TrimChassisCache(4) left identity=%d posed=%d", idLen, posedLen)
+	}
+	ClearChassisCache()
+	chassisMu.RLock()
+	idLen = len(identityChassis)
+	chassisMu.RUnlock()
+	if idLen != 0 {
+		t.Fatalf("ClearChassisCache left %d entries", idLen)
+	}
+}
+
 func BenchmarkRenderMatrix80(b *testing.B) {
 	eng := NewEngine(ShapeGhost, ExprCurious, StateWork, 0, 0)
 	frame := eng.Sample(1.2, 40)

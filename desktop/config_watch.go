@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	defaultConfigWatchPeriod   = 2500 * time.Millisecond
-	defaultConfigWatchDebounce = 150 * time.Millisecond
+	defaultConfigWatchPeriod    = 2500 * time.Millisecond
+	defaultConfigWatchMaxPeriod = 10 * time.Second
+	defaultConfigWatchDebounce  = 150 * time.Millisecond
 )
 
 type fileBackedStore interface {
@@ -184,13 +185,17 @@ func (sh *Shell) startConfigWatcher() {
 	wctx, cancel := context.WithCancel(parent)
 	ready := make(chan struct{})
 	done := make(chan struct{})
-	period := sh.configWatchPeriod
+	nudge := make(chan struct{}, 1)
+	customPeriod := sh.configWatchPeriod
+	period := customPeriod
 	debounce := sh.configWatchDebounce
 	sh.configWatchCancel = cancel
+	sh.configWatchNudge = nudge
 	sh.configWatchReady = ready
 	sh.configWatchDone = done
 	sh.configWatchMu.Unlock()
 
+	adaptive := customPeriod <= 0
 	if period <= 0 {
 		period = defaultConfigWatchPeriod
 	}
@@ -200,8 +205,18 @@ func (sh *Shell) startConfigWatcher() {
 
 	go func() {
 		defer close(done)
-		sh.runConfigWatchLoop(wctx, settingsPath, period, debounce, ready)
+		sh.runConfigWatchLoop(wctx, settingsPath, period, debounce, adaptive, nudge, ready)
 	}()
+}
+
+func (sh *Shell) nudgeConfigWatcher() {
+	if sh == nil {
+		return
+	}
+	sh.configWatchMu.Lock()
+	ch := sh.configWatchNudge
+	sh.configWatchMu.Unlock()
+	sendNonBlocking(ch)
 }
 
 func (sh *Shell) waitConfigWatcherReady() {
@@ -229,6 +244,7 @@ func (sh *Shell) waitConfigWatcher() {
 	cancel := sh.configWatchCancel
 	done := sh.configWatchDone
 	sh.configWatchCancel = nil
+	sh.configWatchNudge = nil
 	sh.configWatchReady = nil
 	sh.configWatchDone = nil
 	sh.configWatchMu.Unlock()
@@ -244,6 +260,8 @@ func (sh *Shell) runConfigWatchLoop(
 	ctx context.Context,
 	settingsPath string,
 	period, debounce time.Duration,
+	adaptive bool,
+	nudge chan struct{},
 	ready chan struct{},
 ) {
 	readyClosed := false
@@ -306,8 +324,9 @@ func (sh *Shell) runConfigWatchLoop(
 	daemonPluginsHash := dirTreeFingerprint(daemonPluginDirs...)
 	markReady()
 
-	ticker := time.NewTicker(period)
-	defer ticker.Stop()
+	curPeriod := period
+	timer := time.NewTimer(curPeriod)
+	defer timer.Stop()
 
 	waitDebounce := func() bool {
 		if debounce <= 0 {
@@ -332,18 +351,28 @@ func (sh *Shell) runConfigWatchLoop(
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-nudge:
+			curPeriod = period
+			timer.Stop()
+			timer.Reset(curPeriod)
+		case <-timer.C:
 			if sh.closed.Load() {
 				return
 			}
 			if sh.windowPausedAtomic.Load() {
+				if adaptive {
+					curPeriod = nextAdaptiveInterval(curPeriod, period, defaultConfigWatchMaxPeriod)
+				}
+				timer.Reset(curPeriod)
 				continue
 			}
 			tickCount++
+			anyChanged := false
 			if settingsState.path != "" {
 				if info, err := os.Stat(settingsState.path); err == nil && !info.IsDir() {
 					changed := !settingsState.known || !info.ModTime().Equal(settingsState.modTime) || info.Size() != settingsState.size
 					if changed {
+						anyChanged = true
 						if !waitDebounce() {
 							return
 						}
@@ -372,6 +401,7 @@ func (sh *Shell) runConfigWatchLoop(
 				if info, err := os.Stat(themeState.path); err == nil && !info.IsDir() {
 					changed := !themeState.known || !info.ModTime().Equal(themeState.modTime) || info.Size() != themeState.size
 					if changed {
+						anyChanged = true
 						if !waitDebounce() {
 							return
 						}
@@ -394,6 +424,7 @@ func (sh *Shell) runConfigWatchLoop(
 
 			if dataDir != "" && tickCount%dirCheckEvery == 0 {
 				if cur := dirTreeFingerprint(localesDir); cur != localesHash {
+					anyChanged = true
 					if !waitDebounce() {
 						return
 					}
@@ -403,6 +434,7 @@ func (sh *Shell) runConfigWatchLoop(
 					}
 				}
 				if cur := dirTreeFingerprint(themesDir); cur != themesHash {
+					anyChanged = true
 					if !waitDebounce() {
 						return
 					}
@@ -412,6 +444,7 @@ func (sh *Shell) runConfigWatchLoop(
 					}
 				}
 				if cur := dirTreeFingerprint(bootstrapDir); cur != bootstrapHash {
+					anyChanged = true
 					if !waitDebounce() {
 						return
 					}
@@ -421,6 +454,7 @@ func (sh *Shell) runConfigWatchLoop(
 					}
 				}
 				if cur := dirTreeFingerprint(daemonPluginDirs...); cur != daemonPluginsHash {
+					anyChanged = true
 					if !waitDebounce() {
 						return
 					}
@@ -430,6 +464,12 @@ func (sh *Shell) runConfigWatchLoop(
 					}
 				}
 			}
+			if anyChanged {
+				curPeriod = period
+			} else if adaptive {
+				curPeriod = nextAdaptiveInterval(curPeriod, period, defaultConfigWatchMaxPeriod)
+			}
+			timer.Reset(curPeriod)
 		}
 	}
 }

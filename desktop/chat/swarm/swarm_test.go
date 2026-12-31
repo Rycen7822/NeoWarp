@@ -811,10 +811,25 @@ func TestBloubMatrixAvatarIdentityStatesAndAutoCycling(t *testing.T) {
 	if bmpIdle == nil || fpsIdle != avatarIdleFPS {
 		t.Fatalf("visible idle avatar must stay at %.0f FPS: bmp=%v fps=%v", avatarIdleFPS, bmpIdle != nil, fpsIdle)
 	}
-	bmpPaused, fpsPaused := cache.renderSpritePaused("w3-web", activeAv, 40, 80, true, 2100, false, true)
+	bmpPaused, _, fpsPaused := cache.renderSpritePaused("w3-web", activeAv, 40, 80, true, 2100, false, true)
 	if bmpPaused != bmpWork || fpsPaused != 0 {
 		t.Fatalf("paused avatar must reuse cached bitmap at 0 FPS: same=%v fps=%v", bmpPaused == bmpWork, fpsPaused)
 	}
+
+	for i := 0; i < 24; i++ {
+		nm := fmt.Sprintf("worker-trim-%d", i)
+		cache.renderSprite(nm, activeAv, 40, 80, true, int64(2200+i*10), false)
+	}
+	cache.trimIdle(2500)
+	if len(cache.sprites) > idleCachedSprites {
+		t.Fatalf("expected trimIdle to cap sprites <= %d, got %d", idleCachedSprites, len(cache.sprites))
+	}
+	for _, slot := range cache.sprites {
+		if slot.bufs[0] != nil || slot.bufs[1] != nil {
+			t.Fatal("expected trimIdle to release double-buffered RGBA staging buffers")
+		}
+	}
+	TrimAvatarCaches()
 
 	ctx := new(ui.Context)
 	wp := weak.Make(ctx)

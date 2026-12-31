@@ -3,6 +3,8 @@ package bloub
 import (
 	"image"
 	"math"
+	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -388,12 +390,14 @@ func toBytePremul(v float64) uint8 {
 }
 
 type preEye struct {
-	segStart     int
-	segEnd       int
-	minIX, maxIX int
-	minIY, maxIY int
-	minX, maxX   float64
-	minY, maxY   float64
+	segStart       int
+	segEnd         int
+	minIX, maxIX   int
+	minIY, maxIY   int
+	minX, maxX     float64
+	minY, maxY     float64
+	inMinX, inMaxX float64
+	inMinY, inMaxY float64
 }
 
 func prepareMatrixEyes(
@@ -421,6 +425,7 @@ func prepareMatrixEyes(
 			l, r = min(l, pt.X), max(r, pt.X)
 			t, b = min(t, pt.Y), max(b, pt.Y)
 		}
+		inL, inR, inT, inB := l, r, t, b
 		l, r, t, b = l-eyeMargin, r+eyeMargin, t-eyeMargin, b+eyeMargin
 		cx, cy := (l+r)*0.5, (t+b)*0.5
 		hw, hh := (r-l)*0.5, (b-t)*0.5
@@ -441,6 +446,7 @@ func prepareMatrixEyes(
 			segStart: segStart, segEnd: len(segs),
 			minIX: eMinIX, maxIX: eMaxIX, minIY: eMinIY, maxIY: eMaxIY,
 			minX: l, maxX: r, minY: t, maxY: b,
+			inMinX: inL, inMaxX: inR, inMinY: inT, inMaxY: inB,
 		})
 	}
 	return eyes, segs
@@ -454,31 +460,210 @@ type RenderMatrixOptions struct {
 	Opacity float64
 }
 
-// RenderMatrix rasterizes frame with the Matrix material into premultiplied dst.
-func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
-	if dst == nil || frame.Shape == nil {
+const (
+	maxIdentityChassisEntries = 48
+	maxPosedChassisEntries    = 8
+)
+
+type matrixChassisKey struct {
+	shapeID     ShapeID
+	colorID     ColorID
+	w, h        int
+	dark        bool
+	cssSizeBits uint64
+	opacityBits uint64
+	tfXBits     uint64
+	tfYBits     uint64
+	tfSXBits    uint64
+	tfSYBits    uint64
+	tfRollBits  uint64
+}
+
+type matrixChassis struct {
+	w, h      int
+	pix       []byte
+	lastTouch atomic.Uint64
+}
+
+var (
+	chassisMu       sync.RWMutex
+	chassisClock    atomic.Uint64
+	identityChassis = make(map[matrixChassisKey]*matrixChassis, maxIdentityChassisEntries)
+	posedChassis    = make(map[matrixChassisKey]*matrixChassis, maxPosedChassisEntries)
+	lastPosedMiss   matrixChassisKey
+	hasPosedMiss    bool
+)
+
+func floatBitsNorm(v float64) uint64 {
+	return math.Float64bits(v + 0.0)
+}
+
+func isIdentityTransform(tf Transform) bool {
+	return tf.X == 0 && tf.Y == 0 && tf.ScaleX == 1 && tf.ScaleY == 1 && tf.Roll == 0
+}
+
+func makeChassisKey(shapeID ShapeID, w, h int, tf Transform, colorID ColorID, dark bool, cssSize, opacity float64) matrixChassisKey {
+	return matrixChassisKey{
+		shapeID:     shapeID,
+		colorID:     colorID,
+		w:           w,
+		h:           h,
+		dark:        dark,
+		cssSizeBits: floatBitsNorm(cssSize),
+		opacityBits: floatBitsNorm(opacity),
+		tfXBits:     floatBitsNorm(tf.X),
+		tfYBits:     floatBitsNorm(tf.Y),
+		tfSXBits:    floatBitsNorm(tf.ScaleX),
+		tfSYBits:    floatBitsNorm(tf.ScaleY),
+		tfRollBits:  floatBitsNorm(tf.Roll),
+	}
+}
+
+func touchChassis(ch *matrixChassis) {
+	ep := chassisClock.Load()
+	if ch.lastTouch.Load() != ep {
+		ch.lastTouch.Store(ep)
+	}
+}
+
+func evictOldestChassisLocked(m map[matrixChassisKey]*matrixChassis) []byte {
+	var victim matrixChassisKey
+	var oldest uint64 = math.MaxUint64
+	found := false
+	for k, v := range m {
+		ts := v.lastTouch.Load()
+		if !found || ts < oldest {
+			oldest = ts
+			victim = k
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	pix := m[victim].pix
+	delete(m, victim)
+	return pix
+}
+
+// ClearChassisCache releases all prebaked Matrix body chassis pixel buffers.
+func ClearChassisCache() {
+	chassisMu.Lock()
+	clear(identityChassis)
+	clear(posedChassis)
+	lastPosedMiss = matrixChassisKey{}
+	hasPosedMiss = false
+	chassisMu.Unlock()
+}
+
+// TrimChassisCache drops posed chassis buffers and trims identity chassis buffers down to keep entries.
+func TrimChassisCache(keep int) {
+	if keep <= 0 {
+		ClearChassisCache()
 		return
 	}
-	bounds := dst.Bounds()
-	w, h := bounds.Dx(), bounds.Dy()
-	if w <= 0 || h <= 0 {
+	chassisMu.Lock()
+	clear(posedChassis)
+	lastPosedMiss = matrixChassisKey{}
+	hasPosedMiss = false
+	for len(identityChassis) > keep {
+		evictOldestChassisLocked(identityChassis)
+	}
+	chassisMu.Unlock()
+}
+
+func lookupOrBakeChassis(
+	frame Frame,
+	w, h int,
+	colorID ColorID,
+	dark bool,
+	cssSize, opacity float64,
+) (*matrixChassis, bool) {
+	if frame.Shape == nil || frame.Shape.ID == "" {
+		return nil, false
+	}
+	key := makeChassisKey(frame.Shape.ID, w, h, frame.Transform, colorID, dark, cssSize, opacity)
+	ident := isIdentityTransform(frame.Transform)
+
+	chassisMu.RLock()
+	var hit *matrixChassis
+	if ident {
+		hit = identityChassis[key]
+	} else {
+		hit = posedChassis[key]
+	}
+	if hit != nil {
+		touchChassis(hit)
+		chassisMu.RUnlock()
+		return hit, true
+	}
+	chassisMu.RUnlock()
+
+	if !ident {
+		chassisMu.Lock()
+		if existing := posedChassis[key]; existing != nil {
+			touchChassis(existing)
+			chassisMu.Unlock()
+			return existing, true
+		}
+		admit := hasPosedMiss && lastPosedMiss == key
+		lastPosedMiss = key
+		hasPosedMiss = true
+		chassisMu.Unlock()
+		if !admit {
+			return nil, false
+		}
+	}
+
+	pix := make([]byte, w*h*4)
+	renderMatrixChassis(pix, w*4, w, h, frame.Shape, frame.Transform, colorID, dark, cssSize, opacity)
+	built := &matrixChassis{w: w, h: h, pix: pix}
+
+	chassisMu.Lock()
+	pool := identityChassis
+	limit := maxIdentityChassisEntries
+	if !ident {
+		pool = posedChassis
+		limit = maxPosedChassisEntries
+	}
+	if existing := pool[key]; existing != nil {
+		touchChassis(existing)
+		chassisMu.Unlock()
+		return existing, true
+	}
+	ep := chassisClock.Add(1)
+	if len(pool) >= limit {
+		evictOldestChassisLocked(pool)
+	}
+	built.lastTouch.Store(ep)
+	pool[key] = built
+	chassisMu.Unlock()
+	return built, true
+}
+
+func copyChassisPixels(dst *image.RGBA, ch *matrixChassis, w, h int) {
+	if dst.Stride == w*4 && len(dst.Pix) >= len(ch.pix) {
+		copy(dst.Pix, ch.pix)
 		return
 	}
-	clear(dst.Pix)
-
-	opacity := opts.Opacity
-	if opacity <= 0 {
-		opacity = 1
+	rowBytes := w * 4
+	for iy := 0; iy < h; iy++ {
+		copy(dst.Pix[iy*dst.Stride:iy*dst.Stride+rowBytes], ch.pix[iy*rowBytes:(iy+1)*rowBytes])
 	}
-	cssSize := opts.CSSSize
-	if cssSize <= 0 {
-		cssSize = float64(min(w, h))
-	}
+}
 
-	bodyRGB := ResolveColor(opts.ColorID, opts.Dark)
-	ledColor, panelColor := matrixEmission(bodyRGB)
+func renderMatrixChassis(
+	dstPix []byte,
+	stride, w, h int,
+	shape *Shape,
+	tf Transform,
+	colorID ColorID,
+	dark bool,
+	cssSize, opacity float64,
+) {
+	bodyRGB := ResolveColor(colorID, dark)
+	_, panelColor := matrixEmission(bodyRGB)
 
-	tf := frame.Transform
 	sx := tf.ScaleX * matrixBodyScale
 	sy := tf.ScaleY * matrixBodyScale
 	if sx <= 1e-6 || sy <= 1e-6 {
@@ -500,13 +685,12 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	invPitch := 1.0 / pitch
 	gridY := localPixel * invPitch
 	sampling := ease(pitch/localPixel, matrixMinPixels, matrixFullPixels)
-	detail := ease(invPitch, matrixIconGrid, matrixFullGrid) * sampling
 
-	sdf := frame.Shape.ensureSDF()
+	sdf := shape.ensureSDF()
 
 	halfW := float64(w) * 0.5
 	halfH := float64(h) * 0.5
-	reach := frame.Shape.MaxRadius + outlinePadding + EdgeMarginPixels*localPixel
+	reach := shape.MaxRadius + outlinePadding + EdgeMarginPixels*localPixel
 	extX := math.Abs(cosR)*sx*reach + math.Abs(sinR)*sy*reach
 	extY := math.Abs(sinR)*sx*reach + math.Abs(cosR)*sy*reach
 
@@ -523,12 +707,6 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	coverageFast := func(d float64) float64 {
 		return 1.0 - smooth01((d+aaW)*inv2AAW)
 	}
-	var eyesBuf [2]preEye
-	var segBuf [168]eyeSeg
-	eyes, eyeSegs := prepareMatrixEyes(
-		frame.Eyes, tf, sx, sy, cosR, sinR, pixel, localPixel, halfW, halfH,
-		minIX, maxIX, minIY, maxIY, min(w, h), eyesBuf[:0], segBuf[:0],
-	)
 
 	const (
 		graphR, graphG, graphB = 0.034, 0.037, 0.066
@@ -549,25 +727,12 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	sideG := graphG + bodySide*panelColor[1]
 	sideB := graphB + bodySide*panelColor[2]
 
-	eyePeak := max(ledColor[0], max(ledColor[1], ledColor[2]))
-	eyeIconR := lerp(ledColor[0], eyePeak, eyeIconHighlight)
-	eyeIconG := lerp(ledColor[1], eyePeak, eyeIconHighlight)
-	eyeIconB := lerp(ledColor[2], eyePeak, eyeIconHighlight)
-	eyeW := lerp(eyeAAHalfWidth*localPixel, eyeCellFilter*pitch, detail)
-	inv2EyeW := 0.5 / eyeW
-	invEyeNear := 1.0 / eyeNearRadius
-	invEyeBloom := 1.0 / eyeBloomRadius
-	eyeStrokeOff := (1.0 - detail) * eyeMinStrokePX * localPixel
 	diodeW := diodeAA * gridY
 	diodeLo := diodeRadius - diodeW
 	diodeLoSq := diodeLo * diodeLo
 	diodeOuter := diodeRadius + diodeW
 	diodeOuterSq := diodeOuter * diodeOuter
 	inv2DiodeW := 0.5 / diodeW
-	eyeLitLo := eyeLitRadius - diodeW
-	eyeLitLoSq := eyeLitLo * eyeLitLo
-	eyeLitHi := eyeLitRadius + diodeW
-	eyeLitHiSq := eyeLitHi * eyeLitHi
 	inv2ShadowW := 0.5 / bodyShadowWidth
 	invBodyEdge := 1.0 / bodyEdgeFalloff
 	invBodyGlass := 1.0 / (bodyEdgeFalloff - bodyGlassInset)
@@ -579,9 +744,6 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	wx0 := (float64(minIX) + 0.5 - halfW) * pixel
 	dx0 := wx0 - tf.X
 	farOuterLimit := bodyThickness + max(bodyShadowWidth, aaW)
-	hasDetail := detail > 1e-4
-	hasEyes := len(eyes) > 0
-	pitchDetail := pitch * detail
 	sdfDist := sdf.dist
 	sdfSize := sdf.size
 	sdfExtent := sdf.extent
@@ -605,16 +767,7 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 		fxRow := px*invPitch + 0.5
 		fyRow := py*invPitch + 0.5
 		reflDot := reflX*px + reflY*py
-		rowOff := iy * dst.Stride
-		rowHasEye := false
-		if hasEyes {
-			for ei := range eyes {
-				if iy >= eyes[ei].minIY && iy <= eyes[ei].maxIY {
-					rowHasEye = true
-					break
-				}
-			}
-		}
+		rowOff := iy * stride
 		for ix := minIX; ix <= maxIX; ix++ {
 			if ix > minIX {
 				px += stepPX
@@ -645,9 +798,6 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 			outer := edge - bodyRim
 
 			var br, bg, bb, ba float64
-			var ux, uy, rCellSq float64
-			var hasCell bool
-
 			isInterior := edge <= -aaW && outer <= -localPixel
 			needPanel := isInterior
 			var mask, covEdge, covOuter, finR, finG, finB, ny float64
@@ -655,9 +805,7 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 			if isInterior {
 				ba = 1.0
 			} else if outer >= farOuterLimit {
-				if !rowHasEye {
-					continue
-				}
+				continue
 			} else {
 				side := outer
 				if outer > -localPixel && outer < bodyThickness+bodyShadowWidth {
@@ -666,20 +814,15 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 						side = shifted
 					}
 				}
-
 				if side >= bodyShadowWidth && side >= aaW {
-					if !rowHasEye {
-						continue
-					}
-				} else {
-					mask = coverageFast(side)
-					shadow := bodyShadowDepth * (1.0 - smooth01((side+bodyShadowWidth)*inv2ShadowW))
-					ba = mask + (1.0-mask)*shadow
-					if ba <= 1e-4 && !rowHasEye {
-						continue
-					}
+					continue
 				}
-
+				mask = coverageFast(side)
+				shadow := bodyShadowDepth * (1.0 - smooth01((side+bodyShadowWidth)*inv2ShadowW))
+				ba = mask + (1.0-mask)*shadow
+				if ba <= 1e-4 {
+					continue
+				}
 				if mask > 1e-4 {
 					covEdge = coverageFast(edge)
 					covOuter = coverageFast(outer)
@@ -713,10 +856,9 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 
 			var gR, gG, gB float64
 			if needPanel {
-				ux = fxRow - math.Floor(fxRow) - 0.5
-				uy = fyRow - math.Floor(fyRow) - 0.5
-				rCellSq = ux*ux + uy*uy
-				hasCell = true
+				ux := fxRow - math.Floor(fxRow) - 0.5
+				uy := fyRow - math.Floor(fyRow) - 0.5
+				rCellSq := ux*ux + uy*uy
 				sweep := reflDot - reflBiasRoll
 				gLight := smooth01(sweep)
 				if sweepSq := sweep * sweep; sweepSq < 1.2 {
@@ -774,84 +916,6 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 				br, bg, bb = colR*mask, colG*mask, colB*mask
 			}
 
-			if rowHasEye {
-				for ei := range eyes {
-					ey := &eyes[ei]
-					if ix < ey.minIX || ix > ey.maxIX || iy < ey.minIY || iy > ey.maxIY {
-						continue
-					}
-					if px < ey.minX || px > ey.maxX || py < ey.minY || py > ey.maxY {
-						continue
-					}
-					var eDist, shell float64
-					if !hasDetail {
-						eDist, _, _ = distanceToEyePath(px, py, eyeSegs[ey.segStart:ey.segEnd])
-						shell = max(0.0, eDist)
-					} else {
-						if !hasCell {
-							ux = fxRow - math.Floor(fxRow) - 0.5
-							uy = fyRow - math.Floor(fyRow) - 0.5
-							rCellSq = ux*ux + uy*uy
-							hasCell = true
-						}
-						offX := ux * pitchDetail
-						offY := uy * pitchDetail
-						var edx, edy float64
-						eDist, edx, edy = distanceToEyePath(px-offX, py-offY, eyeSegs[ey.segStart:ey.segEnd])
-						enx, eny := 1.0, 0.0
-						if absD := math.Abs(eDist); absD > 1e-6 {
-							invD := 1.0 / absD
-							enx, eny = edx*invD, edy*invD
-						}
-						var sgn float64
-						if eDist < 0 {
-							sgn = -1
-						} else if eDist > 0 {
-							sgn = 1
-						}
-						shell = max(0.0, eDist+sgn*(enx*offX+eny*offY))
-					}
-					power := 1.0 - smooth01((eDist-eyeStrokeOff+eyeW)*inv2EyeW)
-					near := 1.0 - smooth01(shell*invEyeNear)
-					bloom := 1.0 - smooth01(shell*invEyeBloom)
-					glow := eyeBloomGain*bloom*bloom + eyeNearGain*near
-					if power <= 1e-4 && glow <= 1e-4 {
-						continue
-					}
-					var led, lR, lG, lB float64
-					if power > 1e-4 {
-						if !hasDetail {
-							led = power
-							lR, lG, lB = eyeIconR, eyeIconG, eyeIconB
-						} else {
-							eDisk := 0.0
-							if rCellSq <= eyeLitLoSq {
-								eDisk = 1
-							} else if rCellSq < eyeLitHiSq {
-								eDisk = 1.0 - smooth01((math.Sqrt(rCellSq)-eyeLitLo)*inv2DiodeW)
-							}
-							led = power * lerp(1.0, eDisk, detail)
-							hot := eyeCoreGain * power * lerp(1.0, fastExpNeg(eyeCoreFalloff*rCellSq), detail)
-							lMix := clamp01(hot + eyeEdgeGain*power)
-							emScale := eyeEmitterGain * matrixLens(ux, uy)
-							lR = lerp(eyeIconR, lerp(ledColor[0]*emScale, eyePeak, lMix), detail)
-							lG = lerp(eyeIconG, lerp(ledColor[1]*emScale, eyePeak, lMix), detail)
-							lB = lerp(eyeIconB, lerp(ledColor[2]*emScale, eyePeak, lMix), detail)
-						}
-					}
-
-					er := lerp(glow*ledColor[0], lR, led)
-					eg := lerp(glow*ledColor[1], lG, led)
-					eb := lerp(glow*ledColor[2], lB, led)
-					ea := glow + led*(1.0-glow)
-					invA := 1.0 - ea
-					br = er + br*invA
-					bg = eg + bg*invA
-					bb = eb + bb*invA
-					ba = ea + ba*invA
-				}
-			}
-
 			if ba <= 1e-4 {
 				continue
 			}
@@ -866,6 +930,255 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 			bg = clamp(bg, 0, ba)
 			bb = clamp(bb, 0, ba)
 			off := rowOff + ix*4
+			pix := dstPix[off : off+4 : off+4]
+			pix[0] = toBytePremul(br)
+			pix[1] = toBytePremul(bg)
+			pix[2] = toBytePremul(bb)
+			pix[3] = toBytePremul(ba)
+		}
+	}
+}
+
+func compositeMatrixEyes(
+	dst *image.RGBA,
+	w, h int,
+	frame Frame,
+	colorID ColorID,
+	dark bool,
+	cssSize, opacity float64,
+) {
+	if len(frame.Eyes) == 0 {
+		return
+	}
+	tf := frame.Transform
+	sx := tf.ScaleX * matrixBodyScale
+	sy := tf.ScaleY * matrixBodyScale
+	if sx <= 1e-6 || sy <= 1e-6 {
+		return
+	}
+	roll := tf.Roll
+	cosR := math.Cos(roll)
+	sinR := math.Sin(roll)
+	invSX := 1.0 / sx
+	invSY := 1.0 / sy
+
+	pixel := ViewExtent / float64(min(w, h))
+	localPixel := pixel / min(sx, sy)
+	pitch := matrixGridPitch(cssSize)
+	invPitch := 1.0 / pitch
+	gridY := localPixel * invPitch
+	sampling := ease(pitch/localPixel, matrixMinPixels, matrixFullPixels)
+	detail := ease(invPitch, matrixIconGrid, matrixFullGrid) * sampling
+
+	halfW := float64(w) * 0.5
+	halfH := float64(h) * 0.5
+	reach := frame.Shape.MaxRadius + outlinePadding + EdgeMarginPixels*localPixel
+	extX := math.Abs(cosR)*sx*reach + math.Abs(sinR)*sy*reach
+	extY := math.Abs(sinR)*sx*reach + math.Abs(cosR)*sy*reach
+
+	minIX := max(0, int(math.Floor((tf.X-extX)/pixel+halfW)))
+	maxIX := min(w-1, int(math.Ceil((tf.X+extX)/pixel+halfW)))
+	minIY := max(0, int(math.Floor((tf.Y-extY)/pixel+halfH)))
+	maxIY := min(h-1, int(math.Ceil((tf.Y+extY)/pixel+halfH)))
+	if minIX > maxIX || minIY > maxIY {
+		return
+	}
+
+	var eyesBuf [2]preEye
+	var segBuf [168]eyeSeg
+	eyes, eyeSegs := prepareMatrixEyes(
+		frame.Eyes, tf, sx, sy, cosR, sinR, pixel, localPixel, halfW, halfH,
+		minIX, maxIX, minIY, maxIY, min(w, h), eyesBuf[:0], segBuf[:0],
+	)
+	if len(eyes) == 0 {
+		return
+	}
+
+	bodyRGB := ResolveColor(colorID, dark)
+	ledColor, _ := matrixEmission(bodyRGB)
+	eyePeak := max(ledColor[0], max(ledColor[1], ledColor[2]))
+	eyeIconR := lerp(ledColor[0], eyePeak, eyeIconHighlight)
+	eyeIconG := lerp(ledColor[1], eyePeak, eyeIconHighlight)
+	eyeIconB := lerp(ledColor[2], eyePeak, eyeIconHighlight)
+	eyeW := lerp(eyeAAHalfWidth*localPixel, eyeCellFilter*pitch, detail)
+	inv2EyeW := 0.5 / eyeW
+	invEyeNear := 1.0 / eyeNearRadius
+	invEyeBloom := 1.0 / eyeBloomRadius
+	eyeStrokeOff := (1.0 - detail) * eyeMinStrokePX * localPixel
+	diodeW := diodeAA * gridY
+	inv2DiodeW := 0.5 / diodeW
+	eyeLitLo := eyeLitRadius - diodeW
+	eyeLitLoSq := eyeLitLo * eyeLitLo
+	eyeLitHi := eyeLitRadius + diodeW
+	eyeLitHiSq := eyeLitHi * eyeLitHi
+	hasDetail := detail > 1e-4
+	pitchDetail := pitch * detail
+	fullOpacity := opacity >= 1.0-1e-6
+	haloReach := max(eyeBloomRadius, eyeStrokeOff+eyeW)
+	if hasDetail {
+		haloReach += pitchDetail
+	}
+	haloReachSq := haloReach * haloReach
+
+	stepPX := cosR * pixel * invSX
+	stepPY := -sinR * pixel * invSY
+	stepFX := stepPX * invPitch
+	stepFY := stepPY * invPitch
+	const inv255 = 1.0 / 255.0
+
+	uMinIY, uMaxIY := eyes[0].minIY, eyes[0].maxIY
+	for ei := 1; ei < len(eyes); ei++ {
+		uMinIY = min(uMinIY, eyes[ei].minIY)
+		uMaxIY = max(uMaxIY, eyes[ei].maxIY)
+	}
+
+	for iy := uMinIY; iy <= uMaxIY; iy++ {
+		rowMinIX, rowMaxIX := w, -1
+		for ei := range eyes {
+			ey := &eyes[ei]
+			if iy >= ey.minIY && iy <= ey.maxIY {
+				rowMinIX = min(rowMinIX, ey.minIX)
+				rowMaxIX = max(rowMaxIX, ey.maxIX)
+			}
+		}
+		if rowMinIX > rowMaxIX {
+			continue
+		}
+		wy := (float64(iy) + 0.5 - halfH) * pixel
+		dy := wy - tf.Y
+		dxRow := (float64(rowMinIX)+0.5-halfW)*pixel - tf.X
+		px := (cosR*dxRow + sinR*dy) * invSX
+		py := (-sinR*dxRow + cosR*dy) * invSY
+		fxRow := px*invPitch + 0.5
+		fyRow := py*invPitch + 0.5
+		rowOff := iy * dst.Stride
+
+		for ix := rowMinIX; ix <= rowMaxIX; ix++ {
+			if ix > rowMinIX {
+				px += stepPX
+				py += stepPY
+				fxRow += stepFX
+				fyRow += stepFY
+			}
+			if px < -reach || px > reach || py < -reach || py > reach {
+				continue
+			}
+			var ux, uy, rCellSq float64
+			hasCell := false
+			var br, bg, bb, ba float64
+			modified := false
+			off := rowOff + ix*4
+
+			for ei := range eyes {
+				ey := &eyes[ei]
+				if ix < ey.minIX || ix > ey.maxIX || iy < ey.minIY || iy > ey.maxIY {
+					continue
+				}
+				if px < ey.minX || px > ey.maxX || py < ey.minY || py > ey.maxY {
+					continue
+				}
+				var bdX, bdY float64
+				if px < ey.inMinX {
+					bdX = ey.inMinX - px
+				} else if px > ey.inMaxX {
+					bdX = px - ey.inMaxX
+				}
+				if py < ey.inMinY {
+					bdY = ey.inMinY - py
+				} else if py > ey.inMaxY {
+					bdY = py - ey.inMaxY
+				}
+				if bdX*bdX+bdY*bdY >= haloReachSq {
+					continue
+				}
+				var eDist, shell float64
+				if !hasDetail {
+					eDist, _, _ = distanceToEyePath(px, py, eyeSegs[ey.segStart:ey.segEnd])
+					shell = max(0.0, eDist)
+				} else {
+					if !hasCell {
+						ux = fxRow - math.Floor(fxRow) - 0.5
+						uy = fyRow - math.Floor(fyRow) - 0.5
+						rCellSq = ux*ux + uy*uy
+						hasCell = true
+					}
+					offX := ux * pitchDetail
+					offY := uy * pitchDetail
+					var edx, edy float64
+					eDist, edx, edy = distanceToEyePath(px-offX, py-offY, eyeSegs[ey.segStart:ey.segEnd])
+					enx, eny := 1.0, 0.0
+					if absD := math.Abs(eDist); absD > 1e-6 {
+						invD := 1.0 / absD
+						enx, eny = edx*invD, edy*invD
+					}
+					var sgn float64
+					if eDist < 0 {
+						sgn = -1
+					} else if eDist > 0 {
+						sgn = 1
+					}
+					shell = max(0.0, eDist+sgn*(enx*offX+eny*offY))
+				}
+				power := 1.0 - smooth01((eDist-eyeStrokeOff+eyeW)*inv2EyeW)
+				near := 1.0 - smooth01(shell*invEyeNear)
+				bloom := 1.0 - smooth01(shell*invEyeBloom)
+				glow := eyeBloomGain*bloom*bloom + eyeNearGain*near
+				if power <= 1e-4 && glow <= 1e-4 {
+					continue
+				}
+				if !modified {
+					pix := dst.Pix[off : off+4 : off+4]
+					br = float64(pix[0]) * inv255
+					bg = float64(pix[1]) * inv255
+					bb = float64(pix[2]) * inv255
+					ba = float64(pix[3]) * inv255
+					modified = true
+				}
+				var led, lR, lG, lB float64
+				if power > 1e-4 {
+					if !hasDetail {
+						led = power
+						lR, lG, lB = eyeIconR, eyeIconG, eyeIconB
+					} else {
+						eDisk := 0.0
+						if rCellSq <= eyeLitLoSq {
+							eDisk = 1
+						} else if rCellSq < eyeLitHiSq {
+							eDisk = 1.0 - smooth01((math.Sqrt(rCellSq)-eyeLitLo)*inv2DiodeW)
+						}
+						led = power * lerp(1.0, eDisk, detail)
+						hot := eyeCoreGain * power * lerp(1.0, fastExpNeg(eyeCoreFalloff*rCellSq), detail)
+						lMix := clamp01(hot + eyeEdgeGain*power)
+						emScale := eyeEmitterGain * matrixLens(ux, uy)
+						lR = lerp(eyeIconR, lerp(ledColor[0]*emScale, eyePeak, lMix), detail)
+						lG = lerp(eyeIconG, lerp(ledColor[1]*emScale, eyePeak, lMix), detail)
+						lB = lerp(eyeIconB, lerp(ledColor[2]*emScale, eyePeak, lMix), detail)
+					}
+				}
+				er := lerp(glow*ledColor[0], lR, led)
+				eg := lerp(glow*ledColor[1], lG, led)
+				eb := lerp(glow*ledColor[2], lB, led)
+				ea := glow + led*(1.0-glow)
+				eaOp := ea
+				if !fullOpacity {
+					er *= opacity
+					eg *= opacity
+					eb *= opacity
+					eaOp = ea * opacity
+				}
+				invA := 1.0 - ea
+				br = er + br*invA
+				bg = eg + bg*invA
+				bb = eb + bb*invA
+				ba = eaOp + ba*invA
+			}
+			if !modified || ba <= 1e-4 {
+				continue
+			}
+			ba = clamp01(ba)
+			br = clamp(br, 0, ba)
+			bg = clamp(bg, 0, ba)
+			bb = clamp(bb, 0, ba)
 			pix := dst.Pix[off : off+4 : off+4]
 			pix[0] = toBytePremul(br)
 			pix[1] = toBytePremul(bg)
@@ -873,4 +1186,36 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 			pix[3] = toBytePremul(ba)
 		}
 	}
+}
+
+// RenderMatrix rasterizes frame with the Matrix material into premultiplied dst.
+func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
+	if dst == nil || frame.Shape == nil {
+		return
+	}
+	bounds := dst.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	opacity := opts.Opacity
+	if opacity <= 0 {
+		opacity = 1
+	}
+	cssSize := opts.CSSSize
+	if cssSize <= 0 {
+		cssSize = float64(min(w, h))
+	}
+	if frame.Transform.ScaleX*matrixBodyScale <= 1e-6 || frame.Transform.ScaleY*matrixBodyScale <= 1e-6 {
+		clear(dst.Pix)
+		return
+	}
+
+	if ch, ok := lookupOrBakeChassis(frame, w, h, opts.ColorID, opts.Dark, cssSize, opacity); ok {
+		copyChassisPixels(dst, ch, w, h)
+	} else {
+		clear(dst.Pix)
+		renderMatrixChassis(dst.Pix, dst.Stride, w, h, frame.Shape, frame.Transform, opts.ColorID, opts.Dark, cssSize, opacity)
+	}
+	compositeMatrixEyes(dst, w, h, frame, opts.ColorID, opts.Dark, cssSize, opacity)
 }

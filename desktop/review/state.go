@@ -1008,6 +1008,23 @@ func (st *PanelState) ReleaseDiffBuffers() {
 	}
 }
 
+// TrimIdleDiffs releases editor.DiffState on all currently collapsed worktree and tool diff cards.
+func (st *PanelState) TrimIdleDiffs() {
+	if st == nil {
+		return
+	}
+	for _, c := range st.worktree.cards {
+		if c != nil && c.diffState != nil && (c.expanded == nil || !c.expanded.Peek()) {
+			c.diffState = nil
+		}
+	}
+	for _, c := range st.toolEdits.cards {
+		if c != nil && c.diffState != nil && (c.expanded == nil || !c.expanded.Peek()) {
+			c.diffState = nil
+		}
+	}
+}
+
 func (st *PanelState) WorktreeSummary() (filesCount, added, deleted int) {
 	if len(st.worktree.cards) > 0 {
 		filesCount, added, deleted = totalsForCards(st.worktree.cards)

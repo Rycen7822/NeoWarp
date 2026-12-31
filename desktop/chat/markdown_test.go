@@ -120,6 +120,15 @@ func TestImageLRUByteCapAndMarkdownMetaWeakCleanup(t *testing.T) {
 	if lru.Len() != 2 || len(evicted) != 1 || evicted[0] != "img://1" {
 		t.Fatalf("byte-cap eviction = (len=%d evicted=%v), want (len=2 evicted=[img://1])", lru.Len(), evicted)
 	}
+	lru.Put("img://huge", ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 200, 200))))
+	if lru.Len() != 3 {
+		t.Fatalf("Len with oversized image = %d, want 3", lru.Len())
+	}
+	lru.TrimIdle()
+	if lru.Len() != 1 || lru.Get("img://huge") != nil || lru.Get("img://3") == nil {
+		t.Fatalf("TrimIdle did not evict oversized/oldest entries: len=%d huge=%v newest=%v",
+			lru.Len(), lru.Get("img://huge") != nil, lru.Get("img://3") != nil)
+	}
 	lru.Clear()
 	if lru.Len() != 0 {
 		t.Fatalf("Len after Clear = %d, want 0", lru.Len())
@@ -127,6 +136,33 @@ func TestImageLRUByteCapAndMarkdownMetaWeakCleanup(t *testing.T) {
 
 	tok := testChatTokens()
 	ct := resolveChatTokens(tok, DefaultFontScale)
+	stCold := NewSessionState("s-cold-ui", "Cold UI")
+	row := stCold.AppendRow(NewMessageRow("m1", "t1", RoleUser, "hello world", false))
+	stCold.Scroll.ScrollTo(0, 120)
+	stCold.Busy.Set(true)
+	baseOpts, _ := BuildChatMarkdownOptions(tok, DefaultFontScale, nil, nil)
+	_ = buildUserMarkdownOptions(tok, ct, baseOpts, stCold, nil)
+	_ = buildReasoningMarkdownOptionsForSession(tok, ct, stCold, nil)
+	stCold.OpenLightbox(&LightboxImage{Title: "snap.png", NaturalW: 100, NaturalH: 100})
+	stCold.ToggleFind(true)
+	stCold.Find.Result.Set(FindResult{Query: "hello", Total: 1, ActiveIndex: 0, Matches: []FindMatch{{MessageID: row.ID}}})
+	stCold.Picker.Items.Set([]PickerItem{{ID: "p1", Label: "main.go"}})
+	stCold.ReleaseColdUIState()
+	stCold.mdCacheMu.Lock()
+	uLen, rLen := len(stCold.userMdOpts), len(stCold.reasoningMdOpts)
+	stCold.mdCacheMu.Unlock()
+	if uLen != 0 || rLen != 0 {
+		t.Fatalf("ReleaseColdUIState left cached markdown opts: user=%d reasoning=%d", uLen, rLen)
+	}
+	if stCold.Lightbox.Peek() != nil || stCold.Find.Open.Peek() || len(stCold.Find.Result.Peek().Matches) != 0 {
+		t.Fatal("ReleaseColdUIState must clear transient lightbox and find results")
+	}
+	if len(stCold.Picker.Items.Peek()) != 0 {
+		t.Fatal("ReleaseColdUIState must clear cached picker items")
+	}
+	if len(stCold.Rows.Peek()) != 1 || stCold.Rows.Peek()[0].Text.Peek() != "hello world" || !stCold.Busy.Peek() {
+		t.Fatal("ReleaseColdUIState must preserve rows and active streaming state")
+	}
 	metaLen := func() int {
 		chatMarkdownMetaMu.RLock()
 		defer chatMarkdownMetaMu.RUnlock()

@@ -59,7 +59,40 @@ const (
 	RightSwarm    RightPane = "swarm"
 )
 
-const defaultWorkbenchSidebarWidth float32 = 288
+const (
+	defaultWorkbenchSidebarWidth float32 = 288
+	filesPollLocalBase                   = 2 * time.Second
+	filesPollRemoteBase                  = 3 * time.Second
+	filesPollMaxInterval                 = 15 * time.Second
+	gitPollMaxInterval                   = 60 * time.Second
+)
+
+func nextAdaptiveInterval(cur, base, maxInterval time.Duration) time.Duration {
+	if base <= 0 {
+		return cur
+	}
+	if maxInterval <= base {
+		return base
+	}
+	if cur < base {
+		cur = base
+	}
+	next := cur * 2
+	if next <= 0 || next > maxInterval {
+		return maxInterval
+	}
+	return next
+}
+
+func sendNonBlocking(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
 
 const (
 	PanePreview     InspectorPane = "preview"
@@ -94,6 +127,7 @@ type workbench struct {
 	filesRefreshInFlight   atomic.Bool
 	filesPollMu            sync.Mutex
 	filesPollCancel        context.CancelFunc
+	filesPollNudge         chan struct{}
 	filesPollInterval      time.Duration
 	reviewMu               sync.RWMutex
 	reviewHost             workspace.Host
@@ -108,6 +142,8 @@ type workbench struct {
 	gitRefreshTimer        *time.Timer
 	gitPollMu              sync.Mutex
 	gitPollCancel          context.CancelFunc
+	gitPollNudge           chan struct{}
+	gitPollChangeSeq       atomic.Uint64
 	gitPollInterval        time.Duration
 	gitBgPollInterval      time.Duration
 	gitPollActiveInterval  time.Duration
@@ -605,9 +641,28 @@ func (sh *Shell) startGitRefresh(
 			if !revState.ApplyWorktreeSnapshot(snap) {
 				return
 			}
+			sh.notifyGitPollActivity()
 			sh.syncGitStatusUI(paneID)
 		})
 	}()
+}
+
+func (sh *Shell) nudgeGitPoller() {
+	if sh == nil || sh.wb == nil {
+		return
+	}
+	sh.wb.gitPollMu.Lock()
+	ch := sh.wb.gitPollNudge
+	sh.wb.gitPollMu.Unlock()
+	sendNonBlocking(ch)
+}
+
+func (sh *Shell) notifyGitPollActivity() {
+	if sh == nil || sh.wb == nil {
+		return
+	}
+	sh.wb.gitPollChangeSeq.Add(1)
+	sh.nudgeGitPoller()
 }
 
 func (sh *Shell) stopGitReviewAutoRefresh() {
@@ -617,6 +672,7 @@ func (sh *Shell) stopGitReviewAutoRefresh() {
 	sh.wb.gitPollMu.Lock()
 	cancel := sh.wb.gitPollCancel
 	sh.wb.gitPollCancel = nil
+	sh.wb.gitPollNudge = nil
 	sh.wb.gitPollVisible = false
 	sh.wb.gitPollHostKind = ""
 	sh.wb.gitPollActiveInterval = 0
@@ -662,9 +718,11 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 	}
 	sh.wb.gitPollMu.Lock()
 	interval := gitReviewPollInterval(visible, host.Kind, sh.wb.gitPollInterval, sh.wb.gitBgPollInterval)
+	isCustom := (visible && sh.wb.gitPollInterval > 0) || (!visible && sh.wb.gitBgPollInterval > 0)
 	if interval <= 0 {
 		oldCancel := sh.wb.gitPollCancel
 		sh.wb.gitPollCancel = nil
+		sh.wb.gitPollNudge = nil
 		sh.wb.gitPollVisible = false
 		sh.wb.gitPollHostKind = ""
 		sh.wb.gitPollActiveInterval = 0
@@ -678,12 +736,16 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 		sh.wb.gitPollVisible == visible &&
 		sh.wb.gitPollHostKind == host.Kind &&
 		sh.wb.gitPollActiveInterval == interval {
+		nudge := sh.wb.gitPollNudge
 		sh.wb.gitPollMu.Unlock()
+		sendNonBlocking(nudge)
 		return
 	}
 	oldCancel := sh.wb.gitPollCancel
 	pollCtx, cancel := context.WithCancel(sh.lifecycleCtx())
+	nudgeCh := make(chan struct{}, 1)
 	sh.wb.gitPollCancel = cancel
+	sh.wb.gitPollNudge = nudgeCh
 	sh.wb.gitPollVisible = visible
 	sh.wb.gitPollHostKind = host.Kind
 	sh.wb.gitPollActiveInterval = interval
@@ -692,28 +754,51 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 		oldCancel()
 	}
 
+	adaptive := !isCustom
 	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		base := interval
+		curInterval := base
+		lastChangeSeq := sh.wb.gitPollChangeSeq.Load()
+		timer := time.NewTimer(curInterval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-pollCtx.Done():
 				return
-			case <-ticker.C:
+			case <-nudgeCh:
+				curInterval = base
+				lastChangeSeq = sh.wb.gitPollChangeSeq.Load()
+				timer.Stop()
+				timer.Reset(curInterval)
+			case <-timer.C:
 				if sh.closed.Load() || sh.wb == nil {
 					return
 				}
-				if sh.windowPausedAtomic.Load() {
+				if sh.isWindowPollingSuppressed() {
+					if adaptive {
+						curInterval = nextAdaptiveInterval(curInterval, base, gitPollMaxInterval)
+					} else {
+						curInterval = base
+					}
+					timer.Reset(curInterval)
 					continue
 				}
+				curSeq := sh.wb.gitPollChangeSeq.Load()
+				if curSeq != lastChangeSeq {
+					lastChangeSeq = curSeq
+					curInterval = base
+				} else if adaptive {
+					curInterval = nextAdaptiveInterval(curInterval, base, gitPollMaxInterval)
+				}
 				sh.postUI(func() {
-					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil || sh.windowPausedAtomic.Load() {
+					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil || sh.isWindowPollingSuppressed() {
 						return
 					}
 					if curRoot := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); curRoot != "" {
 						sh.runGitRefresh(curRoot, "", sh.isGitReviewVisible())
 					}
 				})
+				timer.Reset(curInterval)
 			}
 		}
 	}()
@@ -847,6 +932,26 @@ func (sh *Shell) isFilesSidebarVisible() bool {
 		sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftFiles
 }
 
+func (sh *Shell) nudgeFilesPoller() {
+	if sh == nil || sh.wb == nil {
+		return
+	}
+	sh.wb.filesPollMu.Lock()
+	ch := sh.wb.filesPollNudge
+	sh.wb.filesPollMu.Unlock()
+	sendNonBlocking(ch)
+}
+
+func (sh *Shell) filesPollBaseInterval(customInterval time.Duration) (time.Duration, bool) {
+	if customInterval > 0 {
+		return customInterval, false
+	}
+	if sh != nil && sh.wb != nil && sh.wb.filesModel != nil && sh.wb.filesModel.Host().Kind != workspace.HostLocal {
+		return filesPollRemoteBase, true
+	}
+	return filesPollLocalBase, true
+}
+
 func (sh *Shell) stopFilesAutoRefresh() {
 	if sh.wb == nil {
 		return
@@ -854,6 +959,7 @@ func (sh *Shell) stopFilesAutoRefresh() {
 	sh.wb.filesPollMu.Lock()
 	cancel := sh.wb.filesPollCancel
 	sh.wb.filesPollCancel = nil
+	sh.wb.filesPollNudge = nil
 	sh.wb.filesPollMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -871,36 +977,65 @@ func (sh *Shell) syncFilesAutoRefresh() {
 	}
 	sh.wb.filesPollMu.Lock()
 	if sh.wb.filesPollCancel != nil {
+		nudge := sh.wb.filesPollNudge
 		sh.wb.filesPollMu.Unlock()
+		sendNonBlocking(nudge)
 		return
 	}
 	pollCtx, cancel := context.WithCancel(sh.lifecycleCtx())
+	nudgeCh := make(chan struct{}, 1)
 	sh.wb.filesPollCancel = cancel
+	sh.wb.filesPollNudge = nudgeCh
 	customInterval := sh.wb.filesPollInterval
 	sh.wb.filesPollMu.Unlock()
 
 	go func() {
-		interval := customInterval
-		if interval <= 0 {
-			interval = 2 * time.Second
-			if sh.wb != nil && sh.wb.filesModel != nil && sh.wb.filesModel.Host().Kind != workspace.HostLocal {
-				interval = 3 * time.Second
-			}
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		base, adaptive := sh.filesPollBaseInterval(customInterval)
+		curInterval := base
+		lastSeq := sh.wb.filesSyncSeq.Load()
+		timer := time.NewTimer(curInterval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-pollCtx.Done():
 				return
-			case <-ticker.C:
+			case <-nudgeCh:
+				base, adaptive = sh.filesPollBaseInterval(customInterval)
+				curInterval = base
+				lastSeq = sh.wb.filesSyncSeq.Load()
+				timer.Stop()
+				timer.Reset(curInterval)
+			case <-timer.C:
 				if sh.closed.Load() || sh.wb == nil {
 					return
 				}
-				if sh.windowPausedAtomic.Load() {
+				base, adaptive = sh.filesPollBaseInterval(customInterval)
+				if sh.isWindowPollingSuppressed() {
+					if adaptive {
+						curInterval = nextAdaptiveInterval(curInterval, base, filesPollMaxInterval)
+					} else {
+						curInterval = base
+					}
+					timer.Reset(curInterval)
 					continue
 				}
-				sh.refreshFilesModelAsync()
+				if curSeq := sh.wb.filesSyncSeq.Load(); curSeq != lastSeq {
+					lastSeq = curSeq
+					curInterval = base
+				}
+				changed, ran := sh.runFilesRefreshOnce(pollCtx)
+				if pollCtx.Err() != nil {
+					return
+				}
+				if changed || sh.wb.filesSyncSeq.Load() != lastSeq {
+					lastSeq = sh.wb.filesSyncSeq.Load()
+					curInterval = base
+				} else if ran && adaptive {
+					curInterval = nextAdaptiveInterval(curInterval, base, filesPollMaxInterval)
+				} else if !adaptive {
+					curInterval = base
+				}
+				timer.Reset(curInterval)
 			}
 		}
 	}()
@@ -910,26 +1045,37 @@ func (sh *Shell) refreshFilesModelAsync() {
 	if sh.closed.Load() || sh.wb == nil || sh.wb.filesModel == nil {
 		return
 	}
-	if !sh.wb.filesRefreshInFlight.CompareAndSwap(false, true) {
-		return
+	go func() {
+		_, _ = sh.runFilesRefreshOnce(nil)
+	}()
+}
+
+func (sh *Shell) runFilesRefreshOnce(parent context.Context) (changed bool, ran bool) {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.filesModel == nil {
+		return false, false
 	}
+	if !sh.wb.filesRefreshInFlight.CompareAndSwap(false, true) {
+		return false, false
+	}
+	defer sh.wb.filesRefreshInFlight.Store(false)
 	seq := sh.wb.filesSyncSeq.Load()
 	model := sh.wb.filesModel
-	go func() {
-		defer sh.wb.filesRefreshInFlight.Store(false)
-		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 8*time.Second)
-		defer cancel()
-		listings, changed, _ := model.ReadLoadedDirsIfChanged(ctx)
-		if ctx.Err() != nil || !changed || len(listings) == 0 || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
+	if parent == nil {
+		parent = sh.lifecycleCtx()
+	}
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+	listings, dirChanged, _ := model.ReadLoadedDirsIfChanged(ctx)
+	if ctx.Err() != nil || !dirChanged || len(listings) == 0 || sh.closed.Load() || sh.wb == nil || sh.wb.filesSyncSeq.Load() != seq {
+		return false, true
+	}
+	sh.postUI(func() {
+		if sh.closed.Load() || sh.wb == nil || sh.wb.filesModel != model || sh.wb.filesSyncSeq.Load() != seq {
 			return
 		}
-		sh.postUI(func() {
-			if sh.closed.Load() || sh.wb == nil || sh.wb.filesModel != model || sh.wb.filesSyncSeq.Load() != seq {
-				return
-			}
-			model.ApplyLoadedDirs(listings)
-		})
-	}()
+		model.ApplyLoadedDirs(listings)
+	})
+	return true, true
 }
 
 func (sh *Shell) OpenLeftPane(pane LeftPane) {
@@ -1147,6 +1293,7 @@ func (sh *Shell) SetWorkspaceRoot(ctx context.Context, rootDir string) error {
 		return nil
 	}
 	sh.wb.filesSyncSeq.Add(1)
+	sh.nudgeFilesPoller()
 	sh.wb.filesModel.SetHost(sh.wb.host, sh.wb.mapper, files.OSDirReader{})
 	sh.wb.lspMgr.AnnotateWorkspace(workspace.WorkspaceID("local-default"), clean)
 	if sh.wb.reviewState != nil {
@@ -2820,7 +2967,12 @@ func (sh *Shell) postLivePolicyUI(policy openui.LivePolicy) {
 func (sh *Shell) applyWindowPausedUI(paused bool) {
 	sh.windowPausedAtomic.Store(paused)
 	sh.windowPaused.Set(paused)
-	if !paused && sh.factoryRefreshDirty.Swap(false) && sh.isFactorySurfaceVisible() {
+	if paused {
+		sh.scheduleBackgroundMemoryReclaim()
+		return
+	}
+	sh.nudgeForegroundPollers()
+	if sh.factoryRefreshDirty.Swap(false) && sh.isFactorySurfaceVisible() {
 		sh.refreshFactoriesIfConnectedAsync()
 	}
 }
@@ -2830,6 +2982,9 @@ func (sh *Shell) postWindowPausedUI(paused bool) {
 		return
 	}
 	sh.windowPausedAtomic.Store(paused)
+	if !paused {
+		sh.nudgeForegroundPollers()
+	}
 	if sh.uiCtx.Post(func() {
 		if !sh.closed.Load() && sh.windowPaused != nil {
 			sh.applyWindowPausedUI(paused)

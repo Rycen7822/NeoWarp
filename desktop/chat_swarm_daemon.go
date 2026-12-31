@@ -22,12 +22,34 @@ import (
 
 const paneSwarmKeyPrefix = "pane:"
 
+var paneSwarmDiscoverBackoff = [...]time.Duration{
+	2 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+	20 * time.Second,
+}
+
+func paneSwarmDiscoverDelay(step int) (time.Duration, int) {
+	if step < 0 {
+		step = 0
+	}
+	if step >= len(paneSwarmDiscoverBackoff) {
+		step = len(paneSwarmDiscoverBackoff) - 1
+	}
+	next := step + 1
+	if next >= len(paneSwarmDiscoverBackoff) {
+		next = len(paneSwarmDiscoverBackoff) - 1
+	}
+	return paneSwarmDiscoverBackoff[step], next
+}
+
 type paneSwarmEntry struct {
 	appDataRoot       string
 	providerSessionID string
 	watcher           *swarmcore.Watcher
 	cancel            context.CancelFunc
 	discoverCancel    context.CancelFunc
+	discoverNudge     chan struct{}
 	probeCancel       context.CancelFunc
 	probeGen          uint64
 	agyCmdSeen        bool
@@ -882,6 +904,20 @@ func (sh *Shell) probeAndAttachPaneSwarm(ctx context.Context, paneID, cwd string
 	return true
 }
 
+func (sh *Shell) nudgePaneSwarmDiscovery(paneID string) {
+	key := paneSwarmKey(paneID)
+	if sh == nil || key == "" {
+		return
+	}
+	sh.swarmMu.Lock()
+	var ch chan struct{}
+	if entry := sh.paneSwarmWatchers[key]; entry != nil {
+		ch = entry.discoverNudge
+	}
+	sh.swarmMu.Unlock()
+	sendNonBlocking(ch)
+}
+
 func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 	if sh == nil || sh.closed.Load() || !swarmcore.IsAgyCLICommand(cmd) {
 		return
@@ -896,6 +932,7 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 		parentCtx = context.Background()
 	}
 	dctx, dcancel := context.WithCancel(parentCtx)
+	nudgeCh := make(chan struct{}, 1)
 
 	var prevDiscoverCancel context.CancelFunc
 	sh.swarmMu.Lock()
@@ -910,6 +947,7 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 	entry.agyCmdSeen = true
 	prevDiscoverCancel = entry.discoverCancel
 	entry.discoverCancel = dcancel
+	entry.discoverNudge = nudgeCh
 	sh.swarmMu.Unlock()
 
 	if prevDiscoverCancel != nil {
@@ -926,19 +964,28 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 		if sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
 			return
 		}
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
+		delay, step := paneSwarmDiscoverDelay(0)
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
 		for {
 			select {
 			case <-dctx.Done():
 				return
-			case <-ticker.C:
-				if sh.windowPausedAtomic.Load() {
+			case <-nudgeCh:
+				delay, step = paneSwarmDiscoverDelay(0)
+				timer.Stop()
+				timer.Reset(delay)
+			case <-timer.C:
+				if sh.isWindowPollingSuppressed() {
+					delay, step = paneSwarmDiscoverDelay(step)
+					timer.Reset(delay)
 					continue
 				}
 				if sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
 					return
 				}
+				delay, step = paneSwarmDiscoverDelay(step)
+				timer.Reset(delay)
 			}
 		}
 	}()
@@ -954,6 +1001,7 @@ func (sh *Shell) onTerminalCommandFinished(paneID string) {
 	if entry := sh.paneSwarmWatchers[key]; entry != nil {
 		cancel = entry.discoverCancel
 		entry.discoverCancel = nil
+		entry.discoverNudge = nil
 	}
 	sh.swarmMu.Unlock()
 	if cancel != nil {
@@ -991,11 +1039,14 @@ func (sh *Shell) ensurePaneSwarmDiscoveryAsync(paneID string) {
 		sh.paneSwarmWatchers[key] = entry
 	}
 	agySeen := entry.agyCmdSeen
+	discoverNudge := entry.discoverNudge
 	prevProbeCancel = entry.probeCancel
 	entry.probeGen++
 	gen := entry.probeGen
 	entry.probeCancel = dcancel
 	sh.swarmMu.Unlock()
+
+	sendNonBlocking(discoverNudge)
 
 	if prevProbeCancel != nil {
 		prevProbeCancel()
