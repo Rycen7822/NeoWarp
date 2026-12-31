@@ -133,12 +133,14 @@ const (
 	KeyReviewCompareMergeBase                             Key = "review.compare_merge_base"
 	KeyReviewCopyRelativePath                             Key = "review.copy_relative_path"
 	KeyReviewExpandDUnmodifiedLines                       Key = "review.expand_d_unmodified_lines"
+	KeyReviewNextDiffChange                               Key = "review.next_diff_change"
 	KeyReviewNoChangesAgainstS                            Key = "review.no_changes_against_s"
 	KeyReviewNoOtherBranches                              Key = "review.no_other_branches"
 	KeyReviewNoTextualDiffToDisplay                       Key = "review.no_textual_diff_to_display"
 	KeyReviewNoToolDiffCapturedScript                     Key = "review.no_tool_diff_captured_script"
 	KeyReviewNoToolEditsCaptured                          Key = "review.no_tool_edits_captured"
 	KeyReviewNoUncommittedChanges                         Key = "review.no_uncommitted_changes"
+	KeyReviewOmittedDUnmodifiedLines                      Key = "review.omitted_d_unmodified_lines"
 	KeyReviewRefreshChanges                               Key = "review.refresh_changes"
 	KeyReviewRenamedFromSWithNo                           Key = "review.renamed_from_s_with_no"
 	KeyReviewSomeToolChangesOrDiff                        Key = "review.some_tool_changes_or_diff"
@@ -380,6 +382,7 @@ func init() {
 		KeyReviewCompareMergeBase:                   {en: "Compare Merge Base", zh: "对比合并基线"},
 		KeyReviewCopyRelativePath:                   {en: "Copy relative path", zh: "复制相对路径"},
 		KeyReviewExpandDUnmodifiedLines:             {en: "Expand %d unmodified lines", zh: "展开 %d 行未修改代码"},
+		KeyReviewNextDiffChange:                     {en: "Next change", zh: "下一处变更"},
 		KeyReviewNoChangesAgainstS:                  {en: "No changes against %s", zh: "与 %s 相比无变更"},
 		KeyReviewNoOtherBranches:                    {en: "No other branches available", zh: "暂无其他可对比分支"},
 		KeyReviewNoTextualDiffToDisplay:             {en: "No textual diff to display", zh: "无可显示的文本差异"},
@@ -389,6 +392,7 @@ func init() {
 		},
 		KeyReviewNoToolEditsCaptured:               {en: "No tool edits captured", zh: "未捕获到工具修改"},
 		KeyReviewNoUncommittedChanges:              {en: "No uncommitted changes", zh: "没有未提交的变更"},
+		KeyReviewOmittedDUnmodifiedLines:           {en: "%d unmodified lines omitted", zh: "省略 %d 行未变更代码"},
 		KeyReviewRefreshChanges:                    {en: "Refresh changes", zh: "刷新变更"},
 		KeyReviewRenamedFromSWithNo:                {en: "Renamed from %s with no content changes", zh: "重命名自 %s，内容无变更"},
 		KeyReviewSomeToolChangesOrDiff:             {en: " · Some tool changes or diff lines were omitted", zh: " · 部分工具修改或差异行已省略"},

@@ -40,6 +40,13 @@ type diffGap struct {
 
 const diffSeparatorHeight = 32
 
+func (d *DiffState) separatorHeight() float32 {
+	if d.SeparatorHeight > 0 {
+		return d.SeparatorHeight
+	}
+	return diffSeparatorHeight
+}
+
 // prepare makes the hidden lines and the blocks of each side, again only
 // when what they come of changed.
 func (d *DiffState) prepare() {
@@ -88,7 +95,7 @@ func (d *DiffState) prepare() {
 		hideA = append(hideA, lineSpan{g.hideA, g.hideA + g.hidden - 1})
 		hideB = append(hideB, lineSpan{g.hideB, g.hideB + g.hidden - 1})
 		sep := func(n, from, total int) block {
-			b := block{kind: blockSeparator, height: diffSeparatorHeight, from: from, to: from + g.hidden, hunk: gi, id: g.a}
+			b := block{kind: blockSeparator, height: d.separatorHeight(), from: from, to: from + g.hidden, hunk: gi, id: g.a}
 			if from+g.hidden < total {
 				b.line = from + g.hidden
 			} else {
@@ -121,8 +128,9 @@ func (d *DiffState) prepare() {
 	// for a hunk with no lines left on a side, below its last line, after
 	// what the hunk before puts there (late).
 	if pt := d.partial; pt != nil {
+		sepH := d.separatorHeight()
 		header := func(blks, late *[]block, start, n, k int, h string) {
-			b := block{kind: blockHeader, height: diffSeparatorHeight, line: start, hunk: k, id: h}
+			b := block{kind: blockHeader, height: sepH, line: start, hunk: k, id: h}
 			if start >= n {
 				b.line, b.below = max(0, n-1), true
 				*late = append(*late, b)
@@ -131,6 +139,9 @@ func (d *DiffState) prepare() {
 			*blks = append(*blks, b)
 		}
 		for k, h := range pt.headers {
+			if k == 0 && d.HideFirstPatchHeader {
+				continue
+			}
 			header(&blkA, &lateA, pt.oldStarts[k], viewA.text.LineCount(), k, h)
 			header(&blkB, &lateB, pt.newStarts[k], viewB.text.LineCount(), k, h)
 		}

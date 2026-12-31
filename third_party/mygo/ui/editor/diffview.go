@@ -142,6 +142,10 @@ type DiffState struct {
 	RenderSeparator    func(sep ui.Element, s *DiffSeparator)
 	RenderHunkActions  func(bar ui.Element, a *DiffHunkActions)
 	RenderGutterButton func(btn ui.Element, line DiffLineRange)
+	// HideFirstPatchHeader omits the leading hunk header on SetPatch diffs.
+	HideFirstPatchHeader bool
+	// SeparatorHeight overrides the default 32-DIP separator row height when > 0.
+	SeparatorHeight float32
 	// RenderFindBar and RenderGoToLine build the bars of the sides'
 	// editors, as State's.
 	RenderFindBar  func(bar ui.Element, f *FindBar)

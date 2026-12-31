@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/mathview"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
@@ -18,7 +19,10 @@ import (
 	"github.com/egoist/mygo/ui/syntax"
 )
 
-const diffMaxBodyHeightPX float32 = 1000
+const (
+	diffMaxBodyHeightPX     float32 = 1000
+	FlatDiffSeparatorHeight float32 = 24
+)
 
 func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 	t := kit.ResolveTokens(tokens)
@@ -432,16 +436,45 @@ func applyDiffTheme(ds *editor.DiffState, tokens kit.Tokens) {
 	}
 	ds.LineHeight = normTerm.LineHeight
 	ds.Theme = BuildDiffEditorTheme(t)
+	ds.HideFirstPatchHeader = true
+	ds.SeparatorHeight = FlatDiffSeparatorHeight
 	ds.RenderSeparator = RenderFlatDiffSeparator(t)
 }
 
-// RenderFlatDiffSeparator builds a flush full-bleed hairline hunk/gap bar with zero nested radius.
+func parseHunkHeaderMeta(raw string) (section string, startLine int) {
+	hdr := strings.TrimSpace(raw)
+	if !strings.HasPrefix(hdr, "@@") {
+		return hdr, 0
+	}
+	rest := strings.TrimSpace(hdr[2:])
+	end := strings.Index(rest, "@@")
+	if end < 0 {
+		return "", 0
+	}
+	rangePart := strings.TrimSpace(rest[:end])
+	section = strings.TrimSpace(rest[end+2:])
+	for _, tok := range strings.Fields(rangePart) {
+		if strings.HasPrefix(tok, "+") {
+			numStr := tok[1:]
+			if comma := strings.IndexByte(numStr, ','); comma >= 0 {
+				numStr = numStr[:comma]
+			}
+			if n, err := strconv.Atoi(numStr); err == nil && n > 0 {
+				startLine = n
+			}
+			break
+		}
+	}
+	return section, startLine
+}
+
+// RenderFlatDiffSeparator builds an Option-C semantic omitted-lines bar with zero raw @@ syntax.
 func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.DiffSeparator) {
 	t := kit.ResolveTokens(tokens)
 	p := t.Palette
 	r := t.Ruler
 	sepW := float32(r.PanelSeparatorWidth)
-	monoSize := max(kit.NormalizeTerminalFont(t.TerminalFont).Size-2, kit.MicroFontMinSize)
+	captionSize := max(kit.CompactFontSize(t.UIFont), 11.5)
 
 	return func(sep ui.Element, ds *editor.DiffSeparator) {
 		hdr := strings.TrimSpace(ds.Header)
@@ -455,12 +488,15 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 		}
 		sep.Style(s.Padding(0))
 		if ds.Lines > 0 {
+			label := t.Tf(i18n.KeyReviewExpandDUnmodifiedLines, ds.Lines)
+			sep.Label(label)
 			bar := ui.Row().Style(
 				s.Grow(1),
-				s.MinHeight(26),
+				s.MinHeight(FlatDiffSeparatorHeight),
 				s.Height(s.Fill),
 				s.Align(s.Center),
-				s.Padding(4, 10),
+				s.Gap(8),
+				s.Padding(0, 10),
 				s.Background(kit.ChatSurface(p)),
 				s.BorderWidth(topBorder, 0, sepW, 0),
 				s.BorderColor(kit.Color(p.Outline)),
@@ -468,28 +504,64 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			).OnClick(ds.ExpandAll)
 			bar.Children(func() {
-				labelText := t.Tf(i18n.KeyReviewExpandDUnmodifiedLines, ds.Lines)
-				kit.TabularText(
-					labelText,
-					kit.MonoMicroAttrs(t, labelText),
+				ui.Box().Style(
+					s.Width(28),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.TextColor(kit.Color(p.TextHint)),
+					s.NoShrink(true),
+				).Children(func() {
+					icons.Render(icons.ChevronDown, 11)
+				})
+				ui.Text(label).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(captionSize),
+					kit.TabularStyle(),
 					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
 				)
 			})
 			return
 		}
+		section, startLine := parseHunkHeaderMeta(hdr)
+		var label string
+		if ds.SkippedLines > 0 {
+			label = t.Tf(i18n.KeyReviewOmittedDUnmodifiedLines, ds.SkippedLines)
+			if section != "" {
+				label += "  \u00b7  " + section
+			}
+		} else {
+			label = t.T(i18n.KeyReviewNextDiffChange)
+			if section != "" {
+				label += "  \u00b7  " + section
+			} else if startLine > 0 {
+				label += fmt.Sprintf("  \u00b7  L%d", startLine)
+			}
+		}
+		sep.Label(label)
 		ui.Row().Style(
 			s.Grow(1),
-			s.MinHeight(24),
+			s.MinHeight(FlatDiffSeparatorHeight),
 			s.Height(s.Fill),
 			s.Align(s.Center),
-			s.Padding(3, 10),
+			s.Gap(8),
+			s.Padding(0, 10),
 			s.Background(kit.ChatSurface(p)),
 			s.BorderWidth(topBorder, 0, sepW, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
-			ui.Text(hdr).Style(
-				kit.ApplyTerminalFont(t.TerminalFont),
-				s.FontSize(monoSize),
+			ui.Box().Style(
+				s.Width(28),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.TextColor(kit.Color(p.TextHint)),
+				s.NoShrink(true),
+			).Children(func() {
+				icons.Render(icons.ChevronDown, 11)
+			})
+			ui.Text(label).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(captionSize),
 				kit.TabularStyle(),
 				s.TextColor(kit.Color(p.TextSub)),
 				s.SingleLine(true),

@@ -563,9 +563,16 @@ func (d *DiffState) placeSeparators(ed *editor, x, width float32, side int) {
 			key = fmt.Sprint("separator ", g.a, " ", s.Lines, " ", s.First, s.Last)
 		case blockHeader:
 			s.Header, _ = b.id.(string)
+			s.First = b.hunk == 0
+			if pt := d.partial; pt != nil && b.hunk > 0 && b.hunk < len(pt.newFile) {
+				prevEnd := pt.newFile[b.hunk-1] + (pt.newStarts[b.hunk] - pt.newStarts[b.hunk-1])
+				if gap := pt.newFile[b.hunk] - prevEnd; gap > 0 {
+					s.SkippedLines = gap
+				}
+			}
 			// Made again as the line between the sides moves, which cuts
 			// its text.
-			key = fmt.Sprint("header ", b.hunk, " ", s.Header, " ", s.oldWidth)
+			key = fmt.Sprint("header ", b.hunk, " ", s.Header, " ", s.SkippedLines, " ", s.oldWidth)
 		default:
 			return
 		}

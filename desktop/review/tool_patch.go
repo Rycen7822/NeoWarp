@@ -8,6 +8,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/domain"
 	"github.com/Rycen7822/NeoWarp/core/workspace"
 	"github.com/Rycen7822/NeoWarp/core/workspace/git"
+	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -176,7 +177,9 @@ func applyThemeToDiffState(ds *editor.DiffState, tokens kit.Tokens) {
 	ds.Font = DiffViewFont(t)
 	ds.LineHeight = normTerm.LineHeight
 	ds.Theme = BuildDiffEditorTheme(t)
-	ds.RenderSeparator = renderDiffSeparator(t)
+	ds.HideFirstPatchHeader = true
+	ds.SeparatorHeight = declarative.FlatDiffSeparatorHeight
+	ds.RenderSeparator = declarative.RenderFlatDiffSeparator(t)
 }
 
 func buildWorktreeDiffState(

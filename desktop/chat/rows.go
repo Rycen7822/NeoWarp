@@ -4631,16 +4631,18 @@ func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *edit
 
 	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
 	ds := &editor.DiffState{
-		Layout:          editor.DiffUnified,
-		Editable:        false,
-		Inline:          editor.DiffInlineWordAlt,
-		Indicators:      editor.DiffClassic,
-		FitContent:      true,
-		KeepScrollbars:  false,
-		Font:            editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
-		LineHeight:      normTerm.LineHeight,
-		Theme:           et,
-		RenderSeparator: declarative.RenderFlatDiffSeparator(t),
+		Layout:               editor.DiffUnified,
+		Editable:             false,
+		Inline:               editor.DiffInlineWordAlt,
+		Indicators:           editor.DiffClassic,
+		FitContent:           true,
+		KeepScrollbars:       false,
+		Font:                 editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
+		LineHeight:           normTerm.LineHeight,
+		Theme:                et,
+		HideFirstPatchHeader: true,
+		SeparatorHeight:      declarative.FlatDiffSeparatorHeight,
+		RenderSeparator:      declarative.RenderFlatDiffSeparator(t),
 	}
 	ds.SetPatch(fp)
 	return ds

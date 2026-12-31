@@ -18,6 +18,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func testDarkTokens() kit.Tokens {
@@ -1261,4 +1262,51 @@ func TestLazyMarkdownStreamAttachRendersInMountedHostView(t *testing.T) {
 	}
 	tt.Frame()
 	assertReactiveClean(t, tt)
+}
+
+func TestFlatDiffSeparatorOptionCHidesFirstHeaderAndFormatsOmittedLines(t *testing.T) {
+	patch := "--- a/train.py\n+++ b/train.py\n" +
+		"@@ -1,2 +1,2 @@\n-lr = 0.01\n+lr = 0.001\n epochs = 10\n" +
+		"@@ -30,2 +30,2 @@ func evalLoop()\n-bs = 16\n+bs = 32\n done = True\n" +
+		"@@ -10,2 +10,2 @@\n-seed = 1\n+seed = 42\n run()\n"
+
+	for _, tc := range []struct {
+		locale   config.Locale
+		wantGap  string
+		wantNext string
+	}{
+		{config.LocaleEN, "27 unmodified lines omitted  \u00b7  func evalLoop()", "Next change  \u00b7  L10"},
+		{config.LocaleZhCN, "省略 27 行未变更代码  \u00b7  func evalLoop()", "下一处变更  \u00b7  L10"},
+	} {
+		t.Run(string(tc.locale), func(t *testing.T) {
+			tks := testDarkTokens()
+			tks.Locale = tc.locale
+			ds := buildDeclarativeDiffState(viewsv1.DiffSpec{
+				Path:        "train.py",
+				UnifiedDiff: patch,
+			}, tks)
+			if ds == nil {
+				t.Fatal("buildDeclarativeDiffState returned nil")
+			}
+			tt := ui.NewTester(func() {
+				editor.DiffView(ds).Style(s.Width(s.Fill))
+			}, 640, 400)
+			defer tt.Close()
+			tt.Frame()
+
+			if top := ds.LineTop(editor.DiffOld, 0); top != 0 {
+				t.Fatalf("expected hidden first patch header (LineTop(DiffOld, 0)=0), got %.1f", top)
+			}
+			if tt.HasText("@@ -1,2") || tt.HasText("@@ -30,2") || tt.HasText("@@ -10,2") {
+				t.Fatalf("must not render raw @@ hunk headers, texts=%v", tt.Texts())
+			}
+			if !tt.HasText(tc.wantGap) {
+				t.Fatalf("missing omitted-lines separator %q, texts=%v", tc.wantGap, tt.Texts())
+			}
+			if !tt.HasText(tc.wantNext) {
+				t.Fatalf("missing non-monotonic next-change separator %q, texts=%v", tc.wantNext, tt.Texts())
+			}
+			assertReactiveClean(t, tt)
+		})
+	}
 }

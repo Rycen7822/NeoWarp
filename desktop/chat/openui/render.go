@@ -2103,15 +2103,17 @@ func (rc *renderCtx) renderDiffNode(node *ComponentNode) {
 				et.Deleted = ot.diffDelSolid
 				norm := kit.NormalizeTerminalFont(t.TerminalFont)
 				ds := &editor.DiffState{
-					Layout:          editor.DiffUnified,
-					Editable:        false,
-					Indicators:      editor.DiffClassic,
-					FitContent:      true,
-					KeepScrollbars:  false,
-					Font:            editor.Font{Family: norm.Family, Size: ot.codeSize},
-					LineHeight:      norm.LineHeight,
-					Theme:           et,
-					RenderSeparator: declarative.RenderFlatDiffSeparator(t),
+					Layout:               editor.DiffUnified,
+					Editable:             false,
+					Indicators:           editor.DiffClassic,
+					FitContent:           true,
+					KeepScrollbars:       false,
+					Font:                 editor.Font{Family: norm.Family, Size: ot.codeSize},
+					LineHeight:           norm.LineHeight,
+					Theme:                et,
+					HideFirstPatchHeader: true,
+					SeparatorHeight:      declarative.FlatDiffSeparatorHeight,
+					RenderSeparator:      declarative.RenderFlatDiffSeparator(t),
 				}
 				ds.SetPatch(files[0])
 				editor.DiffView(ds).Style(s.Width(s.Fill))

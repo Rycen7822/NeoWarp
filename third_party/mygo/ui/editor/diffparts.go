@@ -29,6 +29,8 @@ type DiffSeparator struct {
 	// Header is the header of a patch's hunk (SetPatch), as
 	// "@@ -12,7 +12,8 @@ func main", for a separator of no lines.
 	Header string
+	// SkippedLines is the omitted file-line count before this patch hunk when positive.
+	SkippedLines int
 	// Blank is set for the half over the new side of a separator of a
 	// split view with Connectors, where each side has its own: it shows
 	// the bar alone, the old side's half the text and the buttons.

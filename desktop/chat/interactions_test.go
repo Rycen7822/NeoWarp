@@ -6044,6 +6044,11 @@ func TestTurnSummaryInlineDiffRendersFullWidthAndMergedHunks(t *testing.T) {
 			tt.Close()
 			t.Fatalf("mode %q: expected flush full-bleed inline diff inside Turn diff rollup (boxW=%.1f rollupW=%.1f)", mode, boxRect.W, rollupRect.W)
 		}
+		if tt.HasText("@@ -1,3") || tt.HasText("@@ -60,2") {
+			texts := tt.Texts()
+			tt.Close()
+			t.Fatalf("mode %q: inline diff must not render raw @@ hunk headers, texts=%v", mode, texts)
+		}
 		wantCap := InlineDiffLargeMaxHeightPX
 		if mode == ExpandHeightCompact {
 			wantCap = InlineDiffMaxHeightPX

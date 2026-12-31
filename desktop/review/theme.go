@@ -1,11 +1,8 @@
 package review
 
 import (
-	"strings"
-
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
-	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -76,68 +73,4 @@ func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	uiTheme := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
 	kit.ApplyUIFontTheme(uiTheme, t.UIFont)
 	return theme.ToDiffEditorTheme(t.Palette, uiTheme)
-}
-
-func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.DiffSeparator) {
-	t := kit.ResolveTokens(tokens)
-	p := t.Palette
-	r := t.Ruler
-	sepW := float32(r.PanelSeparatorWidth)
-	monoSize := max(kit.NormalizeTerminalFont(t.TerminalFont).Size-2, kit.MicroFontMinSize)
-
-	return func(sep ui.Element, ds *editor.DiffSeparator) {
-		hdr := strings.TrimSpace(ds.Header)
-		if ds.Blank || (ds.Lines == 0 && hdr == "") {
-			sep.Style(s.Height(0), s.Overflow(s.Clip))
-			return
-		}
-		topBorder := sepW
-		if ds.First {
-			topBorder = 0
-		}
-		if ds.Lines > 0 {
-			sep.Style(s.Padding(0))
-			bar := ui.Row().Style(
-				s.Grow(1),
-				s.MinHeight(28),
-				s.Height(s.Fill),
-				s.Align(s.Center),
-				s.Padding(5, 10),
-				s.Background(kit.ChatSurface(p)),
-				s.BorderWidth(topBorder, 0, sepW, 0),
-				s.BorderColor(kit.Color(p.Outline)),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
-			).OnClick(ds.ExpandAll)
-			bar.Children(func() {
-				labelText := t.Tf(i18n.KeyReviewExpandDUnmodifiedLines, ds.Lines)
-				kit.TabularText(
-					labelText,
-					kit.MonoMicroAttrs(t, labelText),
-					s.TextColor(kit.Color(p.TextSub)),
-				)
-			})
-			return
-		}
-
-		sep.Style(s.Padding(0))
-		ui.Row().Style(
-			s.Grow(1),
-			s.MinHeight(28),
-			s.Height(s.Fill),
-			s.Align(s.Center),
-			s.Padding(5, 10),
-			s.Background(kit.ChatSurface(p)),
-			s.BorderWidth(topBorder, 0, sepW, 0),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
-			ui.Text(hdr).Style(
-				kit.ApplyTerminalFont(t.TerminalFont),
-				s.FontSize(monoSize),
-				kit.TabularStyle(),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.SingleLine(true),
-			)
-		})
-	}
 }
