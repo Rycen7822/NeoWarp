@@ -2744,12 +2744,48 @@ func isSwarmBoardHintLine(line string) bool {
 	return rest == "to open the live board" || rest == "to open the swarm board"
 }
 
+func containsFoldASCII(s, lowerNeedle string) bool {
+	n := len(s)
+	m := len(lowerNeedle)
+	if m == 0 {
+		return true
+	}
+	if n < m {
+		return false
+	}
+	first := lowerNeedle[0]
+	limit := n - m
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < m; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func extractSwarmBoardHint(raw string) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
-	low := strings.ToLower(raw)
-	if !strings.Contains(low, "/swarm board") && !strings.Contains(low, "sidecar://swarm/") {
+	if !containsFoldASCII(raw, "/swarm board") && !containsFoldASCII(raw, "sidecar://swarm/") {
 		return raw, false
 	}
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")

@@ -59,6 +59,10 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 		return computeTurnFoldReactive(rows, settled, expanded, true)
 	}, turnFoldResultEqual)
 
+	latestCompletedID := ui.NewMemo(func() string {
+		return latestCompletedAssistantID(state.Rows.Get(), state)
+	})
+
 	visibleRows := ui.NewMemoFunc(func() []*MessageRow {
 		rows := state.Rows.Get()
 		fold := foldMemo.Get()
@@ -96,7 +100,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 	viewportSize := viewport.Size()
 
 	viewport.Children(func() {
-		rowGutterAttr := s.Dynamic(func() s.Attr {
+		rowGutterPadMemo := ui.NewMemo(func() [2]float32 {
 			w := viewportSize.Get().Width
 			leftPad := float32(16)
 			rightPad := float32(16)
@@ -109,8 +113,84 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 					rightPad = 42
 				}
 			}
-			return s.Padding(0, rightPad, 0, leftPad)
+			return [2]float32{leftPad, rightPad}
 		})
+		rowGutterAttr := s.Dynamic(func() s.Attr {
+			pad := rowGutterPadMemo.Get()
+			return s.Padding(0, pad[1], 0, pad[0])
+		})
+		var unreadSel *ui.Selector[string]
+		if state.UnreadAnchorRowID != nil {
+			unreadSel = ui.NewSelector(state.UnreadAnchorRowID)
+		}
+		var landedSel *ui.Selector[string]
+		if state.LandedRowID != nil {
+			landedSel = ui.NewSelector(state.LandedRowID)
+		}
+		if state.Find != nil {
+			type findRevealSnap struct {
+				open      bool
+				query     string
+				activeIdx int
+				total     int
+				msgID     string
+			}
+			syncActiveFindRow := func(open bool, res FindResult) {
+				if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
+					return
+				}
+				targetID := res.Matches[res.ActiveIndex].MessageID
+				if targetID == "" {
+					return
+				}
+				var target *MessageRow
+				for _, r := range state.Rows.Peek() {
+					if r != nil && r.ID == targetID {
+						target = r
+						break
+					}
+				}
+				if target == nil {
+					return
+				}
+				if target.Role == RoleUser {
+					if open && !target.UserExpanded.Peek() {
+						target.UserExpanded.Set(true)
+					}
+					return
+				}
+				for _, blk := range target.Tools.Peek() {
+					if findResultMatchesBlock(res, target.ID, blk) {
+						key := toolBlockDisclosureKey(target, blk)
+						sig := state.DisclosureOpenSignal(key, true)
+						if !sig.Peek() {
+							sig.Set(true)
+						}
+					}
+				}
+			}
+			syncActiveFindRow(state.Find.Open.Peek(), state.Find.Result.Peek())
+			ui.Watch(func() findRevealSnap {
+				open := state.Find.Open.Get()
+				res := state.Find.Result.Get()
+				msgID := ""
+				if res.Total > 0 && res.ActiveIndex >= 0 && res.ActiveIndex < len(res.Matches) {
+					msgID = res.Matches[res.ActiveIndex].MessageID
+				}
+				return findRevealSnap{
+					open:      open,
+					query:     res.Query,
+					activeIdx: res.ActiveIndex,
+					total:     res.Total,
+					msgID:     msgID,
+				}
+			}, func(snap, _ findRevealSnap) {
+				if snap.msgID == "" {
+					return
+				}
+				syncActiveFindRow(snap.open, state.Find.Result.Peek())
+			})
+		}
 
 		renderCenteredRow := func(body func()) {
 			ui.Column().Style(
@@ -171,7 +251,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 						})
 
 						ui.Show(func() bool {
-							return state.UnreadAnchorRowID != nil && state.UnreadAnchorRowID.Get() == row.ID
+							return unreadSel != nil && unreadSel.Is(row.ID)
 						}, func() {
 							renderUnreadMarker(t, state)
 						})
@@ -181,7 +261,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 							s.Radius(ChatRadiusMD),
 							landedRingMotion,
 							s.Dynamic(func() s.Attr {
-								if state.LandedRowID != nil && state.LandedRowID.Get() == row.ID {
+								if landedSel != nil && landedSel.Is(row.ID) {
 									return s.Shadow(s.BoxShadow{Spread: 2, Color: ct.FocusRing})
 								}
 								return s.Of()
@@ -194,6 +274,7 @@ func RenderTranscript(props TranscriptProps) ui.Element {
 								props.Actions,
 								foldMemo,
 								visibleRows,
+								latestCompletedID,
 								listRow.Index,
 								row,
 								props.InSheet,
@@ -645,6 +726,7 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 	activeToolIcon := ui.NewMemo(func() string {
 		return activeTurnToolIcon(state)
 	})
+	shimmerHi, shimmerIntensity := shimmerHighlightForTokens(resolveChatTokens(t, DefaultFontScale))
 	ui.Show(func() bool { return activityText.Get() != "" }, func() {
 		c := ui.Current()
 		nowFn := func() time.Time {
@@ -720,9 +802,12 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 		).Children(func() {
 			ui.Dynamic(func() {
 				rct := resolveChatTokens(t, state.FontScale.Get())
+				active := isActive()
 				renderStepIconSlot(rct, func() {
 					if isCompacting() {
 						renderCompactingLoader(compactingLoaderSize(rct), rct)
+					} else if !active {
+						renderStatusDot(6, rct.HintInk)
 					} else if ic := activeToolIcon.Get(); ic == icons.Search || ic == icons.Terminal {
 						renderStepToolIcon(ic, rct, true, s.Color{})
 					} else {
@@ -748,11 +833,7 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 				isActive,
 				isActivePeek,
 				func() (s.Color, float32) {
-					scale := DefaultFontScale
-					if state != nil {
-						scale = state.FontScale.Peek()
-					}
-					return shimmerHighlightForTokens(resolveChatTokens(t, scale))
+					return shimmerHi, shimmerIntensity
 				},
 			)
 			ui.Show(func() bool { return isCompacting() && compactingElapsed.Get() != "" }, func() {
@@ -779,7 +860,9 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 	sinStep := math.Sin(sweepStep)
 	kFactor := (4.0 / 3.0) * math.Tan(sweepStep/4.0)
 	var arc ui.Path
-	ui.Box().Style(s.Size(size), s.NoShrink(true)).Draw(func(p *ui.Painter, r ui.Rect) {
+	box := ui.Box().Style(s.Size(size), s.NoShrink(true))
+	hidden := bindWindowHiddenRepaint(box)
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H/2
 		rad := min(r.W, r.H)/2 - 2
@@ -798,7 +881,9 @@ func renderActivitySpinner(size float32, color, trackColor s.Color) {
 		if !p.ReduceMotion() {
 			phase := float64(p.Now().UnixMilli()%900) / 900.0
 			startAngle += phase * 2 * math.Pi
-			p.AnimationFrameRate(spinnerFPS)
+			if canScheduleAnimFrame(p, r, hidden) {
+				p.AnimationFrameRate(spinnerFPS)
+			}
 		}
 		rf := float64(rad)
 		c0, s0 := math.Cos(startAngle), math.Sin(startAngle)

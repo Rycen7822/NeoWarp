@@ -46,13 +46,18 @@ type MarkdownStreamBuffer struct {
 	cursor        *viewsv1.StreamCursor
 	maxBlockBytes int
 
-	markdownSig *ui.Signal[string]
-	doneSig     *ui.Signal[bool]
-	versionSig  *ui.Signal[uint64]
-	version     uint64
+	markdownSig  *ui.Signal[string]
+	doneSig      *ui.Signal[bool]
+	versionSig   *ui.Signal[uint64]
+	downgradeSig *ui.Signal[uint64]
+	version      uint64
+	downgradeVer uint64
 
 	raw                  strings.Builder
 	mdCommitted          strings.Builder
+	tailMDSeg            strings.Builder
+	tailMDSegActive      bool
+	tailMDSegBlockIdx    int
 	activeBlock          strings.Builder
 	activeInFence        bool
 	activeFenceChar      byte
@@ -94,6 +99,7 @@ func NewMarkdownStreamBuffer(
 		markdownSig:   ui.NewSignal(""),
 		doneSig:       ui.NewSignal(false),
 		versionSig:    ui.NewSignal[uint64](1),
+		downgradeSig:  ui.NewSignal[uint64](0),
 		version:       1,
 	}, nil
 }
@@ -138,6 +144,8 @@ func (b *MarkdownStreamBuffer) AppendChunk(chunk viewsv1.StreamChunk) error {
 		return err
 	}
 
+	prevDowngraded := b.downgradedCount
+	prevActiveDown := b.activeDowngrade
 	if chunk.Data != "" {
 		b.raw.WriteString(chunk.Data)
 		b.ingestLocked(chunk.Data)
@@ -150,17 +158,26 @@ func (b *MarkdownStreamBuffer) AppendChunk(chunk viewsv1.StreamChunk) error {
 	closed := b.cursor.Closed()
 	b.version++
 	ver := b.version
+	downChanged := b.downgradedCount != prevDowngraded || prevActiveDown || b.activeDowngrade
+	var downVer uint64
+	if downChanged {
+		b.downgradeVer++
+		downVer = b.downgradeVer
+	}
 	b.mu.Unlock()
 
-	b.publishSignals(mdText, closed, ver)
+	b.publishSignals(mdText, closed, ver, downChanged, downVer)
 	return nil
 }
 
-func (b *MarkdownStreamBuffer) publishSignals(mdText string, closed bool, ver uint64) {
+func (b *MarkdownStreamBuffer) publishSignals(mdText string, closed bool, ver uint64, downChanged bool, downVer uint64) {
 	b.sigMu.Lock()
 	b.markdownSig.Set(mdText)
 	b.doneSig.Set(closed)
 	b.versionSig.Set(ver)
+	if downChanged && b.downgradeSig != nil {
+		b.downgradeSig.Set(downVer)
+	}
 	b.sigMu.Unlock()
 }
 
@@ -174,6 +191,10 @@ func (b *MarkdownStreamBuffer) DoneSignal() *ui.Signal[bool] {
 
 func (b *MarkdownStreamBuffer) VersionSignal() *ui.Signal[uint64] {
 	return b.versionSig
+}
+
+func (b *MarkdownStreamBuffer) DowngradeVersionSignal() *ui.Signal[uint64] {
+	return b.downgradeSig
 }
 
 func (b *MarkdownStreamBuffer) RawText() string {
@@ -192,11 +213,30 @@ func (b *MarkdownStreamBuffer) Segments() []MarkdownSegment {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 
-	out := make([]MarkdownSegment, len(b.segments))
+	extra := 0
+	if b.tailMDSegActive && b.tailMDSeg.Len() > 0 {
+		extra++
+	}
+	out := make([]MarkdownSegment, len(b.segments), len(b.segments)+extra+1)
 	copy(out, b.segments)
+	if b.tailMDSegActive && b.tailMDSeg.Len() > 0 {
+		out = append(out, MarkdownSegment{
+			Kind:       SegmentMarkdown,
+			Text:       b.tailMDSeg.String(),
+			BlockIndex: b.tailMDSegBlockIdx,
+		})
+	}
 
-	tail := b.activeBlock.String() + b.pendingLine.String()
-	if tail != "" {
+	tailLen := b.activeBlock.Len() + b.pendingLine.Len()
+	if tailLen > 0 {
+		var tail string
+		if b.pendingLine.Len() == 0 {
+			tail = b.activeBlock.String()
+		} else if b.activeBlock.Len() == 0 {
+			tail = b.pendingLine.String()
+		} else {
+			tail = b.activeBlock.String() + b.pendingLine.String()
+		}
 		if b.activeDowngrade {
 			out = appendPlainChunks(out, tail, b.maxBlockBytes, b.activeReason, b.nextBlockIdx)
 		} else {
@@ -338,7 +378,22 @@ func (b *MarkdownStreamBuffer) checkActiveOversizeLocked() {
 	}
 }
 
+func (b *MarkdownStreamBuffer) flushTailMarkdownSegmentLocked() {
+	if !b.tailMDSegActive || b.tailMDSeg.Len() == 0 {
+		b.tailMDSegActive = false
+		return
+	}
+	b.segments = append(b.segments, MarkdownSegment{
+		Kind:       SegmentMarkdown,
+		Text:       b.tailMDSeg.String(),
+		BlockIndex: b.tailMDSegBlockIdx,
+	})
+	b.tailMDSeg.Reset()
+	b.tailMDSegActive = false
+}
+
 func (b *MarkdownStreamBuffer) drainDowngradedLocked(s string, flushAll bool) string {
+	b.flushTailMarkdownSegmentLocked()
 	for len(s) >= b.maxBlockBytes {
 		cut := utf8SafeCut(s, b.maxBlockBytes)
 		if cut <= 0 {
@@ -365,9 +420,7 @@ func (b *MarkdownStreamBuffer) drainDowngradedLocked(s string, flushAll bool) st
 }
 
 func (b *MarkdownStreamBuffer) flushActiveBlockLocked() {
-	text := b.activeBlock.String()
-	b.activeBlock.Reset()
-	if text == "" {
+	if b.activeBlock.Len() == 0 {
 		if b.activeDowngrade {
 			b.activeDowngrade = false
 			b.activeReason = ""
@@ -375,6 +428,8 @@ func (b *MarkdownStreamBuffer) flushActiveBlockLocked() {
 		}
 		return
 	}
+	text := b.activeBlock.String()
+	b.activeBlock.Reset()
 	if b.activeDowngrade {
 		b.drainDowngradedLocked(text, true)
 		b.activeDowngrade = false
@@ -383,7 +438,11 @@ func (b *MarkdownStreamBuffer) flushActiveBlockLocked() {
 		return
 	}
 	b.mdCommitted.WriteString(text)
-	b.segments = appendMarkdownSegment(b.segments, text, b.nextBlockIdx)
+	if !b.tailMDSegActive {
+		b.tailMDSegActive = true
+		b.tailMDSegBlockIdx = b.nextBlockIdx
+	}
+	b.tailMDSeg.WriteString(text)
 	b.nextBlockIdx++
 }
 
@@ -395,6 +454,7 @@ func (b *MarkdownStreamBuffer) finalizeActiveLocked() {
 		b.checkActiveOversizeLocked()
 	}
 	b.flushActiveBlockLocked()
+	b.flushTailMarkdownSegmentLocked()
 	b.activeInFence = false
 	b.activeFenceChar = 0
 	b.activeFenceLen = 0
@@ -408,6 +468,13 @@ func DowngradeOversizeMarkdown(src string, maxBlockBytes int) []MarkdownSegment 
 	}
 	if maxBlockBytes <= 0 {
 		maxBlockBytes = viewsv1.DefaultMaxParagraph
+	}
+	if len(src) <= maxBlockBytes {
+		return []MarkdownSegment{{
+			Kind:       SegmentMarkdown,
+			Text:       src,
+			BlockIndex: 0,
+		}}
 	}
 	buf := &MarkdownStreamBuffer{
 		maxBlockBytes: maxBlockBytes,

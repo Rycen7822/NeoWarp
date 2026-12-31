@@ -2,6 +2,7 @@ package svgview
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -18,6 +20,9 @@ import (
 const (
 	MaxSVGBytes       = 256 * 1024
 	MaxLightboxSidePX = 2048
+
+	maxPreparedSVGCacheEntries = 32
+	maxPreparedSVGCacheBytes   = 2 << 20
 
 	svgNamespace   = "http://www.w3.org/2000/svg"
 	xlinkNamespace = "http://www.w3.org/1999/xlink"
@@ -103,10 +108,13 @@ func SanitizeSVG(raw string) (SanitizeResult, error) {
 	dec.Entity = xml.HTMLEntity
 
 	var stripped []string
-	strippedSeen := make(map[string]struct{})
+	var strippedSeen map[string]struct{}
 	recordStripped := func(item string) {
 		if item == "" {
 			return
+		}
+		if strippedSeen == nil {
+			strippedSeen = make(map[string]struct{}, 4)
 		}
 		if _, ok := strippedSeen[item]; ok {
 			return
@@ -117,6 +125,7 @@ func SanitizeSVG(raw string) (SanitizeResult, error) {
 
 	var rootAttrs []cleanAttr
 	var body bytes.Buffer
+	body.Grow(len(trimmed))
 	var stack []string
 	seenRoot := false
 	rootClosed := false
@@ -243,7 +252,89 @@ func SanitizeSVG(raw string) (SanitizeResult, error) {
 	}, nil
 }
 
+type preparedSVGCacheEntry struct {
+	key   string
+	prep  PreparedSVG
+	bytes int
+}
+
+var (
+	preparedSVGCacheMu    sync.Mutex
+	preparedSVGCacheOrder = list.New()
+	preparedSVGCacheMap   = make(map[string]*list.Element, maxPreparedSVGCacheEntries)
+	preparedSVGCacheBytes int
+)
+
+func clonePreparedSVG(p PreparedSVG) PreparedSVG {
+	if len(p.Stripped) > 0 {
+		p.Stripped = slices.Clone(p.Stripped)
+	}
+	if len(p.Unsupported) > 0 {
+		p.Unsupported = slices.Clone(p.Unsupported)
+	}
+	if len(p.Warnings) > 0 {
+		p.Warnings = slices.Clone(p.Warnings)
+	}
+	return p
+}
+
+func lookupPreparedSVGCache(raw string) (PreparedSVG, bool) {
+	if len(raw) == 0 || len(raw) > MaxSVGBytes {
+		return PreparedSVG{}, false
+	}
+	preparedSVGCacheMu.Lock()
+	defer preparedSVGCacheMu.Unlock()
+	elem, ok := preparedSVGCacheMap[raw]
+	if !ok {
+		return PreparedSVG{}, false
+	}
+	preparedSVGCacheOrder.MoveToFront(elem)
+	return clonePreparedSVG(elem.Value.(*preparedSVGCacheEntry).prep), true
+}
+
+func storePreparedSVGCache(raw string, prep PreparedSVG) {
+	if len(raw) == 0 || len(raw) > MaxSVGBytes || prep.ParseErr != nil || prep.Doc == nil {
+		return
+	}
+	entryBytes := len(raw) + len(prep.Sanitized)
+	if entryBytes > maxPreparedSVGCacheBytes {
+		return
+	}
+	stored := clonePreparedSVG(prep)
+	preparedSVGCacheMu.Lock()
+	defer preparedSVGCacheMu.Unlock()
+	if elem, ok := preparedSVGCacheMap[raw]; ok {
+		ent := elem.Value.(*preparedSVGCacheEntry)
+		preparedSVGCacheBytes -= ent.bytes
+		ent.prep = stored
+		ent.bytes = entryBytes
+		preparedSVGCacheBytes += entryBytes
+		preparedSVGCacheOrder.MoveToFront(elem)
+	} else {
+		elem := preparedSVGCacheOrder.PushFront(&preparedSVGCacheEntry{
+			key:   raw,
+			prep:  stored,
+			bytes: entryBytes,
+		})
+		preparedSVGCacheMap[raw] = elem
+		preparedSVGCacheBytes += entryBytes
+	}
+	for preparedSVGCacheOrder.Len() > maxPreparedSVGCacheEntries || preparedSVGCacheBytes > maxPreparedSVGCacheBytes {
+		back := preparedSVGCacheOrder.Back()
+		if back == nil {
+			break
+		}
+		ent := back.Value.(*preparedSVGCacheEntry)
+		preparedSVGCacheOrder.Remove(back)
+		delete(preparedSVGCacheMap, ent.key)
+		preparedSVGCacheBytes -= ent.bytes
+	}
+}
+
 func ParseAndPrepare(raw string) PreparedSVG {
+	if cached, ok := lookupPreparedSVGCache(raw); ok {
+		return cached
+	}
 	prep := PreparedSVG{Raw: raw}
 	res, err := SanitizeSVG(raw)
 	if err != nil {
@@ -266,6 +357,7 @@ func ParseAndPrepare(raw string) PreparedSVG {
 	prep.Height = h
 	prep.Unsupported = unsup
 	prep.Warnings = mergeDiagnostics(res.Stripped, unsup)
+	storePreparedSVGCache(raw, prep)
 	return prep
 }
 

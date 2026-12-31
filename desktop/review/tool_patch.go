@@ -26,9 +26,9 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 		return fp
 	}
 
-	rawLines := strings.Split(diffText, "\n")
-	if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
-		rawLines = rawLines[:len(rawLines)-1]
+	rest := diffText
+	if strings.HasSuffix(rest, "\n") {
+		rest = rest[:len(rest)-1]
 	}
 
 	var curLines []string
@@ -83,7 +83,14 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 		hasExplicitStart = false
 	}
 
-	for _, raw := range rawLines {
+	for {
+		var raw string
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			raw = rest
+		} else {
+			raw = rest[:nl]
+		}
 		line := strings.TrimSuffix(raw, "\r")
 		trimmed := strings.TrimSpace(line)
 
@@ -91,12 +98,12 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 		case trimmed == ToolOperationSeparator:
 			flush()
 			curSection = "next tool operation"
-			continue
+			goto nextLine
 		case strings.HasPrefix(line, "diff --git "):
-			continue
+			goto nextLine
 		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
 			if len(curLines) == 0 {
-				continue
+				goto nextLine
 			}
 		case strings.HasPrefix(line, "@@ "):
 			flush()
@@ -107,18 +114,22 @@ func BuildToolFilePatch(filePath, diffText string) editor.FilePatch {
 			} else {
 				curSection = strings.TrimSpace(strings.Trim(line, "@"))
 			}
-			continue
+			goto nextLine
 		}
 
 		switch {
-		case strings.HasPrefix(line, "+"), strings.HasPrefix(line, "-"),
-			strings.HasPrefix(line, " "), strings.HasPrefix(line, `\`):
+		case len(line) > 0 && (line[0] == '+' || line[0] == '-' || line[0] == ' ' || line[0] == '\\'):
 			curLines = append(curLines, line)
 		case line == "":
 			if len(curLines) > 0 {
 				curLines = append(curLines, " ")
 			}
 		}
+	nextLine:
+		if nl < 0 {
+			break
+		}
+		rest = rest[nl+1:]
 	}
 	flush()
 	return fp
@@ -129,12 +140,17 @@ func parseToolHunkHeader(line string) (oldStart, newStart int, section string, o
 	if end < 0 {
 		return 0, 0, "", false
 	}
-	fields := strings.Fields(line[3 : 3+end])
-	if len(fields) != 2 || !strings.HasPrefix(fields[0], "-") || !strings.HasPrefix(fields[1], "+") {
+	body := strings.TrimSpace(line[3 : 3+end])
+	p0, rem, found := strings.Cut(body, " ")
+	if !found {
 		return 0, 0, "", false
 	}
-	oStr, _, _ := strings.Cut(fields[0][1:], ",")
-	nStr, _, _ := strings.Cut(fields[1][1:], ",")
+	p1 := strings.TrimLeft(rem, " \t")
+	if p1 == "" || strings.IndexAny(p1, " \t") >= 0 || !strings.HasPrefix(p0, "-") || !strings.HasPrefix(p1, "+") {
+		return 0, 0, "", false
+	}
+	oStr, _, _ := strings.Cut(p0[1:], ",")
+	nStr, _, _ := strings.Cut(p1[1:], ",")
 	o, errO := strconv.Atoi(oStr)
 	n, errN := strconv.Atoi(nStr)
 	if errO != nil || errN != nil || o < 0 || n < 0 {

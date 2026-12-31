@@ -331,9 +331,13 @@ type MessageRow struct {
 	turnSummaryRev *ui.Signal[uint64]
 	attachRev      *ui.Signal[uint64]
 
-	textMu   sync.Mutex
-	openuiMu sync.Mutex
-	openuiRT map[int]*openui.Runtime
+	textMu         sync.Mutex
+	outlineSource  string
+	outlineTitle   string
+	outlinePreview string
+	outlineCached  bool
+	openuiMu       sync.Mutex
+	openuiRT       map[int]*openui.Runtime
 }
 
 func NewMessageRow(id, turnID string, role Role, text string, streaming bool) *MessageRow {
@@ -2924,6 +2928,7 @@ func (s *SessionState) CloseLightbox() {
 	if s == nil {
 		return
 	}
+	resetSessionLightboxGallery(s)
 	if s.Gallery != nil {
 		s.Gallery.Set(nil)
 	}

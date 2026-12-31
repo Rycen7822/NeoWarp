@@ -68,6 +68,7 @@ func (ps *PanelState) OpenNotebookBytes(ctx context.Context, link ResolvedLink, 
 	ps.previewErr = nil
 	ps.mu.Unlock()
 
+	ps.resetEditorBuffer()
 	meta := fmt.Sprintf("%d cells", len(nb.Cells))
 	ps.dataShowRawSig.Set(false)
 	ps.bumpDataRev()
@@ -127,6 +128,7 @@ func (ps *PanelState) OpenTabularBytes(ctx context.Context, link ResolvedLink, r
 	ps.previewErr = nil
 	ps.mu.Unlock()
 
+	ps.resetEditorBuffer()
 	meta := fmt.Sprintf("%d rows · %d cols", len(data.Rows), len(data.Headers))
 	ps.dataShowRawSig.Set(false)
 	ps.bumpDataRev()
@@ -181,6 +183,7 @@ func (ps *PanelState) OpenSQLiteFile(ctx context.Context, link ResolvedLink, tab
 	ps.previewErr = nil
 	ps.mu.Unlock()
 
+	ps.resetEditorBuffer()
 	meta := fmt.Sprintf("%d tables", len(snap.Tables))
 	ps.dataShowRawSig.Set(false)
 	ps.bumpDataRev()
@@ -223,6 +226,8 @@ func (ps *PanelState) SetShowRawSource(showRaw bool) {
 		ps.editorState.Buffer.Reset(rawSrc)
 		ps.editorState.Buffer.ClearHistory()
 		ps.editorState.Refresh()
+	} else {
+		ps.resetEditorBuffer()
 	}
 	ps.dataShowRawSig.Set(showRaw)
 }

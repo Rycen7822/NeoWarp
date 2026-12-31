@@ -35,6 +35,7 @@ func renderMessageRow(
 	actions ChatActions,
 	foldInfo *ui.Memo[TurnFoldResult],
 	visibleRows *ui.Memo[[]*MessageRow],
+	latestCompletedID *ui.Memo[string],
 	rowIndex func() int,
 	row *MessageRow,
 	inSheet bool,
@@ -55,7 +56,7 @@ func renderMessageRow(
 		renderUserMessageRow(t, state, opts, actions, row, marginAttr, inSheet)
 		return
 	}
-	renderAssistantMessageRow(t, state, opts, actions, foldInfo, row, marginAttr, inSheet)
+	renderAssistantMessageRow(t, state, opts, actions, foldInfo, latestCompletedID, row, marginAttr, inSheet)
 }
 
 func rowTopMarginAttr(visibleRows *ui.Memo[[]*MessageRow], rowIndex func() int) s.Attr {
@@ -68,15 +69,9 @@ func rowTopMarginAttr(visibleRows *ui.Memo[[]*MessageRow], rowIndex func() int) 
 	})
 }
 
-func isLatestCompletedAssistant(rows []*MessageRow, state *SessionState, row *MessageRow) bool {
-	if row == nil || row.Role != RoleAssistant || row.ReportsFailure || row.NoticeKind != "" {
-		return false
-	}
+func latestCompletedAssistantID(rows []*MessageRow, state *SessionState) string {
 	if state != nil && state.Busy.Get() {
-		return false
-	}
-	if !row.Done.Get() || row.Streaming.Get() {
-		return false
+		return ""
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]
@@ -86,9 +81,19 @@ func isLatestCompletedAssistant(rows []*MessageRow, state *SessionState, row *Me
 		if !r.Done.Get() || r.Streaming.Get() || !hasVisibleAssistantBody(r, true) {
 			continue
 		}
-		return r.ID == row.ID
+		return r.ID
 	}
-	return false
+	return ""
+}
+
+func isLatestCompletedAssistant(rows []*MessageRow, state *SessionState, row *MessageRow) bool {
+	if row == nil || row.Role != RoleAssistant || row.ReportsFailure || row.NoticeKind != "" {
+		return false
+	}
+	if !row.Done.Get() || row.Streaming.Get() {
+		return false
+	}
+	return latestCompletedAssistantID(rows, state) == row.ID
 }
 
 func isTurnCurrentlyActive(state *SessionState, row *MessageRow) bool {
@@ -589,17 +594,6 @@ func renderUserMessageRow(
 	actionFocus := ui.NewSignal(0)
 	measuredOverflow := ui.NewSignal(false)
 
-	if state != nil && state.Find != nil {
-		rowID := row.ID
-		ui.Watch(func() bool {
-			return isActiveFindRow(state, rowID)
-		}, func(hit, _ bool) {
-			if hit && !row.UserExpanded.Peek() {
-				row.UserExpanded.Set(true)
-			}
-		})
-	}
-
 	root := ui.Column().Role(ui.RoleGroup).Label("User message "+row.ID).Style(
 		s.Width(s.Fill),
 		s.Align(s.End),
@@ -694,7 +688,7 @@ func renderUserMessageRow(
 			})
 		})
 
-		renderMessageRowActions(t, state, row, actions, hovered, actionFocus, false, inSheet)
+		renderMessageRowActions(t, state, row, actions, nil, hovered, actionFocus, false, inSheet)
 	})
 }
 
@@ -704,6 +698,7 @@ func renderAssistantMessageRow(
 	opts *markdown.Options,
 	actions ChatActions,
 	foldInfo *ui.Memo[TurnFoldResult],
+	latestCompletedID *ui.Memo[string],
 	row *MessageRow,
 	marginAttr s.Attr,
 	inSheet bool,
@@ -789,30 +784,6 @@ func renderAssistantMessageRow(
 		ui.Show(isWorkRunAnchor, func() {
 			renderCrossRowWorkRun(t, state, actions, row.ID, workRunMemo)
 		}, func() {
-			if state != nil && state.Find != nil {
-				ui.WatchFunc(func() FindResult {
-					return state.Find.Result.Get()
-				}, func(res, _ FindResult) {
-					if res.Total == 0 || res.ActiveIndex < 0 || res.ActiveIndex >= len(res.Matches) {
-						return
-					}
-					if res.Matches[res.ActiveIndex].MessageID != row.ID {
-						return
-					}
-					for _, blk := range row.Tools.Peek() {
-						if findResultMatchesBlock(res, row.ID, blk) {
-							key := toolBlockDisclosureKey(row, blk)
-							open := state.DisclosureOpenSignal(key, true)
-							if !open.Peek() {
-								open.Set(true)
-							}
-						}
-					}
-				}, func(a, b FindResult) bool {
-					return a.Query == b.Query && a.ActiveIndex == b.ActiveIndex && a.Total == b.Total
-				})
-			}
-
 			segMemo := ui.NewMemoFunc(func() []ToolSegment {
 				return GroupToolBlocks(row.ID, row.Tools.Get())
 			}, toolSegmentsEqual)
@@ -912,7 +883,7 @@ func renderAssistantMessageRow(
 				}
 				return true
 			}, func() {
-				renderMessageRowActions(t, state, row, actions, hovered, actionFocus, true, inSheet)
+				renderMessageRowActions(t, state, row, actions, latestCompletedID, hovered, actionFocus, true, inSheet)
 			})
 		})
 	})
@@ -1203,6 +1174,7 @@ func renderStreamingReasoningRow(
 		)
 
 		ct := resolveChatTokens(t, state.FontScale.Peek())
+		shimmerHi, shimmerIntensity := shimmerHighlightForTokens(ct)
 		ui.Column().Role(ui.RoleGroup).Label("Reasoning " + key).Style(s.Width(s.Fill)).Children(func() {
 			co := ui.CollapsibleBase(open)
 			co.Trigger.Label(heading).Style(reasoningDisclosureTriggerAttrs(ct)...).OnClick(func() {
@@ -1225,7 +1197,7 @@ func renderStreamingReasoningRow(
 					s.NoWrap(true),
 				)
 				bindTextShimmer(headingEl, isLive, isLivePeek, func() (s.Color, float32) {
-					return shimmerHighlightForTokens(resolveChatTokens(t, state.FontScale.Peek()))
+					return shimmerHi, shimmerIntensity
 				})
 				renderReasoningTimerBadge(t, state, timerText)
 				ui.Spacer()
@@ -1658,6 +1630,7 @@ func renderStepGroupHeaderContent(
 	badgePillFailed bool,
 ) {
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
+	shimmerHi, shimmerIntensity := shimmerHighlightForTokens(baseCT)
 	type headerIconSpec struct {
 		icon string
 		live bool
@@ -1719,7 +1692,7 @@ func renderStepGroupHeaderContent(
 		s.Overflow(s.Clip),
 	)
 	bindTextShimmer(primaryEl, isLive, isLivePeek, func() (s.Color, float32) {
-		return shimmerHighlightForTokens(resolveChatTokens(t, state.FontScale.Peek()))
+		return shimmerHi, shimmerIntensity
 	})
 	ui.Show(showLiveStats, func() {
 		ui.Text("\u00b7").Style(
@@ -2287,6 +2260,7 @@ func renderReasoningBlock(
 	}
 	blkID := initBlk.ID
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
+	shimmerHi, shimmerIntensity := shimmerHighlightForTokens(baseCT)
 	isLive := func() bool {
 		blk := blkMemo.Get()
 		if blk == nil {
@@ -2394,7 +2368,7 @@ func renderReasoningBlock(
 					s.NoWrap(true),
 				)
 				bindTextShimmer(headingEl, isLive, isLivePeek, func() (s.Color, float32) {
-					return shimmerHighlightForTokens(resolveChatTokens(t, state.FontScale.Peek()))
+					return shimmerHi, shimmerIntensity
 				})
 				renderReasoningTimerBadge(t, state, showTimer)
 				ui.Spacer()
@@ -2470,7 +2444,7 @@ func renderReasoningBlock(
 					s.NoWrap(true),
 				)
 				bindTextShimmer(headingEl, isLive, isLivePeek, func() (s.Color, float32) {
-					return shimmerHighlightForTokens(resolveChatTokens(t, state.FontScale.Peek()))
+					return shimmerHi, shimmerIntensity
 				})
 				renderReasoningTimerBadge(t, state, showTimer)
 			})
@@ -2807,7 +2781,13 @@ func isThenRunMetaLine(line string) bool {
 func parseThenRunBlock(blk ToolBlock) thenRunView {
 	cmd := strings.TrimSpace(blk.ThenRunCommand)
 	status := strings.ToLower(strings.TrimSpace(blk.ThenRunStatus))
-	out := strings.ReplaceAll(blk.Output, "\r\n", "\n")
+	if cmd == "" && status == "" && !strings.Contains(blk.Output, "[then_run:") {
+		return thenRunView{}
+	}
+	out := blk.Output
+	if strings.Contains(out, "\r\n") {
+		out = strings.ReplaceAll(out, "\r\n", "\n")
+	}
 
 	var mutLines, metaLines, cmdLines []string
 	foundMarker := false
@@ -3249,16 +3229,8 @@ func renderSingleToolBlock(
 		})
 	}
 
-	triggerLabel := func() string {
-		blk := blkMemo.Get()
-		if blk == nil {
-			return ""
-		}
-		pres := resolveToolBlockPresentation(t, *blk)
-		return strings.TrimSpace(strings.TrimSpace(pres.verb+" "+pres.target) + " " + pres.targetDetail)
-	}
-
 	type toolHeaderSpec struct {
+		verb          string
 		iconName      string
 		displayVerb   string
 		status        ToolStatus
@@ -3280,6 +3252,7 @@ func renderSingleToolBlock(
 		}
 		pres := resolveToolBlockPresentation(t, *blk)
 		return toolHeaderSpec{
+			verb:          pres.verb,
 			iconName:      pres.iconName,
 			displayVerb:   pres.displayVerb,
 			status:        blk.Status,
@@ -3295,6 +3268,13 @@ func renderSingleToolBlock(
 			thenRunStatus: pres.thenRunStatus,
 		}
 	})
+	triggerLabel := func() string {
+		h := headerMemo.Get()
+		if h.verb == "" && h.target == "" && h.targetDetail == "" {
+			return ""
+		}
+		return strings.TrimSpace(strings.TrimSpace(h.verb+" "+h.target) + " " + h.targetDetail)
+	}
 	type toolLeadSpec struct {
 		iconName     string
 		displayVerb  string
@@ -3392,8 +3372,7 @@ func renderSingleToolBlock(
 		if blk == nil || blk.DiffPatch == "" {
 			return [2]string{}
 		}
-		pres := resolveToolBlockPresentation(t, *blk)
-		linkPath := normalizeChatFilePath(pres.linkPath)
+		linkPath := normalizeChatFilePath(headerMemo.Get().linkPath)
 		if isGeminiArtifactPath(linkPath) || isGeminiArtifactPath(blk.Path) {
 			return [2]string{}
 		}
@@ -4272,6 +4251,12 @@ func renderTurnDiffRollup(
 		if limit > turnDiffRollupVisibleCap && !showAllFiles.Get() {
 			limit = turnDiffRollupVisibleCap
 		}
+		if limit == 0 {
+			return nil
+		}
+		if limit == 1 {
+			return []string{files[0].Path}
+		}
 		paths := make([]string, 0, limit)
 		seen := make(map[string]bool, limit)
 		for i := range limit {
@@ -4398,9 +4383,16 @@ func normalizeChatFilePath(raw string) string {
 }
 
 func isGeminiArtifactPath(raw string) bool {
-	p := strings.ToLower(strings.ReplaceAll(normalizeChatFilePath(raw), `\`, "/"))
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".gemini" {
+	p := normalizeChatFilePath(raw)
+	for i := 0; i < len(p); {
+		for i < len(p) && (p[i] == '/' || p[i] == '\\') {
+			i++
+		}
+		start := i
+		for i < len(p) && p[i] != '/' && p[i] != '\\' {
+			i++
+		}
+		if i-start == 7 && strings.EqualFold(p[start:i], ".gemini") {
 			return true
 		}
 	}
@@ -4665,12 +4657,25 @@ func renderReactiveInlineDiffCard(
 	box := ui.Box().TrackScroll(diffScroll).Label(func() string {
 		return "Inline diff " + pathFn()
 	}).Style(boxAttrs...)
+	var (
+		cachedPath  string
+		cachedPatch string
+		cachedFP    editor.FilePatch
+		cachedOK    bool
+	)
 	box.Children(func() {
 		ui.Dynamic(func() {
 			patch := patchFn()
 			path := pathFn()
 			ct := resolveChatTokens(t, state.FontScale.Get())
-			ds := buildInlineDiffState(t, ct, path, patch)
+			if path != cachedPath || patch != cachedPatch {
+				cachedPath, cachedPatch = path, patch
+				cachedFP, cachedOK = declarative.ParseUnifiedPatchForDisplay(path, patch)
+			}
+			var ds *editor.DiffState
+			if cachedOK {
+				ds = buildInlineDiffStateFromPatch(t, ct, cachedFP)
+			}
 			if ds != nil {
 				editor.DiffView(ds).Style(s.Width(s.Fill), s.MinWidth(0))
 				return
@@ -4689,6 +4694,10 @@ func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *edit
 	if !ok {
 		return nil
 	}
+	return buildInlineDiffStateFromPatch(t, ct, fp)
+}
+
+func buildInlineDiffStateFromPatch(t kit.Tokens, ct chatTokens, fp editor.FilePatch) *editor.DiffState {
 	et := declarative.BuildDiffEditorTheme(t)
 	dp := ct.diffPalette()
 	et.Background = ct.CodeBG
@@ -4916,6 +4925,7 @@ func renderMessageRowActions(
 	state *SessionState,
 	row *MessageRow,
 	actions ChatActions,
+	latestCompletedID *ui.Memo[string],
 	hovered *ui.Signal[bool],
 	actionFocus *ui.Signal[int],
 	assistantFlush bool,
@@ -4935,20 +4945,28 @@ func renderMessageRowActions(
 		}
 	}
 
+	isVisible := ui.NewMemo(func() bool {
+		alwaysShow := false
+		if assistantFlush {
+			if latestCompletedID != nil {
+				alwaysShow = latestCompletedID.Get() == row.ID
+			} else {
+				alwaysShow = isLatestCompletedAssistant(state.Rows.Get(), state, row)
+			}
+		}
+		isHovered := hovered != nil && hovered.Get()
+		isFocused := actionFocus != nil && actionFocus.Get() > 0
+		return alwaysShow || isHovered || isFocused || copied.Get()
+	})
+
 	ui.Dynamic(func() {
 		ct := resolveChatTokens(t, state.FontScale.Get())
-		isVisible := func() bool {
-			alwaysShow := assistantFlush && isLatestCompletedAssistant(state.Rows.Get(), state, row)
-			isHovered := hovered != nil && hovered.Get()
-			isFocused := actionFocus != nil && actionFocus.Get() > 0
-			return alwaysShow || isHovered || isFocused || copied.Get()
-		}
 		attrs := []s.Attr{
 			s.Align(s.Center),
 			s.Gap(2),
 			kit.HoverOpacityMotion(),
 			s.Dynamic(func() s.Attr {
-				if isVisible() {
+				if isVisible.Get() {
 					return s.Opacity(1)
 				}
 				return s.Opacity(0)
@@ -4974,13 +4992,15 @@ func renderMessageRowActions(
 			}
 		}
 
-		ui.Row().IgnoreInput(func() bool { return !isVisible() }).Style(attrs...).Children(func() {
-			renderCopyIconButton(ct, "Copy Markdown "+row.ID, t.T(i18n.KeyCommonCopy), copied, func() {
+		btnStyle := s.Of(ct.ghostIconButtonStyle(26, ChatRadiusSM, s.TextColor(ct.HintInk))...)
+
+		ui.Row().IgnoreInput(func() bool { return !isVisible.Get() }).Style(attrs...).Children(func() {
+			renderCopyIconButtonWithStyle(ct, btnStyle, "Copy Markdown "+row.ID, t.T(i18n.KeyCommonCopy), copied, func() {
 				triggerCopy(row.Text.Peek())
 			}, onFocusDelta)
 
 			if !inSheet {
-				messageIconAction(ct, icons.Reply, t.T(i18n.KeyChatReply), "Reply to "+row.ID, func() {
+				messageIconActionWithStyle(btnStyle, icons.Reply, t.T(i18n.KeyChatReply), "Reply to "+row.ID, func() {
 					agentName := row.AgentLabel
 					if agentName == "" {
 						agentName = state.AgentLabel.Peek()
@@ -4999,7 +5019,7 @@ func renderMessageRowActions(
 			if row.Role == RoleUser {
 				renderTimestamp()
 				if !inSheet && actions != nil {
-					messageIconAction(ct, icons.History, t.T(i18n.KeyChatRewind), "Rewind to "+row.ID, func() {
+					messageIconActionWithStyle(btnStyle, icons.History, t.T(i18n.KeyChatRewind), "Rewind to "+row.ID, func() {
 						actions.RewindToMessage(row.ID)
 					}, onFocusDelta)
 				}
@@ -5007,11 +5027,11 @@ func renderMessageRowActions(
 			}
 
 			if !inSheet && state.OnForkFromRow != nil {
-				messageIconAction(ct, icons.GitFork, t.T(i18n.KeyChatForkFromHere), "Fork from "+row.ID, func() {
+				messageIconActionWithStyle(btnStyle, icons.GitFork, t.T(i18n.KeyChatForkFromHere), "Fork from "+row.ID, func() {
 					state.OnForkFromRow(row.ID)
 				}, onFocusDelta)
 			}
-			messageIconAction(ct, icons.ArrowUp, t.T(i18n.KeyChatScrollToTop), "Scroll to top "+row.ID, func() {
+			messageIconActionWithStyle(btnStyle, icons.ArrowUp, t.T(i18n.KeyChatScrollToTop), "Scroll to top "+row.ID, func() {
 				targetID := findTurnUserRowID(state.Rows.Peek(), row)
 				state.ScrollToRowNoExpand(targetID)
 			}, onFocusDelta)
@@ -5123,6 +5143,66 @@ func renderCopyIconButton(
 				})
 			})
 		},
+	})
+}
+
+func renderCopyIconButtonWithStyle(
+	ct chatTokens,
+	baseStyle s.Attr,
+	label, tooltip string,
+	copied *ui.Signal[bool],
+	onCopy func(),
+	onFocus func(bool),
+) {
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
+		baseStyle,
+		s.Dynamic(func() s.Attr {
+			if copied.Get() {
+				return s.TextColor(ct.SuccessInk)
+			}
+			return s.Of()
+		}),
+	)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	if onFocus != nil {
+		btn.OnFocus(onFocus)
+	}
+	if onCopy != nil {
+		btn.OnClick(onCopy)
+	}
+	btn.Children(func() {
+		ui.Show(copied, func() {
+			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+				icons.Render(icons.Check, 15)
+			})
+		}, func() {
+			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {
+				icons.Render(icons.Copy, 15)
+			})
+		})
+	})
+}
+
+func messageIconActionWithStyle(
+	baseStyle s.Attr,
+	iconName, tooltip, label string,
+	onClick func(),
+	onFocus func(bool),
+) {
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(baseStyle)
+	if tooltip != "" {
+		btn.Tooltip(tooltip)
+	}
+	if onFocus != nil {
+		btn.OnFocus(onFocus)
+	}
+	if onClick != nil {
+		btn.OnClick(onClick)
+	}
+	btn.Children(func() {
+		icons.Render(iconName, 15)
 	})
 }
 

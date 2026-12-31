@@ -125,7 +125,7 @@ func ResolveLink(
 	if err != nil {
 		return ResolvedLink{}, err
 	}
-	if strings.HasPrefix(strings.ToLower(pathPart), "file:") {
+	if hasFileURIPrefix(pathPart) {
 		decoded, uriErr := decodeFileURI(pathPart)
 		if uriErr != nil {
 			return ResolvedLink{}, uriErr
@@ -208,7 +208,7 @@ func ParseMarkdownFileLink(dest string) (string, int, bool) {
 	if ValidatePathSafety(trimmed) != nil || hasDangerousScheme(trimmed) {
 		return "", 0, false
 	}
-	if strings.HasPrefix(strings.ToLower(trimmed), "file:") {
+	if hasFileURIPrefix(trimmed) {
 		pathPart, line, _, err := splitPathAndLocation(trimmed)
 		if err != nil {
 			return "", 0, false
@@ -340,6 +340,10 @@ func ValidateLinkTarget(link ResolvedLink) error {
 	return nil
 }
 
+func hasFileURIPrefix(s string) bool {
+	return len(s) >= 5 && strings.EqualFold(s[:5], "file:")
+}
+
 // ValidatePathSafety rejects control/NUL bytes and shell-injection metacharacters from untrusted paths.
 func ValidatePathSafety(p string) error {
 	if strings.TrimSpace(p) == "" {
@@ -353,48 +357,82 @@ func ValidatePathSafety(p string) error {
 		switch b {
 		case ';', '|', '&', '`', '<', '>':
 			return fmt.Errorf("%w: forbidden shell metacharacter %q", ErrUnsafeLink, b)
+		case '$':
+			if i+1 < len(p) && (p[i+1] == '(' || p[i+1] == '{') {
+				return fmt.Errorf("%w: forbidden command/variable expansion", ErrUnsafeLink)
+			}
+		case '%':
+			if i+2 < len(p) && p[i+1] == '0' {
+				c := p[i+2] | 0x20
+				if c == 'a' || c == 'd' || p[i+2] == '0' {
+					return fmt.Errorf("%w: encoded control byte", ErrUnsafeLink)
+				}
+			}
 		}
-	}
-	if strings.Contains(p, "$(") || strings.Contains(p, "${") {
-		return fmt.Errorf("%w: forbidden command/variable expansion", ErrUnsafeLink)
-	}
-	lower := strings.ToLower(p)
-	if strings.Contains(lower, "%0a") || strings.Contains(lower, "%0d") || strings.Contains(lower, "%00") {
-		return fmt.Errorf("%w: encoded control byte", ErrUnsafeLink)
 	}
 	return nil
 }
 
 func ClassifyTargetKind(p string) TargetKind {
-	base := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")))
-	ext := strings.ToLower(path.Ext(base))
-	switch ext {
-	case ".md", ".markdown", ".mdx":
-		return TargetMarkdown
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
-		return TargetImage
-	case ".ipynb":
-		return TargetNotebook
-	case ".csv", ".tsv":
-		return TargetTabular
-	case ".sqlite", ".sqlite3", ".db":
-		return TargetSQLite
-	case ".go", ".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
-		".py", ".pyi", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp",
-		".java", ".kt", ".kts", ".cs", ".rb", ".php", ".swift", ".scala",
-		".lua", ".zig", ".dart", ".html", ".htm", ".css", ".scss", ".less",
-		".vue", ".svelte", ".sql", ".proto", ".graphql", ".gql",
-		".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
-		".xml", ".txt", ".rst", ".tex", ".log", ".jsonl", ".ndjson",
-		".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".bat", ".cmd",
-		".diff", ".patch", ".env", ".iss", ".svg":
-		return TargetText
+	trimmed := strings.TrimSpace(p)
+	for len(trimmed) > 0 && (trimmed[len(trimmed)-1] == '/' || trimmed[len(trimmed)-1] == '\\') {
+		trimmed = trimmed[:len(trimmed)-1]
 	}
-	switch base {
-	case "makefile", "dockerfile", "justfile", "cmakelists.txt",
-		"go.mod", "go.sum", "go.work", "license", "readme", "notice",
-		".gitignore", ".gitattributes", ".editorconfig", ".env":
-		return TargetText
+	if trimmed == "" {
+		return TargetOther
+	}
+	base := trimmed
+	if idx := strings.LastIndexAny(trimmed, `/\`); idx >= 0 {
+		base = trimmed[idx+1:]
+	}
+	if dot := strings.LastIndexByte(base, '.'); dot >= 0 && len(base)-dot <= 16 {
+		var extBuf [16]byte
+		ext := base[dot:]
+		for i := range len(ext) {
+			c := ext[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			extBuf[i] = c
+		}
+		switch string(extBuf[:len(ext)]) {
+		case ".md", ".markdown", ".mdx":
+			return TargetMarkdown
+		case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+			return TargetImage
+		case ".ipynb":
+			return TargetNotebook
+		case ".csv", ".tsv":
+			return TargetTabular
+		case ".sqlite", ".sqlite3", ".db":
+			return TargetSQLite
+		case ".go", ".rs", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+			".py", ".pyi", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp",
+			".java", ".kt", ".kts", ".cs", ".rb", ".php", ".swift", ".scala",
+			".lua", ".zig", ".dart", ".html", ".htm", ".css", ".scss", ".less",
+			".vue", ".svelte", ".sql", ".proto", ".graphql", ".gql",
+			".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
+			".xml", ".txt", ".rst", ".tex", ".log", ".jsonl", ".ndjson",
+			".sh", ".bash", ".zsh", ".fish", ".ps1", ".psm1", ".bat", ".cmd",
+			".diff", ".patch", ".env", ".iss", ".svg":
+			return TargetText
+		}
+	}
+	if len(base) <= 20 {
+		var baseBuf [20]byte
+		for i := range len(base) {
+			c := base[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			baseBuf[i] = c
+		}
+		switch string(baseBuf[:len(base)]) {
+		case "makefile", "dockerfile", "justfile", "cmakelists.txt",
+			"go.mod", "go.sum", "go.work", "license", "readme", "notice",
+			".gitignore", ".gitattributes", ".editorconfig", ".env":
+			return TargetText
+		}
 	}
 	return TargetOther
 }
@@ -465,8 +503,9 @@ func splitPathAndLocation(s string) (filePath string, line, col int, err error) 
 	}
 
 	base := s
-	nums := make([]int, 0, 2)
-	for len(nums) < 2 {
+	var nums [2]int
+	count := 0
+	for count < 2 {
 		colon := strings.LastIndexByte(base, ':')
 		if colon <= 1 {
 			break
@@ -476,11 +515,12 @@ func splitPathAndLocation(s string) (filePath string, line, col int, err error) 
 		if !ok {
 			break
 		}
-		nums = append(nums, n)
+		nums[count] = n
+		count++
 		base = base[:colon]
 	}
 
-	switch len(nums) {
+	switch count {
 	case 2:
 		return base, nums[1], nums[0], nil
 	case 1:
@@ -527,17 +567,18 @@ func parseLineColAnchor(anchor string) (line, col int, ok bool) {
 }
 
 func parseParenLineCol(inner string) (line, col int, ok bool) {
-	parts := strings.Split(inner, ",")
-	if len(parts) == 1 {
-		l, lok := parsePositiveInt(strings.TrimSpace(parts[0]))
+	left, right, hasComma := strings.Cut(inner, ",")
+	if !hasComma {
+		l, lok := parsePositiveInt(strings.TrimSpace(left))
 		return l, 0, lok
 	}
-	if len(parts) == 2 {
-		l, lok := parsePositiveInt(strings.TrimSpace(parts[0]))
-		c, cok := parsePositiveInt(strings.TrimSpace(parts[1]))
-		if lok && cok {
-			return l, c, true
-		}
+	if strings.IndexByte(right, ',') >= 0 {
+		return 0, 0, false
+	}
+	l, lok := parsePositiveInt(strings.TrimSpace(left))
+	c, cok := parsePositiveInt(strings.TrimSpace(right))
+	if lok && cok {
+		return l, c, true
 	}
 	return 0, 0, false
 }

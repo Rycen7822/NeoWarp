@@ -970,8 +970,13 @@ func isImagesOnlyParagraph(in []parser.Inline) ([]chatMarkdownImageRef, bool) {
 func collectDocumentImageRefsWithOffset(d *parser.Document, targetBlock int) ([]chatMarkdownImageRef, int) {
 	var all []chatMarkdownImageRef
 	offset := 0
+	src := d.Source()
 	for idx := 0; idx < d.Len(); idx++ {
-		if d.Block(idx).Kind != parser.Paragraph {
+		b := d.Block(idx)
+		if b.Kind != parser.Paragraph {
+			continue
+		}
+		if b.Start < 0 || b.End > len(src) || b.Start >= b.End || !strings.Contains(src[b.Start:b.End], "![") {
 			continue
 		}
 		if refs, ok := isImagesOnlyParagraph(d.Inlines(idx)); ok {
@@ -1160,7 +1165,15 @@ func renderChatMarkdownImageBlock(
 	d *parser.Document,
 	i int,
 ) bool {
-	if d == nil || d.Block(i).Kind != parser.Paragraph {
+	if d == nil {
+		return false
+	}
+	b := d.Block(i)
+	if b.Kind != parser.Paragraph {
+		return false
+	}
+	src := d.Source()
+	if b.Start < 0 || b.End > len(src) || b.Start >= b.End || !strings.Contains(src[b.Start:b.End], "![") {
 		return false
 	}
 	refs, ok := isImagesOnlyParagraph(d.Inlines(i))

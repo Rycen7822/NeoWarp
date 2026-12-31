@@ -59,7 +59,35 @@ func NewOutlineEntry(messageID string, seq int64, role Role, rawText string, cre
 }
 
 func outlineEntryFromUserRow(r *MessageRow, seq int64) OutlineEntry {
-	return NewOutlineEntry(r.ID, seq, r.Role, r.Text.Peek(), r.CreatedAt)
+	raw := r.Text.Peek()
+	var createdUnix int64
+	if !r.CreatedAt.IsZero() {
+		createdUnix = r.CreatedAt.UTC().Unix()
+	}
+	r.textMu.Lock()
+	if r.outlineCached && r.outlineSource == raw {
+		title := r.outlineTitle
+		prev := r.outlinePreview
+		r.textMu.Unlock()
+		return OutlineEntry{
+			MessageID:     r.ID,
+			Sequence:      seq,
+			Role:          r.Role,
+			Title:         title,
+			Preview:       prev,
+			CreatedAtUnix: createdUnix,
+		}
+	}
+	r.textMu.Unlock()
+
+	ent := NewOutlineEntry(r.ID, seq, r.Role, raw, r.CreatedAt)
+	r.textMu.Lock()
+	r.outlineSource = raw
+	r.outlineTitle = ent.Title
+	r.outlinePreview = ent.Preview
+	r.outlineCached = true
+	r.textMu.Unlock()
+	return ent
 }
 
 // EffectiveOutline returns cached outline entries, or derives them from loaded user rows.
@@ -516,7 +544,30 @@ func renderMessageRail(
 		})
 	}
 
-	tickAnchors := make(map[int]ui.Element)
+	focusedSel := ui.NewSelector(focusedIdx)
+	hoveredSel := ui.NewSelector(hoveredIdx)
+	tickStyleExpActive := s.Of(s.Width(20), s.Background(ct.FgBase))
+	tickStyleExpIdle := s.Of(s.Width(12), s.Background(ct.FgBase.Alpha(0.50)))
+	tickStyleColActive := s.Of(s.Width(10), s.Background(ct.FgBase.Alpha(0.30)))
+	tickStyleColIdle := s.Of(s.Width(8), s.Background(ct.FgBase.Alpha(0.18)))
+	tickStyleExpActiveAnim := s.Of(railTickMotionAttr, tickStyleExpActive)
+	tickStyleExpIdleAnim := s.Of(railTickMotionAttr, tickStyleExpIdle)
+	tickStyleColActiveAnim := s.Of(railTickMotionAttr, tickStyleColActive)
+	tickStyleColIdleAnim := s.Of(railTickMotionAttr, tickStyleColIdle)
+	tickHitStyle := s.Of(
+		s.Width(24),
+		s.Height(11),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Transparent),
+		s.Cursor(s.CursorPointer),
+	)
+	tickBarStaticStyle := s.Of(s.Height(2), s.Radius(1))
+
+	type railTickItem struct {
+		idx   int
+		msgID string
+	}
 
 	ui.Show(showRail, func() {
 		railHost := ui.Column().PassThrough(true).Style(
@@ -540,7 +591,7 @@ func renderMessageRail(
 		isLongRail := func(count int) bool {
 			return count > ShortChatRailThreshold || count > maxTicksMemo.Peek()
 		}
-		tickIndicesMemo := ui.NewMemoFunc(func() []int {
+		tickItemsMemo := ui.NewMemoFunc(func() []railTickItem {
 			entries := outline.Get()
 			if len(entries) == 0 {
 				return nil
@@ -550,7 +601,12 @@ func renderMessageRail(
 			if len(entries) > maxTicks {
 				curIdx = min(max(focusedIdx.Get(), 0), len(entries)-1)
 			}
-			return SelectRailTicks(entries, curIdx, maxTicks)
+			indices := SelectRailTicks(entries, curIdx, maxTicks)
+			items := make([]railTickItem, len(indices))
+			for i, idx := range indices {
+				items[i] = railTickItem{idx: idx, msgID: entries[idx].MessageID}
+			}
+			return items
 		}, slices.Equal)
 
 		railHost.Children(func() {
@@ -628,78 +684,67 @@ func renderMessageRail(
 			})
 
 			rail.Children(func() {
-				ui.Dynamic(func() {
-					entries := outline.Get()
-					tickIndices := tickIndicesMemo.Get()
-					clear(tickAnchors)
-					if len(entries) == 0 || len(tickIndices) == 0 {
-						return
-					}
-					longMode := len(entries) > ShortChatRailThreshold || len(entries) > maxTicksMemo.Get()
-
-					for _, idx := range tickIndices {
-						if idx < 0 || idx >= len(entries) {
-							continue
+				ui.For(tickItemsMemo, func(it railTickItem) railTickItem { return it }, func(it railTickItem) {
+					tickIdx := it.idx
+					tickHit := ui.Row().Role(ui.RoleButton).Label("Rail item " + it.msgID).
+						AccessSelected(func() bool {
+							return focusedSel.Is(tickIdx)
+						}).Style(tickHitStyle)
+					tickHit.OnHover(func(in bool) {
+						if !in {
+							return
 						}
-						ent := entries[idx]
-						tickIdx := idx
-						tickHit := ui.Row().Role(ui.RoleButton).Label("Rail item "+ent.MessageID).
-							AccessSelected(func() bool {
-								return tickIdx == focusedIdx.Get()
-							}).Style(
-							s.Width(24),
-							s.Height(11),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(s.Transparent),
-							s.Cursor(s.CursorPointer),
-						)
-						tickAnchors[tickIdx] = tickHit
-						tickHit.OnHover(func(in bool) {
-							if !in {
-								return
-							}
-							cancelClose()
-							railKeyStep.Set(false)
-							hoveredIdx.Set(tickIdx)
-							openOverlay(longMode)
-							if longMode {
-								syncJumpListToOutlineIdx(tickIdx)
-							}
-						})
-						tickHit.OnClick(func() {
-							railKeyStep.Set(false)
-							focusedIdx.Set(tickIdx)
-							jumpTo(ent)
-							closeOverlays()
-						})
-						tickHit.Children(func() {
-							ui.Box().Label("Rail tick "+ent.MessageID).Style(
-								s.Height(2),
-								s.Radius(1),
-								s.Dynamic(func() s.Attr {
-									anim := railTickMotionAttr
-									if railKeyStep.Get() {
-										anim = s.Of()
-									}
-									exp := railExpanded.Get()
-									cur := focusedIdx.Get()
-									hov := hoveredIdx.Get()
-									active := tickIdx == cur || (hov >= 0 && tickIdx == hov)
-									if exp {
-										if active {
-											return s.Of(anim, s.Width(20), s.Background(ct.FgBase))
-										}
-										return s.Of(anim, s.Width(12), s.Background(ct.FgBase.Alpha(0.50)))
-									}
+						cancelClose()
+						railKeyStep.Set(false)
+						hoveredIdx.Set(tickIdx)
+						longMode := isLongRail(len(outline.Peek()))
+						openOverlay(longMode)
+						if longMode {
+							syncJumpListToOutlineIdx(tickIdx)
+						}
+					})
+					tickHit.OnClick(func() {
+						entries := outline.Peek()
+						if tickIdx < 0 || tickIdx >= len(entries) {
+							return
+						}
+						railKeyStep.Set(false)
+						focusedIdx.Set(tickIdx)
+						jumpTo(entries[tickIdx])
+						closeOverlays()
+					})
+					tickHit.Children(func() {
+						ui.Box().Label("Rail tick "+it.msgID).Style(
+							tickBarStaticStyle,
+							s.Dynamic(func() s.Attr {
+								noAnim := railKeyStep.Get()
+								exp := railExpanded.Get()
+								active := focusedSel.Is(tickIdx) || hoveredSel.Is(tickIdx)
+								if exp {
 									if active {
-										return s.Of(anim, s.Width(10), s.Background(ct.FgBase.Alpha(0.30)))
+										if noAnim {
+											return tickStyleExpActive
+										}
+										return tickStyleExpActiveAnim
 									}
-									return s.Of(anim, s.Width(8), s.Background(ct.FgBase.Alpha(0.18)))
-								}),
-							)
-						})
-					}
+									if noAnim {
+										return tickStyleExpIdle
+									}
+									return tickStyleExpIdleAnim
+								}
+								if active {
+									if noAnim {
+										return tickStyleColActive
+									}
+									return tickStyleColActiveAnim
+								}
+								if noAnim {
+									return tickStyleColIdle
+								}
+								return tickStyleColIdleAnim
+							}),
+						)
+					})
 				})
 			})
 
@@ -1180,6 +1225,9 @@ func stripMarkdownForPreview(raw string) string {
 }
 
 func stripInlineMarkdownLinks(line string) string {
+	if strings.IndexByte(line, '[') < 0 {
+		return line
+	}
 	var b strings.Builder
 	b.Grow(len(line))
 	for i := 0; i < len(line); {

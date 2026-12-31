@@ -112,7 +112,7 @@ func readBoundedTextBytes(r io.Reader, knownTotal, limit int64) ([]byte, error) 
 		}
 	}
 	var buf bytes.Buffer
-	buf.Grow(initCap)
+	buf.Grow(initCap + bytes.MinRead)
 	if _, err := io.Copy(&buf, io.LimitReader(r, limit)); err != nil {
 		return nil, err
 	}

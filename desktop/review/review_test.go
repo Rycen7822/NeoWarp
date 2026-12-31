@@ -1163,3 +1163,48 @@ func TestToolChangesReuseDiffStateAndReleaseWithSummary(t *testing.T) {
 		t.Fatalf("SetToolSummaryCount(5): cards=%d summary=%d, want 0/5", len(st.ToolCards()), st.ToolSummaryCount())
 	}
 }
+
+func TestWorktreeDiffLazyMaterializeAndReuseUnchanged(t *testing.T) {
+	lim := git.DefaultSizeLimits()
+	lim.AutoCollapseLines = 3
+	st := NewPanelState("/workspace/repo", campbellTokens(), lim)
+
+	small := workspace.FileDiff{
+		Path:      "small.go",
+		Additions: 1,
+		Deletions: 1,
+		Patch:     "--- a/small.go\n+++ b/small.go\n@@ -1,2 +1,2 @@\n-a\n+b\n",
+	}
+	large := workspace.FileDiff{
+		Path:      "large.go",
+		Additions: 4,
+		Deletions: 4,
+		Patch:     "--- a/large.go\n+++ b/large.go\n@@ -1,4 +1,4 @@\n-1\n-2\n-3\n-4\n+a\n+b\n+c\n+d\n",
+	}
+
+	st.SetWorktreeDiffs([]workspace.FileDiff{small, large})
+	if st.worktree.cards[0].diffState == nil {
+		t.Fatal("expanded worktree card should materialize DiffState eagerly")
+	}
+	if st.worktree.cards[1].diffState != nil {
+		t.Fatal("auto-collapsed worktree card should defer DiffState until expanded or queried")
+	}
+
+	smallDS := st.CardDiffState(ViewWorktreeTruth, "wt:small.go")
+	largeModified := large
+	largeModified.Patch += "+e\n"
+	largeModified.Additions = 5
+	st.SetWorktreeDiffs([]workspace.FileDiff{small, largeModified})
+	if st.CardDiffState(ViewWorktreeTruth, "wt:small.go") != smallDS {
+		t.Fatal("unchanged worktree card must reuse existing DiffState pointer")
+	}
+	if st.worktree.cards[1].diffState != nil {
+		t.Fatal("modified auto-collapsed card should remain lazy until expanded")
+	}
+	if !st.ToggleCard("wt:large.go") {
+		t.Fatal("expected ToggleCard to expand auto-collapsed card")
+	}
+	if st.worktree.cards[1].diffState == nil {
+		t.Fatal("expanding auto-collapsed card must materialize DiffState")
+	}
+}

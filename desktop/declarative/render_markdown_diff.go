@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/mathview"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -24,11 +25,51 @@ const (
 	FlatDiffSeparatorHeight float32 = 24
 )
 
+type diffEditorThemeCacheKey struct {
+	palette theme.DerivedPalette
+	ruler   theme.LayoutRuler
+	uiFam   string
+	uiSize  float32
+}
+
+type markdownThemeCacheKey struct {
+	palette theme.DerivedPalette
+	uiFam   string
+	uiSize  float32
+	termFam string
+	termLH  float32
+}
+
+var (
+	declThemeCacheMu     sync.RWMutex
+	diffEditorThemeCache = make(map[diffEditorThemeCacheKey]editor.Theme, 8)
+	markdownThemeCache   = make(map[markdownThemeCacheKey]markdown.Theme, 8)
+)
+
 func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 	t := kit.ResolveTokens(tokens)
 	p := t.Palette
 	uiFont := kit.NormalizeUIFont(t.UIFont)
 	termFont := kit.NormalizeTerminalFont(t.TerminalFont)
+
+	key := markdownThemeCacheKey{
+		palette: p,
+		uiFam:   uiFont.Family,
+		uiSize:  uiFont.Size,
+		termFam: termFont.Family,
+		termLH:  termFont.LineHeight,
+	}
+	declThemeCacheMu.RLock()
+	if cached, ok := markdownThemeCache[key]; ok {
+		declThemeCacheMu.RUnlock()
+		cp := cached
+		if cached.CodeColors != nil {
+			ccCopy := *cached.CodeColors
+			cp.CodeColors = &ccCopy
+		}
+		return &cp
+	}
+	declThemeCacheMu.RUnlock()
 
 	codeBg := p.Surface1
 	codeCol := func(c theme.RGBA) s.Color {
@@ -104,6 +145,15 @@ func BuildMarkdownTheme(tokens kit.Tokens) *markdown.Theme {
 		Mark:                kit.Color(p.AccentOverlay),
 		Checkbox:            accentCol,
 	}
+	declThemeCacheMu.Lock()
+	if len(markdownThemeCache) >= 16 {
+		clear(markdownThemeCache)
+	}
+	stored := *mt
+	ccStored := *cc
+	stored.CodeColors = &ccStored
+	markdownThemeCache[key] = stored
+	declThemeCacheMu.Unlock()
 	return mt
 }
 
@@ -167,7 +217,13 @@ func renderMarkdownView(rc RenderContext) ui.Element {
 				s.Width(s.Fill),
 			)
 			ui.Dynamic(func() {
-				_ = streamBuf.VersionSignal().Get()
+				if sig := streamBuf.DowngradeVersionSignal(); sig != nil {
+					if sig.Get() == 0 {
+						return
+					}
+				} else {
+					_ = streamBuf.VersionSignal().Get()
+				}
 				segs := streamBuf.Segments()
 				for i, seg := range segs {
 					if seg.Kind == SegmentPlainDowngraded {
@@ -236,6 +292,20 @@ func renderDowngradedPlainSegment(t kit.Tokens, seg MarkdownSegment, idx int) {
 
 func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	t := kit.ResolveTokens(tokens)
+	key := diffEditorThemeCacheKey{
+		palette: t.Palette,
+		ruler:   t.Ruler,
+		uiFam:   t.UIFont.Family,
+		uiSize:  t.UIFont.Size,
+	}
+	declThemeCacheMu.RLock()
+	if cached, ok := diffEditorThemeCache[key]; ok {
+		declThemeCacheMu.RUnlock()
+		cp := cached
+		return &cp
+	}
+	declThemeCacheMu.RUnlock()
+
 	dp := kit.ResolveDiffPalette(t)
 
 	uiTheme := theme.ToUIThemeWithRuler(t.Palette, t.Ruler)
@@ -244,6 +314,13 @@ func BuildDiffEditorTheme(tokens kit.Tokens) *editor.Theme {
 	et := theme.ToDiffEditorTheme(t.Palette, uiTheme)
 	et.Added = kit.Color(dp.AddedInline)
 	et.Deleted = kit.Color(dp.RemovedInline)
+
+	declThemeCacheMu.Lock()
+	if len(diffEditorThemeCache) >= 16 {
+		clear(diffEditorThemeCache)
+	}
+	diffEditorThemeCache[key] = *et
+	declThemeCacheMu.Unlock()
 	return et
 }
 
@@ -481,16 +558,13 @@ func parseHunkHeaderMeta(raw string) (section string, startLine int) {
 	}
 	rangePart := strings.TrimSpace(rest[:end])
 	section = strings.TrimSpace(rest[end+2:])
-	for _, tok := range strings.Fields(rangePart) {
-		if strings.HasPrefix(tok, "+") {
-			numStr := tok[1:]
-			if comma := strings.IndexByte(numStr, ','); comma >= 0 {
-				numStr = numStr[:comma]
-			}
-			if n, err := strconv.Atoi(numStr); err == nil && n > 0 {
-				startLine = n
-			}
-			break
+	if plusIdx := strings.IndexByte(rangePart, '+'); plusIdx >= 0 {
+		numPart := rangePart[plusIdx+1:]
+		if endNum := strings.IndexAny(numPart, ", \t"); endNum >= 0 {
+			numPart = numPart[:endNum]
+		}
+		if n, err := strconv.Atoi(numPart); err == nil && n > 0 {
+			startLine = n
 		}
 	}
 	return section, startLine
@@ -503,6 +577,36 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 	r := t.Ruler
 	sepW := float32(r.PanelSeparatorWidth)
 	captionSize := max(kit.CompactFontSize(t.UIFont), 11.5)
+	bgAttr := s.Background(kit.ChatSurface(p))
+	hoverAttr := s.Hover(s.Background(kit.ChatSurfaceHover(p)))
+	borderColAttr := s.BorderColor(kit.Color(p.Outline))
+	iconColAttr := s.TextColor(kit.Color(p.TextHint))
+	textStyleAttr := s.Of(
+		kit.ApplyUIFont(t.UIFont),
+		s.FontSize(captionSize),
+		kit.TabularStyle(),
+		s.TextColor(kit.Color(p.TextSub)),
+		s.SingleLine(true),
+	)
+	iconBoxAttr := s.Of(
+		s.Width(28),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		iconColAttr,
+		s.NoShrink(true),
+	)
+	barBaseAttr := s.Of(
+		s.Grow(1),
+		s.MinHeight(FlatDiffSeparatorHeight),
+		s.Height(s.Fill),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(0, 10),
+		bgAttr,
+		borderColAttr,
+	)
+	barExpandAttr := s.Of(s.Cursor(s.CursorPointer), hoverAttr)
+	nextDiffLabel := t.T(i18n.KeyReviewNextDiffChange)
 
 	return func(sep ui.Element, ds *editor.DiffSeparator) {
 		hdr := strings.TrimSpace(ds.Header)
@@ -527,49 +631,24 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 					label += "  \u00b7  " + section
 				}
 			} else {
-				label = t.T(i18n.KeyReviewNextDiffChange)
+				label = nextDiffLabel
 				if section != "" {
 					label += "  \u00b7  " + section
 				} else if startLine > 0 {
-					label += fmt.Sprintf("  \u00b7  L%d", startLine)
+					label += "  \u00b7  L" + strconv.Itoa(startLine)
 				}
 			}
 		}
 		sep.Label(label)
-		bar := ui.Row().Style(
-			s.Grow(1),
-			s.MinHeight(FlatDiffSeparatorHeight),
-			s.Height(s.Fill),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(0, 10),
-			s.Background(kit.ChatSurface(p)),
-			s.BorderWidth(topBorder, 0, sepW, 0),
-			s.BorderColor(kit.Color(p.Outline)),
-		)
+		bar := ui.Row().Style(barBaseAttr, s.BorderWidth(topBorder, 0, sepW, 0))
 		if expandable {
-			bar.Style(
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
-			).OnClick(ds.ExpandAll)
+			bar.Style(barExpandAttr).OnClick(ds.ExpandAll)
 		}
 		bar.Children(func() {
-			ui.Box().Style(
-				s.Width(28),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-				s.TextColor(kit.Color(p.TextHint)),
-				s.NoShrink(true),
-			).Children(func() {
+			ui.Box().Style(iconBoxAttr).Children(func() {
 				icons.Render(icons.ChevronDown, 11)
 			})
-			ui.Text(label).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(captionSize),
-				kit.TabularStyle(),
-				s.TextColor(kit.Color(p.TextSub)),
-				s.SingleLine(true),
-			)
+			ui.Text(label).Style(textStyleAttr)
 		})
 	}
 }
@@ -580,27 +659,29 @@ func ParseUnifiedPatchForDisplay(filePath, patch string) (editor.FilePatch, bool
 	if strings.TrimSpace(patch) == "" {
 		return editor.FilePatch{}, false
 	}
-	if files, err := editor.ParsePatch(patch); err == nil && len(files) > 0 {
-		fp := files[0]
-		if len(files) > 1 {
-			total := 0
-			for _, f := range files {
-				total += len(f.Hunks)
+	if !strings.Contains(patch, "\n... [") {
+		if files, err := editor.ParsePatch(patch); err == nil && len(files) > 0 {
+			fp := files[0]
+			if len(files) > 1 {
+				total := 0
+				for _, f := range files {
+					total += len(f.Hunks)
+				}
+				merged := make([]editor.PatchHunk, 0, total)
+				for _, f := range files {
+					merged = append(merged, f.Hunks...)
+				}
+				fp.Hunks = merged
 			}
-			merged := make([]editor.PatchHunk, 0, total)
-			for _, f := range files {
-				merged = append(merged, f.Hunks...)
+			if len(fp.Hunks) > 0 {
+				if fp.NewName == "" {
+					fp.NewName = filePath
+				}
+				if fp.OldName == "" {
+					fp.OldName = filePath
+				}
+				return fp, true
 			}
-			fp.Hunks = merged
-		}
-		if len(fp.Hunks) > 0 {
-			if fp.NewName == "" {
-				fp.NewName = filePath
-			}
-			if fp.OldName == "" {
-				fp.OldName = filePath
-			}
-			return fp, true
 		}
 	}
 	return parseLenientUnifiedPatch(filePath, patch)
@@ -652,23 +733,30 @@ func parseLenientUnifiedPatch(path, unified string) (editor.FilePatch, bool) {
 		hasExplicitStart = false
 	}
 
-	rawLines := strings.Split(unified, "\n")
-	if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
-		rawLines = rawLines[:len(rawLines)-1]
+	rest := unified
+	if strings.HasSuffix(rest, "\n") {
+		rest = rest[:len(rest)-1]
 	}
-	for _, raw := range rawLines {
+	for {
+		var raw string
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			raw = rest
+		} else {
+			raw = rest[:nl]
+		}
 		line := strings.TrimSuffix(raw, "\r")
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
 			flush()
-			continue
+			goto nextLine
 		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
 			if len(curLines) == 0 {
-				continue
+				goto nextLine
 			}
 			flush()
-			continue
+			goto nextLine
 		case strings.HasPrefix(line, "@@"):
 			flush()
 			if os, ns, sec, ok := parseSimpleHunkHeader(line); ok {
@@ -676,21 +764,25 @@ func parseLenientUnifiedPatch(path, unified string) (editor.FilePatch, bool) {
 			} else {
 				curSection = strings.TrimSpace(strings.Trim(line, "@"))
 			}
-			continue
+			goto nextLine
 		case strings.HasPrefix(trimmed, "... [") && strings.HasSuffix(trimmed, "] ..."):
 			flush()
 			curSection = strings.TrimSpace(strings.Trim(trimmed, ". "))
-			continue
+			goto nextLine
 		}
 		switch {
-		case strings.HasPrefix(line, "+"), strings.HasPrefix(line, "-"),
-			strings.HasPrefix(line, " "), strings.HasPrefix(line, `\`):
+		case len(line) > 0 && (line[0] == '+' || line[0] == '-' || line[0] == ' ' || line[0] == '\\'):
 			curLines = append(curLines, line)
 		case line == "":
 			if len(curLines) > 0 {
 				curLines = append(curLines, " ")
 			}
 		}
+	nextLine:
+		if nl < 0 {
+			break
+		}
+		rest = rest[nl+1:]
 	}
 	flush()
 	if len(fp.Hunks) == 0 {
@@ -707,12 +799,20 @@ func parseSimpleHunkHeader(header string) (oldStart, newStart int, section strin
 	if end < 0 {
 		return 0, 0, "", false
 	}
-	parts := strings.Fields(header[3 : 3+end])
-	if len(parts) < 2 || !strings.HasPrefix(parts[0], "-") || !strings.HasPrefix(parts[1], "+") {
+	body := strings.TrimSpace(header[3 : 3+end])
+	p0, rem, found := strings.Cut(body, " ")
+	if !found {
 		return 0, 0, "", false
 	}
-	oStr, _, _ := strings.Cut(parts[0][1:], ",")
-	nStr, _, _ := strings.Cut(parts[1][1:], ",")
+	p1 := strings.TrimLeft(rem, " \t")
+	if sp := strings.IndexAny(p1, " \t"); sp >= 0 {
+		p1 = p1[:sp]
+	}
+	if !strings.HasPrefix(p0, "-") || !strings.HasPrefix(p1, "+") {
+		return 0, 0, "", false
+	}
+	oStr, _, _ := strings.Cut(p0[1:], ",")
+	nStr, _, _ := strings.Cut(p1[1:], ",")
 	o, errO := strconv.Atoi(oStr)
 	n, errN := strconv.Atoi(nStr)
 	if errO != nil || errN != nil {

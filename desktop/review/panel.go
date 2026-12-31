@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/core/workspace/git"
@@ -139,18 +140,23 @@ func renderReviewHeader(state *PanelState, props PanelProps) {
 
 		ui.Spacer()
 
-		ui.Dynamic(func() {
-			_ = state.revision.Get()
+		anyExpandedMemo := ui.NewMemo(func() bool {
+			_ = state.cardsRev.Get()
 			mode := state.viewMode.Get()
-			wrap := state.wrapLines.Get()
-			t := state.tokens
-
-			anyExpanded := false
 			for _, c := range state.cardsForMode(mode) {
 				if c.expanded.Get() {
-					anyExpanded = true
+					return true
 				}
 			}
+			return false
+		})
+
+		ui.Dynamic(func() {
+			_ = state.themeRev.Get()
+			wrap := state.wrapLines.Get()
+			anyExpanded := anyExpandedMemo.Get()
+			t := state.tokens
+
 			foldIcon := icons.ExpandAll
 			if anyExpanded {
 				foldIcon = icons.CollapseAll
@@ -592,19 +598,16 @@ func renderStatusBanner(state *PanelState) {
 }
 
 func renderCardList(state *PanelState, props PanelProps) {
-	ui.Column().Label("Review card list").Style(s.Dynamic(func() s.Attr {
-		_ = state.revision.Get()
-		return s.Of(
-			s.Grow(1),
-			s.Width(s.Fill),
-			s.MinHeight(0),
-			s.Padding(0, 0, 12, 0),
-			s.Gap(0),
-			s.Overflow(s.Scroll),
-		)
-	})).Children(func() {
-		cardKeys := func() []renderedCardKey {
-			_ = state.revision.Get()
+	ui.Column().Label("Review card list").Style(
+		s.Grow(1),
+		s.Width(s.Fill),
+		s.MinHeight(0),
+		s.Padding(0, 0, 12, 0),
+		s.Gap(0),
+		s.Overflow(s.Scroll),
+	).Children(func() {
+		cardKeys := ui.NewMemoFunc(func() []renderedCardKey {
+			_ = state.cardsRev.Get()
 			mode := state.viewMode.Get()
 			cards := state.cardsForMode(mode)
 			keys := make([]renderedCardKey, len(cards))
@@ -612,7 +615,7 @@ func renderCardList(state *PanelState, props PanelProps) {
 				keys[i] = renderedCardKey{id: c.id, mode: mode}
 			}
 			return keys
-		}
+		}, slices.Equal)
 
 		ui.For(cardKeys, func(k renderedCardKey) renderedCardKey { return k }, func(k renderedCardKey) {
 			renderFileCard(state, props, k)
@@ -621,9 +624,13 @@ func renderCardList(state *PanelState, props PanelProps) {
 }
 
 func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
+	cardMemo := ui.NewMemo(func() *reviewCard {
+		_ = state.cardsRev.Get()
+		return state.findCard(key.mode, key.id)
+	})
 	ui.Dynamic(func() {
-		_ = state.revision.Get()
-		card := state.findCard(key.mode, key.id)
+		_ = state.themeRev.Get()
+		card := cardMemo.Get()
 		if card == nil {
 			return
 		}
@@ -671,7 +678,8 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 				return kit.CollapseMotion()
 			})
 			ui.Show(card.expanded, func() {
-				if !card.renderable || card.diffState == nil {
+				ds := state.ensureCardDiffState(card)
+				if !card.renderable || ds == nil {
 					ui.Row().Label("Card notice "+labelKey).Style(
 						s.Width(s.Fill),
 						s.Padding(10, 12),
@@ -695,7 +703,7 @@ func renderFileCard(state *PanelState, props PanelProps, key renderedCardKey) {
 					s.BorderColor(kit.Color(p.Outline)),
 					collapseAttr,
 				).Children(func() {
-					editor.DiffView(card.diffState).Style(
+					editor.DiffView(ds).Style(
 						s.Width(s.Fill),
 						s.MinWidth(0),
 					)

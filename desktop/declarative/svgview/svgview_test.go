@@ -385,3 +385,33 @@ func TestViewInlineCtrlWheelZoomDragAndReset(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestParseAndPrepareCacheBoundedAndIsolated(t *testing.T) {
+	raw := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><script>x()</script><rect width="10" height="10"/></svg>`
+	p1 := ParseAndPrepare(raw)
+	if p1.ParseErr != nil || p1.Doc == nil || len(p1.Warnings) == 0 {
+		t.Fatalf("unexpected initial ParseAndPrepare: err=%v warnings=%v", p1.ParseErr, p1.Warnings)
+	}
+	origWarn := p1.Warnings[0]
+	p1.Warnings[0] = "mutated"
+
+	p2 := ParseAndPrepare(raw)
+	if p2.Doc != p1.Doc {
+		t.Fatal("expected cached ParseAndPrepare hit to reuse immutable *ui.SVG doc")
+	}
+	if len(p2.Warnings) == 0 || p2.Warnings[0] != origWarn {
+		t.Fatalf("mutating returned Warnings slice corrupted cache: got %v, want %q", p2.Warnings, origWarn)
+	}
+
+	for i := range maxPreparedSVGCacheEntries + 8 {
+		pad := strings.Repeat(" ", i+1)
+		_ = ParseAndPrepare(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">` + pad + `<rect width="5" height="5"/></svg>`)
+	}
+	preparedSVGCacheMu.Lock()
+	n := preparedSVGCacheOrder.Len()
+	b := preparedSVGCacheBytes
+	preparedSVGCacheMu.Unlock()
+	if n > maxPreparedSVGCacheEntries || b > maxPreparedSVGCacheBytes {
+		t.Fatalf("SVG cache exceeded bounds: entries=%d/%d bytes=%d/%d", n, maxPreparedSVGCacheEntries, b, maxPreparedSVGCacheBytes)
+	}
+}

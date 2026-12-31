@@ -3632,3 +3632,26 @@ func TestAskQuestionToolBlockDisplayStatsAndDrawer(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestIdleActivityLineAndHiddenWindowStopAnimFrames(t *testing.T) {
+	toks := testChatTokens()
+	st := NewSessionState("s-idle-anim", "IdleAnim")
+	st.ActivityLine.Set("Waiting for review")
+	st.Busy.Set(false)
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: toks, State: st, Actions: &CallbackActions{}})
+	}, 720, 480)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("Waiting for review") {
+		t.Fatalf("expected explicit idle activity line to render, texts=%v", tt.Texts())
+	}
+	st.Busy.Set(true)
+	tt.Frame()
+	tt.SetWindowHidden(true)
+	tt.Frame()
+	tt.SetWindowHidden(false)
+	tt.Frame()
+	assertReactiveClean(t, tt)
+}

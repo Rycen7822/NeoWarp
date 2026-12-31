@@ -185,7 +185,8 @@ func openChatFileFromClick(actions ChatActions, path string, line int) {
 // HandleMarkdownLink opens file links in Preview on plain click or via the OS default app on Ctrl/Cmd+Click.
 func HandleMarkdownLink(actions ChatActions, dest string) {
 	trimmed := strings.TrimSpace(dest)
-	if strings.HasPrefix(strings.ToLower(trimmed), "sidecar://swarm/") {
+	const swarmPrefix = "sidecar://swarm/"
+	if len(trimmed) >= len(swarmPrefix) && strings.EqualFold(trimmed[:len(swarmPrefix)], swarmPrefix) {
 		if actions != nil {
 			actions.OpenSwarmPanel()
 		}

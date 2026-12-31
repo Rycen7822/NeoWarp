@@ -216,6 +216,7 @@ func DecodeBoundedImageFile(
 	}
 	defer f.Close()
 
+	var hintSize int64
 	if info, statErr := f.Stat(); statErr == nil {
 		if info.IsDir() {
 			return nil, fmt.Errorf("%w: %q is a directory", ErrCorruptImage, nativePath)
@@ -226,12 +227,17 @@ func DecodeBoundedImageFile(
 				ErrImageFileTooLarge, info.Size(), lim.MaxFileBytes,
 			)
 		}
+		hintSize = info.Size()
 	}
 
-	data, err := io.ReadAll(io.LimitReader(f, lim.MaxFileBytes+1))
-	if err != nil {
+	var buf bytes.Buffer
+	if hintSize > 0 {
+		buf.Grow(int(hintSize) + bytes.MinRead)
+	}
+	if _, err := io.Copy(&buf, io.LimitReader(f, lim.MaxFileBytes+1)); err != nil {
 		return nil, err
 	}
+	data := buf.Bytes()
 	if int64(len(data)) > lim.MaxFileBytes {
 		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrImageFileTooLarge, lim.MaxFileBytes)
 	}

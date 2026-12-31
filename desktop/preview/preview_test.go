@@ -1359,3 +1359,42 @@ func TestResolveLinkFileURIPercentEncodingNoDoubleUnescape(t *testing.T) {
 		t.Fatalf("encoded shell metachar err = %v, want ErrUnsafeLink", err)
 	}
 }
+
+func TestPreviewReleasesEditorBufferOnModeSwitch(t *testing.T) {
+	ps := NewPanelState(PanelConfig{Tokens: testTokens()})
+	textLink := ResolvedLink{
+		Host:       workspace.Host{Kind: workspace.HostLocal, ID: "local"},
+		HostPath:   "notes.txt",
+		NativePath: "notes.txt",
+		Kind:       TargetText,
+	}
+	payload := []byte(strings.Repeat("preview buffer content\n", 200))
+	if err := ps.OpenTextBytes(textLink, payload, int64(len(payload))); err != nil {
+		t.Fatalf("OpenTextBytes: %v", err)
+	}
+	if ps.EditorState().Buffer.Len() == 0 {
+		t.Fatal("expected text buffer populated in ModeText")
+	}
+
+	csvLink := ResolvedLink{
+		Host:       workspace.Host{Kind: workspace.HostLocal, ID: "local"},
+		HostPath:   "data.csv",
+		NativePath: "data.csv",
+		Kind:       TargetTabular,
+	}
+	if err := ps.OpenTabularBytes(context.Background(), csvLink, []byte("a,b\n1,2\n")); err != nil {
+		t.Fatalf("OpenTabularBytes: %v", err)
+	}
+	if got := ps.EditorState().Buffer.Len(); got != 0 {
+		t.Fatalf("editor buffer len after switching to ModeTabular = %d, want 0", got)
+	}
+
+	ps.SetShowRawSource(true)
+	if ps.EditorState().Buffer.Len() == 0 {
+		t.Fatal("expected raw source loaded into editor buffer when ShowRawSource=true")
+	}
+	ps.SetShowRawSource(false)
+	if got := ps.EditorState().Buffer.Len(); got != 0 {
+		t.Fatalf("editor buffer len after hiding raw source = %d, want 0", got)
+	}
+}

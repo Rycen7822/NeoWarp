@@ -460,6 +460,7 @@ func (ps *PanelState) startImageDecode(
 	ps.displayBytes = 0
 	ps.mu.Unlock()
 
+	ps.resetEditorBuffer()
 	ps.publishFullSignals(ModeLoading, displayPath(link), "Loading...", false, nil)
 
 	go func() {
@@ -578,6 +579,19 @@ func (ps *PanelState) postOrDeferUI(fn func()) {
 	}
 }
 
+func (ps *PanelState) resetEditorBuffer() {
+	if ps.editorState == nil {
+		return
+	}
+	ps.editorState.ReadOnly = true
+	ps.editorState.NoActiveLine = true
+	if ps.editorState.Buffer != nil && ps.editorState.Buffer.Len() > 0 {
+		ps.editorState.Buffer.SetLanguage(nil)
+		ps.editorState.Buffer.Reset("")
+		ps.editorState.Buffer.ClearHistory()
+	}
+}
+
 // ClearPreview cancels any decode, releases pixel buffers and LSP refs, and resets to ModeEmpty without invoking OnClose.
 func (ps *PanelState) ClearPreview() {
 	ps.releaseLSP()
@@ -593,11 +607,7 @@ func (ps *PanelState) ClearPreview() {
 	ps.previewErr = nil
 	ps.mu.Unlock()
 
-	ps.editorState.ReadOnly = true
-	ps.editorState.NoActiveLine = true
-	ps.editorState.Buffer.SetLanguage(nil)
-	ps.editorState.Buffer.Reset("")
-	ps.editorState.Buffer.ClearHistory()
+	ps.resetEditorBuffer()
 	ps.dataShowRawSig.Set(false)
 	ps.publishFullSignals(ModeEmpty, "", "", false, nil)
 }
@@ -668,6 +678,7 @@ func (ps *PanelState) setError(link ResolvedLink, pErr *PreviewError) {
 	ps.displayBytes = 0
 	ps.mu.Unlock()
 
+	ps.resetEditorBuffer()
 	ps.publishFullSignals(ModeError, displayPath(link), "", false, pErr)
 }
 
