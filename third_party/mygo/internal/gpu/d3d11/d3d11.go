@@ -418,15 +418,16 @@ type Renderer struct {
 	instBuf        uintptr
 	instCap        int
 
-	mask, color    texture
-	images         map[uint64]*texture
-	video          videoState
-	frame          uint64
-	swept          uint64 // the frame of the last sweep
-	frameTime      time.Time
-	lastBackdropAt time.Time
-	lastBlurAt     time.Time
-	lastSweepAt    time.Time
+	mask, color      texture
+	images           map[uint64]*texture
+	video            videoState
+	frame            uint64
+	swept            uint64 // the frame of the last sweep
+	frameTime        time.Time
+	lastBackdropAt   time.Time
+	lastBlurAt       time.Time
+	lastSweepAt      time.Time
+	lastActiveTrimAt time.Time
 	// canvases are the textures canvases are drawn into, and drawing the
 	// render target drawn into now: the back buffer's, or a canvas's.
 	canvases map[uint64]*canvasTexture
@@ -2201,6 +2202,7 @@ var (
 	idleTrimDelay        = 8 * time.Second
 	idleImageTTL         = 15 * time.Second
 	idleAtlasShrinkDelay = 30 * time.Second
+	activeTrimInterval   = 30 * time.Second
 )
 
 func (r *Renderer) now() time.Time {
@@ -2293,6 +2295,27 @@ func (r *Renderer) noteRendered() {
 	}
 	if !r.idle.armed && r.post != nil && !r.released {
 		r.armIdleTrim(idleTrimDelay)
+	}
+	r.trimActive(r.now())
+}
+
+// trimActive reclaims GC'd image textures and stale transient targets during
+// continuous active rendering when idle-trim timers never expire.
+func (r *Renderer) trimActive(now time.Time) {
+	if r.released || r.device == 0 || r.aside != "" {
+		return
+	}
+	if r.lastActiveTrimAt.IsZero() {
+		r.lastActiveTrimAt = now
+		return
+	}
+	if now.Sub(r.lastActiveTrimAt) < activeTrimInterval {
+		return
+	}
+	r.lastActiveTrimAt = now
+	r.TrimIdleImages()
+	if r.hasStaleTransients(now) && r.dropStaleTransients(now) && r.ctx != 0 {
+		ctxCall(r.ctx, ctxFlush)
 	}
 }
 
@@ -2457,6 +2480,7 @@ func (r *Renderer) trimIdle() {
 		return
 	}
 	r.trimGPU()
+	r.lastActiveTrimAt = time.Now()
 	text.Shared().TrimIdle()
 	r.trimDriver()
 }
@@ -2476,6 +2500,7 @@ func (r *Renderer) SetOccluded(occluded bool) {
 	r.idle.trimmed = true
 	r.idle.atlasShrunk = true
 	r.trimGPU()
+	r.lastActiveTrimAt = time.Now()
 	if allQuiet {
 		r.shrinkLargeAtlases()
 	}
@@ -2483,28 +2508,8 @@ func (r *Renderer) SetOccluded(occluded bool) {
 	r.trimDriver()
 }
 
-// sweep frees the textures of images no frame drew for a while, and
-// those of canvases gone, or transient and not drawn this frame.
-func (r *Renderer) sweep() {
-	now := r.now()
+func (r *Renderer) dropStaleTransients(now time.Time) bool {
 	freed := false
-	for id, t := range r.images {
-		staleTime := t.lastFrame != r.frame && !t.lastUsedAt.IsZero() && now.Sub(t.lastUsedAt) >= idleImageTTL
-		collected := t.chroma == nil && t.source.Value() == nil
-		if r.frame-t.lastFrame > 240 || staleTime || collected {
-			freeTexture(t)
-			delete(r.images, id)
-			freed = true
-		}
-	}
-	r.sweepShared(false)
-	for id, t := range r.canvases {
-		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
-			freeCanvas(t)
-			delete(r.canvases, id)
-			freed = true
-		}
-	}
 	if (r.backdrop[0].tex != 0 || r.backdrop[1].tex != 0 || r.grab.tex != 0) &&
 		(r.lastBackdropAt.IsZero() || now.Sub(r.lastBackdropAt) >= idleTrimDelay) {
 		for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1]} {
@@ -2531,6 +2536,34 @@ func (r *Renderer) sweep() {
 			free(&t.tex)
 			*t = texture{}
 		}
+		freed = true
+	}
+	return freed
+}
+
+// sweep frees the textures of images no frame drew for a while, and
+// those of canvases gone, or transient and not drawn this frame.
+func (r *Renderer) sweep() {
+	now := r.now()
+	freed := false
+	for id, t := range r.images {
+		staleTime := t.lastFrame != r.frame && !t.lastUsedAt.IsZero() && now.Sub(t.lastUsedAt) >= idleImageTTL
+		collected := t.chroma == nil && t.source.Value() == nil
+		if r.frame-t.lastFrame > 240 || staleTime || collected {
+			freeTexture(t)
+			delete(r.images, id)
+			freed = true
+		}
+	}
+	r.sweepShared(false)
+	for id, t := range r.canvases {
+		if c := t.canvas.Value(); c == nil || c.Transient && t.lastFrame != r.frame {
+			freeCanvas(t)
+			delete(r.canvases, id)
+			freed = true
+		}
+	}
+	if r.dropStaleTransients(now) {
 		freed = true
 	}
 	if freed {

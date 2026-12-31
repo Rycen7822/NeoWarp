@@ -309,3 +309,135 @@ func TestSweepReclaimsStaleTargetsAndOffscreenImagesDuringLowRateRepaints(t *tes
 	}
 	runtime.KeepAlive(img)
 }
+
+func TestActiveTrimReclaimsCollectedImagesAndStaleTargetsUnderContinuousFrames(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prevTrim, prevActive, prevImg := idleTrimDelay, activeTrimInterval, idleImageTTL
+	idleTrimDelay = 20 * time.Millisecond
+	activeTrimInterval = 25 * time.Millisecond
+	idleImageTTL = time.Hour
+	t.Cleanup(func() {
+		idleTrimDelay = prevTrim
+		activeTrimInterval = prevActive
+		idleImageTTL = prevImg
+	})
+
+	r, err := New(hiddenWindow(t, 64, 64))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	posted := make(chan func(), 16)
+	r.SetPost(func(fn func()) { posted <- fn })
+
+	sys := text.Shared()
+	live := scene.NewImageRGBA(16, 16, make([]byte, 16*16*4))
+	stale := scene.NewImageRGBA(16, 16, make([]byte, 16*16*4))
+	liveID, staleID := live.ID(), stale.ID()
+	if r.imageView(live) == 0 || r.imageView(stale) == 0 {
+		t.Fatal("could not upload test images")
+	}
+	liveTex := r.images[liveID]
+	staleWeak := weak.Make(stale)
+	stale = nil
+	runtime.GC()
+	if staleWeak.Value() != nil {
+		t.Fatal("renderer texture cache retained collected image")
+	}
+
+	if err := r.newTarget(&r.grab, 32, 32, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.backdrop[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.blurTmp[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	r.lastBackdropAt = start
+	r.lastBlurAt = start
+	// Keep show()'s timed sweep suppressed so active-frame trim is exercised directly.
+	r.lastSweepAt = start.Add(time.Hour)
+
+	s := &scene.Scene{
+		Width:      64,
+		Height:     64,
+		MaskAtlas:  sys.MaskAtlas,
+		ColorAtlas: sys.ColorAtlas,
+	}
+	for i := 0; i < 8; i++ {
+		s.Clear = scene.Color{R: uint8(i * 20), G: 10, B: 20, A: 255}
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			select {
+			case fn := <-posted:
+				fn()
+			default:
+				goto drained
+			}
+		}
+	drained:
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if r.idle.trimmed {
+		t.Fatal("idle trim unexpectedly ran during continuous active frames")
+	}
+	if r.images[staleID] != nil {
+		t.Fatal("active trim did not release collected image texture")
+	}
+	if r.images[liveID] != liveTex {
+		t.Fatal("active trim evicted live image texture")
+	}
+	if r.grab.tex != 0 || r.backdrop[0].tex != 0 || r.blurTmp[0].tex != 0 {
+		t.Fatalf("active trim kept stale transient targets: grab=%v backdrop=%v blur=%v",
+			r.grab.tex, r.backdrop[0].tex, r.blurTmp[0].tex)
+	}
+	if r.mask.tex == 0 || r.color.tex == 0 {
+		t.Fatal("active trim released active glyph atlas textures")
+	}
+	runtime.KeepAlive(live)
+}
+
+func TestActiveTrimPreservesFreshBackdropAndBlurTargets(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	prevTrim, prevActive := idleTrimDelay, activeTrimInterval
+	idleTrimDelay = 500 * time.Millisecond
+	activeTrimInterval = 15 * time.Millisecond
+	t.Cleanup(func() {
+		idleTrimDelay = prevTrim
+		activeTrimInterval = prevActive
+	})
+
+	r, err := New(hiddenWindow(t, 64, 64))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+
+	if err := r.newTarget(&r.grab, 32, 32, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.backdrop[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.newTarget(&r.blurTmp[0], 32, 32, true); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	r.lastBackdropAt = now
+	r.lastBlurAt = now
+	r.lastActiveTrimAt = now.Add(-activeTrimInterval)
+	r.trimActive(now)
+
+	if r.grab.tex == 0 || r.backdrop[0].tex == 0 || r.blurTmp[0].tex == 0 {
+		t.Fatalf("active trim dropped fresh transient targets: grab=%v backdrop=%v blur=%v",
+			r.grab.tex, r.backdrop[0].tex, r.blurTmp[0].tex)
+	}
+}
