@@ -2160,10 +2160,17 @@ func (s *Session) handleElicitationRequest(
 		RequiresUserInteraction: true,
 		Payload:                 params,
 	})
-	if err != nil || !dec.Allow || dec.Cancel {
+	if err != nil || dec.Cancel {
+		return map[string]any{"action": "cancel"}, nil
+	}
+	if !dec.Allow {
 		return map[string]any{"action": "decline"}, nil
 	}
-	return map[string]any{"action": "accept", "content": dec.FormResponse}, nil
+	content := dec.FormResponse
+	if content == nil {
+		content = map[string]any{}
+	}
+	return map[string]any{"action": "accept", "content": content}, nil
 }
 
 func pickAllowOnceOption(params json.RawMessage) string {

@@ -72,6 +72,10 @@ func ParseDelimited(raw string, maxRows int) (*TabularData, error) {
 	if len(raw) > MaxDelimitedBytes {
 		return nil, fmt.Errorf("%w (%d > %d)", ErrTabularTooLarge, len(raw), MaxDelimitedBytes)
 	}
+	if strings.ContainsRune(cleaned, '\r') {
+		cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+		cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+	}
 	if maxRows <= 0 {
 		maxRows = DefaultMaxTabularRows
 	}
@@ -153,17 +157,7 @@ func ParseDelimited(raw string, maxRows int) (*TabularData, error) {
 }
 
 func detectDelimiter(raw string) rune {
-	lines := make([]string, 0, 6)
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		lines = append(lines, trimmed)
-		if len(lines) >= 6 {
-			break
-		}
-	}
+	lines := collectLogicalCSVLines(raw, 6)
 	if len(lines) == 0 {
 		return ','
 	}
@@ -194,6 +188,39 @@ func detectDelimiter(raw string) rune {
 		}
 	}
 	return bestDelim
+}
+
+func collectLogicalCSVLines(raw string, limit int) []string {
+	lines := make([]string, 0, limit)
+	inQuotes := false
+	start := 0
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '"':
+			if inQuotes && i+1 < len(raw) && raw[i+1] == '"' {
+				i++
+				continue
+			}
+			inQuotes = !inQuotes
+		case '\n':
+			if inQuotes {
+				continue
+			}
+			if seg := strings.TrimSpace(raw[start:i]); seg != "" {
+				lines = append(lines, seg)
+				if len(lines) >= limit {
+					return lines
+				}
+			}
+			start = i + 1
+		}
+	}
+	if start < len(raw) && len(lines) < limit {
+		if seg := strings.TrimSpace(raw[start:]); seg != "" {
+			lines = append(lines, seg)
+		}
+	}
+	return lines
 }
 
 func countUnquotedRune(line string, target rune) int {

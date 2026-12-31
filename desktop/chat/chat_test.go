@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -3418,4 +3419,137 @@ func TestMCPToolBlockPresentationAndExpandableArgsOutput(t *testing.T) {
 		t.Fatalf("expected expanded MCP drawer to show args and output, texts=%v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestPromptCardElicitationOptionsWhenRequiredSecretAndEmptyFallback(t *testing.T) {
+	zhToks := testChatTokens()
+	zhToks.Locale = "zh-CN"
+
+	req := &PromptRequest{
+		ID:    "elicit-1",
+		Kind:  "form",
+		Title: "Factory Setup",
+		Questions: []PromptQuestion{
+			{
+				ID:           "q1",
+				Prompt:       "1. 工厂和 Bots 关系？",
+				Required:     true,
+				FreeText:     true,
+				OtherFieldID: "q1_other",
+				Options: []PromptOption{
+					{ID: "1", Label: "独立工厂", Recommended: true},
+					{ID: "2", Label: "嵌入 Bots"},
+				},
+			},
+			{
+				ID:       "q_extra",
+				Prompt:   "补充说明",
+				Required: true,
+				FreeText: true,
+				Secret:   true,
+				When:     []PromptWhenCondition{{Key: "q1", Op: "eq", Value: "2"}},
+			},
+			{
+				ID:      "q_bool",
+				Prompt:  "是否启用热备份？",
+				Type:    "boolean",
+				Default: true,
+				Options: []PromptOption{{ID: "true", Label: "True"}, {ID: "false", Label: "False"}},
+			},
+		},
+	}
+	cs := NewPromptCardState(req)
+	if !slices.Equal(cs.Selected["q_bool"], []string{"true"}) {
+		t.Fatalf("boolean default not pre-selected: %+v", cs.Selected)
+	}
+
+	var gotRes *PromptResolution
+	tt := ui.NewTester(func() {
+		RenderPromptCard(zhToks, cs, nil, func(res PromptResolution) {
+			cp := res
+			gotRes = &cp
+		})
+	}, 760, 420)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("独立工厂") || !tt.HasText("推荐") || !tt.HasText("第 1 / 2 题") {
+		t.Fatalf("expected 2 active questions (q_extra hidden by When) with option & badge, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Option 2 嵌入 Bots"); err != nil {
+		t.Fatalf("click option 2: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("第 2 / 3 题") || !tt.HasText("补充说明 *") {
+		t.Fatalf("selecting q1=2 must activate conditional required q_extra (step 2/3), texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Skip question"); err != nil {
+		t.Fatalf("step to boolean step 3/3: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("是") || !tt.HasText("否") {
+		t.Fatalf("boolean options must render localized zh Yes/No labels, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Submit answer"); err != nil {
+		t.Fatalf("click submit while required q_extra unanswered: %v", err)
+	}
+	tt.Frame()
+	if gotRes != nil || cs.StepIndex.Peek() != 1 {
+		t.Fatalf("submit with missing required q_extra must jump to step 1 without resolving: res=%+v step=%d",
+			gotRes, cs.StepIndex.Peek())
+	}
+
+	cs.CustomAnswers["q_extra"].Set("secret-note")
+	if err := tt.Click("Previous question"); err != nil {
+		t.Fatalf("back to q1: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Option 1 独立工厂"); err != nil {
+		t.Fatalf("switch back to option 1: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("第 2 / 2 题") {
+		t.Fatalf("switching q1=1 must hide q_extra again (2/2), texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Submit answer"); err != nil {
+		t.Fatalf("click submit on final step: %v", err)
+	}
+	tt.Frame()
+	if gotRes == nil || gotRes.Decision != "answer" || !slices.Equal(gotRes.Answers["q1"], []string{"1"}) {
+		t.Fatalf("unexpected resolved prompt: %+v", gotRes)
+	}
+	if _, leaked := gotRes.CustomAnswers["q_extra"]; leaked {
+		t.Fatalf("hidden conditional answer q_extra leaked into resolution: %+v", gotRes.CustomAnswers)
+	}
+	assertReactiveClean(t, tt)
+
+	urlReq := &PromptRequest{
+		ID:             "elicit-url",
+		Kind:           "form",
+		Title:          "External Auth",
+		Summary:        "Complete OAuth in browser",
+		CommandPreview: "https://github.com/login/device",
+	}
+	urlCS := NewPromptCardState(urlReq)
+	var urlRes *PromptResolution
+	ttURL := ui.NewTester(func() {
+		RenderPromptCard(zhToks, urlCS, nil, func(res PromptResolution) {
+			cp := res
+			urlRes = &cp
+		})
+	}, 640, 260)
+	defer ttURL.Close()
+	ttURL.Frame()
+	if !ttURL.HasText("https://github.com/login/device") {
+		t.Fatalf("URL-mode elicitation fallback must render URL, texts=%v", ttURL.Texts())
+	}
+	if err := ttURL.Click("Submit answer"); err != nil {
+		t.Fatalf("click continue on URL-mode elicitation: %v", err)
+	}
+	if urlRes == nil || urlRes.Decision != "answer" {
+		t.Fatalf("URL-mode elicitation continue resolution = %+v", urlRes)
+	}
+	assertReactiveClean(t, ttURL)
 }

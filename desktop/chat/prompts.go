@@ -19,13 +19,25 @@ type PromptOption struct {
 	Recommended bool
 }
 
+type PromptWhenCondition struct {
+	Key   string
+	Op    string
+	Value any
+}
+
 type PromptQuestion struct {
-	ID          string
-	Header      string
-	Prompt      string
-	MultiSelect bool
-	FreeText    bool
-	Options     []PromptOption
+	ID           string
+	Header       string
+	Prompt       string
+	Type         string
+	Required     bool
+	MultiSelect  bool
+	FreeText     bool
+	Secret       bool
+	OtherFieldID string
+	Default      any
+	Options      []PromptOption
+	When         []PromptWhenCondition
 }
 
 // Approval scope constants matching neowarpd's chat.prompt.resolve contract.
@@ -79,18 +91,193 @@ func NewPromptCardState(req *PromptRequest) *PromptCardState {
 	}
 	if req != nil {
 		for _, q := range req.Questions {
-			st.CustomAnswers[q.ID] = ui.NewSignal("")
+			sig := ui.NewSignal("")
+			st.CustomAnswers[q.ID] = sig
+			applyQuestionDefault(st, q, sig)
 		}
 	}
 	return st
 }
 
-func (s *PromptCardState) CurrentQuestion() (PromptQuestion, int, bool) {
+func applyQuestionDefault(st *PromptCardState, q PromptQuestion, sig *ui.Signal[string]) {
+	if q.Default == nil {
+		return
+	}
+	var vals []string
+	switch v := q.Default.(type) {
+	case string:
+		if s := strings.TrimSpace(v); s != "" {
+			vals = []string{s}
+		}
+	case bool:
+		vals = []string{fmt.Sprintf("%t", v)}
+	case float64:
+		vals = []string{fmt.Sprintf("%g", v)}
+	case int:
+		vals = []string{fmt.Sprintf("%d", v)}
+	case int64:
+		vals = []string{fmt.Sprintf("%d", v)}
+	case []string:
+		for _, item := range v {
+			if s := strings.TrimSpace(item); s != "" {
+				vals = append(vals, s)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if item != nil {
+				if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+					vals = append(vals, s)
+				}
+			}
+		}
+	}
+	if len(vals) == 0 {
+		return
+	}
+	if len(q.Options) > 0 {
+		var matched []string
+		for _, raw := range vals {
+			if id, ok := matchPromptOptionID(q, raw); ok {
+				matched = append(matched, id)
+				if !q.MultiSelect {
+					break
+				}
+			}
+		}
+		if len(matched) > 0 {
+			st.Selected[q.ID] = matched
+			return
+		}
+	}
+	if q.FreeText && sig != nil {
+		sig.Set(strings.Join(vals, ", "))
+	}
+}
+
+func matchPromptOptionID(q PromptQuestion, needle string) (string, bool) {
+	for _, opt := range q.Options {
+		if opt.ID == needle || opt.Label == needle {
+			if opt.ID != "" {
+				return opt.ID, true
+			}
+			return opt.Label, true
+		}
+	}
+	return "", false
+}
+
+func (s *PromptCardState) activeQuestions(reactive bool) []PromptQuestion {
 	if s == nil || s.Request == nil || len(s.Request.Questions) == 0 {
+		return nil
+	}
+	if reactive && s.SelectionRev != nil {
+		_ = s.SelectionRev.Get()
+	}
+	earlier := make(map[string]PromptQuestion, len(s.Request.Questions))
+	out := make([]PromptQuestion, 0, len(s.Request.Questions))
+	for _, q := range s.Request.Questions {
+		active := s.evaluateQuestionWhen(q, earlier, reactive)
+		earlier[strings.TrimSpace(q.ID)] = q
+		if active {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+func (s *PromptCardState) evaluateQuestionWhen(
+	q PromptQuestion, earlier map[string]PromptQuestion, reactive bool,
+) bool {
+	for _, cond := range q.When {
+		key := strings.TrimSpace(cond.Key)
+		target, hasTarget := earlier[key]
+		var vals []string
+		if hasTarget {
+			vals = append(vals, s.Selected[target.ID]...)
+			if sig := s.CustomAnswers[target.ID]; sig != nil {
+				var txt string
+				if reactive {
+					txt = sig.Get()
+				} else {
+					txt = sig.Peek()
+				}
+				if clean := strings.TrimSpace(txt); clean != "" {
+					vals = append(vals, clean)
+				}
+			}
+		} else {
+			vals = append(vals, s.Selected[key]...)
+		}
+		if len(vals) == 0 {
+			return false
+		}
+		want := ""
+		if cond.Value != nil {
+			want = strings.TrimSpace(fmt.Sprint(cond.Value))
+		}
+		if hasTarget {
+			if id, ok := matchPromptOptionID(target, want); ok {
+				want = id
+			}
+		}
+		hit := slices.ContainsFunc(vals, func(v string) bool {
+			if hasTarget {
+				if id, ok := matchPromptOptionID(target, v); ok {
+					v = id
+				}
+			}
+			return v == want
+		})
+		if (cond.Op == "eq" && !hit) || (cond.Op == "neq" && hit) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *PromptCardState) clampStepIndex() {
+	if s == nil || s.StepIndex == nil {
+		return
+	}
+	active := s.activeQuestions(false)
+	if len(active) == 0 {
+		if s.StepIndex.Peek() != 0 {
+			s.StepIndex.Set(0)
+		}
+		return
+	}
+	if cur := s.StepIndex.Peek(); cur >= len(active) {
+		s.StepIndex.Set(len(active) - 1)
+	} else if cur < 0 {
+		s.StepIndex.Set(0)
+	}
+}
+
+func (s *PromptCardState) firstMissingRequiredStep() int {
+	active := s.activeQuestions(false)
+	for i, q := range active {
+		if !q.Required {
+			continue
+		}
+		if len(s.Selected[q.ID]) > 0 {
+			continue
+		}
+		if sig := s.CustomAnswers[q.ID]; sig != nil && strings.TrimSpace(sig.Peek()) != "" {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+func (s *PromptCardState) CurrentQuestion() (PromptQuestion, int, bool) {
+	active := s.activeQuestions(false)
+	if len(active) == 0 {
 		return PromptQuestion{}, -1, false
 	}
-	idx := min(max(s.StepIndex.Peek(), 0), len(s.Request.Questions)-1)
-	return s.Request.Questions[idx], idx, true
+	idx := min(max(s.StepIndex.Peek(), 0), len(active)-1)
+	return active[idx], idx, true
 }
 
 func (s *PromptCardState) PickOption(optionIndex int) bool {
@@ -117,6 +304,7 @@ func (s *PromptCardState) PickOption(optionIndex int) bool {
 	}
 	s.FocusedOption.Set(optionIndex)
 	s.SelectionRev.Set(s.SelectionRev.Peek() + 1)
+	s.clampStepIndex()
 	return true
 }
 
@@ -154,11 +342,12 @@ func (s *PromptCardState) isInputComposing() bool {
 }
 
 func (s *PromptCardState) Step(delta int) bool {
-	if s == nil || s.Request == nil || len(s.Request.Questions) <= 1 {
+	active := s.activeQuestions(false)
+	if len(active) <= 1 {
 		return false
 	}
 	next := s.StepIndex.Peek() + delta
-	if next < 0 || next >= len(s.Request.Questions) {
+	if next < 0 || next >= len(active) {
 		return false
 	}
 	s.clearEditingInput()
@@ -176,15 +365,12 @@ func (s *PromptCardState) HasDeclineFeedback() bool {
 }
 
 func (s *PromptCardState) hasCurrentQuestionAnswer() bool {
-	if s == nil || s.Request == nil {
+	active := s.activeQuestions(true)
+	if len(active) == 0 {
 		return false
 	}
-	_ = s.SelectionRev.Get()
-	idx := min(max(s.StepIndex.Get(), 0), len(s.Request.Questions)-1)
-	if idx < 0 || idx >= len(s.Request.Questions) {
-		return false
-	}
-	q := s.Request.Questions[idx]
+	idx := min(max(s.StepIndex.Get(), 0), len(active)-1)
+	q := active[idx]
 	if len(s.Selected[q.ID]) > 0 {
 		return true
 	}
@@ -195,11 +381,8 @@ func (s *PromptCardState) hasCurrentQuestionAnswer() bool {
 }
 
 func (s *PromptCardState) hasAnyQuestionAnswer() bool {
-	if s == nil || s.Request == nil {
-		return false
-	}
-	_ = s.SelectionRev.Get()
-	for _, q := range s.Request.Questions {
+	active := s.activeQuestions(true)
+	for _, q := range active {
 		if len(s.Selected[q.ID]) > 0 {
 			return true
 		}
@@ -222,14 +405,28 @@ func (s *PromptCardState) BuildResolution(decision, scope string) PromptResoluti
 		res.Kind = s.Request.Kind
 		res.Prompt = s.Request
 	}
+	activeIDs := make(map[string]bool)
+	for _, q := range s.activeQuestions(false) {
+		activeIDs[q.ID] = true
+	}
 	for k, v := range s.Selected {
-		res.Answers[k] = slices.Clone(v)
+		if len(activeIDs) > 0 && !activeIDs[k] {
+			continue
+		}
+		if len(v) > 0 {
+			res.Answers[k] = slices.Clone(v)
+		}
 	}
 	if len(s.CustomAnswers) > 0 {
 		res.CustomAnswers = make(map[string]string, len(s.CustomAnswers))
 		for k, sig := range s.CustomAnswers {
-			if txt := strings.TrimSpace(sig.Peek()); txt != "" {
-				res.CustomAnswers[k] = txt
+			if len(activeIDs) > 0 && !activeIDs[k] {
+				continue
+			}
+			if sig != nil {
+				if txt := strings.TrimSpace(sig.Peek()); txt != "" {
+					res.CustomAnswers[k] = txt
+				}
 			}
 		}
 	}
@@ -280,7 +477,7 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 		}
 		if state.PickOption(optIdx) {
 			q, stepIdx, _ := state.CurrentQuestion()
-			if !q.MultiSelect && stepIdx+1 < len(state.Request.Questions) {
+			if !q.MultiSelect && stepIdx+1 < len(state.activeQuestions(false)) {
 				state.Step(1)
 			}
 			return PromptKeyOutcome{Handled: true}
@@ -339,14 +536,22 @@ func HandlePromptKey(state *PromptCardState, k ui.KeyEvent) PromptKeyOutcome {
 				Resolution: state.BuildResolution("allow", PromptScopeOnce),
 			}
 		}
+		active := state.activeQuestions(false)
 		q, stepIdx, ok := state.CurrentQuestion()
 		hasCustom := ok && q.FreeText && state.CustomAnswers[q.ID] != nil &&
 			strings.TrimSpace(state.CustomAnswers[q.ID].Peek()) != ""
 		if ok && !hasCustom && len(state.Selected[q.ID]) == 0 && len(q.Options) > 0 {
 			state.PickOption(state.FocusedOption.Peek())
+			active = state.activeQuestions(false)
 		}
-		if ok && stepIdx+1 < len(state.Request.Questions) {
+		if ok && stepIdx+1 < len(active) {
 			state.Step(1)
+			return PromptKeyOutcome{Handled: true}
+		}
+		if miss := state.firstMissingRequiredStep(); miss >= 0 {
+			state.clearEditingInput()
+			state.StepIndex.Set(miss)
+			state.FocusedOption.Set(0)
 			return PromptKeyOutcome{Handled: true}
 		}
 		return PromptKeyOutcome{
@@ -730,17 +935,24 @@ func renderQuestionPromptCard(
 			s.BorderColor(ct.HairlineSubtle),
 		).Children(func() {
 			ui.Dynamic(func() {
-				stepIdx := cs.StepIndex.Get()
+				active := cs.activeQuestions(true)
+				stepIdx := min(max(cs.StepIndex.Get(), 0), max(len(active)-1, 0))
 				heading := strings.TrimSpace(req.Title)
-				if stepIdx >= 0 && stepIdx < len(req.Questions) {
-					if qPrompt := strings.TrimSpace(req.Questions[stepIdx].Prompt); qPrompt != "" {
+				required := false
+				if stepIdx >= 0 && stepIdx < len(active) {
+					q := active[stepIdx]
+					required = q.Required
+					if qPrompt := strings.TrimSpace(q.Prompt); qPrompt != "" {
 						heading = qPrompt
-					} else if qHeader := strings.TrimSpace(req.Questions[stepIdx].Header); qHeader != "" {
+					} else if qHeader := strings.TrimSpace(q.Header); qHeader != "" {
 						heading = qHeader
 					}
 				}
 				if heading == "" {
 					heading = ct.Tokens.T(i18n.KeyCommonQuestion)
+				}
+				if required {
+					heading += " *"
 				}
 				ui.Text(heading).Style(
 					ct.sansStyle(ct.BodySize, s.Medium),
@@ -750,28 +962,30 @@ func renderQuestionPromptCard(
 				)
 			})
 
-			if len(req.Questions) > 1 {
-				ui.Dynamic(func() {
-					stepIdx := cs.StepIndex.Get()
-					total := len(req.Questions)
-					canPrev := stepIdx > 0
-					canNext := stepIdx+1 < total
-					ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-						ui.Text(ct.Tokens.Tf(i18n.KeyChatDOfD, stepIdx+1, total)).Style(
-							ct.tabularSansStyle(ct.CaptionSize, s.Regular),
-							s.TextColor(ct.MutedInk),
-							s.Padding(0, 4),
-							s.NoWrap(true),
-						)
-						renderStepperButton(ct, icons.ChevronLeft, "Previous question", canPrev, func() {
-							cs.Step(-1)
-						})
-						renderStepperButton(ct, icons.ChevronRight, "Next question", canNext, func() {
-							cs.Step(1)
-						})
+			ui.Dynamic(func() {
+				active := cs.activeQuestions(true)
+				total := len(active)
+				if total <= 1 {
+					return
+				}
+				stepIdx := min(max(cs.StepIndex.Get(), 0), total-1)
+				canPrev := stepIdx > 0
+				canNext := stepIdx+1 < total
+				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+					ui.Text(ct.Tokens.Tf(i18n.KeyChatDOfD, stepIdx+1, total)).Style(
+						ct.tabularSansStyle(ct.CaptionSize, s.Regular),
+						s.TextColor(ct.MutedInk),
+						s.Padding(0, 4),
+						s.NoWrap(true),
+					)
+					renderStepperButton(ct, icons.ChevronLeft, "Previous question", canPrev, func() {
+						cs.Step(-1)
+					})
+					renderStepperButton(ct, icons.ChevronRight, "Next question", canNext, func() {
+						cs.Step(1)
 					})
 				})
-			}
+			})
 
 			renderPromptCollapseButton(ct, cs)
 		})
@@ -833,14 +1047,14 @@ func renderQuestionWizardBody(
 	cs *PromptCardState,
 	onResolve func(PromptResolution),
 ) {
-	req := cs.Request
-
 	ui.Dynamic(func() {
-		stepIdx := cs.StepIndex.Get()
-		if stepIdx < 0 || stepIdx >= len(req.Questions) {
+		active := cs.activeQuestions(true)
+		if len(active) == 0 {
+			renderEmptyFormFallback(ct, cs, onResolve)
 			return
 		}
-		q := req.Questions[stepIdx]
+		stepIdx := min(max(cs.StepIndex.Get(), 0), len(active)-1)
+		q := active[stepIdx]
 
 		for i, opt := range q.Options {
 			optIdx := i
@@ -848,12 +1062,13 @@ func renderQuestionWizardBody(
 			if optID == "" {
 				optID = opt.Label
 			}
+			optLabel := displayPromptOptionLabel(ct, q, opt)
 			chosenMemo := ui.NewMemo(func() bool {
 				_ = cs.SelectionRev.Get()
 				return slices.Contains(cs.Selected[q.ID], optID)
 			})
 
-			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, opt.Label)).Focusable().Style(
+			optRow := ui.Row().Role(ui.RoleButton).Label(fmt.Sprintf("Option %d %s", optIdx+1, optLabel)).Focusable().Style(
 				s.Width(s.Fill),
 				s.Align(s.Center),
 				s.Gap(10),
@@ -884,7 +1099,7 @@ func renderQuestionWizardBody(
 				}),
 			)
 			optRow.OnClick(func() {
-				if cs.PickOption(optIdx) && !q.MultiSelect && stepIdx+1 < len(req.Questions) {
+				if cs.PickOption(optIdx) && !q.MultiSelect && stepIdx+1 < len(cs.activeQuestions(false)) {
 					cs.Step(1)
 				}
 			})
@@ -912,16 +1127,19 @@ func renderQuestionWizardBody(
 				})
 
 				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-					ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
-						ui.Text(opt.Label).Style(
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(6)).Children(func() {
+						ui.Text(optLabel).Style(
 							ct.sansStyle(ct.BodySize, s.Medium),
 							s.TextColor(ct.StrongInk),
+							s.MinWidth(0),
+							s.Shrink(1),
 						)
 						if opt.Recommended {
 							ui.Box().Style(
 								s.Radius(ChatRadiusXS),
 								s.Background(ct.SuccessTint),
 								s.Padding(1, 7),
+								s.NoShrink(true),
 							).Children(func() {
 								ui.Text(ct.Tokens.T(i18n.KeyChatRecommended)).Style(
 									ct.sansStyle(ct.MicroSize, s.Medium),
@@ -935,6 +1153,7 @@ func renderQuestionWizardBody(
 						ui.Text(opt.Description).Style(
 							ct.sansStyle(ct.CaptionSize, s.Regular),
 							s.TextColor(ct.MutedInk),
+							s.Width(s.Fill),
 						)
 					}
 				})
@@ -965,6 +1184,9 @@ func renderQuestionWizardBody(
 						icons.Render(icons.Pencil, 12)
 					})
 					in := ui.TextInputBase(sig).Placeholder(ct.Tokens.T(i18n.KeyChatTypeYourOwnAnswer))
+					if q.Secret {
+						in.Password(true)
+					}
 					in.Label("Custom answer").Style(
 						ct.sansStyle(ct.UISize, s.Regular),
 						s.TextColor(ct.BodyInk),
@@ -987,6 +1209,7 @@ func renderQuestionWizardBody(
 							delete(cs.Selected, q.ID)
 							cs.SelectionRev.Set(cs.SelectionRev.Peek() + 1)
 						}
+						cs.clampStepIndex()
 					})
 				})
 			}
@@ -1000,7 +1223,8 @@ func renderQuestionWizardBody(
 			}
 			ui.Spacer()
 			ui.Dynamic(func() {
-				if stepIdx+1 < len(req.Questions) {
+				curActive := cs.activeQuestions(true)
+				if stepIdx+1 < len(curActive) {
 					hasCur := cs.hasCurrentQuestionAnswer()
 					if !hasCur {
 						chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSkip), "Skip question", buttonOutline, func() {
@@ -1014,7 +1238,7 @@ func renderQuestionWizardBody(
 					return
 				}
 				hasAns := cs.hasAnyQuestionAnswer()
-				if !hasAns {
+				if !hasAns && cs.firstMissingRequiredStep() < 0 {
 					chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSkip), "Skip question", buttonOutline, func() {
 						cs.clearEditingInput()
 						if onResolve != nil {
@@ -1024,12 +1248,86 @@ func renderQuestionWizardBody(
 					return
 				}
 				chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSubmit), "Submit answer", buttonPrimary, func() {
+					if miss := cs.firstMissingRequiredStep(); miss >= 0 {
+						cs.clearEditingInput()
+						cs.StepIndex.Set(miss)
+						cs.FocusedOption.Set(0)
+						return
+					}
 					cs.clearEditingInput()
 					if onResolve != nil {
 						onResolve(cs.BuildResolution("answer", ""))
 					}
 				})
 			})
+		})
+	})
+}
+
+func displayPromptOptionLabel(ct chatTokens, q PromptQuestion, opt PromptOption) string {
+	if q.Type == "boolean" {
+		if opt.ID == "true" && (opt.Label == "" || strings.EqualFold(opt.Label, "true")) {
+			return ct.Tokens.T(i18n.KeyCommonYes)
+		}
+		if opt.ID == "false" && (opt.Label == "" || strings.EqualFold(opt.Label, "false")) {
+			return ct.Tokens.T(i18n.KeyCommonNo)
+		}
+	}
+	if opt.Label != "" {
+		return opt.Label
+	}
+	return opt.ID
+}
+
+func renderEmptyFormFallback(
+	ct chatTokens,
+	cs *PromptCardState,
+	onResolve func(PromptResolution),
+) {
+	req := cs.Request
+	if req.Summary != "" && req.Summary != req.Title {
+		ui.Text(req.Summary).Style(
+			ct.sansStyle(ct.UISize, s.Regular),
+			s.TextColor(ct.MutedInk),
+			s.Width(s.Fill),
+		)
+	}
+	if urlStr := strings.TrimSpace(req.CommandPreview); ui.SafeToOpen(urlStr) {
+		link := ui.Row().Role(ui.RoleButton).Label("Open elicitation URL").Focusable().Style(
+			s.Width(s.Fill),
+			s.Padding(7, 10),
+			s.Radius(ChatRadiusMD),
+			s.Background(ct.SubtleFill),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(ct.HoverBG)),
+			ct.focusRingAttr(),
+		)
+		link.OnClick(func() {
+			if c := ui.Current(); c != nil {
+				c.OpenURL(urlStr)
+			}
+		})
+		link.Children(func() {
+			ui.Text(urlStr).Style(
+				ct.monoStyle(ct.CodeSize),
+				s.TextColor(ct.LinkInk),
+				s.Width(s.Fill),
+			)
+		})
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(4, 0, 0, 0), s.Gap(8)).Children(func() {
+		ui.Spacer()
+		chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatSkip), "Skip question", buttonOutline, func() {
+			cs.clearEditingInput()
+			if onResolve != nil {
+				onResolve(cs.BuildResolution("skip", ""))
+			}
+		})
+		chatPromptButton(ct, ct.Tokens.T(i18n.KeyChatContinue), "Submit answer", buttonPrimary, func() {
+			cs.clearEditingInput()
+			if onResolve != nil {
+				onResolve(cs.BuildResolution("answer", ""))
+			}
 		})
 	})
 }

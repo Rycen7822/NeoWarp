@@ -1927,24 +1927,82 @@ func (s *Session) handleServerRequest(
 			}
 			return map[string]any{"decision": "decline"}, nil
 		case "mcpServer/elicitation/request":
-			if dec.Allow && len(dec.FormResponse) > 0 {
-				return map[string]any{"action": "accept", "content": dec.FormResponse}, nil
+			if dec.Allow && !dec.Cancel {
+				content := dec.FormResponse
+				if content == nil {
+					content = map[string]any{}
+				}
+				return map[string]any{"action": "accept", "content": content}, nil
+			}
+			if dec.Cancel {
+				return map[string]any{"action": "cancel", "content": nil}, nil
 			}
 			return map[string]any{"action": "decline", "content": nil}, nil
 		case "item/tool/requestUserInput":
 			if dec.Allow && !dec.Cancel {
-				if len(dec.FormResponse) > 0 {
-					if _, hasAnswers := dec.FormResponse["answers"]; hasAnswers {
-						return dec.FormResponse, nil
-					}
-					return map[string]any{"answers": dec.FormResponse}, nil
-				}
-				return map[string]any{"answers": map[string]any{}}, nil
+				return formatCodexUserInputResponse(dec.FormResponse), nil
 			}
 			return nil, &jsonlrpc.RPCError{Code: CodeDeclined, Message: "user declined input request"}
 		}
 	}
 	return declineServerRequest(method, "unsupported server request: "+method)
+}
+
+func formatCodexUserInputResponse(formResp map[string]any) map[string]any {
+	src := formResp
+	fromNested := false
+	if rawAnswers, ok := formResp["answers"].(map[string]any); ok {
+		src = rawAnswers
+		fromNested = true
+	}
+	wrapped := make(map[string]any, len(src))
+	for qid, val := range src {
+		if qid == "answers" && !fromNested {
+			continue
+		}
+		if existing, ok := val.(map[string]any); ok {
+			if _, hasInner := existing["answers"]; hasInner {
+				wrapped[qid] = existing
+				continue
+			}
+		}
+		wrapped[qid] = map[string]any{"answers": codexAnswerStrings(val)}
+	}
+	return map[string]any{"answers": wrapped}
+}
+
+func codexAnswerStrings(v any) []string {
+	switch x := v.(type) {
+	case nil:
+		return []string{}
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return []string{}
+		}
+		return []string{x}
+	case []string:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if strings.TrimSpace(item) != "" {
+				out = append(out, item)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if item == nil {
+				continue
+			}
+			s := strings.TrimSpace(fmt.Sprint(item))
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return []string{fmt.Sprint(x)}
+	}
 }
 
 func buildCodexInput(req adapters.PromptRequest, wslDistro string) []map[string]any {

@@ -784,14 +784,15 @@ func BuildOpenUIFromJSONSchema(title string, schema map[string]any) (string, err
 		if emitted[key] {
 			continue
 		}
-		prop, ok := rawProps[key].(map[string]any)
+		rawProp, ok := rawProps[key].(map[string]any)
 		if !ok {
 			continue
 		}
+		prop := resolveOpenUISchemaNode(schema, rawProp, 0)
 		emitted[key] = true
 
 		fieldStmt, ref, needsAutoOther := buildSchemaFieldStmt(
-			len(formRefs), key, prop, requiredSet[key], usedVars,
+			len(formRefs), key, schema, prop, requiredSet[key], usedVars,
 		)
 		stmts = append(stmts, fieldStmt)
 		formRefs = append(formRefs, ref)
@@ -801,7 +802,7 @@ func BuildOpenUIFromJSONSchema(title string, schema map[string]any) (string, err
 			if otherProp, ok := otherRaw.(map[string]any); ok {
 				emitted[otherKey] = true
 				otherStmt, otherRef, _ := buildSchemaFieldStmt(
-					len(formRefs), otherKey, otherProp, requiredSet[otherKey], usedVars,
+					len(formRefs), otherKey, schema, resolveOpenUISchemaNode(schema, otherProp, 0), requiredSet[otherKey], usedVars,
 				)
 				stmts = append(stmts, otherStmt)
 				formRefs = append(formRefs, otherRef)
@@ -814,7 +815,7 @@ func BuildOpenUIFromJSONSchema(title string, schema map[string]any) (string, err
 				"description": "Specify other...",
 			}
 			otherStmt, otherRef, _ := buildSchemaFieldStmt(
-				len(formRefs), otherKey, otherProp, false, usedVars,
+				len(formRefs), otherKey, schema, otherProp, false, usedVars,
 			)
 			stmts = append(stmts, otherStmt)
 			formRefs = append(formRefs, otherRef)
@@ -846,6 +847,7 @@ func BuildOpenUIFromJSONSchema(title string, schema map[string]any) (string, err
 func buildSchemaFieldStmt(
 	index int,
 	key string,
+	root map[string]any,
 	prop map[string]any,
 	required bool,
 	usedVars map[string]bool,
@@ -858,7 +860,7 @@ func buildSchemaFieldStmt(
 		placeholder = schemaStringField(prop, "placeholder")
 	}
 
-	options, hasOtherOpt := extractSchemaOptions(prop)
+	options, hasOtherOpt := extractSchemaOptions(root, prop)
 	if len(options) > 0 {
 		var itemExprs []string
 		for _, opt := range options {
@@ -866,7 +868,11 @@ func buildSchemaFieldStmt(
 		}
 		defStr := ""
 		if defVal, ok := prop["default"]; ok && defVal != nil {
-			defStr = schemaScalarString(defVal)
+			if list, isList := defVal.([]any); isList && len(list) > 0 {
+				defStr = schemaScalarString(list[0])
+			} else {
+				defStr = schemaScalarString(defVal)
+			}
 		} else if required {
 			defStr = options[0].Value
 		}
@@ -938,7 +944,17 @@ func buildSchemaFieldStmt(
 	}
 }
 
-func extractSchemaOptions(prop map[string]any) ([]schemaOption, bool) {
+func extractSchemaOptions(root, prop map[string]any) ([]schemaOption, bool) {
+	if extractSchemaPrimaryType(prop["type"]) == "array" {
+		if rawItems, ok := prop["items"].(map[string]any); ok {
+			items := resolveOpenUISchemaNode(root, rawItems, 0)
+			return extractScalarSchemaOptions(items, prop["enumNames"])
+		}
+	}
+	return extractScalarSchemaOptions(prop, prop["enumNames"])
+}
+
+func extractScalarSchemaOptions(prop map[string]any, fallbackEnumNames any) ([]schemaOption, bool) {
 	if rawOneOf, ok := prop["oneOf"].([]any); ok && len(rawOneOf) > 0 {
 		if opts, hasOther := parseConstTitleChoices(rawOneOf); len(opts) > 0 {
 			return opts, hasOther
@@ -951,6 +967,9 @@ func extractSchemaOptions(prop map[string]any) ([]schemaOption, bool) {
 	}
 	if rawEnum, ok := prop["enum"].([]any); ok && len(rawEnum) > 0 {
 		enumNames, _ := prop["enumNames"].([]any)
+		if len(enumNames) == 0 {
+			enumNames, _ = fallbackEnumNames.([]any)
+		}
 		var opts []schemaOption
 		hasOther := false
 		for i, item := range rawEnum {
@@ -972,6 +991,85 @@ func extractSchemaOptions(prop map[string]any) ([]schemaOption, bool) {
 		return opts, hasOther
 	}
 	return nil, false
+}
+
+func resolveOpenUISchemaNode(root, node map[string]any, depth int) map[string]any {
+	if node == nil || depth > 8 {
+		return node
+	}
+	cur := node
+	if ref := schemaStringField(cur, "$ref"); strings.HasPrefix(ref, "#/") {
+		if target := lookupOpenUILocalRef(root, ref); target != nil {
+			merged := make(map[string]any, len(target)+len(cur))
+			for k, v := range target {
+				merged[k] = v
+			}
+			for k, v := range cur {
+				if k != "$ref" {
+					merged[k] = v
+				}
+			}
+			cur = resolveOpenUISchemaNode(root, merged, depth+1)
+		}
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		branches, ok := cur[key].([]any)
+		if !ok || len(branches) < 2 {
+			continue
+		}
+		sawNull := false
+		var nonNull map[string]any
+		nonNullCount := 0
+		valid := true
+		for _, raw := range branches {
+			bm, ok := raw.(map[string]any)
+			if !ok {
+				valid = false
+				break
+			}
+			if _, hasConst := bm["const"]; hasConst {
+				valid = false
+				break
+			}
+			res := resolveOpenUISchemaNode(root, bm, depth+1)
+			if t, ok := res["type"].(string); ok && strings.EqualFold(strings.TrimSpace(t), "null") {
+				sawNull = true
+				continue
+			}
+			nonNull = res
+			nonNullCount++
+		}
+		if valid && sawNull && nonNullCount == 1 {
+			merged := make(map[string]any, len(nonNull)+len(cur))
+			for k, v := range nonNull {
+				merged[k] = v
+			}
+			for k, v := range cur {
+				if k != key {
+					merged[k] = v
+				}
+			}
+			return resolveOpenUISchemaNode(root, merged, depth+1)
+		}
+	}
+	return cur
+}
+
+func lookupOpenUILocalRef(root map[string]any, ref string) map[string]any {
+	if root == nil || !strings.HasPrefix(ref, "#/") {
+		return nil
+	}
+	var cur any = root
+	for _, seg := range strings.Split(ref[2:], "/") {
+		seg = strings.ReplaceAll(strings.ReplaceAll(seg, "~1", "/"), "~0", "~")
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[seg]
+	}
+	out, _ := cur.(map[string]any)
+	return out
 }
 
 func parseConstTitleChoices(branches []any) ([]schemaOption, bool) {
@@ -1033,7 +1131,7 @@ func orderSchemaProperties(rawProps map[string]any) []string {
 	for k := range rawProps {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	sort.Slice(keys, func(i, j int) bool { return compareNaturalSchemaKeys(keys[i], keys[j]) < 0 })
 	var ordered []string
 	for _, k := range keys {
 		if strings.HasSuffix(k, "_other") {
@@ -1049,6 +1147,60 @@ func orderSchemaProperties(rawProps map[string]any) []string {
 		}
 	}
 	return ordered
+}
+
+func compareNaturalSchemaKeys(a, b string) int {
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		da := a[ia] >= '0' && a[ia] <= '9'
+		db := b[ib] >= '0' && b[ib] <= '9'
+		if da && db {
+			ea, eb := ia, ib
+			for ea < len(a) && a[ea] >= '0' && a[ea] <= '9' {
+				ea++
+			}
+			for eb < len(b) && b[eb] >= '0' && b[eb] <= '9' {
+				eb++
+			}
+			na := strings.TrimLeft(a[ia:ea], "0")
+			nb := strings.TrimLeft(b[ib:eb], "0")
+			if len(na) != len(nb) {
+				if len(na) < len(nb) {
+					return -1
+				}
+				return 1
+			}
+			if na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+			if (ea - ia) != (eb - ib) {
+				if (ea - ia) < (eb - ib) {
+					return -1
+				}
+				return 1
+			}
+			ia, ib = ea, eb
+			continue
+		}
+		if a[ia] != b[ib] {
+			if a[ia] < b[ib] {
+				return -1
+			}
+			return 1
+		}
+		ia++
+		ib++
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
 
 func extractRequiredSet(raw any) map[string]bool {

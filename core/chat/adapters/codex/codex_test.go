@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1318,5 +1319,46 @@ func TestCodexTitleDiscoveryAndDeferredSetTitle(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for live thread/name/set")
+	}
+}
+
+func TestCodexRequestUserInputAndEmptyElicitationResponseShape(t *testing.T) {
+	ctx := context.Background()
+	s := &Session{cfg: adapters.SessionConfig{
+		OnInboundRequest: func(_ context.Context, req adapters.InboundRequest) (adapters.InboundDecision, error) {
+			if req.Method == "item/tool/requestUserInput" {
+				return adapters.InboundDecision{
+					Allow: true,
+					FormResponse: map[string]any{
+						" choice ": "A",
+						"answers":  map[string]any{" choice ": []string{"A"}, "multi": []string{"x", "y"}},
+					},
+				}, nil
+			}
+			return adapters.InboundDecision{Allow: true}, nil
+		},
+	}}
+
+	rawUI, rpcErr := s.handleServerRequest(ctx, json.RawMessage(`1`), "item/tool/requestUserInput", json.RawMessage(`{"questions":[]}`))
+	if rpcErr != nil {
+		t.Fatalf("requestUserInput rpcErr = %v", rpcErr)
+	}
+	uiMap, ok := rawUI.(map[string]any)
+	if !ok || len(uiMap) != 1 {
+		t.Fatalf("requestUserInput must only contain 'answers' key, got %#v", rawUI)
+	}
+	ansMap, _ := uiMap["answers"].(map[string]any)
+	choiceObj, _ := ansMap[" choice "].(map[string]any)
+	if got, ok := choiceObj["answers"].([]string); !ok || !slices.Equal(got, []string{"A"}) {
+		t.Fatalf("codex choice answer = %#v, want {answers: [A]}", choiceObj)
+	}
+
+	rawEl, rpcErr := s.handleServerRequest(ctx, json.RawMessage(`2`), "mcpServer/elicitation/request", json.RawMessage(`{"mode":"form"}`))
+	if rpcErr != nil {
+		t.Fatalf("elicitation rpcErr = %v", rpcErr)
+	}
+	elMap, _ := rawEl.(map[string]any)
+	if elMap["action"] != "accept" || elMap["content"] == nil {
+		t.Fatalf("empty accepted elicitation must return accept with non-nil content, got %#v", elMap)
 	}
 }

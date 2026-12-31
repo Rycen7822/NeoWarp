@@ -3263,3 +3263,209 @@ func TestMidTurnAutoCompactionWireCompactingDividerAndSilentCancel(t *testing.T)
 		t.Fatalf("expected silent Compacting=false wire event without divider: %+v", evCancel)
 	}
 }
+
+func TestElicitationJSONSchemaParsingValidationAndResponseRouting(t *testing.T) {
+	t.Run("agy_oneof_other_folding_order_and_routing", func(t *testing.T) {
+		payload := json.RawMessage(`{
+			"mode":"form",
+			"message":"The agent has 3 questions.",
+			"requestedSchema":{
+				"type":"object",
+				"properties":{
+					"q1":{
+						"type":"string",
+						"title":"1. Product shape?",
+						"oneOf":[
+							{"const":"1","title":"(Recommended) Standalone Factory"},
+							{"const":"2","title":"Inside Bots"}
+						]
+					},
+					"q1_other":{"type":"string","title":"Other","description":"Optional free-form answer"},
+					"q2":{
+						"type":"array",
+						"title":"2. Enabled runners?",
+						"minItems":1,
+						"items":{"anyOf":[{"const":"a","title":"(Recommended) Native"},{"const":"b","title":"Docker"}]}
+					},
+					"q2_other":{"type":"string","title":"Other"},
+					"q10":{
+						"type":"string",
+						"title":"10. Storage?",
+						"oneOf":[{"const":"1","title":"Separate DB"},{"const":"2","title":"Shared DB"}]
+					},
+					"q10_other":{"type":"string","title":"Other"}
+				}
+			}
+		}`)
+		p := buildPromptFromInboundRequest("s1", "e1", "t1", "", adapters.InboundRequest{
+			RequestID: "1", Kind: "elicitation", Method: "elicitation/create", Payload: payload,
+		})
+		if p.Kind != PromptKindForm || len(p.Questions) != 3 {
+			t.Fatalf("got kind=%q len=%d questions=%+v, want form with 3 folded questions", p.Kind, len(p.Questions), p.Questions)
+		}
+		if p.Questions[0].ID != "q1" || p.Questions[1].ID != "q2" || p.Questions[2].ID != "q10" {
+			t.Fatalf("question order = [%s %s %s], want [q1 q2 q10]", p.Questions[0].ID, p.Questions[1].ID, p.Questions[2].ID)
+		}
+		q1 := p.Questions[0]
+		if len(q1.Options) != 2 || !q1.Options[0].Recommended || q1.Options[0].Label != "Standalone Factory" ||
+			!q1.FreeText || q1.OtherFieldID != "q1_other" {
+			t.Fatalf("unexpected q1: %+v", q1)
+		}
+		q2 := p.Questions[1]
+		if !q2.MultiSelect || q2.Type != "array" || len(q2.Options) != 2 || !q2.Options[0].Recommended || q2.OtherFieldID != "q2_other" {
+			t.Fatalf("unexpected q2: %+v", q2)
+		}
+
+		req := PromptResolveRequest{
+			Decision:      "answer",
+			Answers:       map[string][]string{"q2": {"a"}, "q10": {"Separate DB"}},
+			CustomAnswers: map[string]string{"q1": "Use bots to control factory", "q2": "extra-runner"},
+		}
+		if err := ValidatePromptAnswer(p, req); err != nil {
+			t.Fatalf("ValidatePromptAnswer: %v", err)
+		}
+		dec := decisionFromResolution(p, "approve", PromptScopeOnce, "", req)
+		if _, leaked := dec.FormResponse["q1"]; leaked {
+			t.Fatalf("custom-only answer must not write invalid q1 key: %+v", dec.FormResponse)
+		}
+		if dec.FormResponse["q1_other"] != "Use bots to control factory" {
+			t.Fatalf("q1_other = %v, want custom text", dec.FormResponse["q1_other"])
+		}
+		if gotArr, ok := dec.FormResponse["q2"].([]string); !ok || !slices.Equal(gotArr, []string{"a"}) {
+			t.Fatalf("q2 = %#v, want []string{\"a\"}", dec.FormResponse["q2"])
+		}
+		if dec.FormResponse["q2_other"] != "extra-runner" {
+			t.Fatalf("q2_other = %v, want extra-runner", dec.FormResponse["q2_other"])
+		}
+		if dec.FormResponse["q10"] != "1" {
+			t.Fatalf("q10 label must canonicalize to const '1', got %#v", dec.FormResponse["q10"])
+		}
+
+		badOptReq := PromptResolveRequest{Decision: "answer", Answers: map[string][]string{"q1": {"99"}}}
+		if err := ValidatePromptAnswer(p, badOptReq); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("invalid option ID on folded _other question must fail, got %v", err)
+		}
+	})
+
+	t.Run("other_sentinel_typed_primitives_ref_nullable_and_empty_accept", func(t *testing.T) {
+		payload := json.RawMessage(`{
+			"mode":"form",
+			"requestedSchema":{
+				"type":"object",
+				"required":["env","dry_run","replicas"],
+				"$defs":{
+					"EnvChoice":{
+						"type":"string",
+						"oneOf":[
+							{"const":"staging","title":"Staging"},
+							{"const":"other","title":"Other"}
+						]
+					}
+				},
+				"properties":{
+					"env":{"$ref":"#/$defs/EnvChoice","title":"Env"},
+					"env_other":{"type":"string","title":"Custom Env"},
+					"dry_run":{"type":"boolean","title":"Dry Run","default":true},
+					"replicas":{"anyOf":[{"type":"integer","minimum":1,"maximum":8},{"type":"null"}],"title":"Replicas"},
+					"tier":{"type":"integer","oneOf":[{"const":1,"title":"Low"},{"const":2,"title":"High"}]},
+					"note":{"type":["string","null"],"minLength":3}
+				}
+			}
+		}`)
+		p := buildPromptFromInboundRequest("s1", "e1", "t1", "", adapters.InboundRequest{
+			RequestID: "2", Kind: "elicitation", Method: "elicitation/create", Payload: payload,
+		})
+		if len(p.Questions) != 5 {
+			t.Fatalf("expected 5 questions (env_other folded), got %d: %+v", len(p.Questions), p.Questions)
+		}
+		if p.Questions[1].Type != "boolean" || len(p.Questions[1].Options) != 2 || p.Questions[1].Default != true {
+			t.Fatalf("unexpected boolean question: %+v", p.Questions[1])
+		}
+		if p.Questions[2].Type != "integer" || !p.Questions[2].Required {
+			t.Fatalf("nullable integer did not unwrap cleanly: %+v", p.Questions[2])
+		}
+
+		req := PromptResolveRequest{
+			Decision:      "answer",
+			Answers:       map[string][]string{"dry_run": {"true"}, "tier": {"High"}},
+			CustomAnswers: map[string]string{"env": "cluster-west", "replicas": "4", "note": "ok!"},
+		}
+		if err := ValidatePromptAnswer(p, req); err != nil {
+			t.Fatalf("ValidatePromptAnswer(typed): %v", err)
+		}
+		dec := decisionFromResolution(p, "approve", PromptScopeOnce, "", req)
+		if dec.FormResponse["env"] != "other" || dec.FormResponse["env_other"] != "cluster-west" {
+			t.Fatalf("explicit other sentinel must populate both env & env_other: %+v", dec.FormResponse)
+		}
+		if v, ok := dec.FormResponse["dry_run"].(bool); !ok || !v {
+			t.Fatalf("dry_run = %#v, want bool true", dec.FormResponse["dry_run"])
+		}
+		if v, ok := dec.FormResponse["replicas"].(int64); !ok || v != 4 {
+			t.Fatalf("replicas = %#v, want int64(4)", dec.FormResponse["replicas"])
+		}
+		if v, ok := dec.FormResponse["tier"].(int64); !ok || v != 2 {
+			t.Fatalf("tier = %#v, want int64(2)", dec.FormResponse["tier"])
+		}
+
+		for name, bad := range map[string]PromptResolveRequest{
+			"replicas-oor": {
+				Answers:       map[string][]string{"dry_run": {"true"}},
+				CustomAnswers: map[string]string{"env": "x", "replicas": "99"},
+			},
+			"replicas-nan": {
+				Answers:       map[string][]string{"dry_run": {"true"}},
+				CustomAnswers: map[string]string{"env": "x", "replicas": "abc"},
+			},
+			"note-short": {
+				Answers:       map[string][]string{"dry_run": {"true"}},
+				CustomAnswers: map[string]string{"env": "x", "replicas": "2", "note": "ab"},
+			},
+		} {
+			if err := ValidatePromptAnswer(p, bad); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("%s: expected ErrInvalidArgument, got %v", name, err)
+			}
+		}
+
+		optOnly := buildPromptFromInboundRequest("s1", "e1", "t1", "", adapters.InboundRequest{
+			RequestID: "3", Kind: "elicitation", Method: "elicitation/create",
+			Payload: json.RawMessage(`{"mode":"form","requestedSchema":{"type":"object","properties":{"x":{"type":"string"}}}}`),
+		})
+		emptyDec := decisionFromResolution(optOnly, "approve", PromptScopeOnce, "", PromptResolveRequest{Decision: "answer"})
+		if emptyDec.FormResponse == nil {
+			t.Fatal("accepted all-optional form must produce non-nil FormResponse map")
+		}
+	})
+
+	t.Run("codex_question_list_isother_issecret_null_options_and_url_mode", func(t *testing.T) {
+		p := buildPromptFromInboundRequest("s1", "e1", "t1", "", adapters.InboundRequest{
+			RequestID: "4", Kind: "codex_server_request", Method: "item/tool/requestUserInput",
+			Payload: json.RawMessage(`{
+				"questions":[
+					{"id":" choice ","header":"Choice","question":"Pick one","isOther":true,"options":[{"label":"(Recommended) A","description":"Opt A"}]},
+					{"id":"token","header":"Token","question":"API Key","isSecret":true,"options":null}
+				]
+			}`),
+		})
+		if len(p.Questions) != 2 || !p.Questions[0].FreeText || !p.Questions[0].Options[0].Recommended ||
+			!p.Questions[1].FreeText || !p.Questions[1].Secret {
+			t.Fatalf("unexpected Codex questions: %+v", p.Questions)
+		}
+		dec := decisionFromResolution(p, "approve", PromptScopeOnce, "", PromptResolveRequest{
+			Decision:      "answer",
+			Answers:       map[string][]string{"choice": {"A"}},
+			CustomAnswers: map[string]string{"token": "sec-123"},
+		})
+		ansMap, _ := dec.FormResponse["answers"].(map[string]any)
+		if got, ok := ansMap[" choice "].([]string); !ok || !slices.Equal(got, []string{"(Recommended) A"}) {
+			t.Fatalf("native whitespace question ID not preserved: %#v", dec.FormResponse)
+		}
+
+		urlP := buildPromptFromInboundRequest("s1", "e1", "t1", "", adapters.InboundRequest{
+			RequestID: "5", Kind: "elicitation", Method: "elicitation/create",
+			Payload: json.RawMessage(`{"mode":"url","message":"Authorize GitHub","url":"https://github.com/login/device"}`),
+		})
+		if urlP.Kind != PromptKindForm || urlP.CommandPreview != "https://github.com/login/device" {
+			t.Fatalf("unexpected URL-mode elicitation: %+v", urlP)
+		}
+	})
+}

@@ -4227,3 +4227,40 @@ func TestACPSessionLoadEmitsHistoryReplayWithoutLeakingLiveEvents(t *testing.T) 
 		t.Fatalf("expected replay Usage (42000/200000), got %+v", replayEv.Usage)
 	}
 }
+
+func TestHandleElicitationAcceptEmptyCancelAndDecline(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name       string
+		dec        adapters.InboundDecision
+		wantAction string
+		wantEmpty  bool
+	}{
+		{name: "accept_empty_map", dec: adapters.InboundDecision{Allow: true}, wantAction: "accept", wantEmpty: true},
+		{name: "cancel_action", dec: adapters.InboundDecision{Cancel: true}, wantAction: "cancel"},
+		{name: "decline_action", dec: adapters.InboundDecision{Allow: false}, wantAction: "decline"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Session{cfg: adapters.SessionConfig{
+				OnInboundRequest: func(context.Context, adapters.InboundRequest) (adapters.InboundDecision, error) {
+					return tc.dec, nil
+				},
+			}}
+			raw, rpcErr := s.handleElicitationRequest(ctx, json.RawMessage(`1`), json.RawMessage(`{"mode":"form"}`))
+			if rpcErr != nil {
+				t.Fatalf("rpcErr = %v", rpcErr)
+			}
+			m, ok := raw.(map[string]any)
+			if !ok || m["action"] != tc.wantAction {
+				t.Fatalf("reply = %#v, want action=%q", raw, tc.wantAction)
+			}
+			if tc.wantEmpty {
+				content, ok := m["content"].(map[string]any)
+				if !ok || content == nil {
+					t.Fatalf("accepted empty elicitation content = %#v, want non-nil map", m["content"])
+				}
+			}
+		})
+	}
+}

@@ -2448,11 +2448,19 @@ func (s *Session) handleInboundControl(
 		if reqCtx.Err() != nil {
 			return
 		}
-		if err != nil || !dec.Allow || dec.Cancel {
+		if err != nil || dec.Cancel {
+			s.sendControlSuccess(requestID, map[string]any{"action": "cancel"})
+			return
+		}
+		if !dec.Allow {
 			s.sendControlSuccess(requestID, map[string]any{"action": "decline"})
 			return
 		}
-		s.sendControlSuccess(requestID, map[string]any{"action": "accept", "content": dec.FormResponse})
+		content := dec.FormResponse
+		if content == nil {
+			content = map[string]any{}
+		}
+		s.sendControlSuccess(requestID, map[string]any{"action": "accept", "content": content})
 	case "can_use_tool":
 		s.handleCanUseTool(reqCtx, requestID, rawReq, head, mode)
 	default:

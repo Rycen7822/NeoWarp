@@ -263,6 +263,15 @@ func TestParseDelimitedAutoChartTabularViewAndExporters(t *testing.T) {
 	if tsvData.Delimiter != '\t' {
 		t.Fatalf("expected tab delimiter, got %q", tsvData.Delimiter)
 	}
+
+	multiLineCSV := "name,note,score\r\"Alice\",\"line1\nline2;still;quoted\",95\r\"Bob\",\"ok\",88\r"
+	mlData, err := dataview.ParseDelimited(multiLineCSV, 10)
+	if err != nil {
+		t.Fatalf("ParseDelimited multi-line CR CSV: %v", err)
+	}
+	if mlData.Delimiter != ',' || len(mlData.Headers) != 3 || len(mlData.Rows) != 2 || mlData.Rows[0][1] != "line1\nline2;still;quoted" {
+		t.Fatalf("unexpected multi-line CSV parse: delim=%q headers=%v rows=%+v", mlData.Delimiter, mlData.Headers, mlData.Rows)
+	}
 	barSpec, ok := dataview.InferAutoChartSpec("Errors", tsvData)
 	if !ok || barSpec.Series[0].Kind != chart.SeriesBar {
 		t.Fatalf("expected Bar auto chart for categorical TSV, got ok=%v", ok)

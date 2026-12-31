@@ -145,13 +145,25 @@ type wirePromptOption struct {
 	Recommended bool   `json:"recommended,omitempty"`
 }
 
+type wireWhenCondition struct {
+	Key   string `json:"key"`
+	Op    string `json:"op"`
+	Value any    `json:"value"`
+}
+
 type wirePromptQuestion struct {
-	ID          string             `json:"id"`
-	Header      string             `json:"header,omitempty"`
-	Prompt      string             `json:"prompt,omitempty"`
-	MultiSelect bool               `json:"multi_select,omitempty"`
-	FreeText    bool               `json:"free_text,omitempty"`
-	Options     []wirePromptOption `json:"options,omitempty"`
+	ID           string              `json:"id"`
+	Header       string              `json:"header,omitempty"`
+	Prompt       string              `json:"prompt,omitempty"`
+	Type         string              `json:"type,omitempty"`
+	Required     bool                `json:"required,omitempty"`
+	MultiSelect  bool                `json:"multi_select,omitempty"`
+	FreeText     bool                `json:"free_text,omitempty"`
+	Secret       bool                `json:"secret,omitempty"`
+	OtherFieldID string              `json:"other_field_id,omitempty"`
+	Default      any                 `json:"default,omitempty"`
+	Options      []wirePromptOption  `json:"options,omitempty"`
+	When         []wireWhenCondition `json:"when,omitempty"`
 }
 
 type wirePendingPrompt struct {
@@ -1381,13 +1393,27 @@ func parseWirePromptRequest(it journal.WireItem) (*chatui.PromptRequest, string)
 				Recommended: o.Recommended,
 			})
 		}
+		when := make([]chatui.PromptWhenCondition, 0, len(q.When))
+		for _, w := range q.When {
+			when = append(when, chatui.PromptWhenCondition{
+				Key:   w.Key,
+				Op:    w.Op,
+				Value: w.Value,
+			})
+		}
 		qs = append(qs, chatui.PromptQuestion{
-			ID:          q.ID,
-			Header:      q.Header,
-			Prompt:      q.Prompt,
-			MultiSelect: q.MultiSelect,
-			FreeText:    q.FreeText,
-			Options:     opts,
+			ID:           q.ID,
+			Header:       q.Header,
+			Prompt:       q.Prompt,
+			Type:         q.Type,
+			Required:     q.Required,
+			MultiSelect:  q.MultiSelect,
+			FreeText:     q.FreeText,
+			Secret:       q.Secret,
+			OtherFieldID: q.OtherFieldID,
+			Default:      q.Default,
+			Options:      opts,
+			When:         when,
 		})
 	}
 	title := firstNonEmptyString(wp.Title, wp.ToolName, it.ToolName, it.Text)

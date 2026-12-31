@@ -1319,6 +1319,41 @@ func TestBuildOpenUIFromJSONSchemaElicitation(t *testing.T) {
 	if _, err := BuildOpenUIFromJSONSchema("Empty", map[string]any{"type": "object"}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("empty properties schema err = %v, want ErrInvalidArgument", err)
 	}
+
+	extSchema := map[string]any{
+		"type": "object",
+		"$defs": map[string]any{
+			"Runner": map[string]any{
+				"type": "string",
+				"oneOf": []any{
+					map[string]any{"const": "native", "title": "Native"},
+					map[string]any{"const": "docker", "title": "Docker"},
+				},
+			},
+		},
+		"properties": map[string]any{
+			"q10": map[string]any{"type": "string", "title": "Tenth"},
+			"q2": map[string]any{
+				"type":  "array",
+				"title": "Features",
+				"items": map[string]any{"anyOf": []any{
+					map[string]any{"const": "wal", "title": "WAL"},
+					map[string]any{"const": "fts", "title": "FTS5"},
+				}},
+			},
+			"q1": map[string]any{"$ref": "#/$defs/Runner", "title": "Runner"},
+		},
+	}
+	extSrc, err := BuildOpenUIFromJSONSchema("Factory", extSchema)
+	if err != nil {
+		t.Fatalf("BuildOpenUIFromJSONSchema(ext): %v", err)
+	}
+	idxQ1 := strings.Index(extSrc, `Select("q1"`)
+	idxQ2 := strings.Index(extSrc, `Select("q2"`)
+	idxQ10 := strings.Index(extSrc, `Input("q10"`)
+	if idxQ1 < 0 || idxQ2 < idxQ1 || idxQ10 < idxQ2 {
+		t.Fatalf("expected natural numeric order q1 < q2 < q10 with $ref and array items:\n%s", extSrc)
+	}
 }
 
 func TestSecretVaultScopesPrecedenceWipeAndNoSerialization(t *testing.T) {

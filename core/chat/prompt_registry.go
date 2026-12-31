@@ -68,15 +68,19 @@ type WhenCondition struct {
 }
 
 type PromptQuestion struct {
-	ID          string          `json:"id"`
-	Header      string          `json:"header,omitempty"`
-	Prompt      string          `json:"prompt,omitempty"`
-	Type        string          `json:"type,omitempty"`
-	Required    bool            `json:"required,omitempty"`
-	MultiSelect bool            `json:"multi_select,omitempty"`
-	FreeText    bool            `json:"free_text,omitempty"`
-	Options     []PromptOption  `json:"options,omitempty"`
-	When        []WhenCondition `json:"when,omitempty"`
+	ID           string          `json:"id"`
+	Header       string          `json:"header,omitempty"`
+	Prompt       string          `json:"prompt,omitempty"`
+	Type         string          `json:"type,omitempty"`
+	ItemType     string          `json:"item_type,omitempty"`
+	Required     bool            `json:"required,omitempty"`
+	MultiSelect  bool            `json:"multi_select,omitempty"`
+	FreeText     bool            `json:"free_text,omitempty"`
+	Secret       bool            `json:"secret,omitempty"`
+	OtherFieldID string          `json:"other_field_id,omitempty"`
+	Default      any             `json:"default,omitempty"`
+	Options      []PromptOption  `json:"options,omitempty"`
+	When         []WhenCondition `json:"when,omitempty"`
 }
 
 type PendingPrompt struct {
