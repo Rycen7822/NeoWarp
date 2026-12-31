@@ -8,6 +8,7 @@ import (
 	"time"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/chat/swarm/bloub"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/egoist/mygo/ui"
 )
@@ -720,35 +721,87 @@ func TestWorkerDetailOpensAtBottomFoldsLikeMainChatAndPausesOnScrollUp(t *testin
 	}
 }
 
-func TestBeeWingFlapAnimatesWhenActiveAndHonorsReduceMotion(t *testing.T) {
-	basePhase := beePhaseOffsetMS("audit-arch")
-	t0 := beeWingFlapPeriodMS - basePhase
-	up := beeWingFlapOffset(t0+beeWingFlapPeriodMS/4, "audit-arch", true, false)
-	down := beeWingFlapOffset(t0+(3*beeWingFlapPeriodMS)/4, "audit-arch", true, false)
-	wrap := beeWingFlapOffset(t0+beeWingFlapPeriodMS, "audit-arch", true, false)
-	if up < 0.9 || down > -0.9 {
-		t.Fatalf("expected active bee to flap across [-1, 1], got up=%f down=%f", up, down)
+func TestBloubMatrixAvatarIdentityStatesAndAutoCycling(t *testing.T) {
+	shapes := make(map[bloub.ShapeID]bool)
+	colors := make(map[bloub.ColorID]bool)
+	for _, nm := range []string{"coordinator", "worker-1", "worker-2", "worker-3", "audit-arch", "audit-core", "w3-web", "merge-shepherd"} {
+		sh, col := memberIdentity(nm)
+		shapes[sh] = true
+		colors[col] = true
 	}
-	if math.Abs(float64(wrap)) > 0.05 {
-		t.Fatalf("expected flap cycle to wrap cleanly at period, got %f", wrap)
+	if len(shapes) < 4 || len(colors) < 4 {
+		t.Fatalf("expected diverse random shape/color combinations across subagents, got shapes=%d colors=%d", len(shapes), len(colors))
 	}
-	if got := beeWingFlapOffset(t0+beeWingFlapPeriodMS/4, "audit-arch", false, false); got != 0 {
-		t.Fatalf("inactive bee must stay still (0), got %f", got)
-	}
-	if got := beeWingFlapOffset(t0+beeWingFlapPeriodMS/4, "audit-arch", true, true); got != 0 {
-		t.Fatalf("reduceMotion must freeze bee wings at 0, got %f", got)
-	}
-	if beePhaseOffsetMS("audit-arch") == beePhaseOffsetMS("audit-core") {
-		t.Fatal("expected distinct workers to stagger wing phases")
+	shA, colA := memberIdentity("w3-web")
+	shB, colB := memberIdentity(" W3-WEB ")
+	if shA != shB || colA != colB {
+		t.Fatalf("expected deterministic identity for normalized name: (%q,%q) vs (%q,%q)", shA, colA, shB, colB)
 	}
 
-	coordIdle := swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator, WakeMode: "waiting"}
-	if isMemberActive(coordIdle) || !isMemberSleeping(coordIdle) {
-		t.Fatalf("idle coordinator state mismatch: active=%v sleeping=%v", isMemberActive(coordIdle), isMemberSleeping(coordIdle))
+	cases := []struct {
+		name string
+		m    swarmcore.Member
+		want bloub.StateID
+	}{
+		{"working-default", swarmcore.Member{Name: "w1", Group: swarmcore.GroupActive, CurrentAction: "Edit server.go"}, bloub.StateWork},
+		{"working-think", swarmcore.Member{Name: "w2", Group: swarmcore.GroupActive, CurrentAction: "Search docs"}, bloub.StateThink},
+		{"working-in-review", swarmcore.Member{Name: "w2b", Group: swarmcore.GroupActive, InReview: true}, bloub.StateThink},
+		{"working-speak", swarmcore.Member{Name: "w3", Group: swarmcore.GroupActive, CurrentAction: "Post to board"}, bloub.StateSpeak},
+		{"standing-wait", swarmcore.Member{Name: "w4", Group: swarmcore.GroupStandingBy, WakeMode: "waiting", WaitSince: 3}, bloub.StateListen},
+		{"standing-idle", swarmcore.Member{Name: "w5", Group: swarmcore.GroupStandingBy}, bloub.StateIdle},
+		{"retired-sleep", swarmcore.Member{Name: "w6", Group: swarmcore.GroupRetired}, bloub.StateSleep},
+		{"killed-sleep", swarmcore.Member{Name: "w7", Group: swarmcore.GroupActive, Killed: true}, bloub.StateSleep},
+		{"coord-waiting", swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator, WakeMode: "waiting"}, bloub.StateListen},
+		{"coord-working", swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator, WakeMode: "working"}, bloub.StateWork},
 	}
-	coordBusy := swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator, WakeMode: "working"}
-	if !isMemberActive(coordBusy) || isMemberSleeping(coordBusy) {
-		t.Fatalf("working coordinator state mismatch: active=%v sleeping=%v", isMemberActive(coordBusy), isMemberSleeping(coordBusy))
+	for _, tc := range cases {
+		if got := memberAgentState(tc.m); got != tc.want {
+			t.Fatalf("%s: memberAgentState = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	actor := newAvatarActor("w3-web", bloub.StateWork, 0, 0)
+	seenExpr := map[bloub.ExpressionID]bool{actor.engine.Expression(): true}
+	seenView := map[bloub.ViewID]bool{actor.engine.View(): true}
+	gestureTriggered := false
+	for step := 1; step <= 40; step++ {
+		nowSec := float64(step) * 0.5
+		prevAct := actor.nextActionSec
+		actor.advance(nowSec, bloub.StateWork, true, false)
+		seenExpr[actor.engine.Expression()] = true
+		seenView[actor.engine.View()] = true
+		if prevAct > 0 && actor.nextActionSec > prevAct {
+			gestureTriggered = true
+		}
+	}
+	if len(seenExpr) < 2 {
+		t.Fatalf("expected working subagent to auto-switch expressions, saw %v", seenExpr)
+	}
+	if len(seenView) < 2 {
+		t.Fatalf("expected working subagent to auto-switch gaze views, saw %v", seenView)
+	}
+	if !gestureTriggered {
+		t.Fatal("expected working subagent to auto-trigger gestures")
+	}
+
+	actor.advance(25.0, bloub.StateSleep, false, false)
+	if actor.engine.State() != bloub.StateSleep || actor.engine.Expression() != bloub.ExprDrowsy {
+		t.Fatalf("expected sleep transition to reset to sleep/drowsy, got state=%q expr=%q",
+			actor.engine.State(), actor.engine.Expression())
+	}
+
+	cache := &avatarCache{actors: make(map[string]*avatarActor), sprites: make(map[spriteKey]*spriteSlot)}
+	bmpSleep, fpsSleep := cache.renderSprite(swarmcore.Member{Name: "old-a", Group: swarmcore.GroupRetired}, 40, 80, true, 1000, false)
+	if bmpSleep == nil || fpsSleep != 0 {
+		t.Fatalf("retired sleeping avatar should render once at 0 FPS: bmp=%v fps=%v", bmpSleep != nil, fpsSleep)
+	}
+	bmpReduce, fpsReduce := cache.renderSprite(swarmcore.Member{Name: "w3-web", Group: swarmcore.GroupActive}, 40, 80, true, 1000, true)
+	if bmpReduce == nil || fpsReduce != 0 {
+		t.Fatalf("reduceMotion avatar must freeze at 0 FPS: bmp=%v fps=%v", bmpReduce != nil, fpsReduce)
+	}
+	bmpWork, fpsWork := cache.renderSprite(swarmcore.Member{Name: "w3-web", Group: swarmcore.GroupActive}, 40, 80, true, 2000, false)
+	if bmpWork == nil || fpsWork != avatarActiveFPS {
+		t.Fatalf("active working avatar should animate at %.0f FPS: bmp=%v fps=%v", avatarActiveFPS, bmpWork != nil, fpsWork)
 	}
 }
 

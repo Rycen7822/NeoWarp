@@ -209,7 +209,12 @@ func renderTaskRow(
 				if item.InReview {
 					renderInReviewPill(t)
 				}
-				renderWorkerChip(t, item.Member, group)
+				renderWorkerChip(t, swarmcore.Member{
+					Name:          item.Member,
+					Group:         group,
+					CurrentAction: item.CurrentAction,
+					InReview:      item.InReview,
+				})
 			})
 			if showAction && strings.TrimSpace(item.CurrentAction) != "" {
 				ui.Text(item.CurrentAction).Style(
@@ -292,7 +297,7 @@ func renderInReviewPill(t kit.Tokens) {
 	})
 }
 
-func renderWorkerChip(t kit.Tokens, name string, group swarmcore.MemberGroup) {
+func renderWorkerChip(t kit.Tokens, member swarmcore.Member) {
 	p := t.Palette
 	ui.Row().Style(
 		s.Align(s.Center),
@@ -304,8 +309,8 @@ func renderWorkerChip(t kit.Tokens, name string, group swarmcore.MemberGroup) {
 		s.BorderColor(kit.Color(p.Outline)),
 		s.NoShrink(true),
 	).Children(func() {
-		renderAvatarBox(t, name, group, 16, false)
-		ui.Text(name).Style(
+		renderMemberAvatarBox(t, member, 16, false)
+		ui.Text(member.Name).Style(
 			kit.ApplyTerminalFont(t.TerminalFont),
 			s.FontSize(kit.MicroFontMinSize),
 			s.TextColor(kit.Color(p.TextMain)),

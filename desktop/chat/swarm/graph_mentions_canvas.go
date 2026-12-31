@@ -273,9 +273,10 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		offXBits.Store(math.Float32bits(offX))
 		offYBits.Store(math.Float32bits(offY))
 
+		snap := st.Snapshot.Peek()
 		m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 		pa.Transform(m, func() {
-			paintMentionsScene(pa, t, layout, hovered)
+			paintMentionsScene(pa, t, snap, layout, hovered)
 		})
 	})
 
@@ -286,7 +287,7 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 	ui.Watch(st.GraphHoveredNode.Get, func(_, _ string) { canvas.Repaint() })
 }
 
-func paintMentionsScene(pa *ui.Painter, t kit.Tokens, layout mentionsLayout, hovered string) {
+func paintMentionsScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, layout mentionsLayout, hovered string) {
 	p := t.Palette
 	for _, eg := range layout.edges {
 		isHi := eg.edge.JustSent || (hovered != "" && (eg.edge.From == hovered || eg.edge.To == hovered))
@@ -329,7 +330,11 @@ func paintMentionsScene(pa *ui.Painter, t kit.Tokens, layout mentionsLayout, hov
 		}
 		strokeRoundedRect(pa, r, rad, 1.3, borderCol)
 
-		PaintAvatar(pa, r.X+16, r.Y+r.H/2, 18, p, pl.node.Name, pl.node.Group, false)
+		mem, ok := findMember(snap, pl.node.Name)
+		if !ok {
+			mem = swarmcore.Member{Name: pl.node.Name, Group: pl.node.Group}
+		}
+		PaintMemberAvatar(pa, r.X+16, r.Y+r.H/2, 18, p, mem, false)
 		dotCol := kit.Color(p.TextSub)
 		if pl.node.Group == swarmcore.GroupActive {
 			dotCol = kit.Color(p.StatusGreen.Solid())

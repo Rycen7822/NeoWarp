@@ -291,7 +291,7 @@ func renderHiveCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 
 			m := ui.Matrix{A: sc, D: sc, X: box.X + offX, Y: box.Y + offY}
 			pa.Transform(m, func() {
-				paintHiveScene(pa, t, g, layout)
+				paintHiveScene(pa, t, snap, g, layout)
 			})
 		})
 
@@ -341,7 +341,7 @@ func renderHiveZoomBtn(t kit.Tokens, label, iconName string, onClick func()) {
 	})
 }
 
-func paintHiveScene(pa *ui.Painter, t kit.Tokens, g swarmcore.HiveGraph, layout hiveLayout) {
+func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swarmcore.HiveGraph, layout hiveLayout) {
 	p := t.Palette
 	for i, cell := range g.Cells {
 		if i >= len(layout.cells) {
@@ -371,7 +371,11 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, g swarmcore.HiveGraph, layout 
 		}
 
 		if cell.IsCoordinator {
-			PaintAvatar(pa, h.cx, h.cy-16, 40, p, "coordinator", swarmcore.GroupCoordinator, false)
+			coord, ok := findMember(snap, "coordinator")
+			if !ok {
+				coord = swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator}
+			}
+			PaintMemberAvatar(pa, h.cx, h.cy-16, 40, p, coord, false)
 			paintCenteredLabel(pa, t, t.T(i18n.KeyChatSwarmCoordinator), h.cx, h.cy+16, h.radius*1.4,
 				kit.CompactFontSize(t.UIFont), s.FontWeight(s.Semibold), kit.Color(p.TextMain))
 			sub := t.Tf(i18n.KeyChatSwarmDoneCountFmt, cell.Done, cell.Total)
@@ -390,7 +394,11 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, g swarmcore.HiveGraph, layout 
 				break
 			}
 			md := cell.Members[j]
-			PaintAvatar(pa, dot.cx, dot.cy, dot.size, p, md.Name, md.Group, false)
+			mem, ok := findMember(snap, md.Name)
+			if !ok {
+				mem = swarmcore.Member{Name: md.Name, Group: md.Group}
+			}
+			PaintMemberAvatar(pa, dot.cx, dot.cy, dot.size, p, mem, false)
 			paintCenteredLabel(pa, t, truncateStr(md.Name, 9), dot.cx, dot.cy+dot.size/2+7, 44,
 				9.5, s.FontWeight(s.Regular), kit.Color(p.TextSub))
 		}
