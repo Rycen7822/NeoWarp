@@ -1642,88 +1642,117 @@ func (v viewRenderer) renderADESection(tokens kit.Tokens) {
 		st.ChatQueueFollowUpsEnabled(),
 		v.host.ToggleChatQueueFollowUps,
 	)
-	curWidth := st.EffectiveChatContentWidth()
-	renderRow(
-		tokens,
-		v.tr.T(i18n.KeySettingsChatContentWidth),
-		v.tr.T(i18n.KeySettingsChatContentWidthDesc),
-		func() {
-			kit.SegmentedControl(kit.SegmentedProps{
-				Tokens:   tokens,
-				Label:    "Chat transcript width",
-				Selected: string(curWidth),
-				Options: []kit.SegmentedOption{
-					{ID: string(config.ChatContentWidthDefault), Label: v.T(i18n.KeySettingsCompact), A11y: v.tr.T(i18n.KeySettingsChatWidthDefault)},
-					{ID: string(config.ChatContentWidthWide), Label: v.T(i18n.KeySettingsWide), A11y: v.tr.T(i18n.KeySettingsChatWidthWide)},
-					{ID: string(config.ChatContentWidthFull), Label: v.T(i18n.KeySettingsFull), A11y: v.tr.T(i18n.KeySettingsChatWidthFull)},
-				},
-				OnSelect: func(id string) {
-					v.host.SetChatContentWidth(id)
-				},
-			})
-		},
-	)
-	renderExpandRow := func(titleKey, descKey i18n.Key, groupLabel, selected string, allowFull bool, onSelect func(string)) {
-		title := v.tr.T(titleKey)
-		opts := []kit.SegmentedOption{
-			{
-				ID:    config.ChatExpandHeightCompact,
-				Label: v.tr.T(i18n.KeySettingsChatExpandCompact),
-				A11y:  title + ": " + v.tr.T(i18n.KeySettingsChatExpandCompactA11y),
-			},
-			{
-				ID:    config.ChatExpandHeightLarge,
-				Label: v.tr.T(i18n.KeySettingsChatExpandLarge),
-				A11y:  title + ": " + v.tr.T(i18n.KeySettingsChatExpandLargeA11y),
-			},
+	renderChatSizeSlider := func(
+		titleKey, descKey i18n.Key,
+		sliderLabel string,
+		spec config.ChatSizeSpec,
+		curPX int,
+		curFull bool,
+		fullLabel string,
+		onSelect func(string),
+	) {
+		steps := spec.SliderSteps()
+		maxVal := float64(spec.MaxPX)
+		curVal := float64(curPX)
+		if spec.AllowFull {
+			maxVal = float64(spec.MaxPX + spec.StepPX)
+			if curFull {
+				curVal = maxVal
+			}
 		}
-		if allowFull {
-			opts = append(opts, kit.SegmentedOption{
-				ID:    config.ChatExpandHeightFull,
-				Label: v.tr.T(i18n.KeySettingsChatExpandFull),
-				A11y:  title + ": " + v.tr.T(i18n.KeySettingsChatExpandFullA11y),
-			})
+		initFrac := spec.FracForResolved(curPX, curFull)
+		formatVal := func(px int, full bool) string {
+			if full && spec.AllowFull {
+				return fullLabel
+			}
+			return fmt.Sprintf("%dpx", px)
 		}
-		renderRow(tokens, title, v.tr.T(descKey), func() {
-			kit.SegmentedControl(kit.SegmentedProps{
-				Tokens:   tokens,
-				Label:    groupLabel,
-				Selected: selected,
-				Options:  opts,
-				OnSelect: onSelect,
+		renderRow(tokens, v.tr.T(titleKey), v.tr.T(descKey), func() {
+			renderSliderControl(tokens, sliderControlProps{
+				Label:      sliderLabel,
+				Min:        float64(spec.MinPX),
+				Max:        maxVal,
+				Value:      curVal,
+				Step:       float64(spec.StepPX),
+				Frac:       initFrac,
+				TrackWidth: 180,
+				SnapFrac: func(f float32) float32 {
+					return spec.FracForIndex(spec.IndexForFrac(f))
+				},
+				FormatValue: func(f float32) string {
+					if f == initFrac {
+						return formatVal(curPX, curFull)
+					}
+					px, full := spec.ResolvedForIndex(spec.IndexForFrac(f))
+					return formatVal(px, full)
+				},
+				OnChange: func(f float32) {
+					onSelect(spec.ValueForIndex(spec.IndexForFrac(f)))
+				},
+				OnStep: func(curFrac float32, dir int) float32 {
+					nextIdx := min(max(spec.IndexForFrac(curFrac)+dir, 0), steps)
+					onSelect(spec.ValueForIndex(nextIdx))
+					return spec.FracForIndex(nextIdx)
+				},
+				OnEdge: func(end bool) float32 {
+					idx := 0
+					if end {
+						idx = steps
+					}
+					onSelect(spec.ValueForIndex(idx))
+					return spec.FracForIndex(idx)
+				},
 			})
 		})
+	}
+	curWidthPX, curWidthFull := config.ResolveChatContentWidthPX(st.EffectiveChatContentWidth())
+	renderChatSizeSlider(
+		i18n.KeySettingsChatContentWidth,
+		i18n.KeySettingsChatContentWidthDesc,
+		"Chat transcript width slider",
+		config.ChatContentWidthSpec,
+		curWidthPX,
+		curWidthFull,
+		v.T(i18n.KeySettingsFull),
+		v.host.SetChatContentWidth,
+	)
+	renderExpandRow := func(titleKey, descKey i18n.Key, sliderLabel, raw string, spec config.ChatSizeSpec, onSelect func(string)) {
+		px, full := config.ResolveChatExpandHeightPX(raw, spec)
+		renderChatSizeSlider(
+			titleKey, descKey, sliderLabel, spec, px, full,
+			v.tr.T(i18n.KeySettingsChatExpandFull), onSelect,
+		)
 	}
 	renderExpandRow(
 		i18n.KeySettingsChatStepsExpandHeight,
 		i18n.KeySettingsChatStepsExpandHeightDesc,
-		"Agent steps height",
+		"Agent steps height slider",
 		st.EffectiveChatStepsExpandHeight(),
-		true,
+		config.ChatStepsExpandSpec,
 		v.host.SetChatStepsExpandHeight,
 	)
 	renderExpandRow(
 		i18n.KeySettingsChatThinkingExpandHeight,
 		i18n.KeySettingsChatThinkingExpandHeightDesc,
-		"Thinking block height",
+		"Thinking block height slider",
 		st.EffectiveChatThinkingExpandHeight(),
-		false,
+		config.ChatThinkingExpandSpec,
 		v.host.SetChatThinkingExpandHeight,
 	)
 	renderExpandRow(
 		i18n.KeySettingsChatToolOutputExpandHeight,
 		i18n.KeySettingsChatToolOutputExpandHeightDesc,
-		"Command output height",
+		"Command output height slider",
 		st.EffectiveChatToolOutputExpandHeight(),
-		true,
+		config.ChatToolOutputExpandSpec,
 		v.host.SetChatToolOutputExpandHeight,
 	)
 	renderExpandRow(
 		i18n.KeySettingsChatInlineDiffExpandHeight,
 		i18n.KeySettingsChatInlineDiffExpandHeightDesc,
-		"Inline diff height",
+		"Inline diff height slider",
 		st.EffectiveChatInlineDiffExpandHeight(),
-		false,
+		config.ChatInlineDiffExpandSpec,
 		v.host.SetChatInlineDiffExpandHeight,
 	)
 	renderRow(
@@ -3787,6 +3816,21 @@ func renderToggleState(tokens kit.Tokens, label string, on, disabled bool, onCli
 	})
 }
 
+type sliderControlProps struct {
+	Label       string
+	Min         float64
+	Max         float64
+	Value       float64
+	Step        float64
+	Frac        float32
+	TrackWidth  float32
+	SnapFrac    func(float32) float32
+	FormatValue func(float32) string
+	OnChange    func(float32)
+	OnStep      func(float32, int) float32
+	OnEdge      func(bool) float32
+}
+
 func renderSlider(
 	tokens kit.Tokens,
 	curPct int,
@@ -3794,26 +3838,50 @@ func renderSlider(
 	onChange func(float32),
 	onStep func(int),
 ) {
+	renderSliderControl(tokens, sliderControlProps{
+		Label:      "Window Opacity slider",
+		Min:        50,
+		Max:        100,
+		Value:      float64(curPct),
+		Step:       5,
+		Frac:       frac,
+		TrackWidth: 162,
+		OnChange:   onChange,
+		OnStep: func(curFrac float32, dir int) float32 {
+			if onStep != nil {
+				onStep(dir * 5)
+			}
+			return min(max(curFrac+float32(dir)*0.1, 0), 1)
+		},
+	})
+}
+
+func renderSliderControl(tokens kit.Tokens, props sliderControlProps) {
 	p := tokens.Palette
-	if frac < 0 {
-		frac = 0
+	frac := min(max(props.Frac, 0), 1)
+	trackW := props.TrackWidth
+	if trackW <= 0 {
+		trackW = 162
 	}
-	if frac > 1 {
-		frac = 1
-	}
-	const trackW float32 = 162
 	const thumbW float32 = 16
 	const thumbH float32 = 20
 	const insetX float32 = 3
 	usableW := trackW - thumbW - insetX*2
 	dragFrac := ui.NewSignal(frac)
 	dragging := false
+	snap := func(f float32) float32 {
+		f = min(max(f, 0), 1)
+		if props.SnapFrac != nil {
+			return min(max(props.SnapFrac(f), 0), 1)
+		}
+		return f
+	}
 
 	row := ui.Row().
 		Focusable().
 		Role(ui.RoleSlider).
-		Label("Window Opacity slider").
-		Range(50, 100, float64(curPct)).
+		Label(props.Label).
+		Range(props.Min, props.Max, props.Value).
 		Style(
 			s.Width(trackW),
 			s.Height(controlHeight),
@@ -3826,9 +3894,17 @@ func renderSlider(
 			s.Cursor(s.CursorPointer),
 			s.NoShrink(true),
 		)
-	if onChange != nil {
+	if props.Step > 0 {
+		row.Step(props.Step)
+	}
+	if props.FormatValue != nil {
+		row.Value(func() string {
+			return props.FormatValue(dragFrac.Get())
+		})
+	}
+	if props.OnChange != nil {
 		fracAt := func(x float32) float32 {
-			return min(max((x-insetX-thumbW/2)/usableW, 0), 1)
+			return snap((x - insetX - thumbW/2) / usableW)
 		}
 		row.OnPointer(func(ev ui.PointerEvent) {
 			switch ev.Kind {
@@ -3846,7 +3922,7 @@ func renderSlider(
 					dragging = false
 					final := fracAt(ev.X)
 					dragFrac.Set(final)
-					onChange(final)
+					props.OnChange(final)
 				}
 			case ui.PointerCancel:
 				if dragging {
@@ -3856,18 +3932,31 @@ func renderSlider(
 			}
 		})
 	}
-	if onStep != nil {
+	if props.OnStep != nil || props.OnEdge != nil {
 		row.OnKey(func(ev ui.KeyEvent) bool {
 			switch ev.Key {
 			case ui.KeyLeft, ui.KeyDown:
-				onStep(-5)
-				return true
+				if props.OnStep != nil {
+					dragFrac.Set(min(max(props.OnStep(dragFrac.Peek(), -1), 0), 1))
+					return true
+				}
 			case ui.KeyRight, ui.KeyUp:
-				onStep(5)
-				return true
-			default:
-				return false
+				if props.OnStep != nil {
+					dragFrac.Set(min(max(props.OnStep(dragFrac.Peek(), 1), 0), 1))
+					return true
+				}
+			case ui.KeyHome:
+				if props.OnEdge != nil {
+					dragFrac.Set(min(max(props.OnEdge(false), 0), 1))
+					return true
+				}
+			case ui.KeyEnd:
+				if props.OnEdge != nil {
+					dragFrac.Set(min(max(props.OnEdge(true), 0), 1))
+					return true
+				}
 			}
+			return false
 		})
 	}
 	thumbBorder := kit.AccentFill(p)
@@ -3900,6 +3989,23 @@ func renderSlider(
 			}),
 		)
 	})
+	if props.FormatValue != nil {
+		ui.Row().Style(
+			s.MinWidth(68),
+			s.Justify(s.End),
+			s.Align(s.Center),
+			s.NoShrink(true),
+		).Children(func() {
+			ui.Text(func() string {
+				return props.FormatValue(dragFrac.Get())
+			}).Style(
+				kit.ApplyUIFont(tokens.UIFont),
+				s.FontSize(kit.CompactFontSize(tokens.UIFont)),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
+			)
+		})
+	}
 }
 
 func renderInputPreview(tokens kit.Tokens, mode config.InputMode) {

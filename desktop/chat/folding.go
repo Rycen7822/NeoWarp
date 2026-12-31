@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/egoist/mygo/ui"
 )
@@ -18,18 +20,18 @@ const (
 	UserMessageMaxUnfoldedRunes               = 600
 	UserMessageMaxUnfoldedLines               = 8
 	UserMessageFoldedHeightPX         float32 = 176
-	InlineDiffMaxHeightPX             float32 = 288
+	InlineDiffMaxHeightPX             float32 = config.ChatInlineDiffExpandMinPX
 	ToolOutputMaxPreviewRunes                 = 4000
-	ToolOutputMaxHeightPX             float32 = 256
-	WorkRunLiveMaxHeightPX            float32 = 220
+	ToolOutputMaxHeightPX             float32 = config.ChatToolOutputExpandMinPX
+	WorkRunLiveMaxHeightPX            float32 = config.ChatStepsExpandMinPX
 	ReasoningLiveMaxHeightPX          float32 = 148
-	ReasoningMaxHeightPX              float32 = 320
+	ReasoningMaxHeightPX              float32 = config.ChatThinkingExpandMinPX
 	DetailsDisclosureMaxHeightPX      float32 = 200
-	InlineDiffLargeMaxHeightPX        float32 = 560
-	ToolOutputLargeMaxHeightPX        float32 = 520
-	WorkRunLiveLargeMaxHeightPX       float32 = 480
+	InlineDiffLargeMaxHeightPX        float32 = config.ChatInlineDiffExpandMaxPX
+	ToolOutputLargeMaxHeightPX        float32 = config.ChatToolOutputExpandMaxPX
+	WorkRunLiveLargeMaxHeightPX       float32 = config.ChatStepsExpandMaxPX
 	ReasoningLiveLargeMaxHeightPX     float32 = 320
-	ReasoningLargeMaxHeightPX         float32 = 560
+	ReasoningLargeMaxHeightPX         float32 = config.ChatThinkingExpandMaxPX
 	DetailsDisclosureLargeMaxHeightPX float32 = 400
 )
 
@@ -42,37 +44,35 @@ type ExpandHeightLimits struct {
 	DetailsDisclosure float32
 }
 
+func lerpExpandPX(val, minIn, maxIn int, minOut, maxOut float32) float32 {
+	if maxIn <= minIn {
+		return maxOut
+	}
+	t := min(max(float32(val-minIn)/float32(maxIn-minIn), 0), 1)
+	return float32(math.Round(float64(minOut + t*(maxOut-minOut))))
+}
+
 func ExpandHeightLimitsFor(h ExpandHeights) ExpandHeightLimits {
 	norm := NormalizeExpandHeights(h)
 	lim := ExpandHeightLimits{}
-	switch norm.Steps {
-	case ExpandHeightCompact:
-		lim.WorkRunLive = WorkRunLiveMaxHeightPX
-	case ExpandHeightLarge:
-		lim.WorkRunLive = WorkRunLiveLargeMaxHeightPX
+	if px, full := config.ResolveChatExpandHeightPX(string(norm.Steps), config.ChatStepsExpandSpec); !full {
+		lim.WorkRunLive = float32(px)
 	}
-	switch norm.Thinking {
-	case ExpandHeightCompact:
-		lim.ReasoningLive = ReasoningLiveMaxHeightPX
-		lim.Reasoning = ReasoningMaxHeightPX
-	default:
-		lim.ReasoningLive = ReasoningLiveLargeMaxHeightPX
-		lim.Reasoning = ReasoningLargeMaxHeightPX
+	thinkPX, _ := config.ResolveChatExpandHeightPX(string(norm.Thinking), config.ChatThinkingExpandSpec)
+	lim.Reasoning = float32(thinkPX)
+	lim.ReasoningLive = lerpExpandPX(
+		thinkPX, config.ChatThinkingExpandMinPX, config.ChatThinkingExpandMaxPX,
+		ReasoningLiveMaxHeightPX, ReasoningLiveLargeMaxHeightPX,
+	)
+	if px, full := config.ResolveChatExpandHeightPX(string(norm.ToolOutput), config.ChatToolOutputExpandSpec); !full {
+		lim.ToolOutput = float32(px)
+		lim.DetailsDisclosure = lerpExpandPX(
+			px, config.ChatToolOutputExpandMinPX, config.ChatToolOutputExpandMaxPX,
+			DetailsDisclosureMaxHeightPX, DetailsDisclosureLargeMaxHeightPX,
+		)
 	}
-	switch norm.ToolOutput {
-	case ExpandHeightCompact:
-		lim.ToolOutput = ToolOutputMaxHeightPX
-		lim.DetailsDisclosure = DetailsDisclosureMaxHeightPX
-	case ExpandHeightLarge:
-		lim.ToolOutput = ToolOutputLargeMaxHeightPX
-		lim.DetailsDisclosure = DetailsDisclosureLargeMaxHeightPX
-	}
-	switch norm.InlineDiff {
-	case ExpandHeightCompact:
-		lim.InlineDiff = InlineDiffMaxHeightPX
-	default:
-		lim.InlineDiff = InlineDiffLargeMaxHeightPX
-	}
+	diffPX, _ := config.ResolveChatExpandHeightPX(string(norm.InlineDiff), config.ChatInlineDiffExpandSpec)
+	lim.InlineDiff = float32(diffPX)
 	return lim
 }
 

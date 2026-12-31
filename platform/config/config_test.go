@@ -772,6 +772,48 @@ func TestChatAndBotSettingsDefaultsRoundTripAndNormalization(t *testing.T) {
 			}
 		})
 	}
+
+	pxSettings := DefaultSettings()
+	pxSettings.ChatContentWidth = "848"
+	pxSettings.ChatStepsExpandHeight = "340"
+	pxSettings.ChatThinkingExpandHeight = "440"
+	pxSettings.ChatToolOutputExpandHeight = "376"
+	pxSettings.ChatInlineDiffExpandHeight = "416"
+	if err := store.Save(ctx, pxSettings); err != nil {
+		t.Fatalf("Save numeric px chat sizes: %v", err)
+	}
+	loadedPX, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load numeric px chat sizes: %v", err)
+	}
+	if loadedPX.EffectiveChatContentWidth() != "848" ||
+		loadedPX.EffectiveChatStepsExpandHeight() != "340" ||
+		loadedPX.EffectiveChatThinkingExpandHeight() != "440" ||
+		loadedPX.EffectiveChatToolOutputExpandHeight() != "376" ||
+		loadedPX.EffectiveChatInlineDiffExpandHeight() != "416" {
+		t.Fatalf("numeric px chat sizes round-trip mismatch: %+v", loadedPX)
+	}
+
+	clampSettings := DefaultSettings()
+	clampSettings.ChatContentWidth = "1200"
+	clampSettings.ChatStepsExpandHeight = "100"
+	clampSettings.ChatThinkingExpandHeight = "999"
+	clampSettings.ChatToolOutputExpandHeight = "10"
+	clampSettings.ChatInlineDiffExpandHeight = "900"
+	if err := store.Save(ctx, clampSettings); err != nil {
+		t.Fatalf("Save clamped chat sizes: %v", err)
+	}
+	loadedClamp, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load clamped chat sizes: %v", err)
+	}
+	if loadedClamp.EffectiveChatContentWidth() != "960" ||
+		loadedClamp.EffectiveChatStepsExpandHeight() != "220" ||
+		loadedClamp.EffectiveChatThinkingExpandHeight() != "560" ||
+		loadedClamp.EffectiveChatToolOutputExpandHeight() != "256" ||
+		loadedClamp.EffectiveChatInlineDiffExpandHeight() != "560" {
+		t.Fatalf("clamped chat sizes mismatch: %+v", loadedClamp)
+	}
 }
 
 func TestFileStoreNormalizesNonFiniteFloatsOnSave(t *testing.T) {

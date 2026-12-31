@@ -5609,17 +5609,33 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 	}
 
 	compactH := measureWorkRun(ExpandHeightCompact)
+	midH := measureWorkRun(ExpandHeight("360"))
 	largeH := measureWorkRun(ExpandHeightLarge)
 	fullH := measureWorkRun(ExpandHeightFull)
 
 	if compactH < 150 || compactH > WorkRunLiveMaxHeightPX+64 {
 		t.Fatalf("compact WorkRun height = %.1f, want in [150, %.1f]", compactH, WorkRunLiveMaxHeightPX+64)
 	}
+	if midH <= compactH+60 || midH >= largeH-40 {
+		t.Fatalf("mid(360px) WorkRun height = %.1f, want strictly between compact(%.1f) and large(%.1f)", midH, compactH, largeH)
+	}
 	if largeH <= compactH+120 || largeH > WorkRunLiveLargeMaxHeightPX+64 {
 		t.Fatalf("large WorkRun height = %.1f, want > %.1f and <= %.1f", largeH, compactH+120, WorkRunLiveLargeMaxHeightPX+64)
 	}
 	if fullH <= largeH+80 {
 		t.Fatalf("full WorkRun height = %.1f, want unbounded > %.1f", fullH, largeH+80)
+	}
+	if gotW := ContentWidthPX(ContentWidth("832")); gotW != 832 {
+		t.Fatalf("ContentWidthPX(832) = %.1f, want 832", gotW)
+	}
+	if limMid := ExpandHeightLimitsFor(ExpandHeights{
+		Steps:      "340",
+		Thinking:   "440",
+		ToolOutput: "388",
+		InlineDiff: "416",
+	}); limMid.WorkRunLive != 340 || limMid.Reasoning != 440 || limMid.ReasoningLive != 234 ||
+		limMid.ToolOutput != 388 || limMid.DetailsDisclosure != 300 || limMid.InlineDiff != 416 {
+		t.Fatalf("unexpected numeric ExpandHeightLimitsFor: %+v", limMid)
 	}
 
 	if got := NormalizeBoundedExpandHeight(ExpandHeightFull); got != ExpandHeightLarge {

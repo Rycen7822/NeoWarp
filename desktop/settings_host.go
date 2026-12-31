@@ -692,9 +692,9 @@ func (h shellSettingsHost) ToggleChatQueueFollowUps() {
 }
 
 func (h shellSettingsHost) SetChatContentWidth(width string) {
-	switch strings.TrimSpace(width) {
-	case config.ChatContentWidthDefault, config.ChatContentWidthWide, config.ChatContentWidthFull:
-	default:
+	if norm, ok := config.NormalizeChatContentWidth(width); ok {
+		width = norm
+	} else {
 		width = config.ChatContentWidthDefault
 	}
 	h.mutateChatSettings(func(s *config.Settings) {
@@ -702,43 +702,36 @@ func (h shellSettingsHost) SetChatContentWidth(width string) {
 	})
 }
 
-func normalizeChatExpandSetting(mode string, allowFull bool) string {
-	switch strings.TrimSpace(mode) {
-	case config.ChatExpandHeightCompact:
-		return config.ChatExpandHeightCompact
-	case config.ChatExpandHeightFull:
-		if allowFull {
-			return config.ChatExpandHeightFull
-		}
-		return config.ChatExpandHeightLarge
-	default:
-		return config.ChatExpandHeightLarge
+func normalizeChatExpandSetting(mode string, spec config.ChatSizeSpec) string {
+	if norm, ok := config.NormalizeChatExpandHeight(mode, spec); ok {
+		return norm
 	}
+	return config.ChatExpandHeightLarge
 }
 
 func (h shellSettingsHost) SetChatStepsExpandHeight(mode string) {
-	mode = normalizeChatExpandSetting(mode, true)
+	mode = normalizeChatExpandSetting(mode, config.ChatStepsExpandSpec)
 	h.mutateChatSettings(func(s *config.Settings) {
 		s.ChatStepsExpandHeight = mode
 	})
 }
 
 func (h shellSettingsHost) SetChatThinkingExpandHeight(mode string) {
-	mode = normalizeChatExpandSetting(mode, false)
+	mode = normalizeChatExpandSetting(mode, config.ChatThinkingExpandSpec)
 	h.mutateChatSettings(func(s *config.Settings) {
 		s.ChatThinkingExpandHeight = mode
 	})
 }
 
 func (h shellSettingsHost) SetChatToolOutputExpandHeight(mode string) {
-	mode = normalizeChatExpandSetting(mode, true)
+	mode = normalizeChatExpandSetting(mode, config.ChatToolOutputExpandSpec)
 	h.mutateChatSettings(func(s *config.Settings) {
 		s.ChatToolOutputExpandHeight = mode
 	})
 }
 
 func (h shellSettingsHost) SetChatInlineDiffExpandHeight(mode string) {
-	mode = normalizeChatExpandSetting(mode, false)
+	mode = normalizeChatExpandSetting(mode, config.ChatInlineDiffExpandSpec)
 	h.mutateChatSettings(func(s *config.Settings) {
 		s.ChatInlineDiffExpandHeight = mode
 	})

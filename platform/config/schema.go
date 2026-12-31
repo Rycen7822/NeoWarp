@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -38,9 +39,24 @@ const (
 	ChatContentWidthDefault                = "default"
 	ChatContentWidthWide                   = "wide"
 	ChatContentWidthFull                   = "full"
+	ChatContentWidthMinPX                  = 736
+	ChatContentWidthMaxPX                  = 960
+	ChatContentWidthStepPX                 = 16
 	ChatExpandHeightCompact                = "compact"
 	ChatExpandHeightLarge                  = "large"
 	ChatExpandHeightFull                   = "full"
+	ChatStepsExpandMinPX                   = 220
+	ChatStepsExpandMaxPX                   = 480
+	ChatStepsExpandStepPX                  = 20
+	ChatThinkingExpandMinPX                = 320
+	ChatThinkingExpandMaxPX                = 560
+	ChatThinkingExpandStepPX               = 20
+	ChatToolOutputExpandMinPX              = 256
+	ChatToolOutputExpandMaxPX              = 520
+	ChatToolOutputExpandStepPX             = 24
+	ChatInlineDiffExpandMinPX              = 288
+	ChatInlineDiffExpandMaxPX              = 560
+	ChatInlineDiffExpandStepPX             = 16
 	DefaultChatFontScale                   = 100
 	MinChatFontScale                       = 85
 	MaxChatFontScale                       = 130
@@ -787,14 +803,176 @@ func (s Settings) ChatQueueFollowUpsEnabled() bool {
 	return boolOrDefault(s.ChatQueueFollowUps, true)
 }
 
-func (s Settings) EffectiveChatContentWidth() string {
-	w := strings.TrimSpace(s.ChatContentWidth)
+type ChatSizeSpec struct {
+	MinPX     int
+	MaxPX     int
+	StepPX    int
+	DefaultPX int
+	AllowFull bool
+}
+
+var (
+	ChatContentWidthSpec = ChatSizeSpec{
+		MinPX: ChatContentWidthMinPX, MaxPX: ChatContentWidthMaxPX, StepPX: ChatContentWidthStepPX,
+		DefaultPX: ChatContentWidthMinPX, AllowFull: true,
+	}
+	ChatStepsExpandSpec = ChatSizeSpec{
+		MinPX: ChatStepsExpandMinPX, MaxPX: ChatStepsExpandMaxPX, StepPX: ChatStepsExpandStepPX,
+		DefaultPX: ChatStepsExpandMaxPX, AllowFull: true,
+	}
+	ChatThinkingExpandSpec = ChatSizeSpec{
+		MinPX: ChatThinkingExpandMinPX, MaxPX: ChatThinkingExpandMaxPX, StepPX: ChatThinkingExpandStepPX,
+		DefaultPX: ChatThinkingExpandMaxPX, AllowFull: false,
+	}
+	ChatToolOutputExpandSpec = ChatSizeSpec{
+		MinPX: ChatToolOutputExpandMinPX, MaxPX: ChatToolOutputExpandMaxPX, StepPX: ChatToolOutputExpandStepPX,
+		DefaultPX: ChatToolOutputExpandMaxPX, AllowFull: true,
+	}
+	ChatInlineDiffExpandSpec = ChatSizeSpec{
+		MinPX: ChatInlineDiffExpandMinPX, MaxPX: ChatInlineDiffExpandMaxPX, StepPX: ChatInlineDiffExpandStepPX,
+		DefaultPX: ChatInlineDiffExpandMaxPX, AllowFull: false,
+	}
+)
+
+func (sp ChatSizeSpec) ClampPX(px int) int {
+	return min(max(px, sp.MinPX), sp.MaxPX)
+}
+
+func (sp ChatSizeSpec) SliderSteps() int {
+	step := max(sp.StepPX, 1)
+	steps := max((sp.MaxPX-sp.MinPX)/step, 1)
+	if sp.AllowFull {
+		steps++
+	}
+	return steps
+}
+
+func (sp ChatSizeSpec) IndexForFrac(frac float32) int {
+	clamped := min(max(frac, 0), 1)
+	return int(math.Round(float64(clamped) * float64(sp.SliderSteps())))
+}
+
+func (sp ChatSizeSpec) FracForIndex(idx int) float32 {
+	steps := sp.SliderSteps()
+	clamped := min(max(idx, 0), steps)
+	return float32(clamped) / float32(steps)
+}
+
+func (sp ChatSizeSpec) ResolvedForIndex(idx int) (px int, full bool) {
+	steps := sp.SliderSteps()
+	clamped := min(max(idx, 0), steps)
+	if sp.AllowFull && clamped == steps {
+		return 0, true
+	}
+	return sp.ClampPX(sp.MinPX + clamped*max(sp.StepPX, 1)), false
+}
+
+func (sp ChatSizeSpec) ValueForIndex(idx int) string {
+	px, full := sp.ResolvedForIndex(idx)
+	if full {
+		return ChatExpandHeightFull
+	}
+	return strconv.Itoa(px)
+}
+
+func (sp ChatSizeSpec) FracForResolved(px int, full bool) float32 {
+	steps := sp.SliderSteps()
+	if full && sp.AllowFull {
+		return 1
+	}
+	bounded := steps
+	if sp.AllowFull {
+		bounded--
+	}
+	if sp.MaxPX <= sp.MinPX || bounded <= 0 {
+		return 0
+	}
+	t := float32(sp.ClampPX(px)-sp.MinPX) / float32(sp.MaxPX-sp.MinPX)
+	return min(max(t, 0), 1) * float32(bounded) / float32(steps)
+}
+
+func (sp ChatSizeSpec) StepValue(curPX int, curFull bool, dir int) string {
+	idx := sp.IndexForFrac(sp.FracForResolved(curPX, curFull))
+	return sp.ValueForIndex(idx + dir)
+}
+
+func parseChatSizePX(raw string) (int, bool) {
+	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), "px")
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+func NormalizeChatContentWidth(raw string) (string, bool) {
+	w := strings.TrimSpace(raw)
 	switch w {
 	case ChatContentWidthDefault, ChatContentWidthWide, ChatContentWidthFull:
-		return w
-	default:
-		return ChatContentWidthDefault
+		return w, true
 	}
+	if px, ok := parseChatSizePX(w); ok {
+		return strconv.Itoa(ChatContentWidthSpec.ClampPX(px)), true
+	}
+	return "", false
+}
+
+func ResolveChatContentWidthPX(raw string) (px int, full bool) {
+	switch strings.TrimSpace(raw) {
+	case ChatContentWidthFull:
+		return 0, true
+	case ChatContentWidthWide:
+		return ChatContentWidthMaxPX, false
+	case ChatContentWidthDefault, "":
+		return ChatContentWidthMinPX, false
+	}
+	if v, ok := parseChatSizePX(raw); ok {
+		return ChatContentWidthSpec.ClampPX(v), false
+	}
+	return ChatContentWidthMinPX, false
+}
+
+func NormalizeChatExpandHeight(raw string, spec ChatSizeSpec) (string, bool) {
+	switch strings.TrimSpace(raw) {
+	case ChatExpandHeightCompact:
+		return ChatExpandHeightCompact, true
+	case ChatExpandHeightLarge:
+		return ChatExpandHeightLarge, true
+	case ChatExpandHeightFull:
+		if spec.AllowFull {
+			return ChatExpandHeightFull, true
+		}
+		return ChatExpandHeightLarge, true
+	}
+	if px, ok := parseChatSizePX(raw); ok {
+		return strconv.Itoa(spec.ClampPX(px)), true
+	}
+	return "", false
+}
+
+func ResolveChatExpandHeightPX(raw string, spec ChatSizeSpec) (px int, full bool) {
+	switch strings.TrimSpace(raw) {
+	case ChatExpandHeightCompact:
+		return spec.MinPX, false
+	case ChatExpandHeightLarge, "":
+		return spec.MaxPX, false
+	case ChatExpandHeightFull:
+		if spec.AllowFull {
+			return 0, true
+		}
+		return spec.MaxPX, false
+	}
+	if v, ok := parseChatSizePX(raw); ok {
+		return spec.ClampPX(v), false
+	}
+	return spec.DefaultPX, false
+}
+
+func (s Settings) EffectiveChatContentWidth() string {
+	if v, ok := NormalizeChatContentWidth(s.ChatContentWidth); ok {
+		return v
+	}
+	return ChatContentWidthDefault
 }
 
 func normalizeChatExpandHeightValue(raw string, allowFull bool) (string, bool) {
@@ -821,14 +999,14 @@ func (s Settings) EffectiveChatExpandHeight() string {
 }
 
 func (s Settings) EffectiveChatStepsExpandHeight() string {
-	if v, ok := normalizeChatExpandHeightValue(s.ChatStepsExpandHeight, true); ok {
+	if v, ok := NormalizeChatExpandHeight(s.ChatStepsExpandHeight, ChatStepsExpandSpec); ok {
 		return v
 	}
 	return s.EffectiveChatExpandHeight()
 }
 
 func (s Settings) EffectiveChatThinkingExpandHeight() string {
-	if v, ok := normalizeChatExpandHeightValue(s.ChatThinkingExpandHeight, false); ok {
+	if v, ok := NormalizeChatExpandHeight(s.ChatThinkingExpandHeight, ChatThinkingExpandSpec); ok {
 		return v
 	}
 	if v, ok := normalizeChatExpandHeightValue(s.ChatExpandHeight, false); ok {
@@ -838,14 +1016,14 @@ func (s Settings) EffectiveChatThinkingExpandHeight() string {
 }
 
 func (s Settings) EffectiveChatToolOutputExpandHeight() string {
-	if v, ok := normalizeChatExpandHeightValue(s.ChatToolOutputExpandHeight, true); ok {
+	if v, ok := NormalizeChatExpandHeight(s.ChatToolOutputExpandHeight, ChatToolOutputExpandSpec); ok {
 		return v
 	}
 	return s.EffectiveChatExpandHeight()
 }
 
 func (s Settings) EffectiveChatInlineDiffExpandHeight() string {
-	if v, ok := normalizeChatExpandHeightValue(s.ChatInlineDiffExpandHeight, false); ok {
+	if v, ok := NormalizeChatExpandHeight(s.ChatInlineDiffExpandHeight, ChatInlineDiffExpandSpec); ok {
 		return v
 	}
 	if v, ok := normalizeChatExpandHeightValue(s.ChatExpandHeight, false); ok {

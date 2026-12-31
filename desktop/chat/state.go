@@ -20,6 +20,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -171,24 +172,27 @@ func NormalizeBoundedExpandHeight(mode ExpandHeight) ExpandHeight {
 }
 
 func NormalizeExpandHeights(h ExpandHeights) ExpandHeights {
+	norm := func(mode ExpandHeight, spec config.ChatSizeSpec) ExpandHeight {
+		if v, ok := config.NormalizeChatExpandHeight(string(mode), spec); ok {
+			return ExpandHeight(v)
+		}
+		return ExpandHeightLarge
+	}
 	return ExpandHeights{
-		Steps:      NormalizeExpandHeight(h.Steps),
-		Thinking:   NormalizeBoundedExpandHeight(h.Thinking),
-		ToolOutput: NormalizeExpandHeight(h.ToolOutput),
-		InlineDiff: NormalizeBoundedExpandHeight(h.InlineDiff),
+		Steps:      norm(h.Steps, config.ChatStepsExpandSpec),
+		Thinking:   norm(h.Thinking, config.ChatThinkingExpandSpec),
+		ToolOutput: norm(h.ToolOutput, config.ChatToolOutputExpandSpec),
+		InlineDiff: norm(h.InlineDiff, config.ChatInlineDiffExpandSpec),
 	}
 }
 
 // ContentWidthPX returns the column max width in DIPs (0 means 100% fill).
 func ContentWidthPX(w ContentWidth) float32 {
-	switch w {
-	case ContentWidthWide:
-		return 960
-	case ContentWidthFull:
+	px, full := config.ResolveChatContentWidthPX(string(w))
+	if full {
 		return 0
-	default:
-		return 736
 	}
+	return float32(px)
 }
 
 // ClampFontScale clamps pct into [MinFontScale, MaxFontScale], defaulting 0 to DefaultFontScale.

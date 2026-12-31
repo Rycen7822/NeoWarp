@@ -1409,7 +1409,11 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, _ string) chatui.Chat
 		OnUpdateSettings: func(fontScale int, width chatui.ContentWidth) {
 			sh.mutateChatSettings(func(st *config.Settings) {
 				st.ChatFontScale = chatui.ClampFontScale(fontScale)
-				st.ChatContentWidth = string(width)
+				if norm, ok := config.NormalizeChatContentWidth(string(width)); ok {
+					st.ChatContentWidth = norm
+				} else {
+					st.ChatContentWidth = config.ChatContentWidthDefault
+				}
 			})
 		},
 		OnSetPermissionMode: func(mode chatui.PermissionMode) {
