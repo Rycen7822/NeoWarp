@@ -441,6 +441,9 @@ func parseLineColAnchor(anchor string) (line, col int, ok bool) {
 		return 0, 0, false
 	}
 	rest := anchor[1:]
+	if dash := strings.IndexByte(rest, '-'); dash > 0 {
+		rest = rest[:dash]
+	}
 	if cIdx := strings.IndexAny(rest, "Cc"); cIdx > 0 {
 		l, lok := parsePositiveInt(rest[:cIdx])
 		c, cok := parsePositiveInt(rest[cIdx+1:])

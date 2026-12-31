@@ -644,7 +644,7 @@ func renderChatCodeBlockFor(
 	renderActions := func(includeExtras bool) {
 		if includeExtras && !plain && hasFile && actions != nil {
 			codeIconButton(ct, "Open file "+filePath, t.Tf(i18n.KeyChatOpenS, filePath), func() {
-				actions.OpenFile(filePath, fileLine)
+				openChatFileFromClick(actions, filePath, fileLine)
 			}, func() {
 				icons.Render(icons.ExternalLink, 14)
 			})

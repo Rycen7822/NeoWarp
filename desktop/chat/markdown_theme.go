@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -170,31 +172,218 @@ func chatMarkdownCodeLink(code string) (string, bool) {
 	return "neowarp-file:" + p, true
 }
 
+func isExternalFileClick() bool {
+	c := ui.Current()
+	if c == nil {
+		return false
+	}
+	mods := c.Modifiers()
+	if runtime.GOOS == "darwin" {
+		return mods&(ui.Super|ui.Cmd) != 0
+	}
+	return mods&(ui.Ctrl|ui.Cmd) != 0
+}
+
+func openChatFileFromClick(actions ChatActions, path string, line int) {
+	if actions == nil || strings.TrimSpace(path) == "" {
+		return
+	}
+	if isExternalFileClick() {
+		actions.OpenFileExternal(path)
+		return
+	}
+	actions.OpenFile(path, line)
+}
+
+func hasUnsafeFileLinkChars(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return true
+	}
+	for i := 0; i < len(p); i++ {
+		b := p[i]
+		if b < 0x20 || b == 0x7f {
+			return true
+		}
+		switch b {
+		case ';', '|', '&', '`', '<', '>':
+			return true
+		}
+	}
+	if strings.Contains(p, "$(") || strings.Contains(p, "${") {
+		return true
+	}
+	low := strings.ToLower(p)
+	return strings.Contains(low, "%0a") || strings.Contains(low, "%0d") || strings.Contains(low, "%00")
+}
+
+func hasNonFileURIScheme(s string) bool {
+	colon := strings.IndexByte(s, ':')
+	if colon <= 1 {
+		return false
+	}
+	scheme := s[:colon]
+	for i := 0; i < len(scheme); i++ {
+		c := scheme[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isRest := isAlpha || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+		if (i == 0 && !isAlpha) || (i > 0 && !isRest) {
+			return false
+		}
+	}
+	rest := s[colon+1:]
+	if len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
+		return false
+	}
+	return !strings.EqualFold(scheme, "file")
+}
+
+func parseMarkdownLineAnchor(anchor string) (int, bool) {
+	a := strings.TrimSpace(anchor)
+	if len(a) < 2 || (a[0] != 'L' && a[0] != 'l') {
+		return 0, false
+	}
+	rest := a[1:]
+	if dash := strings.IndexByte(rest, '-'); dash > 0 {
+		rest = rest[:dash]
+	}
+	if cIdx := strings.IndexAny(rest, "Cc"); cIdx > 0 {
+		rest = rest[:cIdx]
+	}
+	return parsePositiveIntASCII(rest)
+}
+
+func splitTrailingLineCol(raw string) (string, int) {
+	base := raw
+	var nums [2]int
+	count := 0
+	for count < 2 {
+		colon := strings.LastIndexByte(base, ':')
+		if colon <= 1 {
+			break
+		}
+		n, ok := parsePositiveIntASCII(base[colon+1:])
+		if !ok {
+			break
+		}
+		nums[count] = n
+		count++
+		base = base[:colon]
+	}
+	switch count {
+	case 2:
+		return base, nums[1]
+	case 1:
+		return base, nums[0]
+	default:
+		return raw, 0
+	}
+}
+
+func isAllowedWSLUNC(p string) bool {
+	norm := strings.ToLower(strings.ReplaceAll(p, "/", `\`))
+	return strings.HasPrefix(norm, `\\wsl.localhost\`) || strings.HasPrefix(norm, `\\wsl$\`)
+}
+
+func parseChatMarkdownFileLink(dest string) (string, int, bool) {
+	trimmed := strings.TrimSpace(dest)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return "", 0, false
+	}
+	if strings.HasPrefix(trimmed, "neowarp-file:") {
+		rest := strings.TrimPrefix(trimmed, "neowarp-file:")
+		if hasUnsafeFileLinkChars(rest) {
+			return "", 0, false
+		}
+		p, ln, ok := DetectInlineCodePath(rest)
+		if !ok {
+			p, ln = splitTrailingLineCol(rest)
+		}
+		p = normalizeChatFilePath(p)
+		if p == "" || hasUnsafeFileLinkChars(p) {
+			return "", 0, false
+		}
+		return p, ln, true
+	}
+	if hasUnsafeFileLinkChars(trimmed) || hasNonFileURIScheme(trimmed) {
+		return "", 0, false
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "file:") {
+		u, err := url.Parse(trimmed)
+		if err != nil || !strings.EqualFold(u.Scheme, "file") {
+			return "", 0, false
+		}
+		var p string
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			if strings.EqualFold(u.Host, "wsl.localhost") || strings.EqualFold(u.Host, "wsl$") {
+				p = `\\` + u.Host + strings.ReplaceAll(u.Path, "/", `\`)
+			} else {
+				return "", 0, false
+			}
+		} else {
+			p = normalizeChatFilePath(u.Path)
+		}
+		line, _ := parseMarkdownLineAnchor(u.Fragment)
+		if line == 0 {
+			p, line = splitTrailingLineCol(p)
+		}
+		if p == "" || hasUnsafeFileLinkChars(p) {
+			return "", 0, false
+		}
+		return p, line, true
+	}
+	if strings.HasPrefix(trimmed, `\`) || strings.HasPrefix(trimmed, "//") {
+		if !isAllowedWSLUNC(trimmed) {
+			return "", 0, false
+		}
+	}
+	pathPart := trimmed
+	line := 0
+	if hash := strings.LastIndexByte(pathPart, '#'); hash > 0 {
+		if ln, ok := parseMarkdownLineAnchor(pathPart[hash+1:]); ok {
+			line = ln
+		}
+		pathPart = pathPart[:hash]
+	}
+	if strings.Contains(pathPart, "%") {
+		if unescaped, err := url.PathUnescape(pathPart); err == nil {
+			pathPart = unescaped
+		} else {
+			return "", 0, false
+		}
+	}
+	if line == 0 {
+		pathPart, line = splitTrailingLineCol(pathPart)
+	}
+	pathPart = normalizeChatFilePath(pathPart)
+	if pathPart == "" || hasUnsafeFileLinkChars(pathPart) {
+		return "", 0, false
+	}
+	return pathPart, line, true
+}
+
+// HandleMarkdownLink opens file links in Preview on plain click or via the OS default app on Ctrl/Cmd+Click.
+func HandleMarkdownLink(actions ChatActions, dest string) {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dest)), "sidecar://swarm/") {
+		if actions != nil {
+			actions.OpenSwarmPanel()
+		}
+		return
+	}
+	if p, ln, ok := parseChatMarkdownFileLink(dest); ok {
+		openChatFileFromClick(actions, p, ln)
+		return
+	}
+	if !ui.SafeToOpen(dest) {
+		return
+	}
+	if c := ui.Current(); c != nil {
+		c.OpenURL(dest)
+	}
+}
+
 func chatMarkdownOnLink(actions ChatActions) func(string) {
 	return func(dest string) {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(dest)), "sidecar://swarm/") {
-			if actions != nil {
-				actions.OpenSwarmPanel()
-			}
-			return
-		}
-		if strings.HasPrefix(dest, "neowarp-file:") {
-			rest := strings.TrimPrefix(dest, "neowarp-file:")
-			p, ln, ok := DetectInlineCodePath(rest)
-			if !ok {
-				p = rest
-			}
-			if actions != nil {
-				actions.OpenFile(p, ln)
-			}
-			return
-		}
-		if !ui.SafeToOpen(dest) {
-			return
-		}
-		if c := ui.Current(); c != nil {
-			c.OpenURL(dest)
-		}
+		HandleMarkdownLink(actions, dest)
 	}
 }
 

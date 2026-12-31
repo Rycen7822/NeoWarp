@@ -1320,6 +1320,23 @@ func TestResolveLinkFileURIPercentEncodingNoDoubleUnescape(t *testing.T) {
 			wantPath: `D:\repo\note.md`,
 			wantLine: 12,
 		},
+		{
+			name:     "file URI with GitHub line range anchor",
+			raw:      "file:///D:/repo/note.md#L10-L20",
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `D:\repo\note.md`,
+			wantLine: 10,
+		},
+		{
+			name:     "file URI with line-col range anchor",
+			raw:      "file:///D:/repo/note.md#L10C3-L20C8",
+			cwd:      `D:\repo`,
+			host:     localHost,
+			wantPath: `D:\repo\note.md`,
+			wantLine: 10,
+			wantCol:  3,
+		},
 	}
 
 	for _, tc := range cases {

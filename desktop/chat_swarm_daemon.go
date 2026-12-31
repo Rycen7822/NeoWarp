@@ -18,7 +18,6 @@ import (
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
-	"github.com/egoist/mygo/ui"
 )
 
 const paneSwarmKeyPrefix = "pane:"
@@ -550,11 +549,7 @@ func (sh *Shell) buildSwarmPanelActions(
 			}
 		},
 		OnOpenURL: func(dest string) {
-			if ui.SafeToOpen(dest) {
-				if c := ui.Current(); c != nil {
-					c.OpenURL(dest)
-				}
-			}
+			chatui.HandleMarkdownLink(chatActs, dest)
 		},
 		ChatActions:      chatActs,
 		ToolBlockBuilder: buildSwarmWorkerToolBlock,

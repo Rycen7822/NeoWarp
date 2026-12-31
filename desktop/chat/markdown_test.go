@@ -1984,3 +1984,131 @@ func TestCycle7FindMarksShortcutRefsFootnotesAndMultilineDefs(t *testing.T) {
 		}
 	})
 }
+
+func TestChatMarkdownFileLinksLeftClickPreviewAndCtrlClickExternal(t *testing.T) {
+	tok := testChatTokens()
+	type fileCall struct {
+		path string
+		line int
+	}
+	var previewCalls []fileCall
+	var externalCalls []string
+	actions := &CallbackActions{
+		OnOpenFile: func(p string, ln int) {
+			previewCalls = append(previewCalls, fileCall{path: p, line: ln})
+		},
+		OnOpenFileExternal: func(p string) {
+			externalCalls = append(externalCalls, p)
+		},
+	}
+	opts, _ := BuildChatMarkdownOptions(tok, DefaultFontScale, actions, nil)
+
+	md := strings.Join([]string{
+		"[ipc_unix.go](file:///D:/dev/NeoWarp/platform/ipc/ipc_unix.go)",
+		"",
+		"[note.md](file:///D:/dev/NeoWarp/.work/note.md#L10-L20)",
+		"",
+		"[my doc.md](file:///D:/dev/NeoWarp/my%20doc.md#L42)",
+		"",
+		"[rel.go](platform/ipc/server.go#L7)",
+		"",
+		"`core/chat/live.go:55`",
+		"",
+		"[Evil Host](file://evil-host/share/x.txt)",
+		"",
+		"[Evil UNC](<\\\\evil\\share\\x.exe>)",
+		"",
+		"[Evil Backslash](\\evil\\share\\x.exe)",
+		"",
+		"[JS](javascript:alert(1))",
+		"",
+		"[Web](https://example.com)",
+		"",
+		"| File |",
+		"| --- |",
+		"| [table_file.go](file:///D:/dev/NeoWarp/table_file.go#L3-L9) |",
+	}, "\n")
+
+	tt := ui.NewTester(func() {
+		markdown.View(md, opts)
+	}, 820, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	clickLabel := func(label string, mod ui.Modifiers) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("missing link %q in texts=%v", label, tt.Texts())
+		}
+		if mod != 0 {
+			tt.HoldModifiers(mod)
+			defer tt.HoldModifiers(0)
+		}
+		tt.ClickAt(ui.Point{X: r.X + min(r.W/2, 14), Y: r.Y + r.H/2})
+		tt.Frame()
+	}
+
+	clickLabel("ipc_unix.go", 0)
+	clickLabel("note.md", 0)
+	clickLabel("my doc.md", 0)
+	clickLabel("rel.go", 0)
+	clickLabel("core/chat/live.go:55", 0)
+	clickLabel("table_file.go", 0)
+
+	wantPreview := []fileCall{
+		{path: "D:/dev/NeoWarp/platform/ipc/ipc_unix.go", line: 0},
+		{path: "D:/dev/NeoWarp/.work/note.md", line: 10},
+		{path: "D:/dev/NeoWarp/my doc.md", line: 42},
+		{path: "platform/ipc/server.go", line: 7},
+		{path: "core/chat/live.go", line: 55},
+		{path: "D:/dev/NeoWarp/table_file.go", line: 3},
+	}
+	if len(previewCalls) != len(wantPreview) {
+		t.Fatalf("left-click previewCalls = %+v, want %+v", previewCalls, wantPreview)
+	}
+	for i := range wantPreview {
+		if previewCalls[i] != wantPreview[i] {
+			t.Fatalf("left-click previewCalls[%d] = %+v, want %+v", i, previewCalls[i], wantPreview[i])
+		}
+	}
+	if len(externalCalls) != 0 {
+		t.Fatalf("plain left-click must not open externally: %v", externalCalls)
+	}
+
+	clickLabel("ipc_unix.go", ui.Cmd)
+	clickLabel("note.md", ui.Cmd)
+	clickLabel("core/chat/live.go:55", ui.Cmd)
+	clickLabel("table_file.go", ui.Cmd)
+
+	wantExternal := []string{
+		"D:/dev/NeoWarp/platform/ipc/ipc_unix.go",
+		"D:/dev/NeoWarp/.work/note.md",
+		"core/chat/live.go",
+		"D:/dev/NeoWarp/table_file.go",
+	}
+	if len(externalCalls) != len(wantExternal) {
+		t.Fatalf("ctrl/cmd-click externalCalls = %+v, want %+v", externalCalls, wantExternal)
+	}
+	for i := range wantExternal {
+		if externalCalls[i] != wantExternal[i] {
+			t.Fatalf("ctrl/cmd-click externalCalls[%d] = %q, want %q", i, externalCalls[i], wantExternal[i])
+		}
+	}
+	if len(previewCalls) != len(wantPreview) {
+		t.Fatalf("ctrl/cmd-click must not trigger previewCalls: %+v", previewCalls)
+	}
+
+	for _, unsafeLabel := range []string{"Evil Host", "Evil UNC", "Evil Backslash", "JS"} {
+		clickLabel(unsafeLabel, 0)
+		clickLabel(unsafeLabel, ui.Cmd)
+	}
+	if len(previewCalls) != len(wantPreview) || len(externalCalls) != len(wantExternal) || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("unsafe links triggered open: preview=%+v external=%+v urls=%v", previewCalls, externalCalls, tt.OpenedURLs())
+	}
+
+	clickLabel("Web", 0)
+	if urls := tt.OpenedURLs(); len(urls) != 1 || urls[0] != "https://example.com" {
+		t.Fatalf("web link opened URLs = %v, want [https://example.com]", urls)
+	}
+}

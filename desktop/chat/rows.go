@@ -3168,7 +3168,7 @@ func renderSingleToolBlock(
 					actions.OpenFileExternal(cleanLinkPath)
 					return
 				}
-				actions.OpenFile(cleanLinkPath, linkLine)
+				openChatFileFromClick(actions, cleanLinkPath, linkLine)
 			})
 			fileBtn.Children(func() {
 				pathEl := ui.Text(fileText).Style(
