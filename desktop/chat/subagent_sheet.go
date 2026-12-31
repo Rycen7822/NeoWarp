@@ -1245,7 +1245,7 @@ func renderSubagentPanelEmpty(t kit.Tokens, desc string) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Radius(kit.RadiusMD),
-			s.Background(kit.Color(p.Surface1)),
+			s.Background(kit.ChatSurface(p)),
 			s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.TextColor(kit.Color(p.TextSub)),
@@ -1388,10 +1388,10 @@ func renderSubagentPanelList(
 					s.Align(s.Center),
 					s.Gap(6),
 					s.Radius(ChatRadiusMD),
-					s.Background(kit.Color(t.Palette.Surface1)),
+					s.Background(kit.ChatSurface(t.Palette)),
 					s.BorderWidth(sep),
 					s.BorderColor(kit.Color(t.Palette.Outline)),
-					s.Hover(s.Background(ct.HoverBG)),
+					s.Hover(s.Background(kit.ChatSurfaceHover(t.Palette))),
 					s.Dynamic(func() s.Attr {
 						return s.Padding(8, 8, 8, float32(10+rowMemo.Get().depth*14))
 					}),

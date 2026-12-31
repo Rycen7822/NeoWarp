@@ -81,7 +81,7 @@ func RenderWarehousePickerDialog(props WarehousePickerProps) {
 
 		kit.DialogHeader(t, icons.Inbox, t.T(i18n.KeyWarehouseTitle), t.T(i18n.KeyCommonClose), closeModal)
 
-		searchBg := kit.Color(p.Raw.Background)
+		searchBg := kit.ChatCanvas(p)
 		if p.Raw.IsLight {
 			searchBg = kit.ElevatedSurface(p)
 		}
@@ -180,10 +180,7 @@ func renderWarehouseSummaryCard(
 	p := t.Palette
 	item := tpl
 	builtin := isBuiltinWarehouseScope(item.Scope)
-	cardBg := kit.Color(p.Raw.Background)
-	if p.Raw.IsLight {
-		cardBg = kit.Color(p.Surface1)
-	}
+	cardBg := kit.ChatSurface(p)
 
 	ui.Column().Role(ui.RoleGroup).Label("Template "+item.Name).Style(
 		s.Width(s.Fill),

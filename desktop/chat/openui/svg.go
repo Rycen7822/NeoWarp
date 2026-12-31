@@ -32,9 +32,9 @@ func resolveSVGColorToken(raw string, pal theme.DerivedPalette) string {
 	case "muted", "sub", "secondary":
 		return formatThemeRGB(pal.TextSub)
 	case "bg", "surface":
-		return formatThemeRGB(pal.Surface1)
+		return formatThemeRGB(pal.UIChatCanvas())
 	case "card", "surface2":
-		return formatThemeRGB(pal.Surface2)
+		return formatThemeRGB(pal.UIChatSurface())
 	case "border", "outline", "line":
 		return formatThemeRGB(pal.Outline)
 	case "accent", "brand", "blue", "ramp-1":

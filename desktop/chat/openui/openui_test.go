@@ -5586,3 +5586,28 @@ func TestRuntimeSyncStateInvalidatesDerivedMemoAndRerunsQueries(t *testing.T) {
 	}
 	assertOpenUIReactiveClean(t, tt)
 }
+
+func TestOpenUISurfacesMatchChatCanvasHierarchy(t *testing.T) {
+	darkTheme := theme.Dark()
+	darkPal := darkTheme.Palette()
+	darkToks := kit.TokensFromTheme(darkTheme, kit.Tokens{}.UIFont, kit.Tokens{}.TerminalFont)
+	ot := resolveOpenUITokens(darkToks)
+	if ot.cardBG != kit.ChatSurface(darkPal) || ot.nestedBG != kit.ChatSurfaceHover(darkPal) || ot.wellBG != kit.ChatCanvas(darkPal) {
+		t.Fatalf("dark OpenUI surfaces mismatch Chat hierarchy: card=%+v nested=%+v well=%+v",
+			ot.cardBG, ot.nestedBG, ot.wellBG)
+	}
+	if got := resolveSVGColorToken("bg", darkPal); got != formatThemeRGB(darkPal.UIChatCanvas()) {
+		t.Fatalf("SVG bg token = %q, want %q", got, formatThemeRGB(darkPal.UIChatCanvas()))
+	}
+	if got := resolveSVGColorToken("card", darkPal); got != formatThemeRGB(darkPal.UIChatSurface()) {
+		t.Fatalf("SVG card token = %q, want %q", got, formatThemeRGB(darkPal.UIChatSurface()))
+	}
+
+	lightTheme := theme.Light()
+	lightPal := lightTheme.Palette()
+	lightToks := kit.TokensFromTheme(lightTheme, kit.Tokens{}.UIFont, kit.Tokens{}.TerminalFont)
+	lot := resolveOpenUITokens(lightToks)
+	if lot.cardBG != kit.ChatSurface(lightPal) || lot.wellBG != kit.ChatSurfaceHover(lightPal) {
+		t.Fatalf("light OpenUI surfaces mismatch Chat hierarchy: card=%+v well=%+v", lot.cardBG, lot.wellBG)
+	}
+}

@@ -103,6 +103,12 @@ func TestDiffPaletteThemingDarkAndLight(t *testing.T) {
 		t.Fatalf("dark editor theme Added/Deleted = (%+v, %+v), want diff badge (%+v, %+v)",
 			darkEdTheme.Added, darkEdTheme.Deleted, darkAdd, darkDel)
 	}
+	if darkEdTheme.Background != kit.ChatCanvas(darkToks.Palette) ||
+		darkEdTheme.ActiveLine != kit.ChatSurface(darkToks.Palette) {
+		t.Fatalf("dark diff editor Background/ActiveLine = (%+v, %+v), want ChatCanvas/ChatSurface (%+v, %+v)",
+			darkEdTheme.Background, darkEdTheme.ActiveLine,
+			kit.ChatCanvas(darkToks.Palette), kit.ChatSurface(darkToks.Palette))
+	}
 
 	lightToks := lightTokens()
 	lightColors := DiffColors(lightToks)
@@ -119,6 +125,12 @@ func TestDiffPaletteThemingDarkAndLight(t *testing.T) {
 		lightEdTheme.Deleted != kit.Color(lightDel) {
 		t.Fatalf("light editor theme Added/Deleted = (%+v, %+v), want diff badge (%+v, %+v)",
 			lightEdTheme.Added, lightEdTheme.Deleted, lightAdd, lightDel)
+	}
+	if lightEdTheme.Background != kit.ChatCanvas(lightToks.Palette) ||
+		lightEdTheme.ActiveLine != kit.ChatSurface(lightToks.Palette) {
+		t.Fatalf("light diff editor Background/ActiveLine = (%+v, %+v), want ChatCanvas/ChatSurface (%+v, %+v)",
+			lightEdTheme.Background, lightEdTheme.ActiveLine,
+			kit.ChatCanvas(lightToks.Palette), kit.ChatSurface(lightToks.Palette))
 	}
 
 	st := NewPanelState("/repo", darkToks, git.DefaultSizeLimits())

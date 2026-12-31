@@ -196,7 +196,7 @@ func renderReplayTransportBar(
 			s.Padding(0, 8),
 			s.Radius(kit.RadiusSM),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			s.NoShrink(true),
 		)
 		liveBtn.OnClick(func() {
@@ -230,7 +230,7 @@ func renderTransportBtn(t kit.Tokens, label, glyph string, active bool, onClick 
 	p := t.Palette
 	bg := s.Transparent
 	if active {
-		bg = kit.Color(p.Surface2)
+		bg = kit.ChatSurfaceHover(p)
 	}
 	btn := ui.Box().Role(ui.RoleButton).Label(label).Focusable().Style(
 		s.Width(24),
@@ -241,7 +241,7 @@ func renderTransportBtn(t kit.Tokens, label, glyph string, active bool, onClick 
 		s.Background(bg),
 		s.TextColor(kit.Color(p.TextSub)),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p)), s.TextColor(kit.Color(p.TextMain))),
 		s.NoShrink(true),
 	)
 	btn.OnClick(onClick)
@@ -422,7 +422,7 @@ func renderGraphControlsBar(t kit.Tokens, st *PanelState, actions Actions, sep f
 				s.Padding(0, 6),
 				s.Radius(kit.RadiusSM),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			)
 			pacingBtn.OnClick(func() {
 				if st.GraphPacing.Peek() == PacingEven {
@@ -454,7 +454,7 @@ func renderGraphControlsBar(t kit.Tokens, st *PanelState, actions Actions, sep f
 				s.Padding(0, 6),
 				s.Radius(kit.RadiusSM),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			)
 			speedBtn.OnClick(func() {
 				cur := st.GraphSpeed.Peek()
@@ -496,7 +496,7 @@ func renderGraphControlsBar(t kit.Tokens, st *PanelState, actions Actions, sep f
 					s.Radius(kit.RadiusSM),
 					s.TextColor(kit.Color(p.TextSub)),
 					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+					s.Hover(s.Background(kit.ChatSurfaceHover(p)), s.TextColor(kit.Color(p.TextMain))),
 				)
 				expBtn.OnClick(func() {
 					if actions.OnExportSVG == nil {

@@ -33,11 +33,8 @@ type renderedCardKey struct {
 	mode ViewMode
 }
 
-func reviewPanelBG(p theme.DerivedPalette, embedded bool) s.Color {
-	if embedded {
-		return kit.ChatCanvas(p)
-	}
-	return kit.Color(p.Raw.Background)
+func reviewPanelBG(p theme.DerivedPalette, _ bool) s.Color {
+	return kit.ChatCanvas(p)
 }
 
 func Panel(props PanelProps) ui.Element {
@@ -110,11 +107,10 @@ func renderReviewHeader(state *PanelState, props PanelProps) {
 		p := t.Palette
 		headerH := kit.HeaderHeight(t.Ruler)
 		headerPad := s.Padding(0, 10, 0, 12)
-		headerBG := kit.Color(p.Surface1)
+		headerBG := kit.ChatCanvas(p)
 		if props.Embedded {
 			headerH = 38
 			headerPad = s.Padding(0, 8, 0, 10)
-			headerBG = kit.ChatCanvas(p)
 		}
 		return s.Of(
 			s.Width(s.Fill),
@@ -137,12 +133,8 @@ func renderReviewHeader(state *PanelState, props PanelProps) {
 			mode := state.viewMode.Get()
 			t := state.tokens
 			p := t.Palette
-			bg := p.Surface1
-			if props.Embedded {
-				bg = p.Raw.Background
-			}
 			_, addTotal, delTotal := totalsForCards(state.cardsForMode(mode))
-			renderCompactDiffStats(t, bg, addTotal, delTotal)
+			renderCompactDiffStats(t, p.UIChatCanvas(), addTotal, delTotal)
 		})
 
 		ui.Spacer()
@@ -198,14 +190,8 @@ func renderScopeSelector(state *PanelState, props PanelProps, scopeOpen *ui.Sign
 			t := state.tokens
 			p := t.Palette
 			sep := float32(t.Ruler.PanelSeparatorWidth)
-			bg := kit.Color(p.Surface1)
-			if !props.Embedded {
-				bg = kit.Color(p.Raw.Background)
-			}
-			border := s.Transparent
-			if p.Raw.IsLight {
-				border = kit.Color(p.Outline)
-			}
+			bg := kit.ChatSurface(p)
+			border := kit.Color(p.Outline)
 			if scopeOpen.Get() {
 				border = kit.AccentFill(p)
 			}
@@ -222,7 +208,7 @@ func renderScopeSelector(state *PanelState, props PanelProps, scopeOpen *ui.Sign
 				s.BorderWidth(sep),
 				s.BorderColor(border),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 				s.Pressed(s.Background(kit.Color(p.Surface3))),
 				kit.FocusRing(t),
 			)
@@ -301,13 +287,17 @@ func renderScopeSelector(state *PanelState, props PanelProps, scopeOpen *ui.Sign
 			_ = state.revision.Get()
 			t := state.tokens
 			p := t.Palette
+			popBG := kit.ChatSurface(p)
+			if p.Raw.IsLight {
+				popBG = kit.ElevatedSurface(p)
+			}
 			return s.Of(
 				s.MinWidth(224),
 				s.MaxWidth(300),
 				s.Padding(6),
 				s.Gap(2),
 				s.Radius(kit.RadiusLG),
-				s.Background(kit.ElevatedSurface(p)),
+				s.Background(popBG),
 				s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
 				s.BorderColor(kit.PopoverBorder(p)),
 				kit.PopoverShadow(p),
@@ -451,7 +441,7 @@ func renderScopeOption(
 	iconColor := p.TextSub
 	weight := s.Regular
 	if selected {
-		bg = kit.Color(p.Surface2)
+		bg = kit.ChatSurfaceHover(p)
 		iconColor = p.TextMain
 		weight = s.Medium
 	}
@@ -468,7 +458,7 @@ func renderScopeOption(
 			s.Radius(kit.RadiusSM),
 			s.Background(bg),
 			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.Color(p.Surface2))),
+			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			s.Pressed(s.Background(kit.Color(p.Surface3))),
 			s.NoShrink(true),
 			kit.FocusRing(t),
@@ -520,21 +510,27 @@ func renderToolbarIconButton(
 	active bool,
 	onClick func(),
 ) {
-	fg := t.Palette.TextSub
+	p := t.Palette
+	fg := p.TextSub
 	if active {
-		fg = t.Palette.TextMain
+		fg = p.TextMain
 	}
-	kit.IconButton(kit.IconButtonProps{
+	btn := kit.IconButton(kit.IconButtonProps{
 		Tokens:     t,
 		Label:      label,
 		Tooltip:    tooltip,
 		Active:     active,
 		Size:       kit.IconButtonStandard,
 		Foreground: fg,
+		HoverBg:    p.UIChatSurfaceHover(),
 		OnClick:    onClick,
 		Content:    func() { icons.Render(iconName, kit.IconSizeControl) },
-	}).Style(
-		s.Hover(s.TextColor(kit.Color(t.Palette.TextMain))),
+	})
+	if active {
+		btn.Style(s.Background(kit.ChatSurfaceHover(p)))
+	}
+	btn.Style(
+		s.Hover(s.TextColor(kit.Color(p.TextMain))),
 		kit.FocusRing(t),
 	)
 }
@@ -553,7 +549,7 @@ func renderStatusBanner(state *PanelState) {
 			ui.Row().Label("Tool capture notice").Style(
 				s.Width(s.Fill),
 				s.Padding(6, 12),
-				s.Background(kit.Color(p.Surface1)),
+				s.Background(kit.ChatSurface(p)),
 				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 				s.BorderColor(kit.Color(p.Outline)),
 				s.NoShrink(true),

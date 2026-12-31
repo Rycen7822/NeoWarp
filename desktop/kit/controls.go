@@ -1022,7 +1022,7 @@ func EmptyState(props EmptyStateProps) ui.Element {
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Radius(RadiusLG),
-				s.Background(Color(p.Surface2)),
+				s.Background(ChatSurface(p)),
 				s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
 				s.BorderColor(Color(p.Outline)),
 				s.TextColor(Color(p.TextSub)),

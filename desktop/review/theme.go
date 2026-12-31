@@ -103,11 +103,11 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 				s.Height(s.Fill),
 				s.Align(s.Center),
 				s.Padding(5, 10),
-				s.Background(kit.Color(p.Surface1)),
+				s.Background(kit.ChatSurface(p)),
 				s.BorderWidth(topBorder, 0, sepW, 0),
 				s.BorderColor(kit.Color(p.Outline)),
 				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.Color(p.Surface2))),
+				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
 			).OnClick(ds.ExpandAll)
 			bar.Children(func() {
 				labelText := t.Tf(i18n.KeyReviewExpandDUnmodifiedLines, ds.Lines)
@@ -127,7 +127,7 @@ func renderDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.Diff
 			s.Height(s.Fill),
 			s.Align(s.Center),
 			s.Padding(5, 10),
-			s.Background(kit.Color(p.Surface1)),
+			s.Background(kit.ChatSurface(p)),
 			s.BorderWidth(topBorder, 0, sepW, 0),
 			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {

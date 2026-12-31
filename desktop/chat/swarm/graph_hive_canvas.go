@@ -335,7 +335,7 @@ func renderHiveZoomBtn(t kit.Tokens, label, iconName string, onClick func()) {
 		s.Background(s.Transparent),
 		s.TextColor(kit.Color(p.TextSub)),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(kit.Color(p.Surface2)), s.TextColor(kit.Color(p.TextMain))),
+		s.Hover(s.Background(kit.ChatSurfaceHover(p)), s.TextColor(kit.Color(p.TextMain))),
 	).Children(func() {
 		icons.Render(iconName, 13)
 	})

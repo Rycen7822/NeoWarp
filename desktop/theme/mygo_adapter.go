@@ -119,9 +119,10 @@ func ToDiffEditorTheme(p DerivedPalette, uiTheme *ui.Theme) *editor.Theme {
 	et := ToEditorTheme(p, uiTheme)
 	addBadge, removeBadge, replaceBadge := p.DiffBadgeColors()
 
+	et.Background = ToStyleColor(p.UIChatCanvas().Solid())
 	et.LineNumber = ToStyleColor(p.TextHint)
 	et.ActiveLineNumber = ToStyleColor(p.TextMain)
-	et.ActiveLine = ToStyleColor(p.Surface1)
+	et.ActiveLine = ToStyleColor(p.UIChatSurface().Solid())
 	et.InactiveSelection = ToStyleColor(WithOpacity(p.TextSelection, 60))
 	et.IndentGuide = ToStyleColor(p.Outline)
 	et.WrapGuide = ToStyleColor(p.Outline)

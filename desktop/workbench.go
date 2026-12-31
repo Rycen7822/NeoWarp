@@ -2111,14 +2111,14 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Radius(kit.RadiusMD),
-					s.Background(kit.Color(p.Surface2)),
+					s.Background(kit.ChatSurface(p)),
 					s.TextColor(kit.Color(p.TextMain)),
 					s.BorderWidth(sep),
 					s.BorderColor(kit.PopoverBorder(p)),
 					kit.PopoverShadow(p),
 					s.Cursor(s.CursorPointer),
 					s.Hover(
-						s.Background(kit.Color(p.Surface3)),
+						s.Background(kit.ChatSurfaceHover(p)),
 						s.BorderColor(kit.AccentFill(p)),
 					),
 					s.Pressed(s.Scale(0.96)),
@@ -2296,8 +2296,17 @@ func (sh *Shell) renderRightSidebar(tokens kit.Tokens, hostSize ui.Reader[ui.Siz
 						sh.rightSwarmTabIfActive(tokens)
 					})
 					ui.Spacer()
-					kit.CloseButton(tokens, "Close right sidebar", kit.IconButtonStandard, func() {
-						sh.SetRightSidebarOpen(false)
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:   tokens,
+						Label:    "Close right sidebar",
+						Tooltip:  sh.T(i18n.KeyCommonClose),
+						Size:     kit.IconButtonStandard,
+						Icon:     icons.Close,
+						IconSize: kit.IconSizeControl,
+						HoverBg:  p.UIChatSurfaceHover(),
+						OnClick: func() {
+							sh.SetRightSidebarOpen(false)
+						},
 					})
 				})
 

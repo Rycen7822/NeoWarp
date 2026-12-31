@@ -116,7 +116,7 @@ func FileRow(props FileRowProps) ui.Element {
 				s.Align(s.Center),
 				s.Gap(8),
 				s.Cursor(s.CursorPointer),
-				s.Pressed(s.Background(kit.Color(p.Surface2))),
+				s.Pressed(s.Background(kit.Color(p.Surface3))),
 				kit.FocusRing(t),
 			)
 		if props.OnToggle != nil {
@@ -172,7 +172,7 @@ func FileRow(props FileRowProps) ui.Element {
 				s.Align(s.Center),
 				s.NoShrink(true),
 			).Children(func() {
-				renderCompactDiffStats(t, p.Raw.Background, props.Additions, props.Deletions)
+				renderCompactDiffStats(t, p.UIChatCanvas(), props.Additions, props.Deletions)
 			})
 		})
 
@@ -253,7 +253,7 @@ func renderFileRowButton(
 		Tooltip:    tooltip,
 		Size:       btnSize,
 		Foreground: fg,
-		HoverBg:    t.Palette.Surface2,
+		HoverBg:    t.Palette.UIChatSurfaceHover(),
 		PressedBg:  t.Palette.Surface3,
 		OnClick:    onClick,
 		Content:    content,

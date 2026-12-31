@@ -266,13 +266,13 @@ func renderDiffView(rc RenderContext) ui.Element {
 		s.Width(s.Fill),
 		s.Padding(pad),
 		s.Gap(pad),
-		s.Background(kit.Color(p.Raw.Background)),
+		s.Background(kit.ChatCanvas(p)),
 	)
 
 	root.Children(func() {
 		card := ui.Column().Style(
 			s.Width(s.Fill),
-			s.Background(kit.Color(p.Raw.Background)),
+			s.Background(kit.ChatCanvas(p)),
 			s.BorderWidth(float32(r.PanelSeparatorWidth)),
 			s.BorderColor(kit.Color(p.Outline)),
 			s.Radius(kit.RadiusMD),
@@ -286,7 +286,7 @@ func renderDiffView(rc RenderContext) ui.Element {
 				s.Align(s.Center),
 				s.Gap(pad),
 				s.Padding(4, 12),
-				s.Background(kit.Color(p.Surface2)),
+				s.Background(kit.ChatSurface(p)),
 				s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
 				s.BorderColor(kit.Color(p.Outline)),
 			).Children(func() {

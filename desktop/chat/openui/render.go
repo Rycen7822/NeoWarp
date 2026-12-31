@@ -88,10 +88,7 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 		}
 		return fallback.Solid()
 	}
-	bg := pickRGBA(p.Raw.Background, theme.RGBA{R: 0x1C, G: 0x1C, B: 0x1C, A: 255})
-	if p.Raw.IsLight && p.Raw.Background.A == 0 {
-		bg = theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}
-	}
+	bg := p.UIChatCanvas().Solid()
 	defaultFg := theme.RGBA{R: 0xF0, G: 0xF0, B: 0xF0, A: 255}
 	if p.Raw.IsLight {
 		defaultFg = theme.RGBA{R: 0x0A, G: 0x0A, B: 0x0A, A: 255}
@@ -103,23 +100,23 @@ func resolveOpenUITokens(tokens kit.Tokens) openuiTokens {
 	var worstInkSurface theme.RGBA
 	var headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha float32
 	if p.Raw.IsLight {
-		cardRGBA = pickRGBA(p.Surface1, theme.Blend(bg, theme.WithOpacity(fgRGBA, 2)))
+		cardRGBA = p.UIChatSurface().Solid()
 		nestedRGBA = bg
-		wellRGBA = pickRGBA(p.Surface2, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 4)))
+		wellRGBA = p.UIChatSurfaceHover().Solid()
 		worstInkSurface = wellRGBA
 		inputRGBA = bg
-		secondaryRGBA = pickRGBA(p.Surface2, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 4)))
+		secondaryRGBA = p.UIChatSurfaceHover().Solid()
 		secondaryHoverRGBA = pickRGBA(p.ButtonHover, theme.Blend(secondaryRGBA, theme.WithOpacity(fgRGBA, 6)))
 		primaryHoverRGBA = theme.Blend(fgRGBA, theme.WithOpacity(bg, 14))
 		headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha = 0.03, 0.04, 0.05, 0.08
 	} else {
-		cardRGBA = pickRGBA(p.Surface1, theme.Blend(bg, theme.WithOpacity(fgRGBA, 4)))
-		nestedRGBA = pickRGBA(p.Surface2, theme.Blend(cardRGBA, theme.WithOpacity(fgRGBA, 5)))
+		cardRGBA = p.UIChatSurface().Solid()
+		nestedRGBA = p.UIChatSurfaceHover().Solid()
 		wellRGBA = bg
 		worstInkSurface = nestedRGBA
-		inputRGBA = pickRGBA(p.Surface1, bg)
-		secondaryRGBA = pickRGBA(p.Surface3, theme.Blend(nestedRGBA, theme.WithOpacity(fgRGBA, 6)))
-		secondaryHoverRGBA = pickRGBA(p.ButtonHover, theme.Blend(secondaryRGBA, theme.WithOpacity(fgRGBA, 8)))
+		inputRGBA = bg
+		secondaryRGBA = p.UIChatSurfaceHover().Solid()
+		secondaryHoverRGBA = theme.Blend(secondaryRGBA, theme.WithOpacity(fgRGBA, 7))
 		primaryHoverRGBA = theme.Blend(fgRGBA, theme.WithOpacity(theme.RGBA{R: 0xFF, G: 0xFF, B: 0xFF, A: 255}, 18))
 		headerAlpha, subtleAlpha, hoverAlpha, errTintAlpha = 0.04, 0.05, 0.07, 0.10
 	}

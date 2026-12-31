@@ -985,7 +985,7 @@ func renderBoardDockHeader(
 		s.Align(s.Center),
 		s.Gap(6),
 		s.Padding(0, 8, 0, 10),
-		s.Background(kit.Color(p.Surface1)),
+		s.Background(kit.ChatCanvas(p)),
 		s.BorderWidth(0, 0, sep, 0),
 		s.BorderColor(kit.Color(p.Outline)),
 		s.Overflow(s.Clip),
@@ -1017,6 +1017,7 @@ func renderBoardDockHeader(
 			Size:     kit.IconButtonCompact,
 			Icon:     icons.Close,
 			IconSize: kit.IconSizeMicro,
+			HoverBg:  p.UIChatSurfaceHover(),
 			OnClick:  onClose,
 		})
 	})
@@ -1036,7 +1037,7 @@ func renderCompactHeaderGhostButton(t kit.Tokens, iconName, text, tooltip string
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 		s.Hover(
-			s.Background(kit.Color(p.Surface2)),
+			s.Background(kit.ChatSurfaceHover(p)),
 			s.TextColor(kit.Color(p.TextMain)),
 		),
 		s.Pressed(s.Background(kit.Color(p.Surface3)), s.Scale(0.97)),
@@ -1290,6 +1291,7 @@ func renderBoardActionButtons(
 	boardID string,
 	onSave func(bothome.BoardRecord),
 ) {
+	hoverBg := t.Palette.UIChatSurfaceHover()
 	kit.IconButton(kit.IconButtonProps{
 		Tokens:   t,
 		Label:    t.T(i18n.KeyBoardEditInCanvas),
@@ -1297,6 +1299,7 @@ func renderBoardActionButtons(
 		Size:     kit.IconButtonCompact,
 		Icon:     icons.FileEdit,
 		IconSize: 13,
+		HoverBg:  hoverBg,
 		OnClick: func() {
 			if props.OnEditInCanvas != nil {
 				if rec, ok := lookupBoardRecord(boardsSig.Peek(), boardID); ok {
@@ -1312,6 +1315,7 @@ func renderBoardActionButtons(
 		Size:     kit.IconButtonCompact,
 		Icon:     icons.Download,
 		IconSize: 13,
+		HoverBg:  hoverBg,
 		OnClick: func() {
 			if onSave != nil {
 				if rec, ok := lookupBoardRecord(boardsSig.Peek(), boardID); ok {
@@ -1327,6 +1331,7 @@ func renderBoardActionButtons(
 		Size:     kit.IconButtonCompact,
 		Icon:     icons.Trash,
 		IconSize: 13,
+		HoverBg:  hoverBg,
 		OnClick: func() {
 			if props.OnUnpin != nil {
 				props.OnUnpin(boardID)
@@ -1851,7 +1856,7 @@ func renderBoardFeedStatusPill(t kit.Tokens, state string) bool {
 		s.Gap(4),
 		s.Padding(2, 6),
 		s.Radius(kit.RadiusXS),
-		s.Background(kit.Color(p.Surface2)),
+		s.Background(kit.ChatSurfaceHover(p)),
 		s.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(
@@ -1886,6 +1891,7 @@ func renderBoardFeedControls(t kit.Tokens, state string, onToggle func(start boo
 		Size:     kit.IconButtonCompact,
 		Icon:     toggleIcon,
 		IconSize: 12,
+		HoverBg:  t.Palette.UIChatSurfaceHover(),
 		OnClick: func() {
 			if onToggle != nil {
 				onToggle(!isRunning)
@@ -1921,7 +1927,7 @@ func renderBoardRemoteSyncButton(
 	if quickStop {
 		label = t.T(i18n.KeyBoardRemoteSyncStop)
 	}
-	kit.IconButton(kit.IconButtonProps{
+	btn := kit.IconButton(kit.IconButtonProps{
 		Tokens:   t,
 		Label:    label,
 		Tooltip:  label,
@@ -1929,6 +1935,7 @@ func renderBoardRemoteSyncButton(
 		Icon:     icons.Globe,
 		IconSize: 13,
 		Active:   cv.remoteWatchCount > 0,
+		HoverBg:  t.Palette.UIChatSurfaceHover(),
 		OnClick: func() {
 			rec, ok := lookupBoardRecord(boardsSig.Peek(), cv.id)
 			if !ok {
@@ -1951,6 +1958,9 @@ func renderBoardRemoteSyncButton(
 			}
 		},
 	})
+	if cv.remoteWatchCount > 0 {
+		btn.Style(s.Background(kit.ChatSurfaceHover(t.Palette)))
+	}
 }
 
 func resolveRemoteChannelID(selected string, channels []RemoteChannelOption) string {
@@ -2020,7 +2030,7 @@ func renderBoardRemoteSyncDialog(
 								s.Justify(s.SpaceBetween),
 								s.Gap(8),
 								s.Radius(kit.RadiusSM),
-								s.Background(kit.Color(p.Surface1)),
+								s.Background(kit.ChatSurface(p)),
 								s.BorderWidth(sep),
 								s.BorderColor(kit.Color(p.Outline)),
 							).Children(func() {
@@ -2084,7 +2094,7 @@ func renderBoardRemoteSyncDialog(
 
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						kit.MicroLabel(t, t.T(i18n.KeyBoardRemoteSyncThread))
-						inputBg := kit.Color(p.Raw.Background)
+						inputBg := kit.ChatCanvas(p)
 						if p.Raw.IsLight {
 							inputBg = kit.ElevatedSurface(p)
 						}
