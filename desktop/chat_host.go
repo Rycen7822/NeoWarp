@@ -177,7 +177,7 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 		sh.activeBlankTab.Set("")
 	}
 	sh.activeChatTab.Set(tabID)
-	if sh.workspace != nil {
+	if sh.workspace != nil && !sh.isSplitTerminalVisible() {
 		sh.workspace.DetachActiveTab()
 	}
 	sh.syncActiveContextFromCurrentTab(false)
@@ -216,7 +216,7 @@ func (sh *Shell) reattachActiveTerminalTab() {
 	}
 }
 
-// CloseChatTab closes tabID and releases its SessionState if unused by split chat or covers.
+// CloseChatTab closes tabID and releases its SessionState if unused by split chat.
 func (sh *Shell) CloseChatTab(tabID string) bool {
 	if sh.chatTabs == nil {
 		return false
@@ -313,13 +313,31 @@ func (sh *Shell) ensureSplitChatSession(title string) *chatui.SessionState {
 }
 
 func (sh *Shell) OpenSplitChat(title string) *chatui.SessionState {
+	return sh.openSplitChatWithDir(title, termcontract.SplitHorizontal, true)
+}
+
+func (sh *Shell) openSplitChatWithDir(
+	title string,
+	dir termcontract.SplitDirection,
+	resetSwap bool,
+) *chatui.SessionState {
 	sess := sh.ensureSplitChatSession(title)
 	if sess == nil {
 		return nil
 	}
 	sh.settingsState.Active.Set(false)
-	if sh.ActiveChatTabID() == "" {
-		sh.leaveActiveChatTab()
+	if sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+		if sh.workspace == nil || len(sh.workspace.Tabs()) == 0 {
+			sh.OpenBlankTab()
+		} else {
+			sh.leaveActiveChatTab()
+		}
+	}
+	if sh.splitDir != nil && isValidSplitDir(dir) {
+		sh.splitDir.Set(dir)
+	}
+	if resetSwap && sh.splitSwapped != nil {
+		sh.splitSwapped.Set(false)
 	}
 	sh.openInspectorPane(PaneChat)
 	sh.bumpTabs()
@@ -361,203 +379,6 @@ func (sh *Shell) SplitChatSession() *chatui.SessionState {
 	return sh.wb.ade.ChatSession(id)
 }
 
-func (sh *Shell) ToggleTerminalChatCover() bool {
-	if sh.workspace == nil {
-		return false
-	}
-	paneID := sh.workspace.ActivePaneID()
-	if paneID == "" {
-		return false
-	}
-	covered := sh.SetTerminalChatCover(paneID, !sh.workspace.HasPaneCover(paneID))
-	if !covered {
-		sh.postUI(sh.focusActiveTerminal)
-	}
-	return covered
-}
-
-func (sh *Shell) SetTerminalChatCover(paneID string, enabled bool) bool {
-	cleanID := strings.TrimSpace(paneID)
-	if sh.workspace == nil || cleanID == "" {
-		return false
-	}
-	if !enabled {
-		sh.workspace.ClearPaneCover(cleanID)
-		sh.releasePaneCoverSession(cleanID, false)
-		return false
-	}
-	if sh.wb == nil || sh.wb.ade == nil || !sh.workspace.HasLivePane(cleanID) {
-		return false
-	}
-
-	sh.leaveActiveChatTab()
-	sessID := newDesktopChatSessionID("cover")
-	var opts chatOpenOptions
-	if b, ok := sh.paneWorkspaceBinding(cleanID); ok {
-		cp := b
-		opts.Binding = &cp
-	}
-	sess := sh.openConfiguredChatSessionWithOptions(sessID, sh.tr.T(i18n.KeyChatTitle), opts)
-	if sess == nil {
-		return false
-	}
-	sh.mu.Lock()
-	if sh.paneCovers == nil {
-		sh.paneCovers = make(map[string]*chatui.SessionState)
-	}
-	sh.paneCovers[cleanID] = sess
-	sh.mu.Unlock()
-
-	ctrl := newPaneTermBackController(sh, sess, cleanID, sess.AgentID.Peek())
-	if prev := sh.setPaneTermBack(cleanID, ctrl); prev != nil {
-		prev.Close()
-	}
-
-	termLabel := sh.paneCoverLabel(cleanID)
-	if !sh.workspace.SetPaneCover(cleanID, func() ui.Element {
-		sh.scheduleFlushPendingChatUI(sess)
-		return chatui.TerminalChatOverlay(chatui.TerminalChatOverlayProps{
-			Tokens:              sh.Tokens(),
-			State:               sess,
-			Actions:             sh.chatActionsFor(sess, cleanID),
-			TerminalLabel:       termLabel,
-			MatchEffortShortcut: sh.matchChatEffortKeyEvent,
-			OnShowTerminal: func() {
-				sh.SetTerminalChatCover(cleanID, false)
-				sh.postUI(sh.focusActiveTerminal)
-			},
-		})
-	}) {
-		sh.releasePaneCoverSession(cleanID, false)
-		return false
-	}
-	ctrl.StartDiscovery(sh.lifeCtx, sh.workspace.PaneCWD(cleanID), sess.AgentID.Peek())
-	return true
-}
-
-func (sh *Shell) TerminalChatCoverSessionID(paneID string) string {
-	cleanID := strings.TrimSpace(paneID)
-	if cleanID == "" {
-		return ""
-	}
-	sh.mu.RLock()
-	sess := sh.paneCovers[cleanID]
-	sh.mu.RUnlock()
-	if sess == nil {
-		return ""
-	}
-	return sess.SessionID
-}
-
-func (sh *Shell) attachPaneTermBackTranscript(paneID, agent, transcriptPath string) error {
-	cleanID := strings.TrimSpace(paneID)
-	if cleanID == "" {
-		return fmt.Errorf("desktop: paneID is required")
-	}
-	ctrl := sh.paneTermBackFor(cleanID)
-	if ctrl == nil {
-		return fmt.Errorf("desktop: no active terminal chat cover for pane %q", cleanID)
-	}
-	return ctrl.AttachTranscript(sh.lifeCtx, transcriptPath, agent)
-}
-
-func (sh *Shell) HasTerminalChatCover(paneID string) bool {
-	if sh.workspace == nil || strings.TrimSpace(paneID) == "" {
-		return false
-	}
-	return sh.workspace.HasPaneCover(paneID)
-}
-
-func (sh *Shell) ActivePaneHasChatCover() bool {
-	if sh.workspace == nil {
-		return false
-	}
-	return sh.HasTerminalChatCover(sh.workspace.ActivePaneID())
-}
-
-func (sh *Shell) stopPaneSwarmOnCoverClear(cleanID string) {
-	if cleanID == "" {
-		return
-	}
-	if sh.workspace == nil || !sh.workspace.HasLivePane(cleanID) {
-		sh.stopPaneSwarm(cleanID)
-		return
-	}
-	key := paneSwarmKey(cleanID)
-	sh.swarmMu.Lock()
-	entry := sh.paneSwarmWatchers[key]
-	coverOnly := entry != nil && !entry.agyCmdSeen
-	sh.swarmMu.Unlock()
-	if coverOnly {
-		sh.stopPaneSwarm(cleanID)
-	}
-}
-
-func (sh *Shell) releasePaneCoverSession(cleanID string, fallbackToCoverID bool) {
-	if ctrl := sh.takePaneTermBack(cleanID); ctrl != nil {
-		ctrl.Close()
-	}
-	sh.mu.Lock()
-	var sessID string
-	if sess, ok := sh.paneCovers[cleanID]; ok && sess != nil {
-		sessID = sess.SessionID
-	}
-	delete(sh.paneCovers, cleanID)
-	sh.mu.Unlock()
-	if sessID == "" && fallbackToCoverID {
-		sessID = "cover-" + cleanID
-	}
-	if sessID != "" {
-		sh.releaseChatSessionIfUnused(sessID)
-		sh.deleteChatSessionBinding(sessID)
-	}
-	sh.stopPaneSwarmOnCoverClear(cleanID)
-}
-
-func (sh *Shell) handlePaneCoverCleared(paneID string) {
-	cleanID := strings.TrimSpace(paneID)
-	if cleanID == "" {
-		return
-	}
-	sh.releasePaneCoverSession(cleanID, true)
-}
-
-func (sh *Shell) clearAllTerminalChatCovers() {
-	for _, ctrl := range sh.takeAllPaneTermBack() {
-		ctrl.Close()
-	}
-	sh.mu.Lock()
-	if len(sh.paneCovers) == 0 {
-		sh.mu.Unlock()
-		return
-	}
-	paneIDs := make([]string, 0, len(sh.paneCovers))
-	sessIDs := make([]string, 0, len(sh.paneCovers))
-	for paneID, sess := range sh.paneCovers {
-		paneIDs = append(paneIDs, paneID)
-		if sess != nil && sess.SessionID != "" {
-			sessIDs = append(sessIDs, sess.SessionID)
-		} else {
-			sessIDs = append(sessIDs, "cover-"+paneID)
-		}
-	}
-	sh.paneCovers = nil
-	sh.mu.Unlock()
-
-	if sh.workspace != nil {
-		for _, paneID := range paneIDs {
-			sh.workspace.ClearPaneCover(paneID)
-		}
-	}
-	for _, paneID := range paneIDs {
-		sh.stopPaneSwarmOnCoverClear(paneID)
-	}
-	for _, sessID := range sessIDs {
-		sh.releaseChatSessionIfUnused(sessID)
-		sh.deleteChatSessionBinding(sessID)
-	}
-}
-
 func baseNameOrFallback(path, fallback string) string {
 	clean := strings.TrimSpace(path)
 	if clean == "" {
@@ -568,18 +389,6 @@ func baseNameOrFallback(path, fallback string) string {
 		return fallback
 	}
 	return base
-}
-
-func (sh *Shell) paneCoverLabel(paneID string) string {
-	if sh.workspace != nil {
-		if cwd := strings.TrimSpace(sh.workspace.PaneCWD(paneID)); cwd != "" {
-			return baseNameOrFallback(cwd, cwd)
-		}
-	}
-	if cwd := strings.TrimSpace(sh.activeCWD.Peek()); cwd != "" {
-		return baseNameOrFallback(cwd, cwd)
-	}
-	return paneID
 }
 
 func isBotChatSessionID(sessID string) bool {
@@ -1530,14 +1339,6 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 			}
 		}
 	}
-	sh.mu.RLock()
-	for _, covered := range sh.paneCovers {
-		if covered != nil && covered.SessionID == sessID {
-			sh.mu.RUnlock()
-			return
-		}
-	}
-	sh.mu.RUnlock()
 	if sess := sh.wb.ade.ChatSession(sessID); sess != nil {
 		pendingChatUI.close(sess)
 	}
@@ -1553,17 +1354,6 @@ func (sh *Shell) releaseChatSessionIfUnused(sessID string) {
 		}(sessID, client)
 	}
 	sh.wb.ade.CloseChatSession(sessID)
-}
-
-func (sh *Shell) activePaneTermBack(paneID string) *paneTermBackController {
-	if paneID == "" {
-		return nil
-	}
-	ctrl := sh.paneTermBackFor(paneID)
-	if ctrl == nil || !ctrl.Active() {
-		return nil
-	}
-	return ctrl
 }
 
 func (sh *Shell) openChatModelPicker(sess *chatui.SessionState) {
@@ -1583,14 +1373,7 @@ func (sh *Shell) openChatModelPicker(sess *chatui.SessionState) {
 	}
 }
 
-func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) chatui.ChatActions {
-	runTermBackControl := func(fn func(context.Context) bool) {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = fn(ctx)
-		}()
-	}
+func (sh *Shell) chatActionsFor(sess *chatui.SessionState, _ string) chatui.ChatActions {
 	isBot := sess != nil && (sess.IsBotSession || isBotChatSessionID(sess.SessionID))
 	openAgentPicker := func() {
 		sh.openChatModelPicker(sess)
@@ -1608,25 +1391,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 	}
 	return &chatui.CallbackActions{
 		OnSend: func(payload chatui.SendPayload) {
-			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
-				if strings.TrimSpace(payload.Text) == "" {
-					return
-				}
-				if ctrl.Send(context.Background(), payload.Text) {
-					sh.resetChatComposerForSend(sess)
-					return
-				}
-			}
 			sh.sendChatPayload(sess, payload)
 		},
 		OnStop: func() {
-			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
-				if sess != nil {
-					settleChatSessionStreamingRows(sess, true)
-				}
-				runTermBackControl(ctrl.Stop)
-				return
-			}
 			sh.stopChatSessionAsync(sess)
 		},
 		OnLoadOlderHistory: func(cursor string, limit int) {
@@ -1636,13 +1403,6 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, coverPaneID string) c
 			sh.loadChatToolFullOutputAsync(sess, itemID, done)
 		},
 		OnResolvePrompt: func(res chatui.PromptResolution) {
-			if ctrl := sh.activePaneTermBack(coverPaneID); ctrl != nil {
-				dec := strings.ToLower(strings.TrimSpace(res.Decision))
-				if dec == "allow" || dec == "approve" {
-					runTermBackControl(ctrl.Approve)
-				}
-				return
-			}
 			sh.resolveChatPromptAsync(sess, res)
 		},
 		OnOpenFile: func(path string, line int) {
@@ -3974,6 +3734,7 @@ func (sh *Shell) renderSplitChatPane(tokens kit.Tokens) {
 		Tokens:              tokens,
 		State:               sess,
 		Actions:             sh.chatActionsFor(sess, ""),
+		OnSwap:              func() { sh.SwapSplitPanes() },
 		OnClose:             sh.CloseSplitChat,
 		MatchEffortShortcut: sh.matchChatEffortKeyEvent,
 	})

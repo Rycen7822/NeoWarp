@@ -1536,38 +1536,3 @@ func renderSubagentPanelDetail(
 		})
 	})
 }
-
-type TerminalChatOverlayProps struct {
-	Tokens              kit.Tokens
-	State               *SessionState
-	Actions             ChatActions
-	TerminalLabel       string
-	OnShowTerminal      func()
-	MatchEffortShortcut func(ev ui.KeyEvent) int
-}
-
-// TerminalChatOverlay wraps ChatView as a live PTY cover without adding a duplicate top header.
-func TerminalChatOverlay(props TerminalChatOverlayProps) ui.Element {
-	t := kit.ResolveTokensOrDefault(props.Tokens)
-	scale := DefaultFontScale
-	if props.State != nil {
-		scale = props.State.FontScale.Peek()
-	}
-	ct := resolveChatTokens(t, scale)
-
-	root := ui.Box().Role(ui.RoleRegion).Label("Terminal chat overlay").Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Background(ct.CanvasBG),
-	)
-	root.Children(func() {
-		ChatView(ChatViewProps{
-			Tokens:              t,
-			State:               props.State,
-			Actions:             props.Actions,
-			OnClose:             props.OnShowTerminal,
-			MatchEffortShortcut: props.MatchEffortShortcut,
-		})
-	})
-	return root
-}

@@ -1285,61 +1285,6 @@ func TestDrainingSessionScopedRPCsAndApprovalsFanOut(t *testing.T) {
 	}
 }
 
-func TestHotSwapPreservesTermBackCoverLinkage(t *testing.T) {
-	loadGhosttyForTest(t)
-
-	transcriptFile := filepath.Join(t.TempDir(), "codex-session.jsonl")
-	line := `{"type":"event_msg","payload":{"type":"user_message","message":"hello termback"}}` + "\n"
-	if err := os.WriteFile(transcriptFile, []byte(line), 0o600); err != nil {
-		t.Fatalf("WriteFile transcript: %v", err)
-	}
-
-	sh1, err := NewShell(ShellConfig{
-		AppVersion:  "1.0.0",
-		DataDir:     t.TempDir(),
-		ConnFactory: pipeConnFactory,
-	})
-	if err != nil {
-		t.Fatalf("NewShell v1: %v", err)
-	}
-	defer func() { _ = sh1.Close() }()
-
-	pane1 := sh1.Workspace().ActivePaneID()
-	if !sh1.SetTerminalChatCover(pane1, true) {
-		t.Fatal("SetTerminalChatCover(true) failed")
-	}
-	if err := sh1.attachPaneTermBackTranscript(pane1, "codex", transcriptFile); err != nil {
-		t.Fatalf("attachPaneTermBackTranscript: %v", err)
-	}
-
-	manifest := sh1.captureHotSwapManifest()
-	tbSnap, ok := manifest.TermBackCovers[pane1]
-	if !ok || tbSnap.Agent != "codex" || tbSnap.TranscriptPath != transcriptFile {
-		t.Fatalf("manifest.TermBackCovers[%q] = %+v, want codex + %q", pane1, tbSnap, transcriptFile)
-	}
-
-	sh2, err := NewShell(ShellConfig{
-		AppVersion:   "1.1.0",
-		DataDir:      t.TempDir(),
-		ConnFactory:  pipeConnFactory,
-		incomingSwap: &incomingHotSwap{manifest: manifest},
-	})
-	if err != nil {
-		t.Fatalf("NewShell v2: %v", err)
-	}
-	defer func() { _ = sh2.Close() }()
-
-	pane2 := sh2.Workspace().ActivePaneID()
-	ctrl := sh2.activePaneTermBack(pane2)
-	if ctrl == nil {
-		t.Fatal("expected restored pane cover on v2 to keep active paneTermBackController")
-	}
-	gotAgent, gotPath, gotActive := ctrl.Snapshot()
-	if !gotActive || gotAgent != "codex" || gotPath != transcriptFile {
-		t.Fatalf("restored termback = (%q, %q, %v), want (codex, %q, true)", gotAgent, gotPath, gotActive, transcriptFile)
-	}
-}
-
 func TestHotSwapDirectTargetEnvRollbackAcrossMultipleVersionsAndHealthStamp(t *testing.T) {
 	loadGhosttyForTest(t)
 

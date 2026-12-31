@@ -668,7 +668,7 @@ func TestTopLoaderAutoscrollAndImageLRU(t *testing.T) {
 	}
 }
 
-func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
+func TestRecoveryBannerQueueContextRingAndClosePanel(t *testing.T) {
 	state := NewSessionState("s-full", "Full Surface")
 	state.RecoveryBanner.Set(RecoveryBannerState{
 		Visible: true,
@@ -700,7 +700,7 @@ func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
 	})
 
 	var resumedIDs []string
-	var sentAll, resumedQueue, showedTerm bool
+	var sentAll, resumedQueue, closedPanel, swappedPanel bool
 	actions := &CallbackActions{
 		OnResumeRecovery: func(ids []string) { resumedIDs = ids },
 		OnSendAllQueued:  func() { sentAll = true },
@@ -708,21 +708,18 @@ func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
 	}
 
 	tt := ui.NewTester(func() {
-		TerminalChatOverlay(TerminalChatOverlayProps{
-			Tokens:         testChatTokens(),
-			State:          state,
-			Actions:        actions,
-			TerminalLabel:  "codex PTY",
-			OnShowTerminal: func() { showedTerm = true },
+		ChatView(ChatViewProps{
+			Tokens:  testChatTokens(),
+			State:   state,
+			Actions: actions,
+			OnSwap:  func() { swappedPanel = true },
+			OnClose: func() { closedPanel = true },
 		})
 	}, 960, 760)
 	tt.Frame()
 
 	if !tt.HasText("2 chats interrupted before restart") || !tt.HasText("Paused: failed") {
 		t.Fatalf("expected recovery and queue pause chrome, texts=%v", tt.Texts())
-	}
-	if _, ok := tt.Find("Terminal chat overlay"); !ok {
-		t.Fatalf("expected Terminal chat overlay region, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("Resume interrupted chats"); err != nil {
 		t.Fatalf("click Resume interrupted chats: %v", err)
@@ -742,11 +739,17 @@ func TestRecoveryBannerQueueContextRingAndTerminalOverlay(t *testing.T) {
 	if !sentAll {
 		t.Fatal("expected SendAllQueued callback fired")
 	}
+	if err := tt.Click("Swap split panes"); err != nil {
+		t.Fatalf("click Swap split panes: %v", err)
+	}
+	if !swappedPanel {
+		t.Fatal("expected OnSwap callback fired")
+	}
 	if err := tt.Click("Close panel"); err != nil {
 		t.Fatalf("click Close panel: %v", err)
 	}
-	if !showedTerm {
-		t.Fatal("expected OnShowTerminal callback fired")
+	if !closedPanel {
+		t.Fatal("expected OnClose callback fired")
 	}
 	assertReactiveClean(t, tt)
 }

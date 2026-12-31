@@ -145,6 +145,8 @@ type Shell struct {
 	mode         *ui.Signal[ViewMode]
 	inspector    *ui.Signal[InspectorPane]
 	splitPercent *ui.Signal[float32]
+	splitDir     *ui.Signal[termcontract.SplitDirection]
+	splitSwapped *ui.Signal[bool]
 	tabsRev      *ui.Signal[uint64]
 	activeTabRev *ui.Signal[uint64]
 	chromeRev    *ui.Signal[uint64]
@@ -181,9 +183,6 @@ type Shell struct {
 	botsEnabledSig     *ui.Signal[bool]
 	botsRev            *ui.Signal[uint64]
 	blankSeq           atomic.Uint64
-	paneCovers         map[string]*chatui.SessionState
-	termBackMu         sync.Mutex
-	termBack           map[string]*paneTermBackController
 	botMetaMu          sync.RWMutex
 	botMeta            map[string]rpcv1.BotRecord
 	sessionCanvasMu    sync.Mutex
@@ -455,6 +454,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		mode:                     ui.NewSignal(mode),
 		inspector:                ui.NewSignal(PaneEditor),
 		splitPercent:             ui.NewSignal(defaultSplitPercent),
+		splitDir:                 ui.NewSignal(termcontract.SplitHorizontal),
+		splitSwapped:             ui.NewSignal(false),
 		tabsRev:                  ui.NewSignal[uint64](0),
 		activeTabRev:             ui.NewSignal[uint64](0),
 		chromeRev:                ui.NewSignal[uint64](0),
@@ -606,9 +607,6 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 			}
 			sh.onTerminalCommandFinished(paneID)
 			sh.refreshPaneGitAfterCommand(paneID)
-		},
-		OnPaneCoverCleared: func(paneID string) {
-			sh.handlePaneCoverCleared(paneID)
 		},
 		OnPaneClosed: sh.stopPaneSwarm,
 		PostUI:       sh.uiCtx.Post,
@@ -1255,7 +1253,6 @@ func (sh *Shell) Close() error {
 		if sh.store != nil && sh.workspace != nil && !keepShared {
 			sh.saveLayoutSnapshot(context.Background())
 		}
-		sh.clearAllTerminalChatCovers()
 		sh.closeAllPaneSwarms()
 		sh.sessionCanvasMu.Lock()
 		clear(sh.sessionCanvas)
@@ -1531,8 +1528,12 @@ func (sh *Shell) SetMode(mode ViewMode) {
 			sh.scheduleMemoryReclaim()
 		}
 	}
-	if sh.workspace != nil && mode != ModeSplit && mode != ModeTerminal {
-		sh.workspace.DetachActiveTab()
+	if sh.workspace != nil {
+		if mode != ModeSplit && mode != ModeTerminal {
+			sh.workspace.DetachActiveTab()
+		} else if mode != ModeSplit && (sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "") {
+			sh.workspace.DetachActiveTab()
+		}
 	}
 	sh.syncFindActivePane()
 	sh.syncGitReviewAutoRefresh()
@@ -1693,6 +1694,10 @@ func (sh *Shell) SelectTab(tabID string) error {
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
 	}
+	if sh.isSplitTerminalVisible() {
+		sh.inspector.Set(PaneEditor)
+		sh.mode.Set(ModeTerminal)
+	}
 	if err := sh.workspace.SelectTab(tabID); err != nil {
 		return err
 	}
@@ -1738,6 +1743,14 @@ func (sh *Shell) finishRemovedTerminalTab(tabID string, focusTerminal bool) {
 	sh.syncActiveTabMetadata()
 	sh.syncFindActivePane()
 	if len(sh.workspace.Tabs()) == 0 {
+		if sh.isSplitTerminalVisible() {
+			if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" {
+				sh.inspector.Set(PaneBlank)
+			} else {
+				sh.inspector.Set(PaneEditor)
+				sh.mode.Set(ModeTerminal)
+			}
+		}
 		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 			if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
 				sh.ActivateChatTab(sh.chatTabs.Peek()[0].ID)
@@ -1808,6 +1821,90 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 	return tab, nil
 }
 
+func isValidSplitDir(dir termcontract.SplitDirection) bool {
+	return dir == termcontract.SplitHorizontal || dir == termcontract.SplitVertical
+}
+
+func normalizeSplitDir(dir termcontract.SplitDirection) termcontract.SplitDirection {
+	if dir == termcontract.SplitVertical {
+		return termcontract.SplitVertical
+	}
+	return termcontract.SplitHorizontal
+}
+
+func (sh *Shell) SplitDirection() termcontract.SplitDirection {
+	if sh == nil || sh.splitDir == nil {
+		return termcontract.SplitHorizontal
+	}
+	return normalizeSplitDir(sh.splitDir.Peek())
+}
+
+func (sh *Shell) SplitSwapped() bool {
+	return sh != nil && sh.splitSwapped != nil && sh.splitSwapped.Peek()
+}
+
+func (sh *Shell) isSplitTerminalVisible() bool {
+	return sh != nil &&
+		sh.mode != nil && sh.mode.Peek() == ModeSplit &&
+		sh.inspector != nil && sh.inspector.Peek() == PaneTerminal
+}
+
+func (sh *Shell) openBlankSplitPane(dir termcontract.SplitDirection) {
+	dir = normalizeSplitDir(dir)
+	alreadyBlank := sh.mode != nil && sh.mode.Peek() == ModeSplit &&
+		sh.inspector != nil && sh.inspector.Peek() == PaneBlank
+	if sh.splitDir != nil {
+		sh.splitDir.Set(dir)
+	}
+	if !alreadyBlank && sh.splitSwapped != nil {
+		sh.splitSwapped.Set(false)
+	}
+	sh.openInspectorPane(PaneBlank)
+	sh.refreshNewTabEnvironmentsAsync()
+	sh.bumpTabs()
+}
+
+func (sh *Shell) CanSwapSplitPanes() bool {
+	if sh == nil || sh.SettingsActive() {
+		return false
+	}
+	if sh.mode != nil && sh.mode.Peek() == ModeSplit {
+		return true
+	}
+	if sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" && sh.workspace != nil {
+		if tab, ok := sh.workspace.Manager().Tab(sh.workspace.ActiveTabID()); ok && tab.Root != nil {
+			return !tab.Root.IsLeaf()
+		}
+	}
+	return false
+}
+
+func (sh *Shell) SwapSplitPanes() bool {
+	if sh == nil || sh.SettingsActive() {
+		return false
+	}
+	if sh.mode != nil && sh.mode.Peek() == ModeSplit {
+		if sh.splitSwapped != nil {
+			sh.splitSwapped.Set(!sh.splitSwapped.Peek())
+		}
+		if sh.splitPercent != nil {
+			pct := sh.splitPercent.Peek()
+			if pct > 10 && pct < 90 {
+				sh.splitPercent.Set(100 - pct)
+			}
+		}
+		return true
+	}
+	if sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" && sh.workspace != nil {
+		if paneID := sh.workspace.ActivePaneID(); paneID != "" {
+			if err := sh.workspace.SwapPaneSibling(paneID); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (sh *Shell) SplitActivePane(
 	ctx context.Context,
 	dir termcontract.SplitDirection,
@@ -1815,19 +1912,22 @@ func (sh *Shell) SplitActivePane(
 	if sh.workspace == nil {
 		return termcontract.TabState{}, fmt.Errorf("desktop: workspace unavailable")
 	}
-	if (sh.activeChatTab != nil && sh.activeChatTab.Peek() != "") ||
-		(sh.activeBlankTab != nil && sh.activeBlankTab.Peek() != "") {
-		if sh.activeChatTab != nil {
-			sh.activeChatTab.Set("")
-		}
-		if sh.activeBlankTab != nil {
-			sh.activeBlankTab.Set("")
-		}
-		sh.reattachActiveTerminalTab()
+	dir = normalizeSplitDir(dir)
+	if sh.SettingsActive() {
+		sh.settingsState.Active.Set(false)
+	}
+	if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" {
+		sh.openBlankSplitPane(dir)
+		return termcontract.TabState{}, nil
 	}
 	tab, ok := sh.workspace.Manager().Tab(sh.workspace.ActiveTabID())
 	if !ok {
-		return termcontract.TabState{}, session.ErrTabNotFound
+		sh.OpenBlankTab()
+		sh.openBlankSplitPane(dir)
+		return termcontract.TabState{}, nil
+	}
+	if sh.mode != nil && sh.mode.Peek() != ModeTerminal && sh.mode.Peek() != ModeSplit {
+		sh.SetMode(ModeTerminal)
 	}
 	return sh.splitPaneByID(ctx, tab.ActivePaneID, dir)
 }
@@ -1846,6 +1946,7 @@ func (sh *Shell) splitPaneByID(
 	}
 	sh.syncActiveTabMetadata()
 	sh.syncFindActivePane()
+	sh.bumpTabs()
 	return updated, nil
 }
 
@@ -1898,6 +1999,15 @@ func (sh *Shell) closeTerminalPane(paneID string, focusTerminal bool) error {
 }
 
 func (sh *Shell) CloseActivePane() error {
+	if sh.mode != nil && sh.mode.Peek() == ModeSplit &&
+		(sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "") {
+		if sh.inspector != nil && sh.inspector.Peek() == PaneChat {
+			sh.CloseSplitChat()
+		} else {
+			sh.SetMode(ModeTerminal)
+		}
+		return nil
+	}
 	if sh.workspace == nil {
 		return fmt.Errorf("desktop: workspace unavailable")
 	}
@@ -1995,17 +2105,6 @@ func (sh *Shell) activeChatSessionForShortcuts() *chatui.SessionState {
 	if chatTabID := sh.ActiveChatTabID(); chatTabID != "" {
 		return sh.ChatSessionForTab(chatTabID)
 	}
-	if sh.workspace != nil {
-		paneID := sh.workspace.ActivePaneID()
-		if paneID != "" && sh.workspace.HasPaneCover(paneID) {
-			sh.mu.RLock()
-			sess := sh.paneCovers[paneID]
-			sh.mu.RUnlock()
-			if sess != nil {
-				return sess
-			}
-		}
-	}
 	if !sh.hasTerminalVisible() && sh.mode != nil && sh.mode.Peek() == ModeSplit &&
 		sh.inspector != nil && sh.inspector.Peek() == PaneChat {
 		return sh.SplitChatSession()
@@ -2049,7 +2148,10 @@ func (sh *Shell) stepActiveFontSize(termDelta float32, chatDelta int, reset bool
 }
 
 func (sh *Shell) hasTerminalVisible() bool {
-	if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" || sh.ActivePaneHasChatCover() {
+	if sh.isSplitTerminalVisible() {
+		return sh.workspace != nil && len(sh.workspace.Tabs()) > 0
+	}
+	if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" {
 		return false
 	}
 	m := sh.mode.Peek()

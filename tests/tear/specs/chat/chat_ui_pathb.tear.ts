@@ -128,14 +128,9 @@ type PathBAct =
   | { op: "undo_close_tab" }
   | { op: "split_active_pane"; dir: "horizontal" | "vertical" }
   | { op: "close_active_pane" }
-  | { op: "close_covered_pane" }
   | { op: "focus_other_pane" }
   | { op: "resize_split"; ratio: number }
-  | { op: "toggle_cover" }
-  | { op: "click_show_terminal" }
-  | { op: "set_cover_nonexistent" }
-  | { op: "ws_clear_cover_direct" }
-  | { op: "probe_cover_toggle_focus" }
+  | { op: "swap_split_panes" }
   | { op: "open_chat_tab" }
   | { op: "close_active_chat_tab" }
   | { op: "open_split_chat" }
@@ -154,24 +149,15 @@ interface PathBReply {
   error?: string;
   createdTerminalsBefore?: number;
   createdTerminalsAfter?: number;
-  activePaneCovered?: boolean;
   ratioBefore?: number;
   ratioAfter?: number;
   dropAttachmentsBefore?: number;
   dropAttachmentsAfter?: number;
-  focusRestoredOnToggle?: boolean;
-  focusRestoredOnButton?: boolean;
-  typedAfterToggle?: string;
-  typedAfterButton?: string;
 }
 
 interface PathBSnap {
   tabCount: number;
   livePaneIds: string[];
-  coveredLivePanes: string[];
-  leakedDeadCovers: string[];
-  coverSessionsInAde: string[];
-  coverWorkspaceAdeSynced: boolean;
   mode: string;
   inspector: string;
   activeChatTabId: string;
@@ -194,18 +180,17 @@ const pathBHost = createGoHost<PathBAct, PathBReply, PathBSnap>("pathb_cover_pan
 export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof pathBHost }>({
   id: "pathb-cover-and-panechat-lifecycle",
   description:
-    "Verify Path B pane-cover lifecycle, live PTY reuse, split ratio preservation, " +
-    "PaneChat session hygiene, and Shell file-drop attachment handling",
-  bug: "planted_cover_leak",
+    "Verify split-pane swap/PTY reuse, PaneChat session hygiene, and Shell file-drop attachment handling",
+  bug: "planted_swap_leak",
   maxSteps: 12,
   hosts: { shell: pathBHost },
   state: () => ({}),
   choices(w): Choice<PathBAct>[] {
     const snap = w.snapshots.shell;
     const out: Choice<PathBAct>[] = [
-      choice<PathBAct>({ op: "toggle_cover" }, 4),
       choice<PathBAct>({ op: "split_active_pane", dir: "horizontal" }, 3),
       choice<PathBAct>({ op: "split_active_pane", dir: "vertical" }, 2),
+      choice<PathBAct>({ op: "swap_split_panes" }, 3),
       choice<PathBAct>({ op: "focus_other_pane" }, 2),
       choice<PathBAct>({ op: "resize_split", ratio: 0.35 }, 2),
       choice<PathBAct>({ op: "open_tab" }, 2),
@@ -218,8 +203,6 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
       choice<PathBAct>({ op: "switch_mode", mode: "editor" }, 1),
       choice<PathBAct>({ op: "toggle_git_review" }, 3),
       choice<PathBAct>({ op: "open_chat_tab" }, 2),
-      choice<PathBAct>({ op: "set_cover_nonexistent" }, 1),
-      choice<PathBAct>({ op: "probe_cover_toggle_focus" }, 1),
       choice<PathBAct>({ op: "drop_file_in_chat" }, 1),
       choice<PathBAct>({ op: "deactivate_all_optional" }, 2),
     ];
@@ -229,13 +212,6 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
     }
     if (snap.livePaneIds.length > 1) {
       out.push(choice<PathBAct>({ op: "close_active_pane" }, 2));
-    }
-    if (snap.coveredLivePanes.length > 0) {
-      out.push(choice<PathBAct>({ op: "click_show_terminal" }, 3));
-      out.push(choice<PathBAct>({ op: "ws_clear_cover_direct" }, 2));
-      if (snap.livePaneIds.length > 1) {
-        out.push(choice<PathBAct>({ op: "close_covered_pane" }, 3));
-      }
     }
     if (snap.activeChatTabId !== "") {
       out.push(choice<PathBAct>({ op: "close_active_chat_tab" }, 3));
@@ -250,33 +226,11 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
     assert(!r.panicked, "no-panic", `${sent.action.op} panicked: ${r.panic ?? ""}`);
     assert(r.ok, "action-ok", `${sent.action.op} failed: ${r.error ?? ""}`);
     switch (sent.action.op) {
-      case "toggle_cover":
+      case "swap_split_panes":
         assert(
           r.createdTerminalsAfter === r.createdTerminalsBefore,
-          "cover-reuses-live-pty",
-          `Toggling cover recreated terminal: ${r.createdTerminalsBefore} -> ${r.createdTerminalsAfter}`,
-        );
-        if ((r.ratioBefore ?? 0) > 0) {
-          assert(
-            Math.abs((r.ratioAfter ?? 0) - (r.ratioBefore ?? 0)) < 0.001,
-            "cover-preserves-split-ratio",
-            `Split ratio changed across cover toggle: ${r.ratioBefore} -> ${r.ratioAfter}`,
-          );
-        }
-        break;
-      case "set_cover_nonexistent":
-        assert(
-          !r.activePaneCovered,
-          "cover-rejects-nonexistent-pane",
-          "SetTerminalChatCover accepted nonexistent pane",
-        );
-        break;
-      case "probe_cover_toggle_focus":
-        assert(
-          r.focusRestoredOnToggle === r.focusRestoredOnButton && r.focusRestoredOnToggle === true,
-          "cover-toggle-off-restores-focus",
-          `ToggleTerminalChatCover off lost focus (typed=${JSON.stringify(r.typedAfterToggle)}), ` +
-            `Show terminal typed=${JSON.stringify(r.typedAfterButton)}`,
+          "swap-reuses-live-pty",
+          `Swapping split panes recreated terminal: ${r.createdTerminalsBefore} -> ${r.createdTerminalsAfter}`,
         );
         break;
       case "drop_file_in_chat":
@@ -291,17 +245,6 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
   check(w) {
     const snap = w.snapshots.shell;
     assert(
-      (snap.leakedDeadCovers ?? []).length === 0,
-      "no-leaked-cover-on-dead-pane",
-      `Dead or nonexistent panes still have covers: ${JSON.stringify(snap.leakedDeadCovers)}`,
-    );
-    assert(
-      snap.coverWorkspaceAdeSynced,
-      "cover-workspace-shell-ade-sync",
-      `Workspace covers ${JSON.stringify(snap.coveredLivePanes)} desynced from ADE ` +
-        `${JSON.stringify(snap.coverSessionsInAde)}`,
-    );
-    assert(
       !snap.splitChatLeaked,
       "no-leaked-panechat-session",
       `PaneChat leaked while mode=${snap.mode} inspector=${snap.inspector}`,
@@ -315,7 +258,6 @@ export const pathBCoverPaneChatTest = test<PathBAct, PathBState, { shell: typeof
     }
     if (
       snap.chatTabCount === 0 &&
-      snap.coveredLivePanes.length === 0 &&
       !snap.splitChatSessionPresent &&
       !snap.otherOptionalActive
     ) {

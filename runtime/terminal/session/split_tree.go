@@ -256,6 +256,26 @@ func (t *SplitTree) Resize(nodeID string, ratio float32) error {
 	return nil
 }
 
+func (t *SplitTree) SwapSibling(paneID string) (string, float32, error) {
+	if t.root == nil {
+		return "", 0, ErrEmptySplitTree
+	}
+	if t.root.IsLeaf() {
+		if t.root.ID != paneID {
+			return "", 0, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+		}
+		return "", 0, nil
+	}
+	parentSlot, _ := t.findParentSlot(&t.root, paneID)
+	if parentSlot == nil {
+		return "", 0, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+	}
+	parent := *parentSlot
+	parent.First, parent.Second = parent.Second, parent.First
+	parent.Ratio = ClampRatio(1 - parent.Ratio)
+	return parent.ID, parent.Ratio, nil
+}
+
 func (t *SplitTree) Focus(paneID string) error {
 	if t.root == nil {
 		return ErrEmptySplitTree

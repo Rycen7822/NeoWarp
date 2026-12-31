@@ -27,8 +27,7 @@ type RemountAct =
   | { op: "open_chat_tab"; title: string }
   | { op: "close_chat_tab" }
   | { op: "open_split_chat" }
-  | { op: "close_split_chat" }
-  | { op: "toggle_term_cover" };
+  | { op: "close_split_chat" };
 
 interface RemountReply {
   ok: boolean;
@@ -44,7 +43,6 @@ interface RemountSnap {
   activePaneCount: number;
   chatTabCount: number;
   hasSplitChat: boolean;
-  hasTermCover: boolean;
   basicModeClean: boolean;
   untrackedCount: number;
   ownedWritesCount: number;
@@ -68,7 +66,7 @@ export const shellSettingsRemountTest = test<
   id: "shell-settings-remount-and-lifecycle",
   description:
     "Verify Shell Settings/theme/locale/bots reactive remounts, disk config parity, " +
-    "tab/pane/chat/split/cover lifecycle, and BasicModeClean",
+    "tab/pane/chat/split lifecycle, and BasicModeClean",
   maxSteps: 14,
   bug: "leak_chat_tab",
   hosts: { sh: remountHost },
@@ -105,7 +103,6 @@ export const shellSettingsRemountTest = test<
         choice<RemountAct>({ op: "open_tab" }, 2),
         choice<RemountAct>({ op: "undo_close_tab" }, 1),
         choice<RemountAct>({ op: "open_chat_tab", title: "Audit Chat" }, 2),
-        choice<RemountAct>({ op: "toggle_term_cover" }, 2),
       );
       if (s.termTabCount > 1) {
         out.push(choice<RemountAct>({ op: "close_active_tab" }, 2));
@@ -170,12 +167,12 @@ export const shellSettingsRemountTest = test<
       `expected botsEnabled=${w.state.expectedBotsEnabled}, got ${s.botsEnabled}`,
     );
     const noActiveADE =
-      s.chatTabCount === 0 && !s.hasSplitChat && !s.hasTermCover && !s.botsEnabled;
+      s.chatTabCount === 0 && !s.hasSplitChat && !s.botsEnabled;
     if (noActiveADE) {
       assert(
         s.basicModeClean,
         "basic-mode-clean-when-all-ade-closed",
-        "Expected BasicModeClean=true when all chat tabs, split chat, covers, and bots are closed",
+        "Expected BasicModeClean=true when all chat tabs, split chat, and bots are closed",
       );
     }
     if (!s.settingsActive && s.hasSplitChat) {

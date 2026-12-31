@@ -66,6 +66,7 @@ const (
 
 	KeySplitsHorizontal          Key = "splits.split_horizontal"
 	KeySplitsVertical            Key = "splits.split_vertical"
+	KeySplitsSwapPanes           Key = "splits.swap_panes"
 	KeySplitsClosePane           Key = "splits.close_pane"
 	KeySplitsFocusNext           Key = "splits.focus_next"
 	KeySplitsFocusPrev           Key = "splits.focus_prev"
@@ -218,7 +219,6 @@ const (
 	KeyChatTitle                              Key = "chat.title"
 	KeyChatNewTab                             Key = "chat.new_tab"
 	KeyChatSplitRight                         Key = "chat.split_right"
-	KeyChatToggleTerminalCover                Key = "chat.toggle_terminal_cover"
 	KeyBotsTitle                              Key = "bots.title"
 	KeyBotsHome                               Key = "bots.home"
 	KeyBotsChiefOfStaff                       Key = "bots.chief_of_staff"

@@ -1127,30 +1127,8 @@ func TestShellNativeChatTabsSplitAndTerminalCover(t *testing.T) {
 
 	sh.SetMode(ModeTerminal)
 	tt.Frame()
-	paneID := sh.Workspace().ActivePaneID()
-	if paneID == "" {
-		t.Fatal("expected non-empty active pane ID")
-	}
-	if !sh.handleTerminalKey(ui.Cmd|ui.Shift, ui.KeyJ) {
-		t.Fatal("expected Ctrl/Cmd+Shift+J handled by shell")
-	}
-	tt.Frame()
-	if !sh.HasTerminalChatCover(paneID) || !sh.Workspace().HasPaneCover(paneID) {
-		t.Fatalf("expected Path B TerminalChatOverlay active on pane %q", paneID)
-	}
-	if _, ok := tt.Find("Terminal chat overlay"); !ok {
-		t.Fatal("expected TerminalChatOverlay rendered over terminal pane")
-	}
-	if _, ok := tt.Find("Close panel"); !ok {
-		t.Fatal("expected unified chromeless header Close panel button in TerminalChatOverlay")
-	}
-
-	if !sh.handleTerminalKey(ui.Cmd|ui.Shift, ui.KeyJ) {
-		t.Fatal("expected second Ctrl/Cmd+Shift+J toggle handled")
-	}
-	tt.Frame()
-	if sh.HasTerminalChatCover(paneID) || sh.Workspace().HasPaneCover(paneID) {
-		t.Fatalf("expected Path B TerminalChatOverlay cleared on pane %q", paneID)
+	if sh.handleTerminalKey(ui.Cmd|ui.Shift, ui.KeyJ) {
+		t.Fatal("removed Ctrl/Cmd+Shift+J terminal chat cover shortcut must not be handled")
 	}
 	assertReactiveClean(t, tt)
 }
@@ -1316,9 +1294,8 @@ func TestShellBotsToggleSettingsAndGentleUIActions(t *testing.T) {
 	assertReactiveClean(t, tt)
 }
 
-func TestShellPaneCoverAndSplitChatCleanup(t *testing.T) {
+func TestShellSplitChatCleanup(t *testing.T) {
 	loadGhosttyForTest(t)
-	ctx := context.Background()
 	sh, err := NewShell(ShellConfig{
 		DataDir:     t.TempDir(),
 		TerminalDir: t.TempDir(),
@@ -1358,43 +1335,6 @@ func TestShellPaneCoverAndSplitChatCleanup(t *testing.T) {
 	tt.Frame()
 	if sh.SplitChatSession() != nil || len(sh.ADE().ChatSessionIDs()) != 0 {
 		t.Fatalf("SetMode(ModeTerminal) leaked split chat session: ids=%v", sh.ADE().ChatSessionIDs())
-	}
-
-	if _, err := sh.SplitActivePane(ctx, termcontract.SplitHorizontal); err != nil {
-		t.Fatalf("SplitActivePane: %v", err)
-	}
-	splitPaneID := sh.Workspace().ActivePaneID()
-	sh.SetTerminalChatCover(splitPaneID, true)
-	tt.Frame()
-	if err := sh.CloseActivePane(); err != nil {
-		t.Fatalf("CloseActivePane: %v", err)
-	}
-	tt.Frame()
-	if len(sh.ADE().ChatSessionIDs()) != 0 {
-		t.Fatalf("CloseActivePane leaked terminal cover session: ids=%v", sh.ADE().ChatSessionIDs())
-	}
-
-	tab2, err := sh.NewTab(ctx)
-	if err != nil {
-		t.Fatalf("NewTab: %v", err)
-	}
-	sh.SetTerminalChatCover(tab2.ActivePaneID, true)
-	tt.Frame()
-	if err := sh.CloseTab(tab2.ID); err != nil {
-		t.Fatalf("CloseTab: %v", err)
-	}
-	tt.Frame()
-	if len(sh.ADE().ChatSessionIDs()) != 0 {
-		t.Fatalf("CloseTab leaked terminal cover session: ids=%v", sh.ADE().ChatSessionIDs())
-	}
-
-	p1 := sh.Workspace().ActivePaneID()
-	sh.SetTerminalChatCover(p1, true)
-	tt.Frame()
-	sh.clearAllTerminalChatCovers()
-	tt.Frame()
-	if len(sh.ADE().ChatSessionIDs()) != 0 {
-		t.Fatalf("clearAllTerminalChatCovers leaked cover session: ids=%v", sh.ADE().ChatSessionIDs())
 	}
 	assertReactiveClean(t, tt)
 }
@@ -2339,50 +2279,43 @@ func TestHotUpdateControllerWatchVerifyPoisonAndRollback(t *testing.T) {
 		t.Fatalf("buildSwapChildEnv did not propagate %s: got %q", config.EnvDataDir, foundDataDir)
 	}
 
-	shCoverSrc, err := NewShell(ShellConfig{
+	shSplitSrc, err := NewShell(ShellConfig{
 		AppVersion:  "1.0.0",
 		DataDir:     t.TempDir(),
 		ConnFactory: pipeConnFactory,
 	})
 	if err != nil {
-		t.Fatalf("NewShell cover src: %v", err)
+		t.Fatalf("NewShell split src: %v", err)
 	}
-	defer func() { _ = shCoverSrc.Close() }()
-	srcPane := shCoverSrc.workspace.ActivePaneID()
-	if !shCoverSrc.SetTerminalChatCover(srcPane, true) {
-		t.Fatal("SetTerminalChatCover(true) failed")
+	defer func() { _ = shSplitSrc.Close() }()
+	shSplitSrc.OpenBlankTab()
+	if _, err := shSplitSrc.SplitActivePane(context.Background(), termcontract.SplitVertical); err != nil {
+		t.Fatalf("SplitActivePane vertical: %v", err)
 	}
-	coverSessID := shCoverSrc.TerminalChatCoverSessionID(srcPane)
-	if coverSess := shCoverSrc.ADE().ChatSession(coverSessID); coverSess != nil {
-		coverSess.Draft.Set("cover draft")
+	if !shSplitSrc.SwapSplitPanes() {
+		t.Fatal("SwapSplitPanes failed")
 	}
-	shCoverSrc.SetRightBoardOpen(true)
-	coverManifest := shCoverSrc.captureHotSwapManifest()
+	shSplitSrc.SetRightBoardOpen(true)
+	splitManifest := shSplitSrc.captureHotSwapManifest()
 
-	shCoverDst, err := NewShell(ShellConfig{
+	shSplitDst, err := NewShell(ShellConfig{
 		AppVersion:   "1.2.0",
 		DataDir:      t.TempDir(),
 		ConnFactory:  pipeConnFactory,
-		incomingSwap: &incomingHotSwap{manifest: coverManifest},
+		incomingSwap: &incomingHotSwap{manifest: splitManifest},
 	})
 	if err != nil {
-		t.Fatalf("NewShell cover dst: %v", err)
+		t.Fatalf("NewShell split dst: %v", err)
 	}
-	defer func() { _ = shCoverDst.Close() }()
-	dstPane := shCoverDst.workspace.ActivePaneID()
-	if !shCoverDst.HasTerminalChatCover(dstPane) {
-		t.Fatal("expected PaneCover restored onto destination pane")
+	defer func() { _ = shSplitDst.Close() }()
+	if shSplitDst.Mode() != ModeSplit || shSplitDst.Inspector() != PaneBlank ||
+		shSplitDst.SplitDirection() != termcontract.SplitVertical || !shSplitDst.SplitSwapped() {
+		t.Fatalf("restored split state = (mode=%q insp=%q dir=%q swapped=%v), want (split, blank, vertical, true)",
+			shSplitDst.Mode(), shSplitDst.Inspector(), shSplitDst.SplitDirection(), shSplitDst.SplitSwapped())
 	}
-	restoredCoverSessID := shCoverDst.TerminalChatCoverSessionID(dstPane)
-	if restoredCoverSessID != coverSessID {
-		t.Fatalf("restored cover session = %q, want %q", restoredCoverSessID, coverSessID)
-	}
-	if s := shCoverDst.ADE().ChatSession(restoredCoverSessID); s == nil || s.Draft.String() != "cover draft" {
-		t.Fatalf("expected restored cover draft preserved, got %v", s)
-	}
-	if !shCoverDst.wb.boardsHydrated.Load() || !shCoverDst.ADE().HasDaemonDemand() {
+	if !shSplitDst.wb.boardsHydrated.Load() || !shSplitDst.ADE().HasDaemonDemand() {
 		t.Fatalf("expected RightBoard activation hydrated=%v demand=%v",
-			shCoverDst.wb.boardsHydrated.Load(), shCoverDst.ADE().HasDaemonDemand())
+			shSplitDst.wb.boardsHydrated.Load(), shSplitDst.ADE().HasDaemonDemand())
 	}
 
 	t.Setenv(EnvSwapPipe, `\\.\pipe\neowarp-swap-nonexistent-dead-pipe-test`)
@@ -2769,28 +2702,12 @@ func TestCloseTabCoverClearAndChatReleaseCleanupSwarmWatchers(t *testing.T) {
 		t.Fatalf("NewTab 3: %v", err)
 	}
 	pane3 := tab3.ActivePaneID
-	if !sh.SetTerminalChatCover(pane3, true) {
-		t.Fatal("SetTerminalChatCover(true) returned false")
-	}
-	sh.attachPaneSwarmFromTranscript(pane3, trPath)
-	if sh.swarmStateIfExists(paneSwarmKey(pane3)) == nil {
-		t.Fatal("expected pane3 cover-attached swarm state")
-	}
-	sh.SetTerminalChatCover(pane3, false)
-	if sh.swarmStateIfExists(paneSwarmKey(pane3)) != nil {
-		t.Fatal("clearing cover-only TermBack cover leaked pane swarm state")
-	}
-
 	sh.swarmMu.Lock()
 	sh.paneSwarmWatchers[paneSwarmKey(pane3)] = &paneSwarmEntry{agyCmdSeen: true}
 	sh.swarmMu.Unlock()
 	sh.attachPaneSwarmFromTranscript(pane3, trPath)
-	if !sh.SetTerminalChatCover(pane3, true) {
-		t.Fatal("second SetTerminalChatCover(true) returned false")
-	}
-	sh.SetTerminalChatCover(pane3, false)
 	if sh.swarmStateIfExists(paneSwarmKey(pane3)) == nil {
-		t.Fatal("clearing cover on live pane with active agy command should preserve pane swarm watcher")
+		t.Fatal("expected pane3 live agy swarm state before CloseTab")
 	}
 	if err := sh.CloseTab(tab3.ID); err != nil {
 		t.Fatalf("CloseTab(tab3): %v", err)
@@ -3821,4 +3738,197 @@ func TestNewTabMenuAndBlankTabDiscoverWSL2WithoutDaemonAndStayReactive(t *testin
 		t.Fatalf("expected blank tab to reactively show SSH env after SetCatalog, texts=%v", tt.Texts())
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestShellNonTerminalSplitBlankSwapAndCoverRemoved(t *testing.T) {
+	loadGhosttyForTest(t)
+	ctx := context.Background()
+	st := config.DefaultSettings()
+	st.Locale = config.Locale("zh-CN")
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		Settings:    &st,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.OpenBlankTab()
+	for _, tab := range sh.Workspace().Tabs() {
+		if err := sh.CloseTab(tab.ID); err != nil {
+			t.Fatalf("CloseTab(%q): %v", tab.ID, err)
+		}
+	}
+	tt.Frame()
+	if len(sh.Workspace().Tabs()) != 0 {
+		t.Fatalf("expected 0 terminal tabs after closing initial tab, got %d", len(sh.Workspace().Tabs()))
+	}
+
+	if err := tt.Click("New Tab Menu"); err != nil {
+		t.Fatalf("click New Tab Menu: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("左右分屏") || !tt.HasText("上下分屏") {
+		t.Fatalf("expected renamed split items 左右分屏/上下分屏 in dropdown, texts=%v", tt.Texts())
+	}
+	if tt.HasText("向右分屏") || tt.HasText("向下分屏") || tt.HasText("终端对话浮层") {
+		t.Fatalf("removed old split or cover labels must not appear in dropdown, texts=%v", tt.Texts())
+	}
+	if tt.HasText("交换分屏位置") {
+		t.Fatalf("swap menu item should stay hidden before splitting, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("左右分屏"); err != nil {
+		t.Fatalf("click 左右分屏 on blank tab: %v", err)
+	}
+	tt.Frame()
+	if sh.Mode() != ModeSplit || sh.Inspector() != PaneBlank || sh.SplitDirection() != termcontract.SplitHorizontal {
+		t.Fatalf("expected ModeSplit+PaneBlank+Horizontal, got mode=%q insp=%q dir=%q",
+			sh.Mode(), sh.Inspector(), sh.SplitDirection())
+	}
+	if sh.ActiveBlankTabID() == "" {
+		t.Fatal("blank tab must stay active on left half when splitting")
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("blank split violated BasicModeClean: %+v", d)
+	}
+
+	swapBtnBefore, okSwap := tt.Find("Swap split panes")
+	if !okSwap {
+		t.Fatal("expected Swap split panes button in PaneBlank split header")
+	}
+	if swapBtnBefore.X < 640 {
+		t.Fatalf("expected unswapped split header on right half (X>=640), got %+v", swapBtnBefore)
+	}
+	if err := tt.Click("Swap split panes"); err != nil {
+		t.Fatalf("click Swap split panes (left/right): %v", err)
+	}
+	tt.Frame()
+	if !sh.SplitSwapped() {
+		t.Fatal("expected SplitSwapped=true after clicking Swap split panes")
+	}
+	swapBtnAfter, okSwap := tt.Find("Swap split panes")
+	if !okSwap || swapBtnAfter.X >= 640 {
+		t.Fatalf("expected swapped split header moved to left half (X<640), got %+v (ok=%v)", swapBtnAfter, okSwap)
+	}
+
+	if err := tt.Click("New Tab Menu"); err != nil {
+		t.Fatalf("open New Tab Menu while split: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("交换分屏位置") {
+		t.Fatalf("expected 交换分屏位置 visible in dropdown while split, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("上下分屏"); err != nil {
+		t.Fatalf("click 上下分屏: %v", err)
+	}
+	tt.Frame()
+	if sh.SplitDirection() != termcontract.SplitVertical || sh.Inspector() != PaneBlank {
+		t.Fatalf("expected vertical PaneBlank split, got dir=%q insp=%q", sh.SplitDirection(), sh.Inspector())
+	}
+	yBefore := swapBtnY(t, tt)
+	if !sh.SwapSplitPanes() {
+		t.Fatal("SwapSplitPanes vertical returned false")
+	}
+	tt.Frame()
+	yAfter := swapBtnY(t, tt)
+	if (yBefore < 380 && yAfter < 380) || (yBefore >= 380 && yAfter >= 380) {
+		t.Fatalf("vertical swap did not move split pane across top/bottom halves: yBefore=%.1f yAfter=%.1f", yBefore, yAfter)
+	}
+
+	if sh.OpenSplitChat("Blank Sidekick") == nil {
+		t.Fatal("OpenSplitChat on blank tab returned nil")
+	}
+	tt.Frame()
+	if sh.ActiveBlankTabID() == "" || sh.Mode() != ModeSplit || sh.Inspector() != PaneChat {
+		t.Fatalf("OpenSplitChat on blank tab must preserve blank tab alongside PaneChat: blank=%q mode=%q insp=%q",
+			sh.ActiveBlankTabID(), sh.Mode(), sh.Inspector())
+	}
+	sh.CloseSplitChat()
+	tt.Frame()
+
+	chatTabID := sh.OpenChatTab("No-Term Chat")
+	tt.Frame()
+	if _, err := sh.SplitActivePane(ctx, termcontract.SplitHorizontal); err != nil {
+		t.Fatalf("SplitActivePane on chat tab: %v", err)
+	}
+	tt.Frame()
+	if sh.ActiveChatTabID() != chatTabID || sh.Mode() != ModeSplit || sh.Inspector() != PaneBlank {
+		t.Fatalf("SplitActivePane on chat tab must keep chat tab + open PaneBlank: chat=%q mode=%q insp=%q",
+			sh.ActiveChatTabID(), sh.Mode(), sh.Inspector())
+	}
+
+	if _, err := sh.launchProfileInSplitPane(LocalShellProfile{Kind: termcontract.ShellPwsh}, sh.NewTabScope()); err != nil {
+		t.Fatalf("launchProfileInSplitPane: %v", err)
+	}
+	tt.Frame()
+	if sh.Mode() != ModeSplit || sh.Inspector() != PaneTerminal || len(sh.Workspace().Tabs()) != 1 {
+		t.Fatalf("launching shell inside PaneBlank must show PaneTerminal: mode=%q insp=%q tabs=%d",
+			sh.Mode(), sh.Inspector(), len(sh.Workspace().Tabs()))
+	}
+	if sh.ActiveChatTabID() != chatTabID {
+		t.Fatalf("launching shell inside PaneBlank must preserve primary chat tab %q, got %q",
+			chatTabID, sh.ActiveChatTabID())
+	}
+
+	termTabID := sh.Workspace().Tabs()[0].ID
+	if err := sh.SelectTab(termTabID); err != nil {
+		t.Fatalf("SelectTab(termTabID): %v", err)
+	}
+	tt.Frame()
+	if sh.Mode() != ModeTerminal {
+		t.Fatalf("selecting terminal tab must leave PaneTerminal split to avoid double mount, mode=%q insp=%q",
+			sh.Mode(), sh.Inspector())
+	}
+
+	if _, err := sh.SplitActivePane(ctx, termcontract.SplitHorizontal); err != nil {
+		t.Fatalf("SplitActivePane on terminal tab: %v", err)
+	}
+	tt.Frame()
+	tabBefore, _ := sh.Workspace().Manager().Tab(termTabID)
+	firstBefore, secondBefore := tabBefore.Root.First.ID, tabBefore.Root.Second.ID
+	if !sh.CanSwapSplitPanes() || !sh.SwapSplitPanes() {
+		t.Fatal("SwapSplitPanes must swap active terminal split panes")
+	}
+	tt.Frame()
+	tabAfter, _ := sh.Workspace().Manager().Tab(termTabID)
+	if tabAfter.Root.First.ID != secondBefore || tabAfter.Root.Second.ID != firstBefore {
+		t.Fatalf("terminal split swap order = (%q, %q), want (%q, %q)",
+			tabAfter.Root.First.ID, tabAfter.Root.Second.ID, secondBefore, firstBefore)
+	}
+
+	sh.OpenSettings()
+	if err := sh.CloseTab(termTabID); err != nil {
+		t.Fatalf("CloseTab(termTabID): %v", err)
+	}
+	sh.CloseChatTab(chatTabID)
+	sh.OpenSettings()
+	tt.Frame()
+	if _, err := sh.SplitActivePane(ctx, termcontract.SplitVertical); err != nil {
+		t.Fatalf("SplitActivePane from settings with 0 terminal tabs: %v", err)
+	}
+	tt.Frame()
+	if sh.SettingsActive() || sh.ActiveBlankTabID() == "" || sh.Mode() != ModeSplit ||
+		sh.Inspector() != PaneBlank || sh.SplitDirection() != termcontract.SplitVertical {
+		t.Fatalf("SplitActivePane from settings failed: settings=%v blank=%q mode=%q insp=%q dir=%q",
+			sh.SettingsActive(), sh.ActiveBlankTabID(), sh.Mode(), sh.Inspector(), sh.SplitDirection())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func swapBtnY(t *testing.T, tt *ui.Tester) float32 {
+	t.Helper()
+	r, ok := tt.Find("Swap split panes")
+	if !ok {
+		t.Fatal("Swap split panes button not found")
+	}
+	return r.Y
 }

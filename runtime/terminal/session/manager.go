@@ -1265,6 +1265,24 @@ func (m *TabManager) ResizeSplit(nodeID string, ratio float32) error {
 	return nil
 }
 
+func (m *TabManager) SwapPaneSibling(paneID string) (string, float32, error) {
+	m.mu.Lock()
+	tab, target := m.findPaneLocked(paneID)
+	if tab == nil || target == nil {
+		m.mu.Unlock()
+		return "", 0, fmt.Errorf("%w: %q", ErrPaneNotFound, paneID)
+	}
+	nodeID, ratio, err := tab.tree.SwapSibling(paneID)
+	m.mu.Unlock()
+	if err != nil {
+		return "", 0, err
+	}
+	if nodeID != "" {
+		m.notify(ChangeStructure)
+	}
+	return nodeID, ratio, nil
+}
+
 // ClosePane closes leaf paneID and promotes its sibling, delegating to CloseTab if last.
 func (m *TabManager) ClosePane(paneID string) error {
 	m.visMu.Lock()

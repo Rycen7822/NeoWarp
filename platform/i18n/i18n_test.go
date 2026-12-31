@@ -141,7 +141,7 @@ func TestTranslatorSwitchAndConcurrency(t *testing.T) {
 func TestCatalogCoversRequiredDomains(t *testing.T) {
 	requiredKeys := []Key{
 		KeyTabsNew, KeyTabsUndoClose,
-		KeySplitsHorizontal, KeySplitsVertical,
+		KeySplitsHorizontal, KeySplitsVertical, KeySplitsSwapPanes,
 		KeyFindTitle, KeyFindMatchCount,
 		KeyPaletteTitle, KeyToolbeltRichInputTitle,
 		KeySettingsTitle, KeySettingsConfigCorruptRecovered,
@@ -153,7 +153,7 @@ func TestCatalogCoversRequiredDomains(t *testing.T) {
 		KeyProjectsRenameSession, KeyProjectsSessionTitle, KeyProjectsEnterSessionTitle,
 		KeyProjectsSessionTitleRequired, KeyProjectsRenameSessionFailed,
 		KeyDiagTitle, KeyDiagMinidumpCaptured, KeyDiagSanitizedBadge,
-		KeyChatTitle, KeyChatNewTab, KeyChatToggleTerminalCover,
+		KeyChatTitle, KeyChatNewTab, KeyChatSplitRight,
 		KeyBotsTitle, KeyBotsHome, KeyBotsChiefOfStaff,
 		KeySettingsChatHeading, KeySettingsBotsHeading, KeySettingsBotsEnabled,
 		KeySettingsSelfControlHeading, KeySettingsSelfControlEnabled,

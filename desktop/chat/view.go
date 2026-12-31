@@ -18,6 +18,7 @@ type ChatViewProps struct {
 	Actions             ChatActions
 	LoadImage           func(url string) (ui.ImageSource, error)
 	OnRowMounted        func(id string)
+	OnSwap              func()
 	OnClose             func()
 	SplitRightActive    ui.Reader[bool]
 	MatchEffortShortcut func(ev ui.KeyEvent) int
@@ -322,7 +323,7 @@ func ChatView(props ChatViewProps) ui.Element {
 				return rootWidth.Get()
 			})
 			chatCol.Children(func() {
-				renderChatHeader(t, state, props.Actions, props.OnClose, props.SplitRightActive, chatColWidth)
+				renderChatHeader(t, state, props.Actions, props.OnSwap, props.OnClose, props.SplitRightActive, chatColWidth)
 
 				body := ui.Box().Style(
 					s.Width(s.Fill),
@@ -439,6 +440,7 @@ func renderChatHeader(
 	t kit.Tokens,
 	state *SessionState,
 	actions ChatActions,
+	onSwap func(),
 	onClose func(),
 	splitRightActive ui.Reader[bool],
 	containerWidth ui.Reader[float32],
@@ -523,6 +525,10 @@ func renderChatHeader(
 			})
 
 			renderSettingsPopover(t, state, actions, gearBtn, settingsOpen)
+
+			if onSwap != nil {
+				chatGhostIconButton(ct, icons.Swap, "Swap split panes", t.T(i18n.KeySplitsSwapPanes), onSwap)
+			}
 
 			if onClose != nil {
 				chatGhostIconButton(ct, icons.Close, "Close panel", t.T(i18n.KeyChatClosePanel), onClose)

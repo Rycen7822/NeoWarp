@@ -12,6 +12,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/journal"
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/chat/termback"
+	"github.com/Rycen7822/NeoWarp/core/projects"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
@@ -601,8 +602,43 @@ func (sh *Shell) activeSwarmContext() (sess *chatui.SessionState, paneID string)
 	return nil, ""
 }
 
+var termBackWSLCheckerFactory = defaultTermBackWSLChecker
+
+func defaultTermBackWSLChecker() termback.WSLRunningChecker {
+	probe := projects.NewWSLProbe("", nil)
+	return termback.WSLRunningCheckerFunc(func(ctx context.Context, distro string) (bool, error) {
+		state, err := probe.DistroState(ctx, distro)
+		if err != nil {
+			return false, err
+		}
+		return state == projects.DistroRunning, nil
+	})
+}
+
 func (sh *Shell) wslDistroChecker() swarmcore.WSLRunningChecker {
 	return termBackWSLCheckerFactory()
+}
+
+func parseEnvSlice(env []string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok && k != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if clean := strings.TrimSpace(v); clean != "" {
+			return clean
+		}
+	}
+	return ""
 }
 
 func inferWSLHomeFromLinuxPath(linuxPath string) string {

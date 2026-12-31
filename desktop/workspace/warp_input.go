@@ -2548,6 +2548,9 @@ func (w *Workspace) bindSplitPaneMenuPopover(
 				w.cfg.OnSplitPane(paneID, terminal.SplitVertical)
 			}
 		})
+		addItem(icons.Swap, i18n.KeySplitsSwapPanes, func() {
+			_ = w.SwapPaneSibling(paneID)
+		})
 		addItem(icons.Refresh, i18n.KeyWorkspaceClearTerminal, func() {
 			w.clearPaneTerminal(paneID, false)
 		})

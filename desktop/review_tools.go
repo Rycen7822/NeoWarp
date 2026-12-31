@@ -410,17 +410,6 @@ func (sh *Shell) activeChatSessionForReview() *chatui.SessionState {
 	if chatTabID := sh.ActiveChatTabID(); chatTabID != "" {
 		return sh.ChatSessionForTab(chatTabID)
 	}
-	if sh.workspace != nil {
-		paneID := sh.workspace.ActivePaneID()
-		if paneID != "" && sh.workspace.HasPaneCover(paneID) {
-			sh.mu.RLock()
-			sess := sh.paneCovers[paneID]
-			sh.mu.RUnlock()
-			if sess != nil {
-				return sess
-			}
-		}
-	}
 	if sh.mode != nil && sh.mode.Peek() == ModeSplit && sh.inspector != nil && sh.inspector.Peek() == PaneChat {
 		return sh.SplitChatSession()
 	}

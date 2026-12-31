@@ -41,6 +41,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 	"github.com/Rycen7822/NeoWarp/protocol/viewsv1"
+	termcontract "github.com/Rycen7822/NeoWarp/runtime/terminal"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/ptyhost"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal/session"
 	"github.com/egoist/mygo"
@@ -120,12 +121,6 @@ type swapBlankTabEntry struct {
 	WorkspaceDir string `json:"workspace_dir,omitempty"`
 }
 
-type swapTermBackEntry struct {
-	SessionID      string `json:"session_id,omitempty"`
-	Agent          string `json:"agent,omitempty"`
-	TranscriptPath string `json:"transcript_path,omitempty"`
-}
-
 type swapPaneSwarmEntry struct {
 	AppDataRoot       string `json:"app_data_root,omitempty"`
 	ProviderSessionID string `json:"provider_session_id,omitempty"`
@@ -193,24 +188,24 @@ type HotSwapManifest struct {
 	TabWorkspace        map[string]tabWorkspaceBinding   `json:"tab_workspace,omitempty"`
 	ChatBindings        map[string]tabWorkspaceBinding   `json:"chat_bindings,omitempty"`
 	SplitChatID         string                           `json:"split_chat_id,omitempty"`
-	PaneCovers          map[string]string                `json:"pane_covers,omitempty"`
-	TermBackCovers      map[string]swapTermBackEntry     `json:"termback_covers,omitempty"`
 	PaneSwarms          map[string]swapPaneSwarmEntry    `json:"pane_swarms,omitempty"`
 	SwarmStates         map[string]swarmui.PanelSnapshot `json:"swarm_states,omitempty"`
 
 	Workspace workspace.WorkspaceHandoffState `json:"workspace"`
 
-	ViewMode      ViewMode              `json:"view_mode,omitempty"`
-	InspectorPane InspectorPane         `json:"inspector_pane,omitempty"`
-	SplitPercent  float32               `json:"split_percent,omitempty"`
-	InspectorURI  string                `json:"inspector_uri,omitempty"`
-	DiffCompare   review.ComparisonMode `json:"diff_compare,omitempty"`
-	DiffBaseRef   string                `json:"diff_base_ref,omitempty"`
-	Find          *swapFindSnapshot     `json:"find,omitempty"`
-	Preview       *swapPreviewSnapshot  `json:"preview,omitempty"`
-	Review        *swapReviewSnapshot   `json:"review,omitempty"`
-	Files         *swapFilesSnapshot    `json:"files,omitempty"`
-	Settings      *swapSettingsSnapshot `json:"settings,omitempty"`
+	ViewMode      ViewMode                    `json:"view_mode,omitempty"`
+	InspectorPane InspectorPane               `json:"inspector_pane,omitempty"`
+	SplitPercent  float32                     `json:"split_percent,omitempty"`
+	SplitDir      termcontract.SplitDirection `json:"split_dir,omitempty"`
+	SplitSwapped  bool                        `json:"split_swapped,omitempty"`
+	InspectorURI  string                      `json:"inspector_uri,omitempty"`
+	DiffCompare   review.ComparisonMode       `json:"diff_compare,omitempty"`
+	DiffBaseRef   string                      `json:"diff_base_ref,omitempty"`
+	Find          *swapFindSnapshot           `json:"find,omitempty"`
+	Preview       *swapPreviewSnapshot        `json:"preview,omitempty"`
+	Review        *swapReviewSnapshot         `json:"review,omitempty"`
+	Files         *swapFilesSnapshot          `json:"files,omitempty"`
+	Settings      *swapSettingsSnapshot       `json:"settings,omitempty"`
 
 	LeftOpen         bool                  `json:"left_open,omitempty"`
 	LeftWidth        float32               `json:"left_width,omitempty"`
@@ -2170,21 +2165,6 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 	if len(sh.chatBindings) > 0 {
 		m.ChatBindings = maps.Clone(sh.chatBindings)
 	}
-	if len(sh.paneCovers) > 0 {
-		m.PaneCovers = make(map[string]string, len(sh.paneCovers))
-		m.TermBackCovers = make(map[string]swapTermBackEntry, len(sh.paneCovers))
-		for paneID, sess := range sh.paneCovers {
-			if sess != nil && sess.SessionID != "" {
-				m.PaneCovers[paneID] = sess.SessionID
-				entry := swapTermBackEntry{SessionID: sess.SessionID}
-				if agent, tpath, _ := sh.paneTermBackSnapshot(paneID); agent != "" || tpath != "" {
-					entry.Agent = agent
-					entry.TranscriptPath = tpath
-				}
-				m.TermBackCovers[paneID] = entry
-			}
-		}
-	}
 	sh.mu.RUnlock()
 
 	sh.swarmMu.Lock()
@@ -2257,6 +2237,12 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 	}
 	if sh.splitPercent != nil {
 		m.SplitPercent = sh.splitPercent.Peek()
+	}
+	if sh.splitDir != nil {
+		m.SplitDir = sh.splitDir.Peek()
+	}
+	if sh.splitSwapped != nil {
+		m.SplitSwapped = sh.splitSwapped.Peek()
 	}
 	if sh.newTabScope != nil {
 		m.NewTabScope = sh.newTabScope.Peek()
@@ -2581,39 +2567,6 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 		if m.DeclarativeView != nil && m.DeclarativeView.ViewID != "" {
 			_ = sh.wb.ade.DeclarativeHost().ApplyEnvelope(*m.DeclarativeView)
 		}
-		if len(m.PaneCovers) > 0 || len(m.TermBackCovers) > 0 {
-			if sh.workspace != nil {
-				restoredPanes := make(map[string]struct{})
-				for origPaneID, tb := range m.TermBackCovers {
-					livePaneID := origToLivePane[origPaneID]
-					if livePaneID == "" || strings.TrimSpace(tb.SessionID) == "" {
-						continue
-					}
-					var snapPtr *chatui.SessionHandoffSnapshot
-					if snap, ok := m.ChatSessions[tb.SessionID]; ok {
-						cp := snap
-						snapPtr = &cp
-					}
-					sh.restorePaneCover(livePaneID, tb.SessionID, tb.Agent, tb.TranscriptPath, snapPtr)
-					restoredPanes[origPaneID] = struct{}{}
-				}
-				for origPaneID, sessID := range m.PaneCovers {
-					if _, done := restoredPanes[origPaneID]; done {
-						continue
-					}
-					livePaneID := origToLivePane[origPaneID]
-					if livePaneID == "" || strings.TrimSpace(sessID) == "" {
-						continue
-					}
-					var snapPtr *chatui.SessionHandoffSnapshot
-					if snap, ok := m.ChatSessions[sessID]; ok {
-						cp := snap
-						snapPtr = &cp
-					}
-					sh.restorePaneCover(livePaneID, sessID, "", "", snapPtr)
-				}
-			}
-		}
 	}
 
 	if len(m.SwarmStates) > 0 {
@@ -2679,6 +2632,12 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 	}
 	if m.SplitPercent > 0 && sh.splitPercent != nil {
 		sh.splitPercent.Set(m.SplitPercent)
+	}
+	if isValidSplitDir(m.SplitDir) && sh.splitDir != nil {
+		sh.splitDir.Set(m.SplitDir)
+	}
+	if sh.splitSwapped != nil {
+		sh.splitSwapped.Set(m.SplitSwapped)
 	}
 	if m.InspectorPane != "" && sh.inspector != nil {
 		sh.inspector.Set(m.InspectorPane)
@@ -3003,76 +2962,6 @@ func discoverDrainingLeaseSessions(
 		}
 	}
 	return out
-}
-
-func (sh *Shell) restorePaneCover(
-	livePaneID, sessID, agent, transcriptPath string,
-	snap *chatui.SessionHandoffSnapshot,
-) {
-	if sh == nil || sh.workspace == nil || sh.wb == nil || sh.wb.ade == nil {
-		return
-	}
-	opts := chatOpenOptions{SkipProbe: true}
-	if b, ok := sh.paneWorkspaceBinding(livePaneID); ok {
-		cp := b
-		opts.Binding = &cp
-	}
-	if snap != nil {
-		fast := snap.FastMode
-		plan := snap.PlanMode
-		opts.AgentID = snap.AgentID
-		opts.ModelID = snap.ModelID
-		opts.ModelLabel = snap.ModelLabel
-		opts.Effort = snap.Effort
-		opts.FastMode = &fast
-		opts.PermMode = string(snap.PermissionMode)
-		opts.PlanMode = &plan
-	}
-	sess := sh.openConfiguredChatSessionWithOptions(sessID, sh.tr.T(i18n.KeyChatTitle), opts)
-	if sess == nil {
-		return
-	}
-	if snap != nil {
-		sess.ApplySessionSnapshot(*snap)
-	}
-	sh.mu.Lock()
-	if sh.paneCovers == nil {
-		sh.paneCovers = make(map[string]*chatui.SessionState)
-	}
-	sh.paneCovers[livePaneID] = sess
-	sh.mu.Unlock()
-
-	tbAgent := firstNonEmptyString(agent, sess.AgentID.Peek())
-	ctrl := newPaneTermBackController(sh, sess, livePaneID, tbAgent)
-	if prev := sh.setPaneTermBack(livePaneID, ctrl); prev != nil {
-		prev.Close()
-	}
-
-	termLabel := sh.paneCoverLabel(livePaneID)
-	if !sh.workspace.SetPaneCover(livePaneID, func() ui.Element {
-		sh.scheduleFlushPendingChatUI(sess)
-		return chatui.TerminalChatOverlay(chatui.TerminalChatOverlayProps{
-			Tokens:              sh.Tokens(),
-			State:               sess,
-			Actions:             sh.chatActionsFor(sess, livePaneID),
-			TerminalLabel:       termLabel,
-			MatchEffortShortcut: sh.matchChatEffortKeyEvent,
-			OnShowTerminal: func() {
-				sh.SetTerminalChatCover(livePaneID, false)
-				sh.postUI(sh.focusActiveTerminal)
-			},
-		})
-	}) {
-		sh.releasePaneCoverSession(livePaneID, false)
-		return
-	}
-	if cleanPath := strings.TrimSpace(transcriptPath); cleanPath != "" {
-		if err := ctrl.AttachTranscript(sh.lifeCtx, cleanPath, tbAgent); err != nil {
-			ctrl.StartDiscovery(sh.lifeCtx, sh.workspace.PaneCWD(livePaneID), tbAgent)
-		}
-	} else {
-		ctrl.StartDiscovery(sh.lifeCtx, sh.workspace.PaneCWD(livePaneID), tbAgent)
-	}
 }
 
 func (sh *Shell) rehydrateOpenChatSessionsOnReconnect() {

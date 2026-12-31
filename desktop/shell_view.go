@@ -240,10 +240,18 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 					mode := sh.mode.Get()
 					activeChat := sh.activeChatTab.Get()
 					activeBlank := sh.activeBlankTab.Get()
+					var splitDir termcontract.SplitDirection
+					var splitSwapped bool
+					if mode == ModeSplit {
+						splitDir = sh.splitDir.Get()
+						splitSwapped = sh.splitSwapped.Get()
+					}
 					ui.Untrack(func() struct{} {
 						if activeBlank != "" {
 							if mode == ModeSplit {
-								sh.renderMainSplit(tokens, func() { sh.renderBlankTabPane(tokens, activeBlank) })
+								sh.renderMainSplit(tokens, splitDir, splitSwapped, func() {
+									sh.renderBlankTabPane(tokens, activeBlank)
+								})
 								return struct{}{}
 							}
 							sh.renderBlankTabPane(tokens, activeBlank)
@@ -251,7 +259,9 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 						}
 						if activeChat != "" {
 							if mode == ModeSplit {
-								sh.renderMainSplit(tokens, func() { sh.renderChatTabPane(tokens, activeChat) })
+								sh.renderMainSplit(tokens, splitDir, splitSwapped, func() {
+									sh.renderChatTabPane(tokens, activeChat)
+								})
 								return struct{}{}
 							}
 							sh.renderChatTabPane(tokens, activeChat)
@@ -265,7 +275,13 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 						case ModeDiff:
 							sh.renderDiffPane()
 						default:
-							sh.renderMainSplit(tokens, func() { sh.renderTerminalPane(tokens) })
+							if sh.inspector.Peek() == PaneTerminal {
+								sh.renderTerminalPane(tokens)
+								return struct{}{}
+							}
+							sh.renderMainSplit(tokens, splitDir, splitSwapped, func() {
+								sh.renderTerminalPane(tokens)
+							})
 						}
 						return struct{}{}
 					})
@@ -278,15 +294,30 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) renderMainSplit(tokens kit.Tokens, first func()) {
-	ui.SplitPercent(
-		sh.splitPercent,
-		first,
-		func() { sh.renderInspectorPane(tokens) },
-	).Limits(ui.SplitLimits{
-		FirstMin:  240,
-		SecondMin: 320,
-	}).Style(
+func (sh *Shell) renderMainSplit(
+	tokens kit.Tokens,
+	dir termcontract.SplitDirection,
+	swapped bool,
+	primary func(),
+) {
+	first := primary
+	second := func() { sh.renderInspectorPane(tokens, dir, swapped) }
+	if swapped {
+		first, second = second, first
+	}
+	var splitEl *ui.SplitElement
+	if dir == termcontract.SplitVertical {
+		splitEl = ui.SplitVerticalPercent(sh.splitPercent, first, second).Limits(ui.SplitLimits{
+			FirstMin:  140,
+			SecondMin: 140,
+		})
+	} else {
+		splitEl = ui.SplitPercent(sh.splitPercent, first, second).Limits(ui.SplitLimits{
+			FirstMin:  240,
+			SecondMin: 240,
+		})
+	}
+	splitEl.Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 	)
@@ -1029,19 +1060,44 @@ func (sh *Shell) renderTerminalPane(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) renderInspectorPane(tokens kit.Tokens) {
+func (sh *Shell) renderInspectorPane(
+	tokens kit.Tokens,
+	dir termcontract.SplitDirection,
+	swapped bool,
+) {
+	sep := float32(tokens.Ruler.PanelSeparatorWidth)
+	borderAttr := s.BorderWidth(0, 0, 0, sep)
+	if dir == termcontract.SplitVertical {
+		if swapped {
+			borderAttr = s.BorderWidth(0, 0, sep, 0)
+		} else {
+			borderAttr = s.BorderWidth(sep, 0, 0, 0)
+		}
+	} else if swapped {
+		borderAttr = s.BorderWidth(0, sep, 0, 0)
+	}
 	ui.Box().Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
 		s.MinWidth(0),
 		s.MinHeight(0),
-		s.BorderWidth(0, 0, 0, float32(tokens.Ruler.PanelSeparatorWidth)),
+		borderAttr,
 		s.BorderColor(kit.Color(tokens.Palette.Outline)),
 	).Children(func() {
 		ui.Dynamic(func() {
 			pane := sh.inspector.Get()
 			ui.Untrack(func() struct{} {
 				switch pane {
+				case PaneBlank:
+					sh.renderClosableInspector(tokens, sh.T(i18n.KeyShellNewTab), icons.Plus, func() {
+						sh.renderSplitBlankPane(tokens)
+					})
+					return struct{}{}
+				case PaneTerminal:
+					sh.renderClosableInspector(tokens, sh.T(i18n.KeyPaletteCategoryTerminal), icons.Terminal, func() {
+						sh.renderTerminalPane(tokens)
+					})
+					return struct{}{}
 				case PanePreview:
 					if sh.wb != nil {
 						sh.renderPreviewPane(tokens)
@@ -1113,6 +1169,18 @@ func (sh *Shell) renderClosableInspectorWithClose(
 				icons.Render(iconName, iconSize)
 			},
 			Actions: func() {
+				if sh.Mode() == ModeSplit {
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:   tokens,
+						Label:    "Swap split panes",
+						Tooltip:  sh.tr.T(i18n.KeySplitsSwapPanes),
+						Icon:     icons.Swap,
+						IconSize: iconSize,
+						OnClick: func() {
+							sh.SwapSplitPanes()
+						},
+					})
+				}
 				kit.CloseButton(tokens, "Close panel", kit.IconButtonStandard, func() {
 					if onClose != nil {
 						onClose()
@@ -1210,6 +1278,13 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Disabled: sh.workspace == nil,
 		},
 		{
+			ID:       "splits.swap",
+			Title:    sh.tr.T(i18n.KeySplitsSwapPanes),
+			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
+			Keywords: "split swap panes exchange left right top bottom 交换 分屏 位置 左右 上下",
+			Disabled: !sh.CanSwapSplitPanes(),
+		},
+		{
 			ID:       config.ActionClosePane,
 			Title:    sh.tr.T(i18n.KeySplitsClosePane),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
@@ -1278,14 +1353,6 @@ func (sh *Shell) commandItems() []kit.CommandItem {
 			Title:    sh.tr.T(i18n.KeyChatSplitRight),
 			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryPanes),
 			Keywords: "chat split right btw 对话 分屏",
-		},
-		{
-			ID:       "chat.toggle_terminal_cover",
-			Title:    sh.tr.T(i18n.KeyChatToggleTerminalCover),
-			Subtitle: sh.tr.T(i18n.KeyPaletteCategoryTerminal),
-			Keywords: "chat terminal cover overlay pty 终端 覆盖",
-			Shortcut: "Ctrl+Shift+J",
-			Disabled: sh.workspace == nil,
 		},
 		{
 			ID:       config.ActionReasoningEffortDown,
@@ -1451,6 +1518,8 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 	case config.ActionSplitH:
 		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(ctx, termcontract.SplitVertical)
+	case "splits.swap":
+		sh.SwapSplitPanes()
 	case config.ActionClosePane:
 		_ = sh.CloseActivePane()
 	case config.ActionFindBar:
@@ -1482,8 +1551,6 @@ func (sh *Shell) executeCommand(item kit.CommandItem) {
 		sh.MoveActiveTabToNewWindow()
 	case "chat.split":
 		sh.OpenSplitChat("")
-	case "chat.toggle_terminal_cover":
-		sh.ToggleTerminalChatCover()
 	case config.ActionReasoningEffortDown:
 		sh.stepActiveChatEffort(-1)
 	case config.ActionReasoningEffortUp:

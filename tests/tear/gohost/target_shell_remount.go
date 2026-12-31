@@ -43,7 +43,6 @@ type shellRemountSnap struct {
 	ActivePaneCount    int  `json:"activePaneCount"`
 	ChatTabCount       int  `json:"chatTabCount"`
 	HasSplitChat       bool `json:"hasSplitChat"`
-	HasTermCover       bool `json:"hasTermCover"`
 	BasicModeClean     bool `json:"basicModeClean"`
 	UntrackedCount     int  `json:"untrackedCount"`
 	OwnedWritesCount   int  `json:"ownedWritesCount"`
@@ -232,11 +231,6 @@ func (t *shellRemountTarget) Act(ctx context.Context, raw json.RawMessage) (any,
 		t.tester.Frame()
 		return t.makeReply(ctx, true, ""), nil
 
-	case "toggle_term_cover":
-		t.shell.ToggleTerminalChatCover()
-		t.tester.Frame()
-		return t.makeReply(ctx, true, ""), nil
-
 	default:
 		return nil, fmt.Errorf("unknown shell_remount op %q", a.Op)
 	}
@@ -289,18 +283,6 @@ func (t *shellRemountTarget) Observe(_ context.Context) (any, error) {
 	} else if sess := t.shell.SplitChatSession(); sess != nil {
 		chatMounted = sess.HasMountedContext()
 	}
-	hasAnyCover := false
-	for _, tab := range t.shell.Workspace().Tabs() {
-		for _, pid := range collectPaneLeaves(tab.Root) {
-			if t.shell.HasTerminalChatCover(pid) {
-				hasAnyCover = true
-				break
-			}
-		}
-		if hasAnyCover {
-			break
-		}
-	}
 	return shellRemountSnap{
 		SettingsActive:     t.shell.SettingsActive(),
 		BotsEnabled:        t.shell.BotsEnabled(),
@@ -308,7 +290,6 @@ func (t *shellRemountTarget) Observe(_ context.Context) (any, error) {
 		ActivePaneCount:    panes,
 		ChatTabCount:       len(t.shell.ChatTabIDs()),
 		HasSplitChat:       t.shell.SplitChatSession() != nil,
-		HasTermCover:       hasAnyCover,
 		BasicModeClean:     diag.BasicModeClean,
 		UntrackedCount:     len(t.tester.Untracked()),
 		OwnedWritesCount:   len(t.tester.OwnedWrites()),

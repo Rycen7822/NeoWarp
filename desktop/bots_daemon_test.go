@@ -1172,34 +1172,6 @@ func TestShellChatQueueWizardAndCoverGuards(t *testing.T) {
 	sh.OpenLeftPane(LeftBots)
 	tt.Frame()
 
-	if sh.SetTerminalChatCover("nonexistent-pane", true) {
-		t.Fatal("SetTerminalChatCover must reject nonexistent pane")
-	}
-	if sh.HasTerminalChatCover("nonexistent-pane") || len(sh.ADE().ChatSessionIDs()) != 0 {
-		t.Fatalf("nonexistent cover leaked state: ids=%v", sh.ADE().ChatSessionIDs())
-	}
-
-	paneID := sh.Workspace().ActivePaneID()
-	if !sh.SetTerminalChatCover(paneID, true) {
-		t.Fatal("expected live pane cover enabled")
-	}
-	tt.Frame()
-	_ = tt.Focus("Message input")
-	tt.Frame()
-	if sh.ToggleTerminalChatCover() {
-		t.Fatal("expected ToggleTerminalChatCover to close active cover")
-	}
-	tt.Frame()
-	ed := sh.Workspace().PaneInputEditor(paneID)
-	if ed != nil && ed.Buffer != nil {
-		ed.Buffer.Reset("")
-	}
-	tt.Type("ok")
-	tt.Frame()
-	if ed == nil || ed.Buffer == nil || ed.Buffer.String() != "ok" {
-		t.Fatalf("ToggleTerminalChatCover off lost terminal focus, got buffer=%q", ed.Buffer.String())
-	}
-
 	tabID := sh.OpenChatTab("Queue Tab")
 	sess := sh.ChatSessionForTab(tabID)
 	sess.Queue.Set([]chatui.QueuedMessage{

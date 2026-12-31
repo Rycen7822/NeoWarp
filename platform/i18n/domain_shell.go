@@ -91,7 +91,6 @@ const (
 	KeyShellStandalone                      Key = "shell.standalone"
 	KeyShellStandalone2                     Key = "shell.standalone_2"
 	KeyShellSummarizeConversationContext    Key = "shell.summarize_conversation_context"
-	KeyShellTerminalChatCover               Key = "shell.terminal_chat_cover"
 	KeyShellThemeDark                       Key = "shell.theme_dark"
 	KeyShellThemeLight                      Key = "shell.theme_light"
 	KeyShellThemeWindowsTerminalCampbell    Key = "shell.theme_windows_terminal_campbell"
@@ -236,7 +235,6 @@ func init() {
 		KeyShellStandalone:                      {en: "Standalone (~)", zh: "独立 (~)"},
 		KeyShellStandalone2:                     {en: "Standalone (~)", zh: "独立标签页 (~)"},
 		KeyShellSummarizeConversationContext:    {en: "Summarize conversation context", zh: "压缩并总结当前对话上下文"},
-		KeyShellTerminalChatCover:               {en: "Terminal Chat Cover", zh: "终端对话浮层"},
 		KeyShellThemeDark:                       {en: "Theme: Dark", zh: "主题：深色 (Dark)"},
 		KeyShellThemeLight:                      {en: "Theme: Light", zh: "主题：浅色 (Light)"},
 		KeyShellThemeWindowsTerminalCampbell:    {en: "Theme: Windows Terminal Campbell", zh: "主题：Windows Terminal Campbell"},

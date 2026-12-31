@@ -140,8 +140,6 @@ type Config struct {
 	OnCommandSubmitted func(paneID, cmd, cwd string)
 	// OnCommandFinished notifies the shell when a running command returns to prompt (OSC 133;D/A).
 	OnCommandFinished func(paneID string)
-	// OnPaneCoverCleared notifies the shell when closing a pane or tab removes an active pane cover.
-	OnPaneCoverCleared func(paneID string)
 	// OnPaneClosed notifies the shell whenever closing a pane or tab removes a terminal pane.
 	OnPaneClosed func(paneID string)
 	// PostUI optionally supplies a persistent UI-thread poster when Workspace is unmounted.
@@ -176,8 +174,6 @@ type Workspace struct {
 	inputMu      sync.Mutex
 	paneInputs   map[string]*paneInputState
 	inputMode    *ui.Signal[config.InputMode]
-	coverMu      sync.RWMutex
-	paneCovers   map[string]func() ui.Element
 
 	treeRev        *ui.Signal[uint64]
 	overlayRev     *ui.Signal[uint64]
@@ -231,7 +227,6 @@ func New(cfg Config) *Workspace {
 		prefs:         prefs,
 		splitSignals:  make(map[string]*ui.Signal[float32]),
 		paneInputs:    make(map[string]*paneInputState),
-		paneCovers:    make(map[string]func() ui.Element),
 		inputMode:     ui.NewSignal(mode),
 		treeRev:       ui.NewSignal[uint64](0),
 		overlayRev:    ui.NewSignal[uint64](0),
@@ -555,7 +550,6 @@ func (w *Workspace) RestoreHandoffState(state WorkspaceHandoffState) error {
 	if len(w.mgr.Tabs()) > 0 {
 		closedPanes := w.allPaneIDs()
 		w.prunePaneInputs(nil)
-		w.prunePaneCovers(nil)
 		_ = w.mgr.CloseAll()
 		w.notifyClosedPanes(closedPanes, nil)
 	}
@@ -794,7 +788,6 @@ func (w *Workspace) CloseTab(tabID string) error {
 	candidates := w.tabPaneIDs(tabID)
 	err := w.mgr.CloseTab(tabID)
 	keep := w.collectLivePaneIDs()
-	w.prunePaneCovers(keep)
 	w.prunePaneInputs(keep)
 	w.notifyClosedPanes(candidates, keep)
 	return err
@@ -829,7 +822,6 @@ func (w *Workspace) ExtractTab(tabID string) (*ExtractedWorkspaceTab, error) {
 		return nil, err
 	}
 	keep := w.collectLivePaneIDs()
-	w.prunePaneCovers(keep)
 	w.prunePaneInputs(keep)
 	return &ExtractedWorkspaceTab{mgrTab: ext, inputs: inputs}, nil
 }
@@ -1124,6 +1116,23 @@ func (w *Workspace) ResizeSplit(nodeID string, ratio float32) error {
 	return nil
 }
 
+func (w *Workspace) SwapPaneSibling(paneID string) error {
+	if w == nil || w.mgr == nil {
+		return session.ErrTabNotFound
+	}
+	nodeID, ratio, err := w.mgr.SwapPaneSibling(paneID)
+	if err != nil || nodeID == "" {
+		return err
+	}
+	w.splitMu.Lock()
+	sig := w.splitSignals[nodeID]
+	w.splitMu.Unlock()
+	if sig != nil {
+		sig.Set(session.ClampRatio(ratio) * 100)
+	}
+	return nil
+}
+
 // ClosePane closes paneID, promotes its sibling, and releases native handles, job, and budget.
 func (w *Workspace) ClosePane(paneID string) error {
 	var candidates []string
@@ -1132,7 +1141,6 @@ func (w *Workspace) ClosePane(paneID string) error {
 	}
 	err := w.mgr.ClosePane(paneID)
 	keep := w.collectLivePaneIDs()
-	w.prunePaneCovers(keep)
 	w.prunePaneInputs(keep)
 	w.notifyClosedPanes(candidates, keep)
 	return err
@@ -1154,90 +1162,6 @@ func (w *Workspace) HasLivePane(paneID string) bool {
 		}
 	}
 	return false
-}
-
-// SetPaneCover mounts an overlay over paneID without closing its live PTY; nil clears the cover.
-// Returns false without installing a cover if paneID is not a live pane.
-func (w *Workspace) SetPaneCover(paneID string, render func() ui.Element) bool {
-	if paneID == "" {
-		return false
-	}
-	if render == nil {
-		w.ClearPaneCover(paneID)
-		return false
-	}
-	if !w.HasLivePane(paneID) {
-		if w.cfg.OnPaneCoverCleared != nil {
-			w.cfg.OnPaneCoverCleared(paneID)
-		}
-		return false
-	}
-	w.coverMu.Lock()
-	w.paneCovers[paneID] = render
-	w.coverMu.Unlock()
-	w.bumpTree()
-	return true
-}
-
-func (w *Workspace) ClearPaneCover(paneID string) {
-	if w.deletePaneCover(paneID) {
-		w.bumpTree()
-	}
-}
-
-func (w *Workspace) HasPaneCover(paneID string) bool {
-	if paneID == "" {
-		return false
-	}
-	w.coverMu.RLock()
-	_, ok := w.paneCovers[paneID]
-	w.coverMu.RUnlock()
-	return ok
-}
-
-func (w *Workspace) paneCoverFor(paneID string) func() ui.Element {
-	w.coverMu.RLock()
-	fn := w.paneCovers[paneID]
-	w.coverMu.RUnlock()
-	return fn
-}
-
-func (w *Workspace) deletePaneCover(paneID string) bool {
-	if paneID == "" {
-		return false
-	}
-	w.coverMu.Lock()
-	_, existed := w.paneCovers[paneID]
-	delete(w.paneCovers, paneID)
-	w.coverMu.Unlock()
-	if existed && w.cfg.OnPaneCoverCleared != nil {
-		w.cfg.OnPaneCoverCleared(paneID)
-	}
-	return existed
-}
-
-func (w *Workspace) prunePaneCovers(keep map[string]struct{}) {
-	var removed []string
-	w.coverMu.Lock()
-	if len(keep) == 0 {
-		for id := range w.paneCovers {
-			removed = append(removed, id)
-		}
-		clear(w.paneCovers)
-	} else {
-		for id := range w.paneCovers {
-			if _, ok := keep[id]; !ok {
-				removed = append(removed, id)
-				delete(w.paneCovers, id)
-			}
-		}
-	}
-	w.coverMu.Unlock()
-	if w.cfg.OnPaneCoverCleared != nil {
-		for _, id := range removed {
-			w.cfg.OnPaneCoverCleared(id)
-		}
-	}
 }
 
 func (w *Workspace) collectLivePaneIDs() map[string]struct{} {
@@ -1428,7 +1352,6 @@ func (w *Workspace) DetachForHotSwap() error {
 		}
 	}
 	w.prunePaneInputs(nil)
-	w.prunePaneCovers(nil)
 	err := w.mgr.CloseAll()
 	w.notifyClosedPanes(closedPanes, nil)
 	return err
@@ -1445,7 +1368,6 @@ func (w *Workspace) Close() error {
 	w.overlayTimerMu.Unlock()
 	closedPanes := w.allPaneIDs()
 	w.prunePaneInputs(nil)
-	w.prunePaneCovers(nil)
 	err := w.mgr.CloseAll()
 	w.notifyClosedPanes(closedPanes, nil)
 	return err
@@ -2050,9 +1972,6 @@ func (w *Workspace) postUI(fn func()) {
 }
 
 func (w *Workspace) focusMountedPane(paneID string) {
-	if w.HasPaneCover(paneID) {
-		return
-	}
 	w.inputMu.Lock()
 	st := w.paneInputs[paneID]
 	w.inputMu.Unlock()

@@ -66,6 +66,8 @@ const (
 	PaneApprovals   InspectorPane = "approvals"
 	PaneChat        InspectorPane = "chat"
 	PaneBotHome     InspectorPane = "bot_home"
+	PaneBlank       InspectorPane = "blank"
+	PaneTerminal    InspectorPane = "terminal"
 )
 
 type workbench struct {
@@ -987,7 +989,6 @@ func (sh *Shell) DeactivateAllOptional(ctx context.Context) error {
 	if sh.wb == nil || sh.wb.ade == nil {
 		return nil
 	}
-	sh.clearAllTerminalChatCovers()
 	wasChat := sh.ActiveChatTabID() != ""
 	var removedChatIDs []string
 	var removedSessionIDs []string

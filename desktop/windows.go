@@ -697,17 +697,7 @@ func (sh *Shell) extractTransferTab(tabID string, allowEmpty bool) (*transferred
 }
 
 func (sh *Shell) isChatSessionReferencedLocked(sessionID string) bool {
-	if sh.splitChatID == sessionID {
-		return true
-	}
-	sh.mu.RLock()
-	defer sh.mu.RUnlock()
-	for _, st := range sh.paneCovers {
-		if st != nil && st.SessionID == sessionID {
-			return true
-		}
-	}
-	return false
+	return sh.splitChatID == sessionID
 }
 
 func (sh *Shell) adoptTransferTab(tr *transferredTab, targetIndex int, targetGroupID string) (string, error) {

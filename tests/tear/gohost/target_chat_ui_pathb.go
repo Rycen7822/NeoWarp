@@ -364,24 +364,15 @@ type pathBReply struct {
 	Error                  string  `json:"error,omitempty"`
 	CreatedTerminalsBefore int64   `json:"createdTerminalsBefore,omitempty"`
 	CreatedTerminalsAfter  int64   `json:"createdTerminalsAfter,omitempty"`
-	ActivePaneCovered      bool    `json:"activePaneCovered,omitempty"`
 	RatioBefore            float32 `json:"ratioBefore,omitempty"`
 	RatioAfter             float32 `json:"ratioAfter,omitempty"`
 	DropAttachmentsBefore  int     `json:"dropAttachmentsBefore,omitempty"`
 	DropAttachmentsAfter   int     `json:"dropAttachmentsAfter,omitempty"`
-	FocusRestoredOnToggle  bool    `json:"focusRestoredOnToggle,omitempty"`
-	FocusRestoredOnButton  bool    `json:"focusRestoredOnButton,omitempty"`
-	TypedAfterToggle       string  `json:"typedAfterToggle,omitempty"`
-	TypedAfterButton       string  `json:"typedAfterButton,omitempty"`
 }
 
 type pathBSnap struct {
 	TabCount                int      `json:"tabCount"`
 	LivePaneIDs             []string `json:"livePaneIds"`
-	CoveredLivePanes        []string `json:"coveredLivePanes"`
-	LeakedDeadCovers        []string `json:"leakedDeadCovers"`
-	CoverSessionsInADE      []string `json:"coverSessionsInAde"`
-	CoverWorkspaceADESynced bool     `json:"coverWorkspaceAdeSynced"`
 	Mode                    string   `json:"mode"`
 	Inspector               string   `json:"inspector"`
 	ActiveChatTabID         string   `json:"activeChatTabId"`
@@ -545,20 +536,6 @@ func (t *pathBCoverTarget) Act(ctx context.Context, raw json.RawMessage) (any, e
 		}
 		return pathBReply{OK: true}, nil
 
-	case "close_covered_pane":
-		live := t.collectLivePanes()
-		if len(live) > 1 {
-			for _, id := range live {
-				if ws.HasPaneCover(id) {
-					if err := ws.ClosePane(id); err != nil {
-						return pathBReply{OK: false, Error: err.Error()}, nil
-					}
-					break
-				}
-			}
-		}
-		return pathBReply{OK: true}, nil
-
 	case "focus_other_pane":
 		_, _ = ws.FocusDirection(session.FocusNext)
 		return pathBReply{OK: true}, nil
@@ -574,98 +551,18 @@ func (t *pathBCoverTarget) Act(ctx context.Context, raw json.RawMessage) (any, e
 		_, ratioAfter, _ := t.firstSplitNode()
 		return pathBReply{OK: true, RatioAfter: ratioAfter}, nil
 
-	case "toggle_cover":
+	case "swap_split_panes":
 		beforeCreated := ws.CreatedTerminalCount()
-		_, ratioBefore, _ := t.firstSplitNode()
-		covered := t.shell.ToggleTerminalChatCover()
+		_ = t.shell.SwapSplitPanes()
 		t.tester.Frame()
 		afterCreated := ws.CreatedTerminalCount()
-		_, ratioAfter, _ := t.firstSplitNode()
-		if t.bugMode == "planted_cover_leak" {
+		if t.bugMode == "planted_swap_leak" {
 			afterCreated = beforeCreated + 1
 		}
 		return pathBReply{
 			OK:                     true,
 			CreatedTerminalsBefore: beforeCreated,
 			CreatedTerminalsAfter:  afterCreated,
-			ActivePaneCovered:      covered,
-			RatioBefore:            ratioBefore,
-			RatioAfter:             ratioAfter,
-		}, nil
-
-	case "click_show_terminal":
-		if t.shell.ActivePaneHasChatCover() {
-			t.tester.Frame()
-			if err := t.tester.Click("Continue in terminal"); err != nil {
-				return pathBReply{OK: false, Error: "click Continue in terminal: " + err.Error()}, nil
-			}
-			t.tester.Frame()
-		}
-		return pathBReply{OK: true, ActivePaneCovered: t.shell.ActivePaneHasChatCover()}, nil
-
-	case "set_cover_nonexistent":
-		bogus := "nonexistent-pane-999"
-		t.seenPaneIDs[bogus] = true
-		_ = t.shell.SetTerminalChatCover(bogus, true)
-		return pathBReply{OK: true, ActivePaneCovered: ws.HasPaneCover(bogus)}, nil
-
-	case "ws_clear_cover_direct":
-		for _, id := range t.collectLivePanes() {
-			if ws.HasPaneCover(id) {
-				ws.ClearPaneCover(id)
-				break
-			}
-		}
-		return pathBReply{OK: true}, nil
-
-	case "probe_cover_toggle_focus":
-		if cid := t.shell.ActiveChatTabID(); cid != "" {
-			t.shell.CloseChatTab(cid)
-		}
-		t.shell.SetMode(desktop.ModeTerminal)
-		t.tester.Frame()
-		paneID := ws.ActivePaneID()
-		if paneID == "" {
-			return pathBReply{OK: true}, nil
-		}
-		t.shell.SetTerminalChatCover(paneID, true)
-		t.tester.Frame()
-		_ = t.tester.Focus("Message input")
-		t.tester.Frame()
-		t.shell.ToggleTerminalChatCover()
-		t.tester.Frame()
-		ed := ws.PaneInputEditor(paneID)
-		if ed != nil && ed.Buffer != nil {
-			ed.Buffer.Reset("")
-		}
-		t.tester.Type("abc")
-		t.tester.Frame()
-		typedToggle := ""
-		if ed != nil && ed.Buffer != nil {
-			typedToggle = ed.Buffer.String()
-			ed.Buffer.Reset("")
-		}
-		t.shell.SetTerminalChatCover(paneID, true)
-		t.tester.Frame()
-		_ = t.tester.Focus("Message input")
-		t.tester.Frame()
-		if err := t.tester.Click("Close panel"); err != nil {
-			return pathBReply{OK: false, Error: "click Close panel: " + err.Error()}, nil
-		}
-		t.tester.Frame()
-		t.tester.Type("xyz")
-		t.tester.Frame()
-		typedBtn := ""
-		if ed != nil && ed.Buffer != nil {
-			typedBtn = ed.Buffer.String()
-			ed.Buffer.Reset("")
-		}
-		return pathBReply{
-			OK:                    true,
-			TypedAfterToggle:      typedToggle,
-			TypedAfterButton:      typedBtn,
-			FocusRestoredOnToggle: typedToggle == "abc",
-			FocusRestoredOnButton: typedBtn == "xyz",
 		}, nil
 
 	case "open_chat_tab":
@@ -758,67 +655,25 @@ func (t *pathBCoverTarget) Observe(_ context.Context) (any, error) {
 
 	ws := t.shell.Workspace()
 	live := nonNilSlice(t.collectLivePanes())
-	liveSet := make(map[string]bool, len(live))
-	coveredLive := []string{}
-	for _, id := range live {
-		liveSet[id] = true
-		if ws.HasPaneCover(id) {
-			coveredLive = append(coveredLive, id)
-		}
-	}
-	slices.Sort(coveredLive)
-
-	leakedDead := []string{}
-	for id := range t.seenPaneIDs {
-		if !liveSet[id] && (ws.HasPaneCover(id) || t.shell.HasTerminalChatCover(id)) {
-			leakedDead = append(leakedDead, id)
-		}
-	}
-	slices.Sort(leakedDead)
-
-	coverSess := []string{}
-	if ade := t.shell.ADE(); ade != nil {
-		for _, sid := range ade.ChatSessionIDs() {
-			if strings.HasPrefix(sid, "cover-") {
-				coverSess = append(coverSess, sid)
-			}
-		}
-	}
-	slices.Sort(coverSess)
-
-	wantCoverSess := make([]string, len(coveredLive))
-	for i, id := range coveredLive {
-		wantCoverSess[i] = t.shell.TerminalChatCoverSessionID(id)
-	}
-	slices.Sort(wantCoverSess)
-	synced := slices.Equal(coverSess, wantCoverSess)
-	for _, id := range live {
-		if ws.HasPaneCover(id) != t.shell.HasTerminalChatCover(id) {
-			synced = false
-		}
-	}
 
 	mode := t.shell.Mode()
 	insp := t.shell.Inspector()
 	activeChat := t.shell.ActiveChatTabID()
+	activeBlank := t.shell.ActiveBlankTabID()
 	splitSess := t.shell.SplitChatSession()
 	splitLeaked := splitSess != nil && !(insp == desktop.PaneChat && mode == desktop.ModeSplit)
 	diag := t.shell.ADEDiagnostics()
 	activePane := ws.ActivePaneID()
 	activeTerm := ws.ActiveTerminal()
 	termAttached := activeTerm != nil && activeTerm.Diagnostics().ViewAttached
-	shouldTermAttached := activeChat == "" &&
+	shouldTermAttached := activeChat == "" && activeBlank == "" &&
 		(mode == desktop.ModeTerminal || mode == desktop.ModeSplit) &&
-		activePane != "" && !ws.HasPaneCover(activePane)
+		activePane != ""
 	reParts := collectReactiveErrors(t.tester)
 
 	return pathBSnap{
 		TabCount:                len(ws.Tabs()),
 		LivePaneIDs:             live,
-		CoveredLivePanes:        coveredLive,
-		LeakedDeadCovers:        leakedDead,
-		CoverSessionsInADE:      coverSess,
-		CoverWorkspaceADESynced: synced,
 		Mode:                    string(mode),
 		Inspector:               string(insp),
 		ActiveChatTabID:         activeChat,

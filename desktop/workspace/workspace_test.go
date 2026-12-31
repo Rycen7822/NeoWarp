@@ -785,155 +785,16 @@ func TestResolveForegroundPTYDirFallback(t *testing.T) {
 	}
 }
 
-func TestWorkspacePaneCoverSuspendsRestoresAndCleansUp(t *testing.T) {
+func TestWorkspacePaneGuardsAndImmediateInputPrune(t *testing.T) {
 	loadGhostty(t)
-	base := mygoterm.NativeHandleStats()
-
-	var connsMu sync.Mutex
-	conns := make([]*testPipeConn, 0, 2)
-	ws := New(Config{
-		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
-			c := newTestPipeConn()
-			connsMu.Lock()
-			conns = append(conns, c)
-			connsMu.Unlock()
-			return c, nil
-		},
-	})
-	defer func() { _ = ws.Close() }()
-
-	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{
-		Host: terminal.HostLocal,
-		CWD:  `D:\dev\repo`,
-	})
-	if err != nil {
-		t.Fatalf("OpenTab: %v", err)
-	}
-	p1 := tab.ActivePaneID
-	origSess := ws.SessionForPane(p1)
-	if origSess == nil || origSess.Terminal() == nil {
-		t.Fatal("expected materialized terminal session for p1")
-	}
-
-	tt := ui.NewTester(ws.View, 800, 500)
-	defer tt.Close()
-	tt.Frame()
-
-	if ws.HasPaneCover(p1) {
-		t.Fatal("p1 should not have cover initially")
-	}
-	if ws.inputStateFor(p1).focusTerm == nil {
-		t.Fatal("expected terminal view mounted before cover")
-	}
-
-	coverRenders := 0
-	ws.SetPaneCover(p1, func() ui.Element {
-		coverRenders++
-		return ui.Text("Chat Cover Overlay").Label("ChatCoverNode")
-	})
-	tt.Frame()
-
-	if !ws.HasPaneCover(p1) || coverRenders == 0 {
-		t.Fatalf("expected active pane cover rendered: has=%v renders=%d", ws.HasPaneCover(p1), coverRenders)
-	}
-	if !tt.HasText("Chat Cover Overlay") {
-		t.Fatalf("expected Chat Cover Overlay mounted inside covered pane, texts=%v", tt.Texts())
-	}
-	if ws.inputStateFor(p1).focusTerm != nil {
-		t.Fatal("underlying terminal view must be unmounted while covered")
-	}
-	if ws.CreatedTerminalCount() != 1 || ws.SessionForPane(p1) != origSess || origSess.Terminal().Diagnostics().Closed {
-		t.Fatalf("live PTY/terminal session must stay intact while covered: created=%d diag=%+v",
-			ws.CreatedTerminalCount(), origSess.Terminal().Diagnostics())
-	}
-	origSess.Terminal().Send([]byte("echo alive\r"))
-	deadline := time.Now().Add(time.Second)
-	var written string
-	for time.Now().Before(deadline) {
-		connsMu.Lock()
-		written = conns[0].writtenString()
-		connsMu.Unlock()
-		if strings.Contains(written, "echo alive") {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !strings.Contains(written, "echo alive") {
-		t.Fatalf("underlying PTY must remain live while covered, wrote=%q", written)
-	}
-
-	ws.ClearPaneCover(p1)
-	tt.Frame()
-
-	if ws.HasPaneCover(p1) {
-		t.Fatal("p1 cover should be cleared")
-	}
-	if tt.HasText("Chat Cover Overlay") {
-		t.Fatalf("cover element must unmount after ClearPaneCover, texts=%v", tt.Texts())
-	}
-	if ws.inputStateFor(p1).focusTerm == nil {
-		t.Fatal("underlying terminal view must remount after ClearPaneCover")
-	}
-	if ws.CreatedTerminalCount() != 1 || ws.SessionForPane(p1) != origSess {
-		t.Fatalf("ClearPaneCover must reuse existing live terminal, created=%d", ws.CreatedTerminalCount())
-	}
-
-	tab, err = ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
-	if err != nil {
-		t.Fatalf("SplitPane: %v", err)
-	}
-	p2 := tab.ActivePaneID
-	ws.SetPaneCover(p2, func() ui.Element {
-		return ui.Text("Split Cover").Label("SplitCoverNode")
-	})
-	tt.Frame()
-	if !ws.HasPaneCover(p2) || !tt.HasText("Split Cover") {
-		t.Fatalf("expected p2 cover mounted, texts=%v", tt.Texts())
-	}
-	if err := ws.ClosePane(p2); err != nil {
-		t.Fatalf("ClosePane(p2): %v", err)
-	}
-	if ws.HasPaneCover(p2) {
-		t.Fatal("ClosePane must immediately clean up pane cover closure")
-	}
-	tt.Frame()
-
-	ws.SetPaneCover(p1, func() ui.Element {
-		return ui.Text("Tab Cover").Label("TabCoverNode")
-	})
-	tt.Frame()
-	if err := ws.CloseTab(tab.ID); err != nil {
-		t.Fatalf("CloseTab: %v", err)
-	}
-	if ws.HasPaneCover(p1) {
-		t.Fatal("CloseTab must clean up pane cover closures")
-	}
-	tt.Frame()
-
-	assertReactiveClean(t, tt)
-	if err := ws.Close(); err != nil {
-		t.Fatalf("ws.Close: %v", err)
-	}
-	tt.Frame()
-	if after := mygoterm.NativeHandleStats(); after != base {
-		t.Fatalf("native handle leak after pane cover test: before=%+v after=%+v", base, after)
-	}
-}
-
-func TestWorkspaceCoverGuardsCallbackAndImmediateInputPrune(t *testing.T) {
-	loadGhostty(t)
-	var cleared []string
 	ws := New(Config{
 		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
 			return newTestPipeConn(), nil
 		},
-		OnPaneCoverCleared: func(paneID string) {
-			cleared = append(cleared, paneID)
-		},
 	})
 	defer func() { _ = ws.Close() }()
 
-	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal, CWD: `D:\dev\repo`})
 	if err != nil {
 		t.Fatalf("OpenTab: %v", err)
 	}
@@ -941,22 +802,14 @@ func TestWorkspaceCoverGuardsCallbackAndImmediateInputPrune(t *testing.T) {
 	if !ws.HasLivePane(p1) || ws.HasLivePane("nonexistent-pane") {
 		t.Fatalf("HasLivePane unexpected: p1=%v bogus=%v", ws.HasLivePane(p1), ws.HasLivePane("nonexistent-pane"))
 	}
-	if ok := ws.SetPaneCover("nonexistent-pane", func() ui.Element { return ui.Text("x") }); ok {
-		t.Fatal("SetPaneCover must reject nonexistent paneID")
+	if got := ws.PaneCWD(p1); got != `D:\dev\repo` {
+		t.Fatalf("PaneCWD(%q) = %q, want D:\\dev\\repo", p1, got)
 	}
-	if ws.HasPaneCover("nonexistent-pane") {
-		t.Fatal("nonexistent paneID must not be stored in paneCovers")
+	if got := ws.PaneCWD("nonexistent-pane"); got != "" {
+		t.Fatalf("PaneCWD(nonexistent) = %q, want empty", got)
 	}
-	if len(cleared) != 1 || cleared[0] != "nonexistent-pane" {
-		t.Fatalf("SetPaneCover rejection must notify OnPaneCoverCleared, got %v", cleared)
-	}
-
-	if ok := ws.SetPaneCover(p1, func() ui.Element { return ui.Text("ok") }); !ok {
-		t.Fatal("SetPaneCover must succeed for live pane")
-	}
-	ws.ClearPaneCover(p1)
-	if len(cleared) != 2 || cleared[1] != p1 {
-		t.Fatalf("ClearPaneCover must invoke OnPaneCoverCleared(%q), got %v", p1, cleared)
+	if err := ws.WritePaneInput("nonexistent-pane", "x"); err == nil {
+		t.Fatal("WritePaneInput(nonexistent) expected error")
 	}
 
 	splitTab, err := ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{})
@@ -2373,21 +2226,6 @@ func TestWorkspaceFocusCASSurvivesDynamicRemount(t *testing.T) {
 		t.Fatalf("surviving pane lost focus callbacks after theme remount: term=%v input=%v",
 			st1.focusTerm != nil, st1.focusInput != nil)
 	}
-
-	if !ws.SetPaneCover(p1, func() ui.Element { return ui.Box() }) {
-		t.Fatal("SetPaneCover returned false")
-	}
-	tt.Frame()
-	if st1.focusTerm != nil || st1.focusInput != nil {
-		t.Fatalf("covered pane must clear focus callbacks: term=%v input=%v",
-			st1.focusTerm != nil, st1.focusInput != nil)
-	}
-	ws.ClearPaneCover(p1)
-	tt.Frame()
-	if st1.focusTerm == nil || st1.focusInput == nil {
-		t.Fatalf("uncovered pane must restore focus callbacks: term=%v input=%v",
-			st1.focusTerm != nil, st1.focusInput != nil)
-	}
 	assertReactiveClean(t, tt)
 }
 
@@ -2546,7 +2384,6 @@ func TestWorkspaceOnCommandFinishedEdgeCounter(t *testing.T) {
 func TestWorkspaceClosePaneAndTabNotifyAndPruneOnError(t *testing.T) {
 	loadGhostty(t)
 	var closedPanes []string
-	var clearedCovers []string
 	failNext := false
 	ws := New(Config{
 		InputMode: config.InputModeWarp,
@@ -2558,9 +2395,6 @@ func TestWorkspaceClosePaneAndTabNotifyAndPruneOnError(t *testing.T) {
 		},
 		OnPaneClosed: func(paneID string) {
 			closedPanes = append(closedPanes, paneID)
-		},
-		OnPaneCoverCleared: func(paneID string) {
-			clearedCovers = append(clearedCovers, paneID)
 		},
 	})
 	defer func() { _ = ws.Close() }()
@@ -2579,15 +2413,13 @@ func TestWorkspaceClosePaneAndTabNotifyAndPruneOnError(t *testing.T) {
 		t.Fatalf("OpenBackgroundTab: %v", err)
 	}
 
-	ws.SetPaneCover(p2, func() ui.Element { return ui.Box() })
 	if err := ws.ClosePane(p2); err != nil {
 		t.Fatalf("ClosePane(p2): %v", err)
 	}
-	if !reflect.DeepEqual(closedPanes, []string{p2}) || !reflect.DeepEqual(clearedCovers, []string{p2}) {
-		t.Fatalf("after ClosePane(p2): closed=%v covers=%v", closedPanes, clearedCovers)
+	if !reflect.DeepEqual(closedPanes, []string{p2}) {
+		t.Fatalf("after ClosePane(p2): closed=%v", closedPanes)
 	}
 
-	ws.SetPaneCover(p1, func() ui.Element { return ui.Box() })
 	_ = ws.inputStateFor(p1)
 	failNext = true
 	if err := ws.CloseTab(tabA.ID); err == nil {
@@ -2595,9 +2427,6 @@ func TestWorkspaceClosePaneAndTabNotifyAndPruneOnError(t *testing.T) {
 	}
 	if !reflect.DeepEqual(closedPanes, []string{p2, p1}) {
 		t.Fatalf("OnPaneClosed after CloseTab error = %v, want [%s %s]", closedPanes, p2, p1)
-	}
-	if !reflect.DeepEqual(clearedCovers, []string{p2, p1}) {
-		t.Fatalf("OnPaneCoverCleared after CloseTab error = %v, want [%s %s]", clearedCovers, p2, p1)
 	}
 	ws.inputMu.Lock()
 	_, leaked := ws.paneInputs[p1]
@@ -3716,4 +3545,78 @@ func TestWorkspaceHotSwapFallbackClearsStaleWSLCommandAndRestoresPromptState(t *
 	if !strings.Contains(pipeConn.writtenString(), "NW_MODE:shell\r") {
 		t.Fatalf("expected NW_MODE:shell after RestorePanePromptState, got %q", pipeConn.writtenString())
 	}
+}
+
+func TestWorkspaceSwapPaneSiblingLeftRightAndTopBottom(t *testing.T) {
+	loadGhostty(t)
+	ws := New(Config{
+		ConnFactory: func(_ context.Context, _ terminal.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			return newTestPipeConn(), nil
+		},
+	})
+	defer func() { _ = ws.Close() }()
+
+	tt := ui.NewTester(ws.View, 900, 600)
+	defer tt.Close()
+
+	tab, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal, CWD: `D:\dev\left`})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p1 := tab.ActivePaneID
+	splitTab, err := ws.SplitPane(context.Background(), p1, terminal.SplitHorizontal, terminal.SessionLaunchSpec{CWD: `D:\dev\right`})
+	if err != nil {
+		t.Fatalf("SplitPane horizontal: %v", err)
+	}
+	p2 := splitTab.ActivePaneID
+	tt.Frame()
+
+	beforeCreated := ws.CreatedTerminalCount()
+	leftBefore, okL := tt.Find("Pane header " + p1)
+	rightBefore, okR := tt.Find("Pane header " + p2)
+	if !okL || !okR || leftBefore.X >= rightBefore.X {
+		t.Fatalf("initial left/right bounds invalid: p1=%+v(%v) p2=%+v(%v)", leftBefore, okL, rightBefore, okR)
+	}
+	if err := tt.Click("Swap pane " + p2); err != nil {
+		t.Fatalf("click Swap pane (horizontal): %v", err)
+	}
+	tt.Frame()
+
+	leftAfter, _ := tt.Find("Pane header " + p1)
+	rightAfter, _ := tt.Find("Pane header " + p2)
+	if leftAfter.X <= rightAfter.X {
+		t.Fatalf("expected horizontal swap to invert X bounds: p1=%+v p2=%+v", leftAfter, rightAfter)
+	}
+	if ws.CreatedTerminalCount() != beforeCreated {
+		t.Fatalf("SwapPaneSibling must reuse live PTYs: before=%d after=%d", beforeCreated, ws.CreatedTerminalCount())
+	}
+
+	tabV, err := ws.OpenTab(context.Background(), terminal.SessionLaunchSpec{Host: terminal.HostLocal, CWD: `D:\dev\top`})
+	if err != nil {
+		t.Fatalf("OpenTab vertical: %v", err)
+	}
+	v1 := tabV.ActivePaneID
+	splitV, err := ws.SplitPane(context.Background(), v1, terminal.SplitVertical, terminal.SessionLaunchSpec{CWD: `D:\dev\bottom`})
+	if err != nil {
+		t.Fatalf("SplitPane vertical: %v", err)
+	}
+	v2 := splitV.ActivePaneID
+	tt.Frame()
+
+	topBefore, okT := tt.Find("Pane header " + v1)
+	botBefore, okB := tt.Find("Pane header " + v2)
+	if !okT || !okB || topBefore.Y >= botBefore.Y {
+		t.Fatalf("initial top/bottom bounds invalid: v1=%+v(%v) v2=%+v(%v)", topBefore, okT, botBefore, okB)
+	}
+	if err := tt.Click("Swap pane " + v2); err != nil {
+		t.Fatalf("click Swap pane (vertical): %v", err)
+	}
+	tt.Frame()
+
+	topAfter, _ := tt.Find("Pane header " + v1)
+	botAfter, _ := tt.Find("Pane header " + v2)
+	if topAfter.Y <= botAfter.Y {
+		t.Fatalf("expected vertical swap to invert Y bounds: v1=%+v v2=%+v", topAfter, botAfter)
+	}
+	assertReactiveClean(t, tt)
 }

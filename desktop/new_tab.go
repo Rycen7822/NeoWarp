@@ -121,7 +121,7 @@ func (sh *Shell) activateBlankTabView(tabID string) {
 		sh.activeChatTab.Set("")
 	}
 	sh.activeBlankTab.Set(tabID)
-	if sh.workspace != nil {
+	if sh.workspace != nil && !sh.isSplitTerminalVisible() {
 		sh.workspace.DetachActiveTab()
 	}
 }
@@ -228,6 +228,10 @@ func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
 		}
 	}
 	if sh.workspace != nil && len(sh.workspace.Tabs()) > 0 {
+		if sh.isSplitTerminalVisible() {
+			sh.inspector.Set(PaneEditor)
+			sh.mode.Set(ModeTerminal)
+		}
 		sh.reattachActiveTerminalTab()
 		sh.syncActiveContextFromCurrentTab(false)
 		sh.postUI(sh.focusActiveTerminal)
@@ -450,6 +454,10 @@ func (sh *Shell) openAndActivateTerminalTab(
 	} else {
 		sh.insertTabInOrder(tab.ID, binding.ProjectID)
 	}
+	if sh.isSplitTerminalVisible() {
+		sh.inspector.Set(PaneEditor)
+		sh.mode.Set(ModeTerminal)
+	}
 	sh.settingsState.Active.Set(false)
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
@@ -457,6 +465,27 @@ func (sh *Shell) openAndActivateTerminalTab(
 	if sh.activeBlankTab != nil {
 		sh.activeBlankTab.Set("")
 	}
+	sh.syncActiveContextFromCurrentTab(false)
+	sh.syncActiveTabMetadata()
+	sh.bumpTabs()
+	sh.postUI(sh.focusActiveTerminal)
+	return tab.ID, nil
+}
+
+func (sh *Shell) openTerminalTabInSplit(
+	spec termcontract.SessionLaunchSpec,
+	binding tabWorkspaceBinding,
+) (string, error) {
+	tab, err := sh.workspace.OpenTab(context.Background(), spec)
+	if err != nil {
+		return "", err
+	}
+	if binding.ProjectID != "" {
+		sh.setTerminalTabBinding(tab.ID, binding)
+	}
+	sh.insertTabInOrder(tab.ID, binding.ProjectID)
+	sh.settingsState.Active.Set(false)
+	sh.openInspectorPane(PaneTerminal)
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.syncActiveTabMetadata()
 	sh.bumpTabs()
@@ -497,14 +526,10 @@ func (sh *Shell) isForeignGroupContextForLocal(gctx newTabGroupContext) bool {
 	return false
 }
 
-func (sh *Shell) LaunchProfileTab(
+func (sh *Shell) buildProfileLaunchSpec(
 	profile LocalShellProfile,
 	scope string,
-	replaceBlankID string,
-) (string, error) {
-	if sh.workspace == nil {
-		return "", fmt.Errorf("desktop: workspace unavailable")
-	}
+) (termcontract.SessionLaunchSpec, tabWorkspaceBinding) {
 	effScope := sh.normalizeScope(scope)
 	spec := termcontract.SessionLaunchSpec{
 		Host:    termcontract.HostLocal,
@@ -537,18 +562,33 @@ func (sh *Shell) LaunchProfileTab(
 	} else {
 		spec.CWD = firstNonEmptyString(standaloneHomeDir(sh.Settings()), resolveInitialDir(sh.cfg.TerminalDir))
 	}
-
-	return sh.openAndActivateTerminalTab(spec, binding, replaceBlankID)
+	return spec, binding
 }
 
-func (sh *Shell) LaunchEnvTab(
-	env rpcv1.Environment,
+func (sh *Shell) LaunchProfileTab(
+	profile LocalShellProfile,
 	scope string,
 	replaceBlankID string,
 ) (string, error) {
 	if sh.workspace == nil {
 		return "", fmt.Errorf("desktop: workspace unavailable")
 	}
+	spec, binding := sh.buildProfileLaunchSpec(profile, scope)
+	return sh.openAndActivateTerminalTab(spec, binding, replaceBlankID)
+}
+
+func (sh *Shell) launchProfileInSplitPane(profile LocalShellProfile, scope string) (string, error) {
+	if sh.workspace == nil {
+		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	spec, binding := sh.buildProfileLaunchSpec(profile, scope)
+	return sh.openTerminalTabInSplit(spec, binding)
+}
+
+func (sh *Shell) buildEnvLaunchSpec(
+	env rpcv1.Environment,
+	scope string,
+) (termcontract.SessionLaunchSpec, tabWorkspaceBinding, error) {
 	effScope := sh.normalizeScope(scope)
 	gctx := sh.resolveNewTabGroupContext()
 	ws := rpcv1.Workspace{EnvID: env.ID}
@@ -580,7 +620,7 @@ func (sh *Shell) LaunchEnvTab(
 
 	spec, err := sh.buildWorkspaceTerminalSpec(ws, env)
 	if err != nil {
-		return "", err
+		return termcontract.SessionLaunchSpec{}, tabWorkspaceBinding{}, err
 	}
 	var binding tabWorkspaceBinding
 	if effScope == newTabScopeGroup {
@@ -603,8 +643,33 @@ func (sh *Shell) LaunchEnvTab(
 			}
 		}
 	}
+	return spec, binding, nil
+}
 
+func (sh *Shell) LaunchEnvTab(
+	env rpcv1.Environment,
+	scope string,
+	replaceBlankID string,
+) (string, error) {
+	if sh.workspace == nil {
+		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	spec, binding, err := sh.buildEnvLaunchSpec(env, scope)
+	if err != nil {
+		return "", err
+	}
 	return sh.openAndActivateTerminalTab(spec, binding, replaceBlankID)
+}
+
+func (sh *Shell) launchEnvInSplitPane(env rpcv1.Environment, scope string) (string, error) {
+	if sh.workspace == nil {
+		return "", fmt.Errorf("desktop: workspace unavailable")
+	}
+	spec, binding, err := sh.buildEnvLaunchSpec(env, scope)
+	if err != nil {
+		return "", err
+	}
+	return sh.openTerminalTabInSplit(spec, binding)
 }
 
 func (sh *Shell) LaunchChatForScope(scope string, replaceBlankID string) string {
@@ -1333,6 +1398,14 @@ func compactHomePath(p string) string {
 }
 
 func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
+	sh.renderBlankPaneBody(tokens, tabID, false)
+}
+
+func (sh *Shell) renderSplitBlankPane(tokens kit.Tokens) {
+	sh.renderBlankPaneBody(tokens, "", true)
+}
+
+func (sh *Shell) renderBlankPaneBody(tokens kit.Tokens, tabID string, inSplit bool) {
 	p := tokens.Palette
 	r := tokens.Ruler
 	sep := float32(r.PanelSeparatorWidth)
@@ -1357,7 +1430,7 @@ func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
 				_ = sh.tabsRev.Get()
 				remoteEnvs := sh.availableRemoteEnvironments(true)
 				ui.Untrack(func() struct{} {
-					sh.renderBlankTabContent(tokens, tabID, scope, sep, remoteEnvs)
+					sh.renderBlankTabContent(tokens, tabID, scope, sep, remoteEnvs, inSplit)
 					return struct{}{}
 				})
 			})
@@ -1455,6 +1528,7 @@ func (sh *Shell) renderBlankTabContent(
 	tabID, scope string,
 	sep float32,
 	remoteEnvs []rpcv1.Environment,
+	inSplit bool,
 ) {
 	p := tokens.Palette
 	st := sh.Settings()
@@ -1514,6 +1588,10 @@ func (sh *Shell) renderBlankTabContent(
 				label = sh.T(i18n.KeyShellCustomShell)
 			}
 			sh.renderBlankLaunchRow(tokens, icons.Terminal, label, blankProfileMeta(item), func() {
+				if inSplit {
+					_, _ = sh.launchProfileInSplitPane(item, sh.NewTabScope())
+					return
+				}
 				_, _ = sh.LaunchProfileTab(item, sh.NewTabScope(), tabID)
 			})
 		}
@@ -1529,6 +1607,10 @@ func (sh *Shell) renderBlankTabContent(
 					firstNonEmptyString(item.Label, item.ID),
 					blankEnvMeta(item),
 					func() {
+						if inSplit {
+							_, _ = sh.launchEnvInSplitPane(item, sh.NewTabScope())
+							return
+						}
 						_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), tabID)
 					},
 				)
@@ -1538,6 +1620,10 @@ func (sh *Shell) renderBlankTabContent(
 
 	sh.renderBlankSection(tokens, sh.T(i18n.KeyShellWorkspace), sep, func() {
 		sh.renderBlankLaunchRow(tokens, icons.Agent, sh.tr.T(i18n.KeyChatNewTab), "", func() {
+			if inSplit {
+				sh.openSplitChatWithDir("", sh.SplitDirection(), false)
+				return
+			}
 			sh.LaunchChatForScope(sh.NewTabScope(), tabID)
 		})
 		sh.renderBlankLaunchRow(tokens, icons.Project, sh.T(i18n.KeyShellNewWorkspace), "Ctrl+Shift+N", func() {
@@ -1739,18 +1825,30 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 	renderMenuSeparator(tokens)
 	renderMenuSectionHeader(tokens, sh.T(i18n.KeyShellSplit))
 	sh.renderMenuItem(tokens, icons.Split, sh.T(i18n.KeySplitsVertical), sh.shortcutFor(config.ActionSplitV), func() {
-		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitHorizontal)
 	})
 	sh.renderMenuItem(tokens, icons.SplitVertical, sh.T(i18n.KeySplitsHorizontal), sh.shortcutFor(config.ActionSplitH), func() {
-		sh.settingsState.Active.Set(false)
 		_, _ = sh.SplitActivePane(context.Background(), termcontract.SplitVertical)
 	})
 	sh.renderMenuItem(tokens, icons.Split, sh.tr.T(i18n.KeyChatSplitRight), "", func() {
 		sh.OpenSplitChat("")
 	})
-	sh.renderMenuItem(tokens, icons.Terminal, sh.T(i18n.KeyShellTerminalChatCover), "Ctrl+Shift+J", func() {
-		sh.ToggleTerminalChatCover()
+	ui.Dynamic(func() {
+		_ = sh.mode.Get()
+		_ = sh.activeChatTab.Get()
+		_ = sh.activeBlankTab.Get()
+		_ = sh.settingsState.Active.Get()
+		_ = sh.tabsRev.Get()
+		canSwap := sh.CanSwapSplitPanes()
+		if !canSwap {
+			return
+		}
+		ui.Untrack(func() struct{} {
+			sh.renderMenuItem(tokens, icons.Swap, sh.tr.T(i18n.KeySplitsSwapPanes), "", func() {
+				sh.SwapSplitPanes()
+			})
+			return struct{}{}
+		})
 	})
 }
 

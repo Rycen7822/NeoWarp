@@ -1519,3 +1519,90 @@ func TestRestoredAndUndoCloseTabsKeepDynamicTitlesUnlessExplicit(t *testing.T) {
 		t.Fatalf("explicitly titled tab changed after UndoCloseTab: got %q, want Pinned", got.Title)
 	}
 }
+
+func TestSplitTreeAndManagerSwapPaneSibling(t *testing.T) {
+	ctx := context.Background()
+	tree := NewSplitTree("p1", "s1")
+	if nodeID, ratio, err := tree.SwapSibling("p1"); err != nil || nodeID != "" || ratio != 0 {
+		t.Fatalf("SwapSibling single pane = (%q, %.2f, %v), want (\"\", 0, nil)", nodeID, ratio, err)
+	}
+	if _, _, err := tree.SwapSibling("missing"); !errors.Is(err, ErrPaneNotFound) {
+		t.Fatalf("SwapSibling missing pane err = %v, want ErrPaneNotFound", err)
+	}
+
+	if err := tree.Split("p1", terminal.SplitHorizontal, "sp1", "p2", "s2", 0.5); err != nil {
+		t.Fatalf("Split horizontal: %v", err)
+	}
+	splitNodeID := tree.Root().ID
+	if err := tree.Resize(splitNodeID, 0.35); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	gotNodeID, gotRatio, err := tree.SwapSibling("p1")
+	if err != nil {
+		t.Fatalf("SwapSibling horizontal: %v", err)
+	}
+	if gotNodeID != splitNodeID || math.Abs(float64(gotRatio-0.65)) > 0.001 {
+		t.Fatalf("SwapSibling horizontal = (%q, %.3f), want (%q, 0.65)", gotNodeID, gotRatio, splitNodeID)
+	}
+	root := tree.Root()
+	if root.First.ID != "p2" || root.Second.ID != "p1" {
+		t.Fatalf("horizontal swap order = (%q, %q), want (p2, p1)", root.First.ID, root.Second.ID)
+	}
+
+	if err := tree.Split("p1", terminal.SplitVertical, "sp2", "p3", "s3", 0.5); err != nil {
+		t.Fatalf("Split vertical: %v", err)
+	}
+	vertNode := tree.Root().Second
+	if vertNode.First.ID != "p1" || vertNode.Second.ID != "p3" {
+		t.Fatalf("vertical initial order = (%q, %q), want (p1, p3)", vertNode.First.ID, vertNode.Second.ID)
+	}
+	if err := tree.Resize(vertNode.ID, 0.4); err != nil {
+		t.Fatalf("Resize vertical: %v", err)
+	}
+	vNodeID, vRatio, err := tree.SwapSibling("p3")
+	if err != nil {
+		t.Fatalf("SwapSibling vertical: %v", err)
+	}
+	if vNodeID != vertNode.ID || math.Abs(float64(vRatio-0.6)) > 0.001 {
+		t.Fatalf("SwapSibling vertical = (%q, %.3f), want (%q, 0.6)", vNodeID, vRatio, vertNode.ID)
+	}
+	vertAfter := tree.Root().Second
+	if vertAfter.First.ID != "p3" || vertAfter.Second.ID != "p1" {
+		t.Fatalf("vertical swap order = (%q, %q), want (p3, p1)", vertAfter.First.ID, vertAfter.Second.ID)
+	}
+
+	var structureChanges int
+	ff := newFakeFactory()
+	mgr := NewTabManager(ff.make, WithChangeListener(func(kind ChangeKind) {
+		if kind == ChangeStructure {
+			structureChanges++
+		}
+	}))
+	defer func() { _ = mgr.CloseAll() }()
+
+	tab, err := mgr.OpenTab(ctx, terminal.SessionLaunchSpec{Host: terminal.HostLocal})
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	p1 := tab.ActivePaneID
+	if nodeID, ratio, err := mgr.SwapPaneSibling(p1); err != nil || nodeID != "" || ratio != 0 {
+		t.Fatalf("SwapPaneSibling single pane = (%q, %.2f, %v), want (\"\", 0, nil)", nodeID, ratio, err)
+	}
+	tab, err = mgr.SplitPane(ctx, p1, terminal.SplitVertical, terminal.SessionLaunchSpec{})
+	if err != nil {
+		t.Fatalf("SplitPane vertical: %v", err)
+	}
+	p2 := tab.ActivePaneID
+	beforeChanges := structureChanges
+	if _, _, err := mgr.SwapPaneSibling(p2); err != nil {
+		t.Fatalf("SwapPaneSibling: %v", err)
+	}
+	if structureChanges <= beforeChanges {
+		t.Fatal("SwapPaneSibling must emit ChangeStructure")
+	}
+	gotTab, _ := mgr.Tab(tab.ID)
+	if gotTab.Root.First.ID != p2 || gotTab.Root.Second.ID != p1 {
+		t.Fatalf("TabManager swapped root order = (%q, %q), want (%q, %q)",
+			gotTab.Root.First.ID, gotTab.Root.Second.ID, p2, p1)
+	}
+}
