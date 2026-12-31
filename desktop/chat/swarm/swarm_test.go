@@ -995,6 +995,93 @@ func TestSwarmBatchAvatarDiversityAndStability(t *testing.T) {
 	}
 }
 
+func TestOverviewProgressSummaryBarExpandsTaskListOnClick(t *testing.T) {
+	st := NewPanelState("sess-progress")
+	snap := sampleSwarmSnapshot()
+	snap.TasksDone = 2
+	snap.TasksTotal = 4
+	snap.Threads = []swarmcore.Thread{
+		{
+			ID:      "t-done",
+			Title:   "Other",
+			Status:  "done",
+			Done:    2,
+			Total:   2,
+			IsOther: true,
+			Tasks: []swarmcore.TaskItem{
+				{Member: "audit-arch", Title: "Audit architecture", Status: "done"},
+				{Member: "audit-core", Title: "Audit core", Status: "done"},
+			},
+		},
+		{
+			ID:     "t-live",
+			Title:  "Live Thread",
+			Status: "moving",
+			Done:   0,
+			Total:  2,
+			Tasks: []swarmcore.TaskItem{
+				{Member: "merge-shepherd", Title: "Wait for review", Status: "standing_by"},
+				{Member: "w3-web", Title: "Build WebUI", Status: "running"},
+			},
+		},
+	}
+	st.ApplySnapshot(snap)
+
+	ordered := collectOrderedOverviewTasks(snap.Threads)
+	if len(ordered) != 4 || ordered[0].Status != "running" || ordered[1].Status != "standing_by" || ordered[2].Status != "done" {
+		t.Fatalf("unexpected task ordering: %+v", ordered)
+	}
+
+	selected := ""
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{
+			Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}),
+			State:  st,
+			Actions: Actions{
+				OnSelectWorker: func(name string) { selected = name },
+			},
+		})
+	}, 420, 760)
+	tt.Frame()
+
+	if st.ProgressExpanded.Peek() {
+		t.Fatal("progress summary should start collapsed")
+	}
+	if _, ok := tt.Find("Inspect audit-arch"); ok {
+		t.Fatal("completed task row should be hidden while progress summary and Other thread are collapsed")
+	}
+	if err := tt.Click("2 of 4 tasks done"); err != nil {
+		t.Fatalf("click progress summary to expand: %v", err)
+	}
+	tt.Frame()
+	if !st.ProgressExpanded.Peek() {
+		t.Fatal("clicking progress summary should expand task list")
+	}
+	if _, ok := tt.Find("Inspect audit-arch"); !ok {
+		t.Fatal("expected expanded progress list to render completed task rows")
+	}
+	if err := tt.Click("Inspect audit-arch"); err != nil {
+		t.Fatalf("click expanded task row: %v", err)
+	}
+	tt.Frame()
+	if selected != "audit-arch" {
+		t.Fatalf("clicking expanded task row selected %q, want audit-arch", selected)
+	}
+	st.CloseWorker()
+	tt.Frame()
+
+	if err := tt.Click("2 of 4 tasks done"); err != nil {
+		t.Fatalf("click progress summary to collapse: %v", err)
+	}
+	tt.Frame()
+	if st.ProgressExpanded.Peek() {
+		t.Fatal("clicking progress summary again should collapse task list")
+	}
+	if _, ok := tt.Find("Inspect audit-arch"); ok {
+		t.Fatal("completed task row should disappear after collapsing progress summary")
+	}
+}
+
 func TestBoardPostFadeTriggerAndExpandCollapse(t *testing.T) {
 	if boardPostNeedsFade("resume") {
 		t.Fatal("short single-line board post must not fade")
