@@ -1374,20 +1374,8 @@ func (sh *Shell) openChatModelPicker(sess *chatui.SessionState) {
 }
 
 func (sh *Shell) chatActionsFor(sess *chatui.SessionState, _ string) chatui.ChatActions {
-	isBot := sess != nil && (sess.IsBotSession || isBotChatSessionID(sess.SessionID))
 	openAgentPicker := func() {
 		sh.openChatModelPicker(sess)
-	}
-	var onSplitRight func()
-	if !isBot {
-		onSplitRight = func() {
-			if sh.mode != nil && sh.mode.Peek() == ModeSplit &&
-				sh.inspector != nil && sh.inspector.Peek() == PaneChat {
-				sh.CloseSplitChat()
-				return
-			}
-			sh.OpenSplitChat("")
-		}
 	}
 	return &chatui.CallbackActions{
 		OnSend: func(payload chatui.SendPayload) {
@@ -1418,15 +1406,11 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, _ string) chatui.Chat
 		OnRunInTerminal: func(code, _ string) {
 			sh.RunCommandInActivePane(code)
 		},
-		OnSplitRight: onSplitRight,
 		OnUpdateSettings: func(fontScale int, width chatui.ContentWidth) {
 			sh.mutateChatSettings(func(st *config.Settings) {
 				st.ChatFontScale = chatui.ClampFontScale(fontScale)
 				st.ChatContentWidth = string(width)
 			})
-		},
-		OnSetExpandHeights: func(heights chatui.ExpandHeights) {
-			sh.setChatExpandHeights(heights)
 		},
 		OnSetPermissionMode: func(mode chatui.PermissionMode) {
 			if sess == nil {
@@ -3711,15 +3695,10 @@ func (sh *Shell) renderChatTabPane(tokens kit.Tokens, tabID string) {
 		return
 	}
 	sh.scheduleFlushPendingChatUI(sess)
-	splitActive := ui.NewMemo(func() bool {
-		return sh.mode != nil && sh.mode.Get() == ModeSplit &&
-			sh.inspector != nil && sh.inspector.Get() == PaneChat
-	})
 	chatui.ChatView(chatui.ChatViewProps{
 		Tokens:              tokens,
 		State:               sess,
 		Actions:             sh.chatActionsFor(sess, ""),
-		SplitRightActive:    splitActive,
 		MatchEffortShortcut: sh.matchChatEffortKeyEvent,
 	})
 }
@@ -3734,8 +3713,6 @@ func (sh *Shell) renderSplitChatPane(tokens kit.Tokens) {
 		Tokens:              tokens,
 		State:               sess,
 		Actions:             sh.chatActionsFor(sess, ""),
-		OnSwap:              func() { sh.SwapSplitPanes() },
-		OnClose:             sh.CloseSplitChat,
 		MatchEffortShortcut: sh.matchChatEffortKeyEvent,
 	})
 }

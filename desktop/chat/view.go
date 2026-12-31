@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -18,9 +17,6 @@ type ChatViewProps struct {
 	Actions             ChatActions
 	LoadImage           func(url string) (ui.ImageSource, error)
 	OnRowMounted        func(id string)
-	OnSwap              func()
-	OnClose             func()
-	SplitRightActive    ui.Reader[bool]
 	MatchEffortShortcut func(ev ui.KeyEvent) int
 }
 
@@ -238,6 +234,14 @@ func ChatView(props ChatViewProps) ui.Element {
 		})
 	}
 
+	showHeader := ui.NewMemo(func() bool {
+		if strings.TrimSpace(state.BotHomeName.Get()) != "" {
+			return true
+		}
+		return state.CanvasOpen != nil && state.CanvasSource != nil &&
+			!state.CanvasOpen.Get() && strings.TrimSpace(state.CanvasSource.Get()) != ""
+	})
+
 	fitMemo := ui.NewMemo(func() DockFitResult {
 		sz := rootSize.Get()
 		queueItems := state.Queue.Get()
@@ -273,9 +277,13 @@ func ChatView(props ChatViewProps) ui.Element {
 		if hasQueue {
 			queueNatural = float32(min(queueLen, 4)*34 + 34)
 		}
+		headerH := float32(0)
+		if showHeader.Get() {
+			headerH = kit.HeaderHeight(t.Ruler)
+		}
 		return ComputeDockFit(DockFitInput{
 			ContainerHeight:  sz.Height,
-			HeaderHeight:     kit.HeaderHeight(t.Ruler),
+			HeaderHeight:     headerH,
 			MinTranscriptPX:  160,
 			HasQueue:         hasQueue,
 			QueueNaturalPX:   queueNatural,
@@ -323,7 +331,9 @@ func ChatView(props ChatViewProps) ui.Element {
 				return rootWidth.Get()
 			})
 			chatCol.Children(func() {
-				renderChatHeader(t, state, props.Actions, props.OnSwap, props.OnClose, props.SplitRightActive, chatColWidth)
+				ui.Show(showHeader, func() {
+					renderChatHeader(t, state, chatColWidth)
+				})
 
 				body := ui.Box().Style(
 					s.Width(s.Fill),
@@ -439,20 +449,9 @@ func renderChatVerticalDivider(ct chatTokens, marginX float32) {
 func renderChatHeader(
 	t kit.Tokens,
 	state *SessionState,
-	actions ChatActions,
-	onSwap func(),
-	onClose func(),
-	splitRightActive ui.Reader[bool],
 	containerWidth ui.Reader[float32],
 ) {
 	ct := resolveChatTokens(t, state.FontScale.Peek())
-	settingsOpen := state.SettingsOpen
-	if settingsOpen == nil {
-		settingsOpen = ui.NewSignal(false)
-	}
-	notBot := ui.NewMemo(func() bool {
-		return !state.IsBotSession && strings.TrimSpace(state.BotHomeName.Get()) == ""
-	})
 
 	ui.Row().Role(ui.RoleRegion).Label("Chat header").Style(
 		s.Width(s.Fill),
@@ -473,374 +472,23 @@ func renderChatHeader(
 	).Children(func() {
 		renderBotHomePill(t, state, containerWidth)
 		ui.Spacer()
-		ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
-			if state.CanvasOpen != nil && state.CanvasSource != nil {
-				canOpenCanvas := ui.NewMemo(func() bool {
-					return !state.CanvasOpen.Get() && strings.TrimSpace(state.CanvasSource.Get()) != ""
-				})
-				ui.Show(canOpenCanvas, func() {
-					chatGhostIconButton(
-						ct,
-						icons.Sidebar,
-						t.T(i18n.KeyChatCanvasOpen),
-						t.T(i18n.KeyChatCanvasOpen),
-						func() {
-							state.CanvasOpen.Set(true)
-						},
-					)
-				})
-			}
-			ui.Show(notBot, func() {
-				if onClose == nil && chatActionAvailable(actions, func(cb *CallbackActions) bool { return cb.OnSplitRight != nil }) {
-					splitBtn := chatGhostIconButton(
-						ct,
-						icons.Split,
-						"Split Right",
-						t.T(i18n.KeySplitsVertical),
-						func() {
-							actions.SplitRight()
-						},
-						s.Dynamic(func() s.Attr {
-							if splitRightActive != nil && splitRightActive.Get() {
-								return s.Of(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk))
-							}
-							return s.Of()
-						}),
-					)
-					if splitRightActive != nil {
-						splitBtn.Tooltip(func() string {
-							if splitRightActive.Get() {
-								return t.T(i18n.KeyChatCloseSplitRight)
-							}
-							return t.T(i18n.KeySplitsVertical)
-						})
-					}
-				}
+		if state.CanvasOpen != nil && state.CanvasSource != nil {
+			canOpenCanvas := ui.NewMemo(func() bool {
+				return !state.CanvasOpen.Get() && strings.TrimSpace(state.CanvasSource.Get()) != ""
 			})
-
-			gearBtn := chatGhostIconButton(ct, icons.Settings, "Chat settings", t.T(i18n.KeyChatChatSettings), func() {
-				wasOpen := settingsOpen.Peek()
-				state.ClosePopovers()
-				settingsOpen.Set(!wasOpen)
-			})
-
-			renderSettingsPopover(t, state, actions, gearBtn, settingsOpen)
-
-			if onSwap != nil {
-				chatGhostIconButton(ct, icons.Swap, "Swap split panes", t.T(i18n.KeySplitsSwapPanes), onSwap)
-			}
-
-			if onClose != nil {
-				chatGhostIconButton(ct, icons.Close, "Close panel", t.T(i18n.KeyChatClosePanel), onClose)
-			}
-		})
-	})
-}
-
-func renderSettingsPopover(
-	t kit.Tokens,
-	state *SessionState,
-	actions ChatActions,
-	anchor ui.Element,
-	open *ui.Signal[bool],
-) {
-	ct := resolveChatTokens(t, state.FontScale.Peek())
-	ui.PopoverBase(anchor, open, func(panel ui.Element) {
-		panelAttrs := ct.popoverCardMotionStyle(288, 320, ui.SideBottom, s.End)
-		panelAttrs = append(panelAttrs, s.Padding(10, 12), s.Gap(10))
-		panel.KeepFocus().Style(panelAttrs...)
-
-		adjustScale := func(next int) {
-			clamped := ClampFontScale(next)
-			state.FontScale.Set(clamped)
-			if actions != nil {
-				actions.UpdateSettings(clamped, state.ContentWidth.Peek())
-			}
-		}
-
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
-			ui.Text(t.T(i18n.KeyChatFontScale)).Style(
-				s.Dynamic(func() s.Attr {
-					rct := resolveChatTokens(t, state.FontScale.Get())
-					return rct.sansStyle(rct.CaptionSize, s.Medium)
-				}),
-				s.TextColor(ct.MutedInk),
-			)
-			ui.Spacer()
-			decBtn := chatGhostIconButton(ct, icons.Minus, "Decrease font scale", t.T(i18n.KeyChatDecreaseFontScaleCtrl), func() {
-				if state.FontScale.Peek() <= MinFontScale {
-					return
-				}
-				adjustScale(state.FontScale.Peek() - 5)
-			}, s.Dynamic(func() s.Attr {
-				if state.FontScale.Get() <= MinFontScale {
-					return s.Of(s.Opacity(0.4), s.Cursor(s.CursorDefault))
-				}
-				return s.Of()
-			}))
-			decBtn.AccessDisabled(func() bool { return state.FontScale.Get() <= MinFontScale })
-			ui.Text(func() string {
-				return fmt.Sprintf("%d%%", state.FontScale.Get())
-			}).Style(
-				s.Dynamic(func() s.Attr {
-					rct := resolveChatTokens(t, state.FontScale.Get())
-					return rct.tabularSansStyle(rct.UISize, s.Medium)
-				}),
-				s.TextColor(ct.StrongInk),
-				s.MinWidth(38),
-				s.TextAlign(s.Center),
-			)
-			incBtn := chatGhostIconButton(ct, icons.Plus, "Increase font scale", t.T(i18n.KeyChatIncreaseFontScaleCtrl), func() {
-				if state.FontScale.Peek() >= MaxFontScale {
-					return
-				}
-				adjustScale(state.FontScale.Peek() + 5)
-			}, s.Dynamic(func() s.Attr {
-				if state.FontScale.Get() >= MaxFontScale {
-					return s.Of(s.Opacity(0.4), s.Cursor(s.CursorDefault))
-				}
-				return s.Of()
-			}))
-			incBtn.AccessDisabled(func() bool { return state.FontScale.Get() >= MaxFontScale })
-			resetBtn := ui.Row().Role(ui.RoleButton).Label("Reset font scale").Tooltip(t.T(i18n.KeyChatResetFontScaleCtrl0)).
-				Focusable().KeepFocus().
-				AccessDisabled(func() bool { return state.FontScale.Get() == DefaultFontScale }).
-				Style(
-					s.Height(24),
-					s.Padding(0, 6),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(ChatRadiusSM),
-					s.NoShrink(true),
-					ct.focusRingAttr(),
-					s.Dynamic(func() s.Attr {
-						if state.FontScale.Get() == DefaultFontScale {
-							return s.Of(s.TextColor(ct.HintInk), s.Opacity(0.5))
-						}
-						return s.Of(
-							s.TextColor(ct.MutedInk),
-							s.Cursor(s.CursorPointer),
-							s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-						)
-					}),
-				)
-			resetBtn.OnClick(func() {
-				if state.FontScale.Peek() == DefaultFontScale {
-					return
-				}
-				next := state.ResetFontScale()
-				if actions != nil {
-					actions.UpdateSettings(next, state.ContentWidth.Peek())
-				}
-			})
-			resetBtn.Children(func() {
-				ui.Text(t.T(i18n.KeyCommonReset)).Style(
-					s.Dynamic(func() s.Attr {
-						rct := resolveChatTokens(t, state.FontScale.Get())
-						return rct.sansStyle(rct.CaptionSize, s.Medium)
-					}),
-					s.NoWrap(true),
-				)
-			})
-		})
-
-		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatWidth), func() {
-			renderWidthSelector(t, state, actions)
-		})
-		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandSteps), func() {
-			renderExpandHeightFieldSelector(
-				t, state, actions, "Steps", chatExpandStepsSegMatch{}, true,
-				func(h ExpandHeights) ExpandHeight { return h.Steps },
-				func(h *ExpandHeights, v ExpandHeight) { h.Steps = v },
-			)
-		})
-		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandThinking), func() {
-			renderExpandHeightFieldSelector(
-				t, state, actions, "Thinking", chatExpandThinkingSegMatch{}, false,
-				func(h ExpandHeights) ExpandHeight { return h.Thinking },
-				func(h *ExpandHeights, v ExpandHeight) { h.Thinking = NormalizeBoundedExpandHeight(v) },
-			)
-		})
-		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandToolOutput), func() {
-			renderExpandHeightFieldSelector(
-				t, state, actions, "Output", chatExpandOutputSegMatch{}, true,
-				func(h ExpandHeights) ExpandHeight { return h.ToolOutput },
-				func(h *ExpandHeights, v ExpandHeight) { h.ToolOutput = v },
-			)
-		})
-		renderPopoverSettingRow(t, state, ct, t.T(i18n.KeyChatExpandInlineDiff), func() {
-			renderExpandHeightFieldSelector(
-				t, state, actions, "Diff", chatExpandDiffSegMatch{}, false,
-				func(h ExpandHeights) ExpandHeight { return h.InlineDiff },
-				func(h *ExpandHeights, v ExpandHeight) { h.InlineDiff = NormalizeBoundedExpandHeight(v) },
-			)
-		})
-	}, ui.Placement{Side: ui.SideBottom, Align: s.End, Offset: 4})
-}
-
-func renderPopoverSettingRow(t kit.Tokens, state *SessionState, ct chatTokens, label string, renderControl func()) {
-	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-		ui.Text(label).Style(
-			s.Dynamic(func() s.Attr {
-				rct := resolveChatTokens(t, state.FontScale.Get())
-				return rct.sansStyle(rct.CaptionSize, s.Medium)
-			}),
-			s.TextColor(ct.MutedInk),
-		)
-		renderControl()
-	})
-}
-
-type popoverSegmentedOption[T comparable] struct {
-	id    T
-	a11y  string
-	label string
-	tip   string
-}
-
-func renderPopoverSegmentedSelector[T comparable](
-	t kit.Tokens,
-	state *SessionState,
-	groupLabel string,
-	matchKey any,
-	current func() T,
-	onSelect func(T),
-	options []popoverSegmentedOption[T],
-) {
-	ct := resolveChatTokens(t, state.FontScale.Peek())
-	ui.Row().Role(ui.RoleRadioGroup).Label(groupLabel).Style(
-		s.Align(s.Center),
-		s.Gap(2),
-		s.Padding(2),
-		s.Radius(ChatRadiusMD),
-		s.Background(ct.SubtleFill),
-		s.BorderWidth(ct.BorderWidth),
-		s.BorderColor(ct.HairlineSubtle),
-	).Children(func() {
-		for _, opt := range options {
-			choice := opt
-			isSelected := func() bool { return current() == choice.id }
-			btn := ui.Row().Role(ui.RoleRadio).Label(choice.a11y).Tooltip(choice.tip).
-				AccessSelected(isSelected).
-				Focusable().KeepFocus().
-				Style(
-					s.Position(s.Relative),
-					s.Height(24),
-					s.Padding(0, 8),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(ChatRadiusXS),
-					s.Cursor(s.CursorPointer),
-					kit.HoverColorMotion(),
-					ct.focusRingAttr(),
-					s.Dynamic(func() s.Attr {
-						if isSelected() {
-							return s.Of(s.Background(s.Transparent), s.TextColor(ct.StrongInk))
-						}
-						return s.Of(
-							s.Background(s.Transparent),
-							s.TextColor(ct.MutedInk),
-							s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-						)
-					}),
-				)
-			btn.OnClick(func() { onSelect(choice.id) })
-			btn.Children(func() {
-				ui.Show(isSelected, func() {
-					ui.Box().IgnoreInput(true).Style(
-						s.Position(s.Absolute),
-						s.Insets(0),
-						s.Radius(ChatRadiusXS),
-						s.Background(ct.ActiveBG),
-						kit.MatchedSlide(matchKey),
-					)
-				})
-				ui.Text(choice.label).Style(
-					s.Dynamic(func() s.Attr {
-						rct := resolveChatTokens(t, state.FontScale.Get())
-						w := s.Regular
-						if isSelected() {
-							w = s.Medium
-						}
-						return rct.sansStyle(rct.CaptionSize, w)
-					}),
-					s.NoWrap(true),
+			ui.Show(canOpenCanvas, func() {
+				chatGhostIconButton(
+					ct,
+					icons.Sidebar,
+					t.T(i18n.KeyChatCanvasOpen),
+					t.T(i18n.KeyChatCanvasOpen),
+					func() {
+						state.CanvasOpen.Set(true)
+					},
 				)
 			})
 		}
 	})
-}
-
-func renderWidthSelector(t kit.Tokens, state *SessionState, actions ChatActions) {
-	renderPopoverSegmentedSelector(
-		t,
-		state,
-		"Transcript width",
-		chatWidthSegMatch{},
-		state.ContentWidth.Get,
-		func(id ContentWidth) {
-			state.ContentWidth.Set(id)
-			if actions != nil {
-				actions.UpdateSettings(state.FontScale.Peek(), id)
-			}
-		},
-		[]popoverSegmentedOption[ContentWidth]{
-			{ContentWidthDefault, "Comfortable", t.T(i18n.KeyChatComfortable), t.T(i18n.KeyChatComfortableReadingWidth)},
-			{ContentWidthWide, "Wide", t.T(i18n.KeyChatWide), t.T(i18n.KeyChatWideReadingWidth)},
-			{ContentWidthFull, "Full", t.T(i18n.KeyChatFull), t.T(i18n.KeyChatFullPaneWidth)},
-		},
-	)
-}
-
-type chatWidthSegMatch struct{}
-
-type chatExpandStepsSegMatch struct{}
-
-type chatExpandThinkingSegMatch struct{}
-
-type chatExpandOutputSegMatch struct{}
-
-type chatExpandDiffSegMatch struct{}
-
-func renderExpandHeightFieldSelector(
-	t kit.Tokens,
-	state *SessionState,
-	actions ChatActions,
-	a11yPrefix string,
-	matchKey any,
-	allowFull bool,
-	get func(ExpandHeights) ExpandHeight,
-	set func(*ExpandHeights, ExpandHeight),
-) {
-	opts := []popoverSegmentedOption[ExpandHeight]{
-		{ExpandHeightCompact, a11yPrefix + " small expand height", t.T(i18n.KeySettingsChatExpandCompact), t.T(i18n.KeyChatExpandCompactTip)},
-		{ExpandHeightLarge, a11yPrefix + " large expand height", t.T(i18n.KeySettingsChatExpandLarge), t.T(i18n.KeyChatExpandLargeTip)},
-	}
-	if allowFull {
-		opts = append(opts, popoverSegmentedOption[ExpandHeight]{
-			ExpandHeightFull, a11yPrefix + " full expand height", t.T(i18n.KeySettingsChatExpandFull), t.T(i18n.KeyChatExpandFullTip),
-		})
-	}
-	renderPopoverSegmentedSelector(
-		t,
-		state,
-		a11yPrefix+" expand height",
-		matchKey,
-		func() ExpandHeight {
-			norm := NormalizeExpandHeights(state.ExpandHeights.Get())
-			return get(norm)
-		},
-		func(id ExpandHeight) {
-			next := NormalizeExpandHeights(state.ExpandHeights.Peek())
-			set(&next, id)
-			next = NormalizeExpandHeights(next)
-			state.ExpandHeights.Set(next)
-			if actions != nil {
-				actions.SetExpandHeights(next)
-			}
-		},
-		opts,
-	)
 }
 
 func renderBotHomePill(t kit.Tokens, state *SessionState, containerWidth ui.Reader[float32]) {

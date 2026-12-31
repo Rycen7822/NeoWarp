@@ -826,9 +826,7 @@ type ChatActions interface {
 	OpenFile(path string, line int)
 	OpenFileExternal(path string)
 	RunInTerminal(code, language string)
-	SplitRight()
 	UpdateSettings(fontScale int, width ContentWidth)
-	SetExpandHeights(heights ExpandHeights)
 	SetPermissionMode(mode PermissionMode)
 	SetPlanMode(on bool)
 	SetModel(agentID, modelID, effort string, fast bool)
@@ -868,9 +866,7 @@ type CallbackActions struct {
 	OnOpenFile            func(path string, line int)
 	OnOpenFileExternal    func(path string)
 	OnRunInTerminal       func(code, language string)
-	OnSplitRight          func()
 	OnUpdateSettings      func(fontScale int, width ContentWidth)
-	OnSetExpandHeights    func(ExpandHeights)
 	OnSetPermissionMode   func(PermissionMode)
 	OnSetPlanMode         func(bool)
 	OnSetModel            func(agentID, modelID, effort string, fast bool)
@@ -948,21 +944,9 @@ func (a *CallbackActions) RunInTerminal(code, language string) {
 	}
 }
 
-func (a *CallbackActions) SplitRight() {
-	if a != nil && a.OnSplitRight != nil {
-		a.OnSplitRight()
-	}
-}
-
 func (a *CallbackActions) UpdateSettings(fontScale int, width ContentWidth) {
 	if a != nil && a.OnUpdateSettings != nil {
 		a.OnUpdateSettings(fontScale, width)
-	}
-}
-
-func (a *CallbackActions) SetExpandHeights(heights ExpandHeights) {
-	if a != nil && a.OnSetExpandHeights != nil {
-		a.OnSetExpandHeights(NormalizeExpandHeights(heights))
 	}
 }
 
@@ -1263,7 +1247,6 @@ type SessionState struct {
 	ModelsError             *ui.Signal[string]
 	ModelPickerOpen         *ui.Signal[bool]
 	PermPickerOpen          *ui.Signal[bool]
-	SettingsOpen            *ui.Signal[bool]
 	WorkerRosterOpen        *ui.Signal[bool]
 	SubagentSwitcherOpen    *ui.Signal[bool]
 	Notice                  *ui.Signal[string]
@@ -1424,7 +1407,6 @@ func NewSessionState(sessionID, title string) *SessionState {
 		ModelsError:             ui.NewSignal(""),
 		ModelPickerOpen:         ui.NewSignal(false),
 		PermPickerOpen:          ui.NewSignal(false),
-		SettingsOpen:            ui.NewSignal(false),
 		WorkerRosterOpen:        ui.NewSignal(false),
 		SubagentSwitcherOpen:    ui.NewSignal(false),
 		Notice:                  ui.NewSignal(""),
@@ -1588,7 +1570,6 @@ func (s *SessionState) ClosePopovers() bool {
 	for _, sig := range []*ui.Signal[bool]{
 		s.ModelPickerOpen,
 		s.PermPickerOpen,
-		s.SettingsOpen,
 		s.WorkerRosterOpen,
 	} {
 		if sig != nil && sig.Peek() {

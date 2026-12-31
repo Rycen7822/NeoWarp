@@ -1153,10 +1153,6 @@ func TestChatHostParitySendQueueSteerOptionsAttachmentsPickerAndShortcuts(t *tes
 		t.Fatalf("bot session did not apply bot folder/config: ws=%q perm=%q",
 			sh.chatSessionWorkspaceDir(botSess), botSess.PermissionMode.Peek())
 	}
-	botCB := sh.chatActionsFor(botSess, "").(*chatui.CallbackActions)
-	if botCB.OnSplitRight != nil {
-		t.Fatal("bot session must not wire OnSplitRight")
-	}
 
 	origTermSize := sh.Settings().TerminalFont.Size
 	sh.stepActiveFontSize(1, 5, false)
@@ -5564,41 +5560,41 @@ func TestChatHeaderSplitRightToggleAndCloseRestoreNormalChat(t *testing.T) {
 	}
 	tt.Frame()
 
-	if _, ok := tt.Find("Hand off to agent"); ok {
-		t.Fatal("Chat header must not expose removed Hand off to agent button")
+	if _, ok := tt.Find("Chat header"); ok {
+		t.Fatal("regular Chat tab must not render a top Chat header bar")
 	}
-	if _, ok := tt.Find("Continue in terminal"); ok {
-		t.Fatal("Chat header must not expose removed Continue in terminal button")
+	if _, ok := tt.Find("Split Right"); ok {
+		t.Fatal("regular Chat tab must not render removed Split Right button")
 	}
-	if err := tt.Click("Split Right"); err != nil {
-		t.Fatalf("click Split Right: %v", err)
+	if _, ok := tt.Find("Chat settings"); ok {
+		t.Fatal("regular Chat tab must not render removed Chat settings button")
+	}
+
+	if sh.OpenSplitChat("") == nil {
+		t.Fatal("OpenSplitChat returned nil")
 	}
 	tt.Frame()
 
 	if sh.ActiveChatTabID() != tabID {
-		t.Fatalf("Split Right must preserve active chat tab %q, got %q", tabID, sh.ActiveChatTabID())
+		t.Fatalf("OpenSplitChat must preserve active chat tab %q, got %q", tabID, sh.ActiveChatTabID())
 	}
 	if sh.Mode() != ModeSplit || sh.Inspector() != PaneChat || sh.SplitChatSession() == nil {
 		t.Fatalf("expected ModeSplit + PaneChat with split session; mode=%q insp=%q split=%v",
 			sh.Mode(), sh.Inspector(), sh.SplitChatSession() != nil)
 	}
+	if _, ok := tt.Find("Swap split panes"); !ok {
+		t.Fatal("expected Swap split panes button on right split chat pane header")
+	}
 	if _, ok := tt.Find("Close panel"); !ok {
-		t.Fatal("expected Close panel button on right split chat pane")
+		t.Fatal("expected Close panel button on right split chat pane header")
 	}
-
-	if err := tt.Click("Split Right"); err != nil {
-		t.Fatalf("second click Split Right to restore: %v", err)
-	}
-	tt.Frame()
-	if sh.ActiveChatTabID() != tabID || sh.Mode() == ModeSplit || sh.SplitChatSession() != nil {
-		t.Fatalf("toggling Split Right off must restore normal chat tab %q; active=%q mode=%q split=%v",
-			tabID, sh.ActiveChatTabID(), sh.Mode(), sh.SplitChatSession() != nil)
-	}
-
-	if err := tt.Click("Split Right"); err != nil {
-		t.Fatalf("re-open Split Right: %v", err)
+	if err := tt.Click("Swap split panes"); err != nil {
+		t.Fatalf("click Swap split panes on split chat: %v", err)
 	}
 	tt.Frame()
+	if !sh.SplitSwapped() {
+		t.Fatal("expected SplitSwapped=true after clicking Swap split panes on split chat")
+	}
 	if err := tt.Click("Close panel"); err != nil {
 		t.Fatalf("click Close panel on split chat: %v", err)
 	}

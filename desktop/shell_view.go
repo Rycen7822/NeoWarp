@@ -1155,7 +1155,13 @@ func (sh *Shell) renderInspectorPane(
 					}
 				case PaneChat:
 					if sh.wb != nil {
-						sh.renderSplitChatPane(tokens)
+						sh.renderClosableInspectorWithClose(
+							tokens,
+							sh.T(i18n.KeyChatTitle),
+							icons.Agent,
+							sh.CloseSplitChat,
+							func() { sh.renderSplitChatPane(tokens) },
+						)
 						return struct{}{}
 					}
 				case PaneBotHome:

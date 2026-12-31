@@ -700,7 +700,7 @@ func TestRecoveryBannerQueueContextRingAndClosePanel(t *testing.T) {
 	})
 
 	var resumedIDs []string
-	var sentAll, resumedQueue, closedPanel, swappedPanel bool
+	var sentAll, resumedQueue bool
 	actions := &CallbackActions{
 		OnResumeRecovery: func(ids []string) { resumedIDs = ids },
 		OnSendAllQueued:  func() { sentAll = true },
@@ -712,12 +712,13 @@ func TestRecoveryBannerQueueContextRingAndClosePanel(t *testing.T) {
 			Tokens:  testChatTokens(),
 			State:   state,
 			Actions: actions,
-			OnSwap:  func() { swappedPanel = true },
-			OnClose: func() { closedPanel = true },
 		})
 	}, 960, 760)
 	tt.Frame()
 
+	if _, ok := tt.Find("Chat header"); ok {
+		t.Fatal("regular ChatView must not render a top Chat header bar")
+	}
 	if !tt.HasText("2 chats interrupted before restart") || !tt.HasText("Paused: failed") {
 		t.Fatalf("expected recovery and queue pause chrome, texts=%v", tt.Texts())
 	}
@@ -738,18 +739,6 @@ func TestRecoveryBannerQueueContextRingAndClosePanel(t *testing.T) {
 	}
 	if !sentAll {
 		t.Fatal("expected SendAllQueued callback fired")
-	}
-	if err := tt.Click("Swap split panes"); err != nil {
-		t.Fatalf("click Swap split panes: %v", err)
-	}
-	if !swappedPanel {
-		t.Fatal("expected OnSwap callback fired")
-	}
-	if err := tt.Click("Close panel"); err != nil {
-		t.Fatalf("click Close panel: %v", err)
-	}
-	if !closedPanel {
-		t.Fatal("expected OnClose callback fired")
 	}
 	assertReactiveClean(t, tt)
 }
@@ -1131,27 +1120,21 @@ func TestOrcaChromelessChromeFindJumpAndRail(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
+	if _, ok := tt.Find("Chat header"); ok {
+		t.Fatal("regular ChatView must not render a top Chat header bar")
+	}
 	if _, ok := tt.Find("Toggle find in chat"); ok {
-		t.Fatal("chromeless header must not render Toggle find in chat button")
+		t.Fatal("chromeless chat must not render Toggle find in chat button")
 	}
 	if _, ok := tt.Find("Active agent codex"); ok {
-		t.Fatal("chromeless header must not render duplicate Active agent pill")
+		t.Fatal("chromeless chat must not render duplicate Active agent pill")
 	}
-	if hdr, ok := tt.Find("Chat settings"); !ok || hdr.W != kit.IconButtonCompact || hdr.H != kit.IconButtonCompact {
-		t.Fatalf("Chat settings rect = %+v (ok=%v), want %.0fx%.0f", hdr, ok, kit.IconButtonCompact, kit.IconButtonCompact)
+	if _, ok := tt.Find("Chat settings"); ok {
+		t.Fatal("chromeless chat must not render removed Chat settings button")
 	}
-	if err := tt.Click("Chat settings"); err != nil {
-		t.Fatalf("open Chat settings: %v", err)
+	if _, ok := tt.Find("Split Right"); ok {
+		t.Fatal("chromeless chat must not render removed Split Right button")
 	}
-	tt.Frame()
-	if !tt.HasText("Comfortable") || tt.HasText("Compact") {
-		t.Fatalf("expected Comfortable (not Compact) width label, texts=%v", tt.Texts())
-	}
-	if _, ok := tt.Find("Reset font scale"); !ok {
-		t.Fatal("expected Reset font scale button in settings popover")
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
 
 	railRect, ok := tt.Find("Message rail")
 	if !ok || railRect.W != 24 {
@@ -1422,17 +1405,9 @@ func TestChatViewZhCNLocalizationIgnoresEnglishTitle(t *testing.T) {
 	if !tt.HasText("Enter 发送 · @ 引用文件 · / 输入命令") || !tt.HasText("Codex · 默认") {
 		t.Fatalf("expected zh-CN empty state hints despite English title; texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Chat settings"); err != nil {
-		t.Fatalf("open Chat settings: %v", err)
+	if _, ok := tt.Find("Chat header"); ok {
+		t.Fatal("regular zh-CN ChatView must not render top Chat header bar")
 	}
-	tt.Frame()
-	for _, want := range []string{"字体缩放", "内容宽度", "舒适", "较宽", "满宽"} {
-		if !tt.HasText(want) {
-			t.Fatalf("expected zh-CN settings label %q; texts=%v", want, tt.Texts())
-		}
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
 
 	if err := tt.Click("Model selector"); err != nil {
 		t.Fatalf("open model picker: %v", err)

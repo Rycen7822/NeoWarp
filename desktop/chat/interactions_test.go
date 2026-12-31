@@ -800,21 +800,11 @@ func TestChatPopoversDismissFindAutoFocusPickerAndLightContrast(t *testing.T) {
 		t.Fatal("expected Escape to close permission picker")
 	}
 
-	if err := tt.Click("Chat settings"); err != nil {
-		t.Fatalf("open chat settings: %v", err)
+	if _, ok := tt.Find("Chat header"); ok {
+		t.Fatal("expected chromeless chat without top Chat header bar")
 	}
-	tt.Frame()
-	if !state.SettingsOpen.Peek() {
-		t.Fatal("expected chat settings open")
-	}
-	tt.ClickAt(ui.Point{X: 120, Y: 200})
-	tt.Frame()
-	if state.SettingsOpen.Peek() {
-		t.Fatal("expected click outside to close chat settings")
-	}
-
 	if _, ok := tt.Find("Toggle find in chat"); ok {
-		t.Fatal("expected chromeless header without Toggle find in chat button")
+		t.Fatal("expected chromeless chat without Toggle find in chat button")
 	}
 	if err := tt.Focus("Message input"); err != nil {
 		t.Fatalf("focus composer before Ctrl+F: %v", err)
@@ -901,7 +891,6 @@ func TestChatSizingContracts(t *testing.T) {
 			Tokens:  testChatTokens(),
 			State:   state,
 			Actions: actions,
-			OnClose: func() {},
 		})
 	}, 760, 720)
 	defer tt.Close()
@@ -919,8 +908,9 @@ func TestChatSizingContracts(t *testing.T) {
 		return r
 	}
 
-	assertMinBox("Chat settings", 24, 24)
-	assertMinBox("Close panel", 24, 24)
+	if _, ok := tt.Find("Chat header"); ok {
+		t.Fatal("regular ChatView must not render a top Chat header bar")
+	}
 	assertMinBox("Model selector", 40, 26)
 	assertMinBox("Previous match", 24, 24)
 	assertMinBox("Next match", 24, 24)
@@ -976,7 +966,7 @@ func TestChatM2ReasoningEffortSliderSendAndHoverIgnore(t *testing.T) {
 
 	tok := testChatTokens()
 	tt := ui.NewTester(func() {
-		ChatView(ChatViewProps{Tokens: tok, State: state, Actions: &CallbackActions{}, OnClose: func() {}})
+		ChatView(ChatViewProps{Tokens: tok, State: state, Actions: &CallbackActions{}})
 	}, 960, 720)
 	defer tt.Close()
 	tt.Frame()
@@ -1146,7 +1136,7 @@ func TestChatM1OverlaysSheetPromptAndLightboxAnimateCleanly(t *testing.T) {
 	})
 	tok := testChatTokens()
 	tt := ui.NewTester(func() {
-		ChatView(ChatViewProps{Tokens: tok, State: state, Actions: &CallbackActions{}, OnClose: func() {}})
+		ChatView(ChatViewProps{Tokens: tok, State: state, Actions: &CallbackActions{}})
 	}, 960, 720)
 	defer tt.Close()
 	tt.Frame()
@@ -1229,9 +1219,7 @@ func TestSolidBotHeaderLightboxOrderAndNarrowNoOverlap(t *testing.T) {
 	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Hello", false))
 
 	lightboxRegisteredBeforeRow := false
-	actions := &CallbackActions{
-		OnSplitRight: func() {},
-	}
+	actions := &CallbackActions{}
 	tt := ui.NewTester(func() {
 		ChatView(ChatViewProps{
 			Tokens:  testChatTokens(),
@@ -1267,13 +1255,13 @@ func TestSolidBotHeaderLightboxOrderAndNarrowNoOverlap(t *testing.T) {
 		t.Fatal("Bot chat header must hide Continue in terminal")
 	}
 	if _, ok := tt.Find("Split Right"); ok {
-		t.Fatal("Bot chat header must hide duplicate Split Right toggle")
+		t.Fatal("Bot chat header must not render removed Split Right toggle")
 	}
 	if _, ok := tt.Find("Hand off to agent"); ok {
 		t.Fatal("Chat header must not render removed Hand off to agent button")
 	}
-	if _, ok := tt.Find("Chat settings"); !ok {
-		t.Fatal("Bot chat header must keep Chat settings")
+	if _, ok := tt.Find("Chat settings"); ok {
+		t.Fatal("Bot chat header must not render removed Chat settings button")
 	}
 
 	tt.Resize(460, 900)
@@ -2833,17 +2821,14 @@ func TestCanvasOpenUsesChatColumnWidthForRailAndHeader(t *testing.T) {
 				Tokens:  testChatTokens(),
 				State:   state,
 				Actions: actions,
-				OnClose: func() {},
 			})
 		}, 500, 600)
 		defer tt.Close()
 		tt.Frame()
 
 		hdr, okH := tt.Find("Chat header")
-		gear, okG := tt.Find("Chat settings")
-		closeBtn, okC := tt.Find("Close panel")
-		if !okH || !okG || !okC {
-			t.Fatalf("missing header=%v gear=%v close=%v", okH, okG, okC)
+		if !okH {
+			t.Fatalf("missing Bot chat header")
 		}
 		if hdr.W > 220 {
 			t.Fatalf("expected chat header width <= 220 with Canvas open at W=500, got %.1f", hdr.W)
@@ -2851,8 +2836,6 @@ func TestCanvasOpenUsesChatColumnWidthForRailAndHeader(t *testing.T) {
 		if pill, okP := tt.Find("Toggle Bot Home"); okP {
 			t.Fatalf("expected Bot Home pill hidden when header width %.1f <= 220, got %+v", hdr.W, pill)
 		}
-		assertChatRectInside(t, "Chat settings", gear, hdr)
-		assertChatRectInside(t, "Close panel", closeBtn, hdr)
 
 		state.CloseCanvas()
 		tt.Frame()
@@ -5605,10 +5588,7 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 		state.AppendRow(r)
 	}
 
-	var gotSet ExpandHeights
-	actions := &CallbackActions{
-		OnSetExpandHeights: func(h ExpandHeights) { gotSet = h },
-	}
+	actions := &CallbackActions{}
 	tt := ui.NewTester(func() {
 		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
 	}, 900, 1400)
@@ -5642,32 +5622,9 @@ func TestChatExpandHeightModesControlLiveWorkRunAndToolOutputHeight(t *testing.T
 		t.Fatalf("full WorkRun height = %.1f, want unbounded > %.1f", fullH, largeH+80)
 	}
 
-	if err := tt.Click("Chat settings"); err != nil {
-		t.Fatalf("open chat settings popover: %v", err)
+	if got := NormalizeBoundedExpandHeight(ExpandHeightFull); got != ExpandHeightLarge {
+		t.Fatalf("NormalizeBoundedExpandHeight(full) = %q, want %q", got, ExpandHeightLarge)
 	}
-	tt.Frame()
-	if _, ok := tt.Find("Thinking full expand height"); ok {
-		t.Fatal("chat settings popover must not expose full unbounded option for thinking")
-	}
-	if err := tt.Click("Steps small expand height"); err != nil {
-		t.Fatalf("select Steps small expand height in popover: %v", err)
-	}
-	tt.Frame()
-	if state.ExpandHeights.Peek().Steps != ExpandHeightCompact || gotSet.Steps != ExpandHeightCompact ||
-		state.ExpandHeights.Peek().Thinking != ExpandHeightLarge {
-		t.Fatalf("popover steps expand height = (%+v, callback=%+v), want steps=compact thinking=large",
-			state.ExpandHeights.Peek(), gotSet)
-	}
-	if err := tt.Click("Thinking small expand height"); err != nil {
-		t.Fatalf("select Thinking small expand height in popover: %v", err)
-	}
-	tt.Frame()
-	if state.ExpandHeights.Peek().Thinking != ExpandHeightCompact || gotSet.Thinking != ExpandHeightCompact {
-		t.Fatalf("popover thinking expand height = (%+v, callback=%+v), want thinking=compact",
-			state.ExpandHeights.Peek(), gotSet)
-	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Frame()
 
 	single := NewSessionState("s-expand-single", "Expand Single")
 	single.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Run script", false))
