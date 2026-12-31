@@ -34,6 +34,27 @@ func ExtractToolInputDiff(
 	return ExtractToolInputDiffMap(toolName, fallbackPath, m)
 }
 
+// ExtractToolInputFilePath reads the first non-empty string field matching keys from a JSON object.
+func ExtractToolInputFilePath(raw json.RawMessage, keys ...string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(trimmed, &m) != nil || m == nil {
+		return ""
+	}
+	if len(keys) == 0 {
+		keys = []string{"file_path", "path", "filepath", "file", "notebook_path"}
+	}
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func toolInputLikelyHasDiff(toolName string, raw []byte) bool {
 	if isEditOrWriteToolName(toolName) {
 		return true

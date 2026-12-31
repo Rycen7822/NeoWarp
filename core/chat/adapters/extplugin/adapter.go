@@ -9,9 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1158,48 +1156,12 @@ func startPluginProcess(spec procspawn.LaunchSpec) (*procspawn.PipedProcess, *pr
 		return nil, nil, err
 	}
 	spec.JobOpts.Job = job
-	resolved, err := procspawn.ResolveLaunch(spec, runtime.GOOS)
+	piped, err := procspawn.StartPiped(nil, spec)
 	if err != nil {
 		_ = job.Close()
 		return nil, nil, err
 	}
-	if resolved.VerbatimCmdLine != "" {
-		piped, serr := procspawn.StartPiped(nil, spec)
-		if serr != nil {
-			_ = job.Close()
-			return nil, nil, serr
-		}
-		return piped, job, nil
-	}
-
-	cmd := exec.Command(resolved.Program, resolved.Args...)
-	procutil.HideWindow(cmd)
-	cmd.Dir = resolved.Dir
-	cmd.Env = resolved.Env
-	cmd.Stderr = spec.Stderr
-	stdinW, err := cmd.StdinPipe()
-	if err != nil {
-		_ = job.Close()
-		return nil, nil, err
-	}
-	stdoutR, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdinW.Close()
-		_ = job.Close()
-		return nil, nil, err
-	}
-	jp, err := procutil.StartInJob(cmd, spec.JobOpts)
-	if err != nil {
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
-		_ = job.Close()
-		return nil, nil, err
-	}
-	return &procspawn.PipedProcess{
-		Process: jp,
-		Stdin:   stdinW,
-		Stdout:  stdoutR,
-	}, job, nil
+	return piped, job, nil
 }
 
 func stopJobProcess(proc *procutil.JobProcess, job *procutil.Job, grace time.Duration) {
@@ -1257,12 +1219,7 @@ func nonNilContext(ctx context.Context) context.Context {
 	return context.Background()
 }
 
-func mapTransportErr(err error) error {
-	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
-		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
-	}
-	return err
-}
+func mapTransportErr(err error) error { return adapters.MapTransportErr(err) }
 
 func annotateStderr(err error, buf *limitedBuffer) error {
 	if err == nil || buf == nil {

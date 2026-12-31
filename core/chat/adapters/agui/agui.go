@@ -536,16 +536,7 @@ func marshalToolArguments(raw string) json.RawMessage {
 }
 
 func extractArgFilePath(raw json.RawMessage) string {
-	var m map[string]any
-	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
-		return ""
-	}
-	for _, k := range []string{"file_path", "path", "filepath"} {
-		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
-			return strings.TrimSpace(s)
-		}
-	}
-	return ""
+	return adapters.ExtractToolInputFilePath(raw, "file_path", "path", "filepath")
 }
 
 func (st *sseRunState) applyEvent(ev map[string]any) error {

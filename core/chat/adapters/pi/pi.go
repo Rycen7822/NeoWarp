@@ -543,10 +543,7 @@ func (s *Session) Command(ctx context.Context, cmdType string, fields map[string
 		return s.peer.SendRaw(msg)
 	})
 	if err != nil {
-		if errors.Is(err, jsonlrpc.ErrPeerClosed) {
-			return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
-		}
-		return err
+		return adapters.MapTransportErr(err)
 	}
 	return decodePiResponse(cmdType, resp, out)
 }
@@ -1478,16 +1475,8 @@ func (s *Session) handleRawLine(line []byte) bool {
 
 func extractPiToolInputDiff(toolName string, raw json.RawMessage) (filePath, diffPatch string, added, removed int) {
 	filePath, diffPatch, added, removed = adapters.ExtractToolInputDiff(toolName, "", raw)
-	if filePath == "" && len(bytes.TrimSpace(raw)) > 0 {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) == nil {
-			for _, k := range []string{"path", "file_path", "filepath", "file"} {
-				if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
-					filePath = strings.TrimSpace(s)
-					break
-				}
-			}
-		}
+	if filePath == "" {
+		filePath = adapters.ExtractToolInputFilePath(raw, "path", "file_path", "filepath", "file")
 	}
 	return filePath, diffPatch, added, removed
 }

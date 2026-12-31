@@ -814,10 +814,6 @@ func parseQuestionList(rawList []any) []PromptQuestion {
 	return out
 }
 
-func parseJSONSchemaQuestions(schema map[string]any) []PromptQuestion {
-	return parseJSONSchemaQuestionsOrdered(schema, nil)
-}
-
 func parseJSONSchemaQuestionsOrdered(schema map[string]any, keyOrder []string) []PromptQuestion {
 	props := fieldAs[map[string]any](schema, "properties")
 	if len(props) == 0 {

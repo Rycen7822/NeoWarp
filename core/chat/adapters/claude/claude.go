@@ -359,13 +359,6 @@ type claudeTaskTracker struct {
 	emittedTodo map[string]string
 }
 
-func (tr *claudeTaskTracker) reset() {
-	tr.order = nil
-	clear(tr.byID)
-	clear(tr.pending)
-	clear(tr.emittedTodo)
-}
-
 func (tr *claudeTaskTracker) snapshot() []adapters.PlanStep {
 	out := make([]adapters.PlanStep, 0, len(tr.order))
 	for _, id := range tr.order {
@@ -587,6 +580,7 @@ type Session struct {
 	titles            adapters.TitleTracker
 	pendingTitle      string
 	hasPendingTitle   bool
+	pendingTitleGen   uint64
 	mode              adapters.PermissionMode
 	planMode          bool
 	activeModel       string
@@ -692,23 +686,7 @@ func (a *Adapter) Open(ctx context.Context, cfg adapters.SessionConfig) (adapter
 }
 
 func probeClaudeCLIVersion(ctx context.Context, cmdName, wslDistro string) string {
-	return adapters.CachedCLIVersion(cmdName, wslDistro, func() string {
-		vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		var out bytes.Buffer
-		jp, err := procspawn.Start(vCtx, procspawn.LaunchSpec{
-			Program:   cmdName,
-			Args:      []string{"--version"},
-			WSLDistro: wslDistro,
-			Stdout:    &out,
-		})
-		if err != nil {
-			return ""
-		}
-		_ = jp.Wait()
-		_ = jp.Close()
-		return adapters.ExtractVersion(out.String())
-	})
+	return adapters.ProbeCLIVersion(ctx, cmdName, wslDistro)
 }
 
 func OpenWithStream(
@@ -859,12 +837,7 @@ func (s *Session) ControlRequest(ctx context.Context, subtype string, fields map
 	return decodeControlReply(subtype, rep)
 }
 
-func mapClaudeTransportErr(err error) error {
-	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
-		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
-	}
-	return err
-}
+func mapClaudeTransportErr(err error) error { return adapters.MapTransportErr(err) }
 
 func decodeControlReply(subtype string, rep controlReply) (json.RawMessage, error) {
 	if rep.Subtype == "error" || rep.Error != "" {
@@ -998,6 +971,8 @@ func (s *Session) SetTitle(_ context.Context, title string) error {
 	trimmed := strings.TrimSpace(title)
 	s.mu.Lock()
 	sid := strings.TrimSpace(s.sessionID)
+	s.pendingTitleGen++
+	gen := s.pendingTitleGen
 	if sid == "" {
 		s.pendingTitle = trimmed
 		s.hasPendingTitle = true
@@ -1009,8 +984,10 @@ func (s *Session) SetTitle(_ context.Context, title string) error {
 	err := WriteCustomTitle(s.cfg.CWD, s.cfg.AccountHome, sid, trimmed)
 	if errors.Is(err, os.ErrNotExist) {
 		s.mu.Lock()
-		s.pendingTitle = trimmed
-		s.hasPendingTitle = true
+		if s.pendingTitleGen == gen {
+			s.pendingTitle = trimmed
+			s.hasPendingTitle = true
+		}
 		s.mu.Unlock()
 		return nil
 	}
@@ -1018,8 +995,10 @@ func (s *Session) SetTitle(_ context.Context, title string) error {
 		return err
 	}
 	s.mu.Lock()
-	s.pendingTitle = ""
-	s.hasPendingTitle = false
+	if s.pendingTitleGen == gen {
+		s.pendingTitle = ""
+		s.hasPendingTitle = false
+	}
 	s.mu.Unlock()
 	s.titles.Set(trimmed)
 	return nil
@@ -1036,11 +1015,12 @@ func (s *Session) flushPendingTitleAsync() {
 	}
 	sid := strings.TrimSpace(s.sessionID)
 	title := s.pendingTitle
+	gen := s.pendingTitleGen
 	s.mu.Unlock()
 	go func() {
 		if WriteCustomTitle(s.cfg.CWD, s.cfg.AccountHome, sid, title) == nil {
 			s.mu.Lock()
-			matched := s.pendingTitle == title
+			matched := s.pendingTitleGen == gen
 			if matched {
 				s.pendingTitle = ""
 				s.hasPendingTitle = false
@@ -2338,19 +2318,7 @@ func nonEmptyClaudeJSON(raw json.RawMessage) json.RawMessage {
 }
 
 func extractClaudeFilePath(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
-		return ""
-	}
-	for _, key := range []string{"file_path", "path", "notebook_path"} {
-		if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
+	return adapters.ExtractToolInputFilePath(raw, "file_path", "path", "notebook_path")
 }
 
 func extractClaudeToolResultText(raw json.RawMessage) string {

@@ -499,14 +499,6 @@ func buildDiffFromACPBlocks(diffs []acpDiffContent) (filePath, patch string, add
 	return filePath, strings.Join(patches, "\n"), added, removed
 }
 
-func buildDiffFromToolInput(toolName, fallbackPath string, rawInput json.RawMessage) (filePath, patch string, added, removed int) {
-	return buildDiffFromToolInputMap(toolName, fallbackPath, parseRawInputMap(rawInput))
-}
-
-func buildDiffFromToolInputMap(toolName, fallbackPath string, m map[string]any) (filePath, patch string, added, removed int) {
-	return adapters.ExtractToolInputDiffMap(toolName, fallbackPath, m)
-}
-
 func buildUnifiedDiff(filePath, oldText, newText string, isNewFile bool) (patch string, added, removed int) {
 	return adapters.BuildUnifiedDiff(filePath, oldText, newText, isNewFile)
 }

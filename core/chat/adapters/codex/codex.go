@@ -866,12 +866,7 @@ func (s *Session) ListCommands(ctx context.Context) ([]adapters.SlashCommand, er
 	return cmds, err
 }
 
-func mapCodexTransportErr(err error) error {
-	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
-		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
-	}
-	return err
-}
+func mapCodexTransportErr(err error) error { return adapters.MapTransportErr(err) }
 
 // SetModel updates the model and reasoning effort used for subsequent turns.
 func (s *Session) SetModel(_ context.Context, model, effort string) error {

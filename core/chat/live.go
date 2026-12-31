@@ -798,30 +798,22 @@ func buildLiveTurnSnapshotLocked(
 				lifecycle:  lc,
 				durationMs: durMs,
 			})
-			items = append(items, chatjournal.WireItem{
-				ItemID:            ts.itemID,
-				Kind:              chatjournal.ItemKindToolCall,
-				Role:              "tool",
-				ProducerAgentID:   ts.producerAgentID,
-				ProducerParentRef: ts.producerParentRef,
-				TurnItemID:        turn.turnID,
-				LifecycleState:    lc,
-				OutputTruncated:   enc.outputTruncated,
-				Text:              ts.toolName,
-				OutputHead:        enc.previewOutput,
-				ToolName:          ts.toolName,
-				RawInput:          bytes.Clone(enc.rawInput),
-				RawOutput:         enc.rawOutput,
-				FilePath:          ts.filePath,
-				DiffPatch:         enc.diffPatch,
-				Added:             ts.added,
-				Removed:           ts.removed,
-				ExitCode:          exitCode,
-				IsError:           ts.isError,
-				DurationMs:        durMs,
-				CreatedAt:         chatjournal.FormatTime(ts.startedAt),
-				UpdatedAt:         chatjournal.FormatTime(ts.completedAt),
-			})
+			items = append(items, buildToolWireItem(toolWireMeta{
+				itemID:            ts.itemID,
+				turnID:            turn.turnID,
+				producerAgentID:   ts.producerAgentID,
+				producerParentRef: ts.producerParentRef,
+				toolName:          ts.toolName,
+				filePath:          ts.filePath,
+				added:             ts.added,
+				removed:           ts.removed,
+				exitCode:          exitCode,
+				isError:           ts.isError,
+				lifecycle:         lc,
+				durationMs:        durMs,
+				startedAt:         ts.startedAt,
+				completedAt:       ts.completedAt,
+			}, enc, true))
 		}
 	}
 	return chatjournal.WireEvent{
@@ -2535,15 +2527,6 @@ func (s *Service) persistMergedUsage(
 	return usageJSON
 }
 
-func (s *Service) persistMergedUsageStatus(
-	ctx context.Context,
-	sessionID string,
-	turn *liveTurnState,
-	merged adapters.TokenUsage,
-) (string, bool) {
-	return s.persistMergedUsageWithForce(ctx, sessionID, turn, merged, false)
-}
-
 const (
 	usageDBThrottleInterval     = 2 * time.Second
 	usageDBTotalTokenDelta      = 1024
@@ -3368,7 +3351,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if ev.Kind != adapters.EventToolEnd {
 		var streamPayload string
 		if isNewTool || ev.Kind == adapters.EventToolStart || hasStructuredUpdate || ev.IsError {
-			streamPayload = encodeToolPayload(toolPayloadInput{
+			streamPayload = encodeToolPayloadForWire(toolPayloadInput{
 				toolName:   toolName,
 				rawInput:   rawInput,
 				filePath:   filePath,
@@ -3379,7 +3362,7 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 				isError:    isErr,
 				lifecycle:  lifecycle,
 				durationMs: durMs,
-			})
+			}).payloadJSON
 		}
 		s.setStreamToolMeta(sessionID, epoch, itemID, streamItemMeta{
 			kind:              chatjournal.ItemKindToolCall,
@@ -3505,30 +3488,22 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
 		return
 	}
-	s.emitWireBatchAtClearGen(sessionID, epoch, turnClearGen, []chatjournal.WireItem{{
-		ItemID:            itemID,
-		Kind:              chatjournal.ItemKindToolCall,
-		Role:              "tool",
-		ProducerAgentID:   tsProdID,
-		ProducerParentRef: tsParentRef,
-		TurnItemID:        tid,
-		LifecycleState:    lifecycle,
-		OutputTruncated:   enc.outputTruncated,
-		Text:              toolName,
-		OutputHead:        enc.previewOutput,
-		ToolName:          toolName,
-		RawInput:          enc.rawInput,
-		RawOutput:         enc.rawOutput,
-		FilePath:          filePath,
-		DiffPatch:         enc.diffPatch,
-		Added:             added,
-		Removed:           removed,
-		ExitCode:          exitCode,
-		IsError:           isErr,
-		DurationMs:        durMs,
-		CreatedAt:         chatjournal.FormatTime(startedAt),
-		UpdatedAt:         chatjournal.FormatTime(completedAt),
-	}}, turnRunning)
+	s.emitWireBatchAtClearGen(sessionID, epoch, turnClearGen, []chatjournal.WireItem{buildToolWireItem(toolWireMeta{
+		itemID:            itemID,
+		turnID:            tid,
+		producerAgentID:   tsProdID,
+		producerParentRef: tsParentRef,
+		toolName:          toolName,
+		filePath:          filePath,
+		added:             added,
+		removed:           removed,
+		exitCode:          exitCode,
+		isError:           isErr,
+		lifecycle:         lifecycle,
+		durationMs:        durMs,
+		startedAt:         startedAt,
+		completedAt:       completedAt,
+	}, enc, false)}, turnRunning)
 }
 
 func (s *Service) completeLiveTurn(ctx context.Context, sessionID string, turn *liveTurnState) {
@@ -3834,30 +3809,22 @@ func (s *Service) finalizeLiveTurn(
 			})
 		}
 		if snap.wasOpen {
-			terminalWire = append(terminalWire, chatjournal.WireItem{
-				ItemID:            snap.itemID,
-				Kind:              chatjournal.ItemKindToolCall,
-				Role:              "tool",
-				ProducerAgentID:   snap.producerAgentID,
-				ProducerParentRef: snap.producerParentRef,
-				TurnItemID:        tid,
-				LifecycleState:    snap.lifecycle,
-				OutputTruncated:   enc.outputTruncated,
-				Text:              snap.toolName,
-				OutputHead:        enc.previewOutput,
-				ToolName:          snap.toolName,
-				RawInput:          enc.rawInput,
-				RawOutput:         enc.rawOutput,
-				FilePath:          snap.filePath,
-				DiffPatch:         enc.diffPatch,
-				Added:             snap.added,
-				Removed:           snap.removed,
-				ExitCode:          snap.exitCode,
-				IsError:           snap.isError,
-				DurationMs:        durMs,
-				CreatedAt:         chatjournal.FormatTime(snap.startedAt),
-				UpdatedAt:         chatjournal.FormatTime(snap.completedAt),
-			})
+			terminalWire = append(terminalWire, buildToolWireItem(toolWireMeta{
+				itemID:            snap.itemID,
+				turnID:            tid,
+				producerAgentID:   snap.producerAgentID,
+				producerParentRef: snap.producerParentRef,
+				toolName:          snap.toolName,
+				filePath:          snap.filePath,
+				added:             snap.added,
+				removed:           snap.removed,
+				exitCode:          snap.exitCode,
+				isError:           snap.isError,
+				lifecycle:         snap.lifecycle,
+				durationMs:        durMs,
+				startedAt:         snap.startedAt,
+				completedAt:       snap.completedAt,
+			}, enc, false))
 		}
 	}
 
@@ -4241,6 +4208,10 @@ func truncateToolOutputHeadTail(s string, headBytes, tailBytes int) string {
 }
 
 func sanitizeRawOutputValue(v any, keyHint string, depth int) (any, bool) {
+	return sanitizeToolJSONValue(v, keyHint, depth, maxInlineToolOutputBytes, toolPreviewHeadBytes, toolPreviewTailBytes)
+}
+
+func sanitizeToolJSONValue(v any, keyHint string, depth, maxBytes, headBytes, tailBytes int) (any, bool) {
 	if depth > 6 {
 		return v, false
 	}
@@ -4252,15 +4223,14 @@ func sanitizeRawOutputValue(v any, keyHint string, depth int) (any, bool) {
 			len(tv) > maxRawOutputBase64Bytes {
 			return "[omitted base64 payload]", true
 		}
-		if len(tv) > maxInlineToolOutputBytes {
-			return truncateToolOutputHeadTail(tv, toolPreviewHeadBytes, toolPreviewTailBytes), true
+		if len(tv) > maxBytes {
+			return truncateToolOutputHeadTail(tv, headBytes, tailBytes), true
 		}
 		return v, false
 	case []any:
 		changed := false
 		for i, elem := range tv {
-			nv, ch := sanitizeRawOutputValue(elem, "", depth+1)
-			if ch {
+			if nv, ch := sanitizeToolJSONValue(elem, "", depth+1, maxBytes, headBytes, tailBytes); ch {
 				tv[i] = nv
 				changed = true
 			}
@@ -4269,8 +4239,7 @@ func sanitizeRawOutputValue(v any, keyHint string, depth int) (any, bool) {
 	case map[string]any:
 		changed := false
 		for k, elem := range tv {
-			nv, ch := sanitizeRawOutputValue(elem, k, depth+1)
-			if ch {
+			if nv, ch := sanitizeToolJSONValue(elem, k, depth+1, maxBytes, headBytes, tailBytes); ch {
 				tv[k] = nv
 				changed = true
 			}
@@ -4441,7 +4410,7 @@ func compactRawToolInput(raw json.RawMessage) json.RawMessage {
 		}
 		return b
 	}
-	sanitized, changed := sanitizeToolInputValue(obj, "", 0)
+	sanitized, changed := sanitizeToolJSONValue(obj, "", 0, maxInlineToolInputBytes, toolInputPreviewHeadBytes, toolInputPreviewTailBytes)
 	if !changed {
 		return raw
 	}
@@ -4450,47 +4419,6 @@ func compactRawToolInput(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	return b
-}
-
-func sanitizeToolInputValue(v any, keyHint string, depth int) (any, bool) {
-	if depth > 6 {
-		return v, false
-	}
-	switch tv := v.(type) {
-	case string:
-		lowKey := strings.ToLower(keyHint)
-		if ((lowKey == "data" || lowKey == "base64" || lowKey == "image" || lowKey == "image_data") ||
-			(strings.HasPrefix(tv, "data:") && strings.Contains(tv[:min(len(tv), 64)], ";base64,"))) &&
-			len(tv) > maxRawOutputBase64Bytes {
-			return "[omitted base64 payload]", true
-		}
-		if len(tv) > maxInlineToolInputBytes {
-			return truncateToolOutputHeadTail(tv, toolInputPreviewHeadBytes, toolInputPreviewTailBytes), true
-		}
-		return v, false
-	case []any:
-		changed := false
-		for i, elem := range tv {
-			nv, ch := sanitizeToolInputValue(elem, "", depth+1)
-			if ch {
-				tv[i] = nv
-				changed = true
-			}
-		}
-		return tv, changed
-	case map[string]any:
-		changed := false
-		for k, elem := range tv {
-			nv, ch := sanitizeToolInputValue(elem, k, depth+1)
-			if ch {
-				tv[k] = nv
-				changed = true
-			}
-		}
-		return tv, changed
-	default:
-		return v, false
-	}
 }
 
 func compactToolDiffPatch(diff string) string {
@@ -4583,8 +4511,52 @@ func encodeToolPayloadCommon(in toolPayloadInput, compressBlob bool) encodedTool
 	}
 }
 
-func encodeToolPayload(in toolPayloadInput) string {
-	return encodeToolPayloadForWire(in).payloadJSON
+type toolWireMeta struct {
+	itemID            string
+	turnID            string
+	producerAgentID   string
+	producerParentRef string
+	toolName          string
+	filePath          string
+	added             int
+	removed           int
+	exitCode          *int
+	isError           bool
+	lifecycle         string
+	durationMs        int64
+	startedAt         time.Time
+	completedAt       time.Time
+}
+
+func buildToolWireItem(meta toolWireMeta, enc encodedToolPayload, cloneRawInput bool) chatjournal.WireItem {
+	rawIn := enc.rawInput
+	if cloneRawInput {
+		rawIn = bytes.Clone(rawIn)
+	}
+	return chatjournal.WireItem{
+		ItemID:            meta.itemID,
+		Kind:              chatjournal.ItemKindToolCall,
+		Role:              "tool",
+		ProducerAgentID:   meta.producerAgentID,
+		ProducerParentRef: meta.producerParentRef,
+		TurnItemID:        meta.turnID,
+		LifecycleState:    meta.lifecycle,
+		OutputTruncated:   enc.outputTruncated,
+		Text:              meta.toolName,
+		OutputHead:        enc.previewOutput,
+		ToolName:          meta.toolName,
+		RawInput:          rawIn,
+		RawOutput:         enc.rawOutput,
+		FilePath:          meta.filePath,
+		DiffPatch:         enc.diffPatch,
+		Added:             meta.added,
+		Removed:           meta.removed,
+		ExitCode:          meta.exitCode,
+		IsError:           meta.isError,
+		DurationMs:        meta.durationMs,
+		CreatedAt:         chatjournal.FormatTime(meta.startedAt),
+		UpdatedAt:         chatjournal.FormatTime(meta.completedAt),
+	}
 }
 
 func (s *Service) clearActiveTurnState(ctx context.Context, sessionID string) error {
@@ -4594,10 +4566,6 @@ func (s *Service) clearActiveTurnState(ctx context.Context, sessionID string) er
 		chatjournal.FormatTime(time.Now().UTC()), sessionID,
 	)
 	return err
-}
-
-func (s *Service) clearActiveTurnStateForTurn(ctx context.Context, sessionID, turnID string) error {
-	return s.clearActiveTurnStateAndFlushUsage(ctx, sessionID, turnID, "")
 }
 
 func (s *Service) clearActiveTurnStateAndFlushUsage(ctx context.Context, sessionID, turnID, usageJSON string) error {

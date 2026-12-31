@@ -859,33 +859,14 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		if res.Outcome == delivery.AdmissionImmediate {
 			if res.SteerTurnItemID == "" && targetAgent != "" &&
 				CanonicalProvider(targetAgent) != CanonicalProvider(sess.ProviderKind) {
-				sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
-					SessionID:              sess.ID,
-					TargetProvider:         targetAgent,
-					TargetModel:            strings.TrimSpace(req.Model),
-					RequestedPermission:    res.EffectiveMode,
-					TargetSupportsApproval: targetSupportsApproval,
-					ExcludeSubmissionMsgID: msgID,
-				})
+				var serr error
+				sess, state, dividerWire, detachedLive, serr = s.applyHarnessSwitchLocked(
+					ctx, sess, state, targetAgent, strings.TrimSpace(req.Model),
+					res.EffectiveMode, targetSupportsApproval, msgID, true,
+				)
 				if serr != nil {
 					s.setSubmissionDispatchState(ctx, sess.ID, state.Epoch, msgID, "rejected")
 					return serr
-				}
-				dividerWire = buildHarnessSwitchDividerWire(sw)
-				_, _ = s.delivery.AutoResumeUsageLimitOnAgentSwitch(
-					ctx, sess.ID, sw.FromProvider, sw.ToProvider, state.LastSequence,
-				)
-				opts := s.loadSessionOptions(ctx, sess.ID)
-				opts.Model = strings.TrimSpace(req.Model)
-				opts.Effort = ""
-				opts.Fast = false
-				_ = s.saveSessionOptions(ctx, sess.ID, opts)
-				detachedLive = s.detachLiveSession(sess.ID, false)
-				if refreshed, gerr := s.journal.GetSession(ctx, sess.ID); gerr == nil {
-					sess = refreshed
-				}
-				if updatedState, gerr := s.journal.GetState(ctx, sess.ID); gerr == nil {
-					state = updatedState
 				}
 			}
 			opts := s.loadSessionOptions(ctx, sess.ID)
@@ -911,31 +892,12 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 			if userTurnID == "" {
 				userTurnID = "turn-" + msgID
 			}
-			nextSeq := state.LastSequence + 1
-			if err := s.journal.UpsertItem(ctx, chatjournal.Item{
-				SessionID:      sess.ID,
-				Epoch:          state.Epoch,
-				ItemID:         msgID,
-				Ordinal:        nextSeq,
-				Revision:       1,
-				Sequence:       nextSeq,
-				TurnItemID:     userTurnID,
-				Kind:           chatjournal.ItemKindMessage,
-				Role:           "user",
-				LifecycleState: "completed",
-				PayloadJSON:    payloadJSON,
-			}); err != nil {
-				return err
-			}
-			userWire = &chatjournal.WireItem{
-				ItemID:         msgID,
-				Kind:           chatjournal.ItemKindMessage,
-				Role:           "user",
-				TurnItemID:     userTurnID,
-				LifecycleState: "completed",
-				Text:           req.Text,
-				PayloadJSON:    payloadJSON,
-				CreatedAt:      chatjournal.FormatTime(time.Now().UTC()),
+			var uerr error
+			userWire, uerr = s.persistUserMessageLocked(
+				ctx, sess.ID, state.Epoch, msgID, state.LastSequence+1, userTurnID, req.Text, payloadJSON,
+			)
+			if uerr != nil {
+				return uerr
 			}
 			if s.liveAdaptersEnabled() {
 				turnRunning = true
@@ -963,25 +925,14 @@ func (s *Service) Send(ctx context.Context, req SendRequest) (SendResult, error)
 		}
 		return nil
 	})
-	if detachedLive != nil {
-		_ = detachedLive.Close(ctx)
-	}
 	if err != nil {
+		if detachedLive != nil {
+			_ = detachedLive.Close(ctx)
+		}
 		return SendResult{}, err
 	}
-	if dividerWire != nil || userWire != nil {
-		wires := make([]chatjournal.WireItem, 0, 2)
-		if dividerWire != nil {
-			wires = append(wires, *dividerWire)
-		}
-		if userWire != nil {
-			wires = append(wires, *userWire)
-		}
-		s.emitWireBatch(out.SessionID, out.Epoch, wires, out.TurnRunning)
-	}
-	if dispatch != nil {
-		s.startLiveDispatch(*dispatch)
-	} else if out.Admission.Outcome == delivery.AdmissionQueued && s.liveAdaptersEnabled() &&
+	s.flushCommittedDispatch(ctx, out.SessionID, out.Epoch, out.TurnRunning, detachedLive, dividerWire, userWire, dispatch)
+	if dispatch == nil && out.Admission.Outcome == delivery.AdmissionQueued && s.liveAdaptersEnabled() &&
 		!s.isTurnRunning(out.SessionID) && !s.hasActiveDispatch(out.SessionID) {
 		if st, serr := s.journal.GetState(ctx, out.SessionID); serr == nil &&
 			(strings.TrimSpace(st.ActiveTurnItemID) != "" || s.isOwnedByAnotherLiveProcess(ctx, out.SessionID)) {
@@ -1630,31 +1581,12 @@ func (s *Service) SteerQueuedCard(ctx context.Context, req SteerQueuedCardReques
 		}
 		text, atts := extractQueuePayload(res.Card.PayloadJSON)
 		model, effort, fast, planMode := s.resolveDispatchOptions(ctx, sess.ID, state.InteractionMode, res.Card.OptionsJSON)
-		nextSeq := state.LastSequence + 1
-		if err := s.journal.UpsertItem(ctx, chatjournal.Item{
-			SessionID:      sess.ID,
-			Epoch:          epoch,
-			ItemID:         res.Card.MessageID,
-			Ordinal:        nextSeq,
-			Revision:       1,
-			Sequence:       nextSeq,
-			TurnItemID:     res.SteerTurnItemID,
-			Kind:           chatjournal.ItemKindMessage,
-			Role:           "user",
-			LifecycleState: "completed",
-			PayloadJSON:    res.Card.PayloadJSON,
-		}); err != nil {
-			return err
-		}
-		userWire = &chatjournal.WireItem{
-			ItemID:         res.Card.MessageID,
-			Kind:           chatjournal.ItemKindMessage,
-			Role:           "user",
-			TurnItemID:     res.SteerTurnItemID,
-			LifecycleState: "completed",
-			Text:           text,
-			PayloadJSON:    res.Card.PayloadJSON,
-			CreatedAt:      chatjournal.FormatTime(time.Now().UTC()),
+		var uerr error
+		userWire, uerr = s.persistUserMessageLocked(
+			ctx, sess.ID, epoch, res.Card.MessageID, state.LastSequence+1, res.SteerTurnItemID, text, res.Card.PayloadJSON,
+		)
+		if uerr != nil {
+			return uerr
 		}
 		dispatch = &liveDispatchInput{
 			Session:        sess,
@@ -1683,12 +1615,7 @@ func (s *Service) SteerQueuedCard(ctx context.Context, req SteerQueuedCardReques
 	if err != nil {
 		return SteerQueuedCardResult{}, err
 	}
-	if userWire != nil {
-		s.emitWireBatch(out.SessionID, out.Epoch, []chatjournal.WireItem{*userWire}, true)
-	}
-	if dispatch != nil {
-		s.startLiveDispatch(*dispatch)
-	}
+	s.flushCommittedDispatch(ctx, out.SessionID, out.Epoch, true, nil, nil, userWire, dispatch)
 	return out, nil
 }
 
@@ -1760,24 +1687,11 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 		targetAgent := strings.TrimSpace(cardTargetAgent)
 		if res.SteeredTurnItemID == "" && targetAgent != "" &&
 			CanonicalProvider(targetAgent) != CanonicalProvider(sess.ProviderKind) {
-			if sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
-				SessionID:              sess.ID,
-				TargetProvider:         targetAgent,
-				RequestedPermission:    effPerm,
-				TargetSupportsApproval: AgentSupportsApproval(targetAgent),
-				ExcludeSubmissionMsgID: res.SubmissionMessageID,
-			}); serr == nil {
-				dividerWire = buildHarnessSwitchDividerWire(sw)
-				opts := s.loadSessionOptions(ctx, sess.ID)
-				opts.Model = ""
-				opts.Effort = ""
-				opts.Fast = false
-				_ = s.saveSessionOptions(ctx, sess.ID, opts)
-				detachedLive = s.detachLiveSession(sess.ID, false)
-				if refreshed, gerr := s.journal.GetSession(ctx, sess.ID); gerr == nil {
-					sess = refreshed
-				}
-				updatedState, _ = s.journal.GetState(ctx, sess.ID)
+			if nextSess, nextState, div, det, serr := s.applyHarnessSwitchLocked(
+				ctx, sess, updatedState, targetAgent, "", effPerm,
+				AgentSupportsApproval(targetAgent), res.SubmissionMessageID, false,
+			); serr == nil {
+				sess, updatedState, dividerWire, detachedLive = nextSess, nextState, div, det
 			}
 		}
 		model, effort, fast, planMode := s.resolveDispatchOptions(ctx, sess.ID, updatedState.InteractionMode, cardOpts)
@@ -1785,30 +1699,9 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 		if turnID == "" {
 			turnID = "turn-" + res.SubmissionMessageID
 		}
-		nextSeq := updatedState.LastSequence + 1
-		_ = s.journal.UpsertItem(ctx, chatjournal.Item{
-			SessionID:      sess.ID,
-			Epoch:          epoch,
-			ItemID:         res.SubmissionMessageID,
-			Ordinal:        nextSeq,
-			Revision:       1,
-			Sequence:       nextSeq,
-			TurnItemID:     turnID,
-			Kind:           chatjournal.ItemKindMessage,
-			Role:           "user",
-			LifecycleState: "completed",
-			PayloadJSON:    cardPayload,
-		})
-		userWire = &chatjournal.WireItem{
-			ItemID:         res.SubmissionMessageID,
-			Kind:           chatjournal.ItemKindMessage,
-			Role:           "user",
-			TurnItemID:     turnID,
-			LifecycleState: "completed",
-			Text:           text,
-			PayloadJSON:    cardPayload,
-			CreatedAt:      chatjournal.FormatTime(time.Now().UTC()),
-		}
+		userWire, _ = s.persistUserMessageLocked(
+			ctx, sess.ID, epoch, res.SubmissionMessageID, updatedState.LastSequence+1, turnID, text, cardPayload,
+		)
 		dispatch = &liveDispatchInput{
 			Session:        sess,
 			Epoch:          epoch,
@@ -1824,25 +1717,13 @@ func (s *Service) SendAllQueue(ctx context.Context, req SendAllQueueRequest) (de
 		}
 		return nil
 	})
-	if detachedLive != nil {
-		_ = detachedLive.Close(ctx)
-	}
 	if err != nil {
+		if detachedLive != nil {
+			_ = detachedLive.Close(ctx)
+		}
 		return delivery.SendAllResult{}, err
 	}
-	if dividerWire != nil || userWire != nil {
-		wires := make([]chatjournal.WireItem, 0, 2)
-		if dividerWire != nil {
-			wires = append(wires, *dividerWire)
-		}
-		if userWire != nil {
-			wires = append(wires, *userWire)
-		}
-		s.emitWireBatch(req.SessionID, resolvedEpoch, wires, true)
-	}
-	if dispatch != nil {
-		s.startLiveDispatch(*dispatch)
-	}
+	s.flushCommittedDispatch(ctx, req.SessionID, resolvedEpoch, true, detachedLive, dividerWire, userWire, dispatch)
 	return res, nil
 }
 
@@ -2112,23 +1993,11 @@ func (s *Service) tryDrainNextQueuedWithUnregister(
 			return nil
 		}
 		if card.TargetAgent != "" && CanonicalProvider(card.TargetAgent) != CanonicalProvider(sess.ProviderKind) {
-			if sw, serr := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
-				SessionID:              sessionID,
-				TargetProvider:         card.TargetAgent,
-				RequestedPermission:    effPerm,
-				TargetSupportsApproval: AgentSupportsApproval(card.TargetAgent),
-				ExcludeSubmissionMsgID: card.MessageID,
-			}); serr == nil {
-				dividerWire = buildHarnessSwitchDividerWire(sw)
-				opts := s.loadSessionOptions(ctx, sessionID)
-				opts.Model = ""
-				opts.Effort = ""
-				opts.Fast = false
-				_ = s.saveSessionOptions(ctx, sessionID, opts)
-				detachedLive = s.detachLiveSession(sessionID, false)
-				if refreshed, gerr := s.journal.GetSession(ctx, sessionID); gerr == nil {
-					sess = refreshed
-				}
+			if nextSess, nextState, div, det, serr := s.applyHarnessSwitchLocked(
+				ctx, sess, state, card.TargetAgent, "", effPerm,
+				AgentSupportsApproval(card.TargetAgent), card.MessageID, false,
+			); serr == nil {
+				sess, state, dividerWire, detachedLive = nextSess, nextState, div, det
 			}
 		}
 		text, atts := extractQueuePayload(card.PayloadJSON)
@@ -2139,30 +2008,9 @@ func (s *Service) tryDrainNextQueuedWithUnregister(
 		model, effort, fast, planMode := s.resolveDispatchOptions(ctx, sessionID, state.InteractionMode, card.OptionsJSON)
 		turnID := "turn-" + card.MessageID
 		updatedState, _ := s.journal.GetState(ctx, sessionID)
-		nextSeq := updatedState.LastSequence + 1
-		_ = s.journal.UpsertItem(ctx, chatjournal.Item{
-			SessionID:      sessionID,
-			Epoch:          epoch,
-			ItemID:         card.MessageID,
-			Ordinal:        nextSeq,
-			Revision:       1,
-			Sequence:       nextSeq,
-			TurnItemID:     turnID,
-			Kind:           chatjournal.ItemKindMessage,
-			Role:           "user",
-			LifecycleState: "completed",
-			PayloadJSON:    cardPayload,
-		})
-		userWire = &chatjournal.WireItem{
-			ItemID:         card.MessageID,
-			Kind:           chatjournal.ItemKindMessage,
-			Role:           "user",
-			TurnItemID:     turnID,
-			LifecycleState: "completed",
-			Text:           text,
-			PayloadJSON:    cardPayload,
-			CreatedAt:      chatjournal.FormatTime(time.Now().UTC()),
-		}
+		userWire, _ = s.persistUserMessageLocked(
+			ctx, sessionID, epoch, card.MessageID, updatedState.LastSequence+1, turnID, text, cardPayload,
+		)
 		dispatch = &liveDispatchInput{
 			Session:        sess,
 			Epoch:          epoch,
@@ -2177,7 +2025,92 @@ func (s *Service) tryDrainNextQueuedWithUnregister(
 		}
 		return nil
 	})
+	s.flushCommittedDispatch(ctx, sessionID, resolvedEpoch, true, detachedLive, dividerWire, userWire, dispatch)
+}
 
+func (s *Service) applyHarnessSwitchLocked(
+	ctx context.Context,
+	sess chatjournal.Session,
+	state chatjournal.State,
+	targetAgent, targetModel string,
+	effectiveMode delivery.PermissionMode,
+	targetSupportsApproval bool,
+	excludeMsgID string,
+	autoResumeUsageLimit bool,
+) (chatjournal.Session, chatjournal.State, *chatjournal.WireItem, adapters.LiveSession, error) {
+	sw, err := handoff.PrepareHarnessSwitch(ctx, s.db, nil, handoff.HarnessSwitchRequest{
+		SessionID:              sess.ID,
+		TargetProvider:         targetAgent,
+		TargetModel:            targetModel,
+		RequestedPermission:    effectiveMode,
+		TargetSupportsApproval: targetSupportsApproval,
+		ExcludeSubmissionMsgID: excludeMsgID,
+	})
+	if err != nil {
+		return sess, state, nil, nil, err
+	}
+	divider := buildHarnessSwitchDividerWire(sw)
+	if autoResumeUsageLimit {
+		_, _ = s.delivery.AutoResumeUsageLimitOnAgentSwitch(
+			ctx, sess.ID, sw.FromProvider, sw.ToProvider, state.LastSequence,
+		)
+	}
+	opts := s.loadSessionOptions(ctx, sess.ID)
+	opts.Model = targetModel
+	opts.Effort = ""
+	opts.Fast = false
+	_ = s.saveSessionOptions(ctx, sess.ID, opts)
+	detached := s.detachLiveSession(sess.ID, false)
+	if refreshed, gerr := s.journal.GetSession(ctx, sess.ID); gerr == nil {
+		sess = refreshed
+	}
+	if updatedState, gerr := s.journal.GetState(ctx, sess.ID); gerr == nil {
+		state = updatedState
+	}
+	return sess, state, divider, detached, nil
+}
+
+func (s *Service) persistUserMessageLocked(
+	ctx context.Context,
+	sessionID, epoch, msgID string,
+	seq int64,
+	turnID, text, payloadJSON string,
+) (*chatjournal.WireItem, error) {
+	if err := s.journal.UpsertItem(ctx, chatjournal.Item{
+		SessionID:      sessionID,
+		Epoch:          epoch,
+		ItemID:         msgID,
+		Ordinal:        seq,
+		Revision:       1,
+		Sequence:       seq,
+		TurnItemID:     turnID,
+		Kind:           chatjournal.ItemKindMessage,
+		Role:           "user",
+		LifecycleState: "completed",
+		PayloadJSON:    payloadJSON,
+	}); err != nil {
+		return nil, err
+	}
+	return &chatjournal.WireItem{
+		ItemID:         msgID,
+		Kind:           chatjournal.ItemKindMessage,
+		Role:           "user",
+		TurnItemID:     turnID,
+		LifecycleState: "completed",
+		Text:           text,
+		PayloadJSON:    payloadJSON,
+		CreatedAt:      chatjournal.FormatTime(time.Now().UTC()),
+	}, nil
+}
+
+func (s *Service) flushCommittedDispatch(
+	ctx context.Context,
+	sessionID, epoch string,
+	turnRunning bool,
+	detachedLive adapters.LiveSession,
+	dividerWire, userWire *chatjournal.WireItem,
+	dispatch *liveDispatchInput,
+) {
 	if detachedLive != nil {
 		_ = detachedLive.Close(ctx)
 	}
@@ -2189,7 +2122,7 @@ func (s *Service) tryDrainNextQueuedWithUnregister(
 		if userWire != nil {
 			wires = append(wires, *userWire)
 		}
-		s.emitWireBatch(sessionID, resolvedEpoch, wires, true)
+		s.emitWireBatch(sessionID, epoch, wires, turnRunning)
 	}
 	if dispatch != nil {
 		s.startLiveDispatch(*dispatch)

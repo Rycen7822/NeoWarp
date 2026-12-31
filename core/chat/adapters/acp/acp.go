@@ -2003,7 +2003,7 @@ func (s *Session) handleToolUpdate(u acpUpdatePayload, parsed acpParsedContent) 
 
 	diffPath, diffPatch, added, removed := buildDiffFromACPBlocks(parsed.Diffs)
 	if diffPatch == "" {
-		diffPath, diffPatch, added, removed = buildDiffFromToolInputMap(toolName, filePath, inputMap)
+		diffPath, diffPatch, added, removed = adapters.ExtractToolInputDiffMap(toolName, filePath, inputMap)
 	}
 	if diffPatch == "" && len(rawOut) > 0 && !isErr {
 		outPath, outPatch, outAdd, outRem := adapters.ExtractToolOutputDiff(filePath, rawOut)
@@ -2197,8 +2197,8 @@ func pickAllowOnceOption(params json.RawMessage) string {
 }
 
 func classifyACPError(err error) error {
-	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
-		return fmt.Errorf("%w: %w", adapters.ErrTransportClosed, err)
+	if mapped := adapters.MapTransportErr(err); errors.Is(mapped, adapters.ErrTransportClosed) {
+		return mapped
 	}
 	var rpcErr *jsonlrpc.RPCError
 	if errors.As(err, &rpcErr) && rpcErr.Code == CodeAuthRequired {

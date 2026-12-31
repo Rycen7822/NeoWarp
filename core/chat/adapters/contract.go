@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -18,11 +19,21 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
+	"github.com/Rycen7822/NeoWarp/core/chat/procspawn"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 var ErrTransportClosed = errors.New("adapters: transport closed")
+
+// MapTransportErr wraps jsonlrpc.ErrPeerClosed with ErrTransportClosed for uniform disconnect detection.
+func MapTransportErr(err error) error {
+	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
+		return fmt.Errorf("%w: %w", ErrTransportClosed, err)
+	}
+	return err
+}
 
 // ErrTitleSyncUnsupported indicates the live adapter/provider does not support remote title updates.
 var ErrTitleSyncUnsupported = errors.New("adapters: session title sync unsupported")
@@ -737,4 +748,25 @@ func CachedCLIVersion(cmdName, wslDistro string, probeFn func() string) string {
 		cliVersionMu.Unlock()
 	}
 	return ver
+}
+
+// ProbeCLIVersion runs `<cmdName> --version` with a 5s timeout and caches the parsed version.
+func ProbeCLIVersion(ctx context.Context, cmdName, wslDistro string) string {
+	return CachedCLIVersion(cmdName, wslDistro, func() string {
+		vCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var out bytes.Buffer
+		jp, err := procspawn.Start(vCtx, procspawn.LaunchSpec{
+			Program:   cmdName,
+			Args:      []string{"--version"},
+			WSLDistro: wslDistro,
+			Stdout:    &out,
+		})
+		if err != nil {
+			return ""
+		}
+		_ = jp.Wait()
+		_ = jp.Close()
+		return ExtractVersion(out.String())
+	})
 }
