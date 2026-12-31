@@ -147,6 +147,7 @@ func (st *PanelState) ApplySnapshot(snap swarmcore.Snapshot) {
 	if st == nil {
 		return
 	}
+	swarmAvatars.syncRosterIdentities(snap)
 	st.Snapshot.Set(snap)
 	if st.GraphLive != nil && st.GraphLive.Peek() {
 		st.GraphSeq.Set(snap.TotalPosts)

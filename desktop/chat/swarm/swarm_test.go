@@ -3,6 +3,7 @@ package swarm
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -838,6 +839,159 @@ func TestBloubMatrixAvatarIdentityStatesAndAutoCycling(t *testing.T) {
 	if len(cache.sprites) != 0 || len(cache.actors) != 0 {
 		t.Fatalf("expected avatarCache cleared after last context GC, got sprites=%d actors=%d",
 			len(cache.sprites), len(cache.actors))
+	}
+}
+
+func TestSwarmBatchAvatarDiversityAndStability(t *testing.T) {
+	cache := &avatarCache{
+		actors:     make(map[string]*avatarActor),
+		sprites:    make(map[spriteKey]*spriteSlot),
+		identities: make(map[string]avatarIdentity),
+	}
+
+	members := []swarmcore.Member{
+		{Name: "coordinator", Group: swarmcore.GroupCoordinator, SpawnStepIndex: 0},
+		{Name: "perf-chat-diff", Group: swarmcore.GroupActive, SpawnStepIndex: 1},
+		{Name: "perf-core-daemon", Group: swarmcore.GroupActive, SpawnStepIndex: 2},
+		{Name: "perf-factory", Group: swarmcore.GroupActive, SpawnStepIndex: 3},
+		{Name: "perf-shell-win", Group: swarmcore.GroupActive, SpawnStepIndex: 4},
+		{Name: "perf-swarm-icons", Group: swarmcore.GroupActive, SpawnStepIndex: 5},
+		{Name: "monitor", Group: swarmcore.GroupStandingBy, SpawnStepIndex: 6},
+		{Name: "verifier-perf", Group: swarmcore.GroupActive, SpawnStepIndex: 7},
+	}
+	for i := 0; i < 20; i++ {
+		members = append(members, swarmcore.Member{
+			Name:           fmt.Sprintf("retired-%d", i),
+			Group:          swarmcore.GroupRetired,
+			Killed:         true,
+			SpawnStepIndex: i + 1,
+		})
+	}
+
+	preAv := resolveAvatarState(members[1])
+	cache.renderSprite(members[1].Name, preAv, 40, 80, true, 1000, false)
+
+	snap := swarmcore.Snapshot{
+		HasSwarm: true,
+		Revision: 1,
+		SwarmID:  "swarm-diversity-alpha",
+		Members:  members,
+	}
+	cache.syncRosterIdentities(snap)
+
+	liveShapes := make(map[bloub.ShapeID]bool)
+	liveColors := make(map[bloub.ColorID]bool)
+	liveColorFams := make(map[int]bool)
+	liveShapeFams := make(map[int]bool)
+	initialAssigned := make(map[string]avatarIdentity, 8)
+	for _, m := range members[:8] {
+		key := normalizeMemberKey(m.Name)
+		id, ok := cache.identities[key]
+		if !ok {
+			t.Fatalf("missing assigned identity for %q", key)
+		}
+		initialAssigned[key] = id
+		liveShapes[id.shape] = true
+		liveColors[id.color] = true
+		liveColorFams[colorPerceptualFamily(id.color)] = true
+		liveShapeFams[shapePerceptualFamily(id.shape)] = true
+	}
+	if len(liveShapes) != 8 {
+		t.Fatalf("expected 8 distinct shapes for 8 live members, got %d", len(liveShapes))
+	}
+	if len(liveColors) != 8 {
+		t.Fatalf("expected 8 distinct colors for 8 live members, got %d", len(liveColors))
+	}
+	if len(liveColorFams) != numColorFamilies {
+		t.Fatalf("expected all %d perceptual hue families represented across 8 live members, got %d",
+			numColorFamilies, len(liveColorFams))
+	}
+	if len(liveShapeFams) != numShapeFamilies {
+		t.Fatalf("expected all %d perceptual silhouette families represented across 8 live members, got %d",
+			numShapeFamilies, len(liveShapeFams))
+	}
+
+	fbSh, fbCol := memberIdentity(members[1].Name)
+	assigned := initialAssigned[normalizeMemberKey(members[1].Name)]
+	if (assigned.shape != fbSh || assigned.color != fbCol) && cache.actors[normalizeMemberKey(members[1].Name)] != nil {
+		t.Fatal("expected pre-existing actor with stale fallback identity to be invalidated on roster sync")
+	}
+
+	snap2 := snap
+	snap2.Revision = 2
+	snap2.Members = append(slices.Clone(members),
+		swarmcore.Member{Name: "verifier-perf-2", Group: swarmcore.GroupActive, SpawnStepIndex: 8},
+		swarmcore.Member{Name: "helper-a", Group: swarmcore.GroupActive, SpawnStepIndex: 9},
+		swarmcore.Member{Name: "helper-b", Group: swarmcore.GroupActive, SpawnStepIndex: 10},
+	)
+	cache.syncRosterIdentities(snap2)
+
+	for key, want := range initialAssigned {
+		if got := cache.identities[key]; got != want {
+			t.Fatalf("existing member %q identity drifted on roster growth: %+v -> %+v", key, want, got)
+		}
+	}
+	all11Colors := make(map[bloub.ColorID]bool)
+	all11Shapes := make(map[bloub.ShapeID]bool)
+	for _, m := range snap2.Members {
+		if isMemberRetired(m) {
+			continue
+		}
+		id := cache.identities[normalizeMemberKey(m.Name)]
+		all11Colors[id.color] = true
+		all11Shapes[id.shape] = true
+	}
+	if len(all11Colors) != len(bloub.AllColors) || len(all11Shapes) != 11 {
+		t.Fatalf("expected 11/11 unique colors & shapes for 11 live members, got colors=%d shapes=%d",
+			len(all11Colors), len(all11Shapes))
+	}
+
+	snap3 := snap2
+	snap3.Revision = 3
+	snap3.Members = append(slices.Clone(snap2.Members),
+		swarmcore.Member{Name: "helper-c", Group: swarmcore.GroupActive, SpawnStepIndex: 11},
+		swarmcore.Member{Name: "helper-d", Group: swarmcore.GroupActive, SpawnStepIndex: 12},
+		swarmcore.Member{Name: "helper-e", Group: swarmcore.GroupActive, SpawnStepIndex: 13},
+	)
+	cache.syncRosterIdentities(snap3)
+	all14Shapes := make(map[bloub.ShapeID]bool)
+	type scPair struct {
+		sh  bloub.ShapeID
+		col bloub.ColorID
+	}
+	all14Pairs := make(map[scPair]bool)
+	for _, m := range snap3.Members {
+		if isMemberRetired(m) {
+			continue
+		}
+		id := cache.identities[normalizeMemberKey(m.Name)]
+		all14Shapes[id.shape] = true
+		all14Pairs[scPair{id.shape, id.color}] = true
+	}
+	if len(all14Shapes) != len(bloub.AllShapeIDs) || len(all14Pairs) != 14 {
+		t.Fatalf("expected 14/14 unique shapes & pairs for 14 live members, got shapes=%d pairs=%d",
+			len(all14Shapes), len(all14Pairs))
+	}
+
+	otherCache := &avatarCache{
+		actors:     make(map[string]*avatarActor),
+		sprites:    make(map[spriteKey]*spriteSlot),
+		identities: make(map[string]avatarIdentity),
+	}
+	otherSnap := snap
+	otherSnap.SwarmID = "swarm-diversity-beta"
+	otherCache.syncRosterIdentities(otherSnap)
+	diffs := 0
+	for _, m := range members[:8] {
+		key := normalizeMemberKey(m.Name)
+		a := cache.identities[key]
+		b := otherCache.identities[key]
+		if a.shape != b.shape || a.color != b.color {
+			diffs++
+		}
+	}
+	if diffs < 4 {
+		t.Fatalf("expected different swarms to randomize assignments, only %d/8 differed", diffs)
 	}
 }
 

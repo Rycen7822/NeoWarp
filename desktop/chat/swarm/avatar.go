@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -132,7 +133,238 @@ func memberIdentity(name string) (bloub.ShapeID, bloub.ColorID) {
 		bloub.AllColors[int(h2%uint64(len(bloub.AllColors)))].ID
 }
 
+type avatarIdentity struct {
+	swarmKey string
+	shape    bloub.ShapeID
+	color    bloub.ColorID
+}
+
+const (
+	numColorFamilies = 7
+	numShapeFamilies = 5
+)
+
+var (
+	avatarShapeIndex = func() map[bloub.ShapeID]int {
+		m := make(map[bloub.ShapeID]int, len(bloub.AllShapeIDs))
+		for i, id := range bloub.AllShapeIDs {
+			m[id] = i
+		}
+		return m
+	}()
+	avatarColorIndex = func() map[bloub.ColorID]int {
+		m := make(map[bloub.ColorID]int, len(bloub.AllColors))
+		for i, c := range bloub.AllColors {
+			m[c.ID] = i
+		}
+		return m
+	}()
+	avatarColorFamilyByIdx = func() []int {
+		out := make([]int, len(bloub.AllColors))
+		for i, c := range bloub.AllColors {
+			out[i] = colorPerceptualFamily(c.ID)
+		}
+		return out
+	}()
+	avatarShapeFamilyByIdx = func() []int {
+		out := make([]int, len(bloub.AllShapeIDs))
+		for i, id := range bloub.AllShapeIDs {
+			out[i] = shapePerceptualFamily(id)
+		}
+		return out
+	}()
+)
+
+func colorPerceptualFamily(id bloub.ColorID) int {
+	switch id {
+	case bloub.ColorBlue:
+		return 0
+	case bloub.ColorTurquoise:
+		return 1
+	case bloub.ColorGreen:
+		return 2
+	case bloub.ColorPurple:
+		return 3
+	case bloub.ColorPink, bloub.ColorRed:
+		return 4
+	case bloub.ColorOrange, bloub.ColorAmber, bloub.ColorBrown:
+		return 5
+	default:
+		return 6
+	}
+}
+
+func shapePerceptualFamily(id bloub.ShapeID) int {
+	switch id {
+	case bloub.ShapeCircle, bloub.ShapeSquircle, bloub.ShapePebble, bloub.ShapeCapsule:
+		return 0
+	case bloub.ShapeDiamond, bloub.ShapeTriangle, bloub.ShapeHexagon, bloub.ShapePentagon:
+		return 1
+	case bloub.ShapeSpark, bloub.ShapeFlower:
+		return 2
+	case bloub.ShapeCloud, bloub.ShapeOctopus:
+		return 3
+	default:
+		return 4
+	}
+}
+
+type diversityTracker struct {
+	pairCount     []int
+	colorCount    []int
+	colorFamCount [numColorFamilies]int
+	shapeCount    []int
+	shapeFamCount [numShapeFamilies]int
+	prevColorFam  int
+	prevShapeFam  int
+}
+
+func newDiversityTracker() diversityTracker {
+	nShapes := len(bloub.AllShapeIDs)
+	nColors := len(bloub.AllColors)
+	return diversityTracker{
+		pairCount:    make([]int, nShapes*nColors),
+		colorCount:   make([]int, nColors),
+		shapeCount:   make([]int, nShapes),
+		prevColorFam: -1,
+		prevShapeFam: -1,
+	}
+}
+
+func (d diversityTracker) clone() diversityTracker {
+	out := d
+	out.pairCount = slices.Clone(d.pairCount)
+	out.colorCount = slices.Clone(d.colorCount)
+	out.shapeCount = slices.Clone(d.shapeCount)
+	return out
+}
+
+func (d *diversityTracker) record(shape bloub.ShapeID, color bloub.ColorID) {
+	si, okS := avatarShapeIndex[shape]
+	ci, okC := avatarColorIndex[color]
+	if !okS || !okC {
+		return
+	}
+	nColors := len(bloub.AllColors)
+	d.pairCount[si*nColors+ci]++
+	d.colorCount[ci]++
+	cf := avatarColorFamilyByIdx[ci]
+	d.colorFamCount[cf]++
+	d.shapeCount[si]++
+	sf := avatarShapeFamilyByIdx[si]
+	d.shapeFamCount[sf]++
+	d.prevColorFam = cf
+	d.prevShapeFam = sf
+}
+
+type diversityRank struct {
+	pairCount     int
+	colorCount    int
+	shapeCount    int
+	colorFamCount int
+	shapeFamCount int
+	adjacentPen   int
+	tie           uint64
+}
+
+func diversityRankLess(a, b diversityRank) bool {
+	if a.pairCount != b.pairCount {
+		return a.pairCount < b.pairCount
+	}
+	if a.colorCount != b.colorCount {
+		return a.colorCount < b.colorCount
+	}
+	if a.shapeCount != b.shapeCount {
+		return a.shapeCount < b.shapeCount
+	}
+	if a.colorFamCount != b.colorFamCount {
+		return a.colorFamCount < b.colorFamCount
+	}
+	if a.shapeFamCount != b.shapeFamCount {
+		return a.shapeFamCount < b.shapeFamCount
+	}
+	if a.adjacentPen != b.adjacentPen {
+		return a.adjacentPen < b.adjacentPen
+	}
+	return a.tie < b.tie
+}
+
+func pickDiverseIdentity(d *diversityTracker, batchSeed uint64, key string) (bloub.ShapeID, bloub.ColorID) {
+	nShapes := len(bloub.AllShapeIDs)
+	nColors := len(bloub.AllColors)
+	memSeed := splitMix64(batchSeed ^ hashMemberName64(key) ^ 0x517cc1b727220a95)
+	bestS, bestC := 0, 0
+	hasBest := false
+	var bestRank diversityRank
+	for si := 0; si < nShapes; si++ {
+		sf := avatarShapeFamilyByIdx[si]
+		sAdj := 0
+		if sf == d.prevShapeFam {
+			sAdj = 1
+		}
+		for ci := 0; ci < nColors; ci++ {
+			cf := avatarColorFamilyByIdx[ci]
+			adj := sAdj
+			if cf == d.prevColorFam {
+				adj += 2
+			}
+			cand := diversityRank{
+				pairCount:     d.pairCount[si*nColors+ci],
+				colorCount:    d.colorCount[ci],
+				shapeCount:    d.shapeCount[si],
+				colorFamCount: d.colorFamCount[cf],
+				shapeFamCount: d.shapeFamCount[sf],
+				adjacentPen:   adj,
+				tie:           splitMix64(memSeed ^ uint64(si)*0x9e3779b97f4a7c15 ^ uint64(ci)*0xbf58476d1ce4e5b9),
+			}
+			if !hasBest || diversityRankLess(cand, bestRank) {
+				hasBest = true
+				bestRank = cand
+				bestS, bestC = si, ci
+			}
+		}
+	}
+	sh, col := bloub.AllShapeIDs[bestS], bloub.AllColors[bestC].ID
+	d.record(sh, col)
+	return sh, col
+}
+
+func swarmSeedKey(snap swarmcore.Snapshot) string {
+	if id := strings.TrimSpace(snap.SwarmID); id != "" {
+		return id
+	}
+	title := strings.TrimSpace(snap.Title)
+	created := strings.TrimSpace(snap.CreatedAt)
+	if title != "" || created != "" {
+		return title + "|" + created
+	}
+	return "default"
+}
+
+type rosterAssignMember struct {
+	key        string
+	coord      bool
+	spawnIndex int
+}
+
+func compareRosterAssignMember(a, b rosterAssignMember) int {
+	if a.coord != b.coord {
+		if a.coord {
+			return -1
+		}
+		return 1
+	}
+	if a.spawnIndex != b.spawnIndex {
+		if a.spawnIndex < b.spawnIndex {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a.key, b.key)
+}
+
 type avatarActor struct {
+	shape         bloub.ShapeID
 	color         bloub.ColorID
 	engine        *bloub.Engine
 	rng           uint64
@@ -145,6 +377,17 @@ type avatarActor struct {
 
 func newAvatarActor(name string, initialState bloub.StateID, nowSec float64, nowMS int64) *avatarActor {
 	shape, color := memberIdentity(name)
+	return newAvatarActorWithIdentity(name, shape, color, initialState, nowSec, nowMS)
+}
+
+func newAvatarActorWithIdentity(
+	name string,
+	shape bloub.ShapeID,
+	color bloub.ColorID,
+	initialState bloub.StateID,
+	nowSec float64,
+	nowMS int64,
+) *avatarActor {
 	seed := splitMix64(hashMemberName64(name) ^ 0x94d049bb133111eb)
 	idleOffset := (float64(seed&0xffff)/65535.0)*1.2 - 0.6
 	initExpr := bloub.ExprNatural
@@ -152,6 +395,7 @@ func newAvatarActor(name string, initialState bloub.StateID, nowSec float64, now
 		initExpr = bloub.ExprDrowsy
 	}
 	return &avatarActor{
+		shape:       shape,
 		color:       color,
 		engine:      bloub.NewEngine(shape, initExpr, initialState, nowSec, idleOffset),
 		rng:         seed,
@@ -254,17 +498,109 @@ type spriteSlot struct {
 }
 
 type avatarCache struct {
-	mu           sync.Mutex
-	actors       map[string]*avatarActor
-	sprites      map[spriteKey]*spriteSlot
-	ctxs         map[weak.Pointer[ui.Context]]struct{}
-	activePanels atomic.Int32
+	mu            sync.Mutex
+	actors        map[string]*avatarActor
+	sprites       map[spriteKey]*spriteSlot
+	identities    map[string]avatarIdentity
+	lastSwarmKey  string
+	lastRosterRev uint64
+	lastRosterLen int
+	ctxs          map[weak.Pointer[ui.Context]]struct{}
+	activePanels  atomic.Int32
 }
 
 var swarmAvatars = &avatarCache{
-	actors:  make(map[string]*avatarActor),
-	sprites: make(map[spriteKey]*spriteSlot),
-	ctxs:    make(map[weak.Pointer[ui.Context]]struct{}),
+	actors:     make(map[string]*avatarActor),
+	sprites:    make(map[spriteKey]*spriteSlot),
+	identities: make(map[string]avatarIdentity),
+	ctxs:       make(map[weak.Pointer[ui.Context]]struct{}),
+}
+
+func (c *avatarCache) invalidateMemberLocked(key string) {
+	delete(c.actors, key)
+	for sk := range c.sprites {
+		if sk.member == key {
+			delete(c.sprites, sk)
+		}
+	}
+}
+
+func (c *avatarCache) resolveIdentityLocked(key string) (bloub.ShapeID, bloub.ColorID) {
+	if id, ok := c.identities[key]; ok {
+		return id.shape, id.color
+	}
+	return memberIdentity(key)
+}
+
+func (c *avatarCache) syncRosterIdentities(snap swarmcore.Snapshot) {
+	if len(snap.Members) == 0 {
+		return
+	}
+	swarmKey := swarmSeedKey(snap)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if swarmKey == c.lastSwarmKey && snap.Revision != 0 &&
+		snap.Revision == c.lastRosterRev && len(snap.Members) == c.lastRosterLen {
+		return
+	}
+	if c.identities == nil {
+		c.identities = make(map[string]avatarIdentity, len(snap.Members))
+	} else if swarmKey != c.lastSwarmKey && len(c.identities) > 128 {
+		clear(c.identities)
+	}
+
+	seen := make(map[string]bool, len(snap.Members))
+	live := make([]rosterAssignMember, 0, len(snap.Members))
+	retired := make([]rosterAssignMember, 0, len(snap.Members))
+	for _, m := range snap.Members {
+		key := normalizeMemberKey(m.Name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		entry := rosterAssignMember{
+			key:        key,
+			coord:      m.Group == swarmcore.GroupCoordinator,
+			spawnIndex: m.SpawnStepIndex,
+		}
+		if isMemberRetired(m) {
+			retired = append(retired, entry)
+		} else {
+			live = append(live, entry)
+		}
+	}
+	slices.SortFunc(live, compareRosterAssignMember)
+	slices.SortFunc(retired, compareRosterAssignMember)
+
+	batchSeed := hashMemberName64(swarmKey)
+	liveTracker := newDiversityTracker()
+	assignCohort := func(cohort []rosterAssignMember, tr *diversityTracker) {
+		unassigned := make([]rosterAssignMember, 0, len(cohort))
+		for _, m := range cohort {
+			if prev, ok := c.identities[m.key]; ok && prev.swarmKey == swarmKey {
+				tr.record(prev.shape, prev.color)
+				continue
+			}
+			unassigned = append(unassigned, m)
+		}
+		for _, m := range unassigned {
+			sh, col := pickDiverseIdentity(tr, batchSeed, m.key)
+			c.identities[m.key] = avatarIdentity{swarmKey: swarmKey, shape: sh, color: col}
+			if act := c.actors[m.key]; act != nil && (act.shape != sh || act.color != col) {
+				c.invalidateMemberLocked(m.key)
+			}
+		}
+	}
+
+	assignCohort(live, &liveTracker)
+	allTracker := liveTracker.clone()
+	assignCohort(retired, &allTracker)
+
+	c.lastSwarmKey = swarmKey
+	c.lastRosterRev = snap.Revision
+	c.lastRosterLen = len(snap.Members)
 }
 
 func cleanupSwarmAvatarsForContext(wp weak.Pointer[ui.Context]) {
@@ -298,6 +634,10 @@ func (c *avatarCache) onContextGC(wp weak.Pointer[ui.Context], nowMS int64) {
 	if len(c.ctxs) == 0 && c.activePanels.Load() <= 0 {
 		clear(c.sprites)
 		clear(c.actors)
+		clear(c.identities)
+		c.lastSwarmKey = ""
+		c.lastRosterRev = 0
+		c.lastRosterLen = 0
 		c.mu.Unlock()
 		bloub.ClearChassisCache()
 		return
@@ -471,7 +811,8 @@ func (c *avatarCache) renderSpritePaused(
 		if len(c.actors) >= maxCachedActors {
 			evictOldest(c.actors, func(v *avatarActor) int64 { return v.lastTouchMS })
 		}
-		actor = newAvatarActor(key, av.state, nowSec, nowMS)
+		shape, color := c.resolveIdentityLocked(key)
+		actor = newAvatarActorWithIdentity(key, shape, color, av.state, nowSec, nowMS)
 		c.actors[key] = actor
 	}
 	actor.lastTouchMS = nowMS
