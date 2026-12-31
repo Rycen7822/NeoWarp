@@ -381,7 +381,11 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				return
 			}
 			if strings.HasPrefix(tab.ID, chatTabPrefix) {
-				icons.Render(icons.Agent, tabIcon)
+				iconName := tab.Icon
+				if iconName == "" {
+					iconName = icons.Agent
+				}
+				icons.Render(iconName, tabIcon)
 				return
 			}
 			icons.Render(icons.Terminal, tabIcon)
@@ -959,9 +963,19 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		if isBotChatSessionID(c.SessionID) && glabel == "" {
 			glabel = sh.botNameForSessionID(c.SessionID)
 		}
+		agentID := ""
+		if sh.wb != nil && sh.wb.ade != nil {
+			if sess := sh.wb.ade.ChatSession(c.SessionID); sess != nil && sess.AgentID != nil {
+				agentID = sess.AgentID.Get()
+			}
+		}
+		if strings.TrimSpace(agentID) == "" {
+			agentID = sh.Settings().EffectiveChatDefaultAgent()
+		}
 		addItem(kit.TabItem{
 			ID:         c.ID,
 			Title:      c.Title,
+			Icon:       chatHarnessIconName(agentID),
 			Closable:   true,
 			GroupID:    gid,
 			GroupLabel: glabel,
@@ -1015,6 +1029,27 @@ func (sh *Shell) fallbackTabTitle(idx int, cwd string) string {
 		return clean
 	}
 	return fmt.Sprintf("%s %d", sh.tr.T(i18n.KeyTabsUntitled), idx+1)
+}
+
+func chatHarnessIconName(agent string) string {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "codex":
+		return icons.ProviderCodex
+	case "pi":
+		return icons.ProviderPi
+	case "claude":
+		return icons.ProviderClaude
+	case "agy", "antigravity":
+		return icons.ProviderAntigravity
+	case "opencode":
+		return icons.CodeFile
+	case "hermes":
+		return icons.ProviderHermes
+	case "agui":
+		return icons.Globe
+	default:
+		return icons.Agent
+	}
 }
 
 func isGenericShellTitle(title string) bool {

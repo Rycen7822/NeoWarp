@@ -25,6 +25,7 @@ import (
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/preview"
 	"github.com/Rycen7822/NeoWarp/desktop/review"
@@ -3931,4 +3932,59 @@ func swapBtnY(t *testing.T, tt *ui.Tester) float32 {
 		t.Fatal("Swap split panes button not found")
 	}
 	return r.Y
+}
+
+func TestChatTabTitleBarIconTracksHarness(t *testing.T) {
+	loadGhosttyForTest(t)
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	tabID := sh.OpenChatTab("Harness Tab")
+	sess := sh.ChatSessionForTab(tabID)
+	if sess == nil {
+		t.Fatal("expected chat session for tab")
+	}
+
+	cases := []struct {
+		agent string
+		want  string
+	}{
+		{"antigravity", icons.ProviderAntigravity},
+		{"agy", icons.ProviderAntigravity},
+		{"claude", icons.ProviderClaude},
+		{"pi", icons.ProviderPi},
+		{"codex", icons.ProviderCodex},
+		{"hermes", icons.ProviderHermes},
+		{"opencode", icons.CodeFile},
+		{"agui", icons.Globe},
+	}
+	for _, tc := range cases {
+		sess.AgentID.Set(tc.agent)
+		tt.Frame()
+		var gotIcon string
+		ui.Untrack(func() struct{} {
+			for _, it := range sh.titleBarTabs() {
+				if it.ID == tabID {
+					gotIcon = it.Icon
+					break
+				}
+			}
+			return struct{}{}
+		})
+		if gotIcon != tc.want {
+			t.Fatalf("chat tab icon for agent %q = %q, want %q", tc.agent, gotIcon, tc.want)
+		}
+	}
+	assertReactiveClean(t, tt)
 }
