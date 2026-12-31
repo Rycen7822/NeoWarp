@@ -1310,3 +1310,46 @@ func TestFlatDiffSeparatorOptionCHidesFirstHeaderAndFormatsOmittedLines(t *testi
 		})
 	}
 }
+
+func TestParseUnifiedPatchForDisplayHandlesTrimmedAndTruncatedHunks(t *testing.T) {
+	validWithTrailingBlank := "--- a/pkg/engine.go\n+++ b/pkg/engine.go\n" +
+		"@@ -10,3 +10,3 @@\n lineA\n-old1\n+new1\n lineB\n" +
+		"@@ -40,4 +40,4 @@\n ctx1\n-old2\n+new2\n }\n "
+
+	trimmed := strings.TrimSpace(validWithTrailingBlank)
+	if _, err := editor.ParsePatch(trimmed); err == nil {
+		t.Fatal("expected strict editor.ParsePatch to fail on trimmed trailing blank context line")
+	}
+	fpTrim, ok := ParseUnifiedPatchForDisplay("pkg/engine.go", trimmed)
+	if !ok || len(fpTrim.Hunks) != 2 {
+		t.Fatalf("ParseUnifiedPatchForDisplay(trimmed) = (%+v, %v), want 2 hunks", fpTrim, ok)
+	}
+	if fpTrim.Hunks[1].OldStart != 40 || fpTrim.Hunks[1].NewStart != 40 {
+		t.Fatalf("trimmed hunk[1] starts = (-%d,+%d), want (-40,+40)", fpTrim.Hunks[1].OldStart, fpTrim.Hunks[1].NewStart)
+	}
+
+	truncated := "--- a/docs/plan.md\n+++ b/docs/plan.md\n" +
+		"@@ -1,5 +1,5 @@\n a\n-b\n+c\n... [41224 bytes truncated] ...\n-x\n+y\n z\n"
+	fpTrunc, ok := ParseUnifiedPatchForDisplay("docs/plan.md", truncated)
+	if !ok || len(fpTrunc.Hunks) != 2 {
+		t.Fatalf("ParseUnifiedPatchForDisplay(truncated) = (%+v, %v), want 2 hunks", fpTrunc, ok)
+	}
+	if !strings.Contains(fpTrunc.Hunks[1].Section, "41224 bytes truncated") {
+		t.Fatalf("expected truncation marker preserved as hunk section, got %q", fpTrunc.Hunks[1].Section)
+	}
+
+	tks := testDarkTokens()
+	ds := buildDeclarativeDiffState(viewsv1.DiffSpec{Path: "pkg/engine.go", UnifiedDiff: trimmed}, tks)
+	if ds == nil {
+		t.Fatal("expected non-nil DiffState for trimmed multi-hunk patch")
+	}
+	tt := ui.NewTester(func() {
+		editor.DiffView(ds).Style(s.Width(s.Fill))
+	}, 640, 400)
+	defer tt.Close()
+	tt.Frame()
+	if tt.HasText("--- a/pkg/engine.go") {
+		t.Fatalf("trimmed patch fell back to raw text instead of DiffView, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
+}

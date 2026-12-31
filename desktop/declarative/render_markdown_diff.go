@@ -405,23 +405,12 @@ func buildDeclarativeDiffState(spec viewsv1.DiffSpec, tokens kit.Tokens) *editor
 	}
 	applyDiffTheme(ds, tokens)
 
-	if files, err := editor.ParsePatch(spec.UnifiedDiff); err == nil && len(files) > 0 {
-		fp := files[0]
-		if fp.NewName == "" && spec.Path != "" {
-			fp.NewName = spec.Path
-		}
-		if fp.OldName == "" && spec.Path != "" {
-			fp.OldName = spec.Path
-		}
-		ds.SetPatch(fp)
-		return ds
+	fp, ok := ParseUnifiedPatchForDisplay(spec.Path, spec.UnifiedDiff)
+	if !ok {
+		return nil
 	}
-
-	if fp, ok := parseMinimalUnifiedPatch(spec.Path, spec.UnifiedDiff); ok {
-		ds.SetPatch(fp)
-		return ds
-	}
-	return nil
+	ds.SetPatch(fp)
+	return ds
 }
 
 func applyDiffTheme(ds *editor.DiffState, tokens kit.Tokens) {
@@ -585,64 +574,149 @@ func RenderFlatDiffSeparator(tokens kit.Tokens) func(sep ui.Element, ds *editor.
 	}
 }
 
-func parseMinimalUnifiedPatch(path, unified string) (editor.FilePatch, bool) {
-	fp := editor.FilePatch{OldName: path, NewName: path}
-	var lines []string
-	oldStart, newStart := 1, 1
-	oldCount, newCount := 0, 0
-
-	for _, raw := range strings.Split(unified, "\n") {
-		line := strings.TrimSuffix(raw, "\r")
-		if strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "diff --git ") {
-			continue
-		}
-		if strings.HasPrefix(line, "@@ ") {
-			if os, ns, ok := parseSimpleHunkStarts(line); ok {
-				oldStart, newStart = os, ns
+// ParseUnifiedPatchForDisplay parses unified diffs strictly first, falling back to a
+// resilient multi-hunk parser for trimmed or truncated patches so DiffView always renders.
+func ParseUnifiedPatchForDisplay(filePath, patch string) (editor.FilePatch, bool) {
+	if strings.TrimSpace(patch) == "" {
+		return editor.FilePatch{}, false
+	}
+	if files, err := editor.ParsePatch(patch); err == nil && len(files) > 0 {
+		fp := files[0]
+		if len(files) > 1 {
+			total := 0
+			for _, f := range files {
+				total += len(f.Hunks)
 			}
+			merged := make([]editor.PatchHunk, 0, total)
+			for _, f := range files {
+				merged = append(merged, f.Hunks...)
+			}
+			fp.Hunks = merged
+		}
+		if len(fp.Hunks) > 0 {
+			if fp.NewName == "" {
+				fp.NewName = filePath
+			}
+			if fp.OldName == "" {
+				fp.OldName = filePath
+			}
+			return fp, true
+		}
+	}
+	return parseLenientUnifiedPatch(filePath, patch)
+}
+
+func parseLenientUnifiedPatch(path, unified string) (editor.FilePatch, bool) {
+	fp := editor.FilePatch{OldName: path, NewName: path}
+	var curLines []string
+	curSection := ""
+	hasExplicitStart := false
+	curOldStart, curNewStart := 1, 1
+	nextOldLine, nextNewLine := 1, 1
+
+	flush := func() {
+		if len(curLines) == 0 {
+			return
+		}
+		oldCount, newCount := 0, 0
+		for _, l := range curLines {
+			if l == "" || l[0] == '\\' {
+				continue
+			}
+			switch l[0] {
+			case '+':
+				newCount++
+			case '-':
+				oldCount++
+			default:
+				oldCount++
+				newCount++
+			}
+		}
+		oldStart, newStart := nextOldLine, nextNewLine
+		if hasExplicitStart {
+			oldStart, newStart = curOldStart, curNewStart
+		}
+		fp.Hunks = append(fp.Hunks, editor.PatchHunk{
+			OldStart: oldStart,
+			OldLines: oldCount,
+			NewStart: newStart,
+			NewLines: newCount,
+			Section:  curSection,
+			Lines:    curLines,
+		})
+		nextOldLine = oldStart + max(oldCount, 1)
+		nextNewLine = newStart + max(newCount, 1)
+		curLines = nil
+		curSection = ""
+		hasExplicitStart = false
+	}
+
+	rawLines := strings.Split(unified, "\n")
+	if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
+		rawLines = rawLines[:len(rawLines)-1]
+	}
+	for _, raw := range rawLines {
+		line := strings.TrimSuffix(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			flush()
+			continue
+		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
+			if len(curLines) == 0 {
+				continue
+			}
+			flush()
+			continue
+		case strings.HasPrefix(line, "@@"):
+			flush()
+			if os, ns, sec, ok := parseSimpleHunkHeader(line); ok {
+				curOldStart, curNewStart, curSection, hasExplicitStart = os, ns, sec, true
+			} else {
+				curSection = strings.TrimSpace(strings.Trim(line, "@"))
+			}
+			continue
+		case strings.HasPrefix(trimmed, "... [") && strings.HasSuffix(trimmed, "] ..."):
+			flush()
+			curSection = strings.TrimSpace(strings.Trim(trimmed, ". "))
 			continue
 		}
 		switch {
-		case strings.HasPrefix(line, "+"):
-			newCount++
-			lines = append(lines, line)
-		case strings.HasPrefix(line, "-"):
-			oldCount++
-			lines = append(lines, line)
-		case strings.HasPrefix(line, " "):
-			oldCount++
-			newCount++
-			lines = append(lines, line)
+		case strings.HasPrefix(line, "+"), strings.HasPrefix(line, "-"),
+			strings.HasPrefix(line, " "), strings.HasPrefix(line, `\`):
+			curLines = append(curLines, line)
+		case line == "":
+			if len(curLines) > 0 {
+				curLines = append(curLines, " ")
+			}
 		}
 	}
-	if len(lines) == 0 {
+	flush()
+	if len(fp.Hunks) == 0 {
 		return editor.FilePatch{}, false
 	}
-	fp.Hunks = []editor.PatchHunk{{
-		OldStart: oldStart,
-		OldLines: oldCount,
-		NewStart: newStart,
-		NewLines: newCount,
-		Lines:    lines,
-	}}
 	return fp, true
 }
 
-func parseSimpleHunkStarts(header string) (int, int, bool) {
+func parseSimpleHunkHeader(header string) (oldStart, newStart int, section string, ok bool) {
+	if !strings.HasPrefix(header, "@@ ") {
+		return 0, 0, "", false
+	}
 	end := strings.Index(header[3:], " @@")
 	if end < 0 {
-		return 0, 0, false
+		return 0, 0, "", false
 	}
 	parts := strings.Fields(header[3 : 3+end])
 	if len(parts) < 2 || !strings.HasPrefix(parts[0], "-") || !strings.HasPrefix(parts[1], "+") {
-		return 0, 0, false
+		return 0, 0, "", false
 	}
 	oStr, _, _ := strings.Cut(parts[0][1:], ",")
 	nStr, _, _ := strings.Cut(parts[1][1:], ",")
 	o, errO := strconv.Atoi(oStr)
 	n, errN := strconv.Atoi(nStr)
 	if errO != nil || errN != nil {
-		return 0, 0, false
+		return 0, 0, "", false
 	}
-	return max(o, 1), max(n, 1), true
+	return max(o, 1), max(n, 1), strings.TrimSpace(header[3+end+3:]), true
 }

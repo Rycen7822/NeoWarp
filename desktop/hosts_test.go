@@ -9943,3 +9943,22 @@ func TestAskQuestionWireHistoryAndLiveAnswerMerge(t *testing.T) {
 		t.Fatalf("final live tool_call completion overwrote resolved answers: %q", finalBlk.Output)
 	}
 }
+
+func TestBuildWireToolBlockPreservesTrailingBlankDiffContextLine(t *testing.T) {
+	rawPatch := "--- a/pkg/engine.go\n+++ b/pkg/engine.go\n@@ -10,3 +10,3 @@\n-old\n+new\n }\n "
+	tb, ok := buildWireToolBlock(journal.WireItem{
+		ItemID:         "call-diff-blank",
+		Kind:           journal.ItemKindToolCall,
+		Role:           "tool",
+		LifecycleState: "completed",
+		ToolName:       "edit_file",
+		FilePath:       "pkg/engine.go",
+		DiffPatch:      rawPatch,
+	})
+	if !ok {
+		t.Fatal("buildWireToolBlock returned ok=false")
+	}
+	if tb.DiffPatch != rawPatch {
+		t.Fatalf("buildWireToolBlock stripped trailing blank context line: got %q, want %q", tb.DiffPatch, rawPatch)
+	}
+}

@@ -2066,7 +2066,7 @@ func (rc *renderCtx) renderDiffNode(node *ComponentNode) {
 		}
 		ui.Box().Style(s.Width(s.Fill), s.MaxHeight(openuiDiffMaxH), s.Overflow(s.Scroll)).Children(func() {
 			normPatch := normalizeDiffPatch(path, patch)
-			if files, err := editor.ParsePatch(normPatch); err == nil && len(files) > 0 {
+			if fp, ok := declarative.ParseUnifiedPatchForDisplay(path, normPatch); ok {
 				et := declarative.BuildDiffEditorTheme(t)
 				et.Background = editorBG
 				et.Text = ot.bodyInk
@@ -2074,7 +2074,7 @@ func (rc *renderCtx) renderDiffNode(node *ComponentNode) {
 				et.Added = ot.diffAddSolid
 				et.Deleted = ot.diffDelSolid
 				ds := declarative.NewUnifiedDiffState(t, et, "", ot.codeSize, 0)
-				ds.SetPatch(files[0])
+				ds.SetPatch(fp)
 				editor.DiffView(ds).Style(s.Width(s.Fill))
 				return
 			}

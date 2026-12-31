@@ -636,6 +636,15 @@ func firstNonEmptyString(vals ...string) string {
 	return ""
 }
 
+func firstNonBlankRawString(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func inferWSLHomeFromLinuxPath(linuxPath string) string {
 	p := strings.TrimSpace(linuxPath)
 	if p == "" {

@@ -4685,30 +4685,9 @@ func renderReactiveInlineDiffCard(
 }
 
 func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *editor.DiffState {
-	if strings.TrimSpace(patch) == "" {
+	fp, ok := declarative.ParseUnifiedPatchForDisplay(path, patch)
+	if !ok {
 		return nil
-	}
-	files, err := editor.ParsePatch(patch)
-	if err != nil || len(files) == 0 {
-		return nil
-	}
-	fp := files[0]
-	if len(files) > 1 {
-		totalHunks := 0
-		for _, f := range files {
-			totalHunks += len(f.Hunks)
-		}
-		merged := make([]editor.PatchHunk, 0, totalHunks)
-		for _, f := range files {
-			merged = append(merged, f.Hunks...)
-		}
-		fp.Hunks = merged
-	}
-	if fp.NewName == "" {
-		fp.NewName = path
-	}
-	if fp.OldName == "" {
-		fp.OldName = path
 	}
 	et := declarative.BuildDiffEditorTheme(t)
 	dp := ct.diffPalette()

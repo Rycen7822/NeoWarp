@@ -77,4 +77,16 @@ func TestExtractToolInputAndOutputDiffAcrossHarnesses(t *testing.T) {
 			t.Fatalf("read_file should not emit diff: (%q, +%d/-%d)", readPatch, rAdd, rRem)
 		}
 	})
+
+	t.Run("PreservesTrailingBlankContextLine", func(t *testing.T) {
+		rawPatch := "--- a/engine.go\n+++ b/engine.go\n@@ -1,3 +1,3 @@\n-old\n+new\n }\n "
+		_, inPatch, _, _ := ExtractToolInputDiffMap("apply_patch", "engine.go", map[string]any{"patch": rawPatch})
+		if inPatch != rawPatch {
+			t.Fatalf("ExtractToolInputDiffMap stripped trailing blank context line: got %q, want %q", inPatch, rawPatch)
+		}
+		_, outPatch, _, _ := ExtractToolOutputDiffMap("engine.go", map[string]any{"diff_patch": rawPatch})
+		if outPatch != rawPatch {
+			t.Fatalf("ExtractToolOutputDiffMap stripped trailing blank context line: got %q, want %q", outPatch, rawPatch)
+		}
+	})
 }

@@ -584,7 +584,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 	}
 	toolName := firstNonEmptyString(it.ToolName, tp.ToolName, tp.ToolNameCC)
 	filePath := normalizeChatFilePath(firstNonEmptyString(it.FilePath, tp.FilePath, tp.FilePathCC, tp.Path))
-	diffPatch := firstNonEmptyString(it.DiffPatch, tp.DiffPatch, tp.DiffCC)
+	diffPatch := firstNonBlankRawString(it.DiffPatch, tp.DiffPatch, tp.DiffCC)
 	exitCode := it.ExitCode
 	if exitCode == nil {
 		exitCode = tp.ExitCode

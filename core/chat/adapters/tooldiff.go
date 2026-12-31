@@ -84,7 +84,7 @@ func ExtractToolInputDiffMap(
 		filePath = normalizeToolDiffPath(fallbackPath)
 	}
 
-	if existing := firstToolDiffString(m, "diff_patch", "diff", "patch", "Patch", "input"); existing != "" {
+	if existing := firstToolDiffNonBlankRaw(m, "diff_patch", "diff", "patch", "Patch", "input"); existing != "" {
 		if looksLikePatchText(existing) {
 			capped, _ := CapDiffBytes(existing, toolDiffMaxBytes)
 			add, rem := CountPatchDiffLines(capped)
@@ -196,7 +196,7 @@ func ExtractToolOutputDiffMap(
 			add, rem := CountPatchDiffLines(capped)
 			return filePath, capped, add, rem
 		}
-		if d := firstToolDiffString(details, "diff_patch", "diff", "patch"); d != "" {
+		if d := firstToolDiffNonBlankRaw(details, "diff_patch", "diff", "patch"); d != "" {
 			if _, hasFirst := details["firstChangedLine"]; hasFirst {
 				d = StripPiDiffLineNumbers(d)
 			}
@@ -207,7 +207,7 @@ func ExtractToolOutputDiffMap(
 			return filePath, capped, added, removed
 		}
 	}
-	if d := firstToolDiffString(m, "diff_patch", "diff", "patch"); d != "" {
+	if d := firstToolDiffNonBlankRaw(m, "diff_patch", "diff", "patch"); d != "" {
 		if _, hasFirst := m["firstChangedLine"]; hasFirst {
 			d = StripPiDiffLineNumbers(d)
 		}
@@ -460,6 +460,15 @@ func firstToolDiffRawString(m map[string]any, keys ...string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func firstToolDiffNonBlankRaw(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func firstToolDiffSlice(m map[string]any, keys ...string) []any {
