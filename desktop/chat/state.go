@@ -1189,8 +1189,9 @@ type SecretRequest struct {
 }
 
 type reasoningScrollEntry struct {
-	scroll     *ui.ScrollState
-	autoFollow bool
+	scroll         *ui.ScrollState
+	autoFollow     bool
+	holdAutoFollow bool
 }
 
 type SessionState struct {
@@ -1816,6 +1817,15 @@ func (s *SessionState) reasoningScrollState(key string) *reasoningScrollEntry {
 	}
 	s.reasoningScroll[key] = ent
 	return ent
+}
+
+func (s *SessionState) pauseReasoningAutoFollow(key string, hold bool) {
+	if s == nil || key == "" {
+		return
+	}
+	ent := s.reasoningScrollState(key)
+	ent.autoFollow = false
+	ent.holdAutoFollow = hold
 }
 
 func (s *SessionState) toolScrollState(key string) *ui.ScrollState {

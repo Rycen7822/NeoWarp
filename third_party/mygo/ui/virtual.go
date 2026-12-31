@@ -178,7 +178,7 @@ type virtual[T any, K comparable] struct {
 	// (AtEnd), and atEndDue that it waits to hear of a change once the
 	// frame laid out.
 	follow, following, userMoved bool
-	gliding, atEndDue            bool
+	holding, gliding, atEndDue   bool
 	glide                        *Animation
 	lagFrom                      float64
 	glideAt                      time.Time
@@ -606,7 +606,7 @@ func (v *virtual[T, K]) show(i int, align style.Alignment) {
 }
 
 func (v *virtual[T, K]) showEnd() {
-	v.following, v.lagFrom, v.userMoved = true, 0, false
+	v.following, v.lagFrom, v.userMoved, v.holding = true, 0, false, false
 	v.want, v.wantPart, v.wantEnd = -1, false, true
 	v.ends.seen = false
 	v.frameAt = time.Time{}
@@ -1287,9 +1287,14 @@ func (v *virtual[T, K]) layout(full bool) {
 	v.content = v.total()
 	v.laid = true
 	if v.follow && (v.userMoved || v.lagFrom == 0) {
-		// Scrolled away from the end, it stops following it; back to it,
-		// it follows again.
-		v.following = v.atEnd
+		if v.userMoved || !v.holding || !v.hasCollapsing() {
+			v.holding = false
+			// Scrolled away from the end, it stops following it; back to it,
+			// it follows again.
+			v.following = v.atEnd
+		} else if !v.atEnd {
+			v.following = false
+		}
 		if v.userMoved {
 			v.lagFrom = 0
 		}
@@ -1333,6 +1338,22 @@ func (v *virtual[T, K]) layout(full bool) {
 			e.mark(v.id, dirtyLayout)
 		}
 	}
+}
+
+func (v *virtual[T, K]) hasCollapsing() bool {
+	e := v.e
+	for _, r := range e.moving {
+		n := e.n(r.id)
+		if n.gen != r.gen || n.flags&flagCollapsing == 0 {
+			continue
+		}
+		for p := n.parent; p != 0; p = e.n(p).parent {
+			if p == v.id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // followEnd shows the end as the rows are placed, while the view

@@ -179,3 +179,43 @@ func TestListHoldPlace(t *testing.T) {
 		t.Errorf("held in a frame where nothing changed, then a row came: it ends at %v", r.Y+r.H)
 	}
 }
+
+func TestListHoldPlaceAcrossCollapseMotion(t *testing.T) {
+	open := NewSignal(false)
+	tr := &Transition{Opacity: true, Animation: Animation{Duration: 200 * time.Millisecond, Ease: EaseOut}}
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(3), self, func(i int, r ListRow) {
+			Column().Children(func() {
+				Box().Style(style.Height(30)).Children(func() { Text(fmt.Sprint("Row ", i)) }).OnClick(func() {
+					if i == 2 {
+						l.HoldPlace()
+						open.Set(true)
+					}
+				})
+				if i == 2 {
+					Show(open, func() {
+						Box().Style(
+							style.Height(500),
+							style.Enter(style.Collapse(true), style.Opacity(0)),
+							Animate(tr),
+						)
+					})
+				}
+			})
+		}).Style(laFlat).RowStyle(laFlat).FollowEnd().FollowAnimation(Smooth)
+	}, 300, 400)
+	defer tt.Close()
+	before, _ := rowBox(l, 2)
+	if err := tt.Click("Row 2"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(400 * time.Millisecond)
+	after, _ := rowBox(l, 2)
+	if after.Y != before.Y {
+		t.Fatalf("animated collapse moved row 2 from Y=%v to Y=%v", before.Y, after.Y)
+	}
+	if l.AtEnd() {
+		t.Fatal("expected list to stay detached from end after animated collapse overflowed viewport")
+	}
+}

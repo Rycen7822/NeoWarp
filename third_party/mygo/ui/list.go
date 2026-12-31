@@ -785,7 +785,7 @@ func (l *ListElement[T, K]) ContentHeight() float32 {
 // away from the end stops following it, and scrolling back to it follows
 // again.
 func (l *ListElement[T, K]) FollowEnd() *ListElement[T, K] {
-	l.v.follow, l.v.following = true, true
+	l.v.follow, l.v.following, l.v.holding = true, true, false
 	l.c.e.mark(l.id, dirtyWindow|dirtyPaint)
 	return l
 }
@@ -811,7 +811,7 @@ func (l *ListElement[T, K]) FollowAnimation(a Animation) *ListElement[T, K] {
 // once it shows it, as when the user scrolls back to it.
 func (l *ListElement[T, K]) HoldPlace() {
 	if l.Valid() {
-		l.v.following, l.v.lagFrom, l.v.wantEnd = false, 0, false
+		l.v.following, l.v.lagFrom, l.v.wantEnd, l.v.holding = false, 0, false, true
 		// For the next layout, which follows on if nothing grew.
 		l.c.e.mark(l.id, dirtyWindow)
 	}

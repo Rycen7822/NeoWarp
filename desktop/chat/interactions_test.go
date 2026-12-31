@@ -6834,3 +6834,130 @@ func TestSubagentNewestFirstOrderingAndLiveStepSummaryPopoverAndCards(t *testing
 	}
 	assertReactiveClean(t, ttPanel)
 }
+
+func TestToolOutputExpandStaysAnchoredAndBottomCollapseFoldsBack(t *testing.T) {
+	makeBigOutput := func(lines int) string {
+		var b strings.Builder
+		for i := 1; i <= lines; i++ {
+			fmt.Fprintf(&b, "line %03d: command output payload\n", i)
+		}
+		return b.String()
+	}
+
+	state := NewSessionState("s-tool-anchor", "Tool Anchor")
+	state.Busy.Set(true)
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "run checks", false))
+	for i := 1; i <= 6; i++ {
+		r := NewMessageRow(fmt.Sprintf("w%d", i), "t1", RoleTool, "", false)
+		r.SetTools([]ToolBlock{{
+			ID:      fmt.Sprintf("tb%d", i),
+			Kind:    "tool",
+			Name:    "bash",
+			Command: fmt.Sprintf("cmd-%d", i),
+			Output:  makeBigOutput(45),
+			Status:  ToolStatusDone,
+		}})
+		state.AppendRow(r)
+	}
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state})
+	}, 900, 700)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+
+	before, ok := tt.Find("Ran cmd-5")
+	if !ok {
+		t.Fatalf("expected Ran cmd-5 trigger before expand, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Ran cmd-5"); err != nil {
+		t.Fatalf("click Ran cmd-5: %v", err)
+	}
+	tt.Advance(350 * time.Millisecond)
+	after, ok := tt.Find("Ran cmd-5")
+	if !ok || math.Abs(float64(after.Y-before.Y)) > 1 {
+		t.Fatalf("expanding command output shifted trigger from Y=%.1f to Y=%.1f (ok=%v)", before.Y, after.Y, ok)
+	}
+	workScroll := state.reasoningScrollState("workrun:w1").scroll
+	if workScroll.Y() > 1 {
+		t.Fatalf("expected live WorkRun scroll to stay anchored at top, got Y=%.1f MaxY=%.1f", workScroll.Y(), workScroll.MaxY())
+	}
+	workScroll.ScrollTo(0, workScroll.MaxY())
+	state.Scroll.ScrollTo(0, state.Scroll.MaxY())
+	tt.Frame()
+	if _, okBtn := tt.Find("Collapse output tb5"); !okBtn {
+		t.Fatalf("expected bottom Collapse output tb5 button inside expanded drawer, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Collapse output tb5"); err != nil {
+		t.Fatalf("click bottom Collapse output tb5: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	if _, okBtn := tt.Find("Collapse output tb5"); okBtn {
+		t.Fatal("expected command output drawer to collapse after clicking bottom Collapse button")
+	}
+	trAfterWorkCollapse, okAfterWork := tt.Find("Ran cmd-5")
+	if !okAfterWork || trAfterWorkCollapse.Y < 0 || trAfterWorkCollapse.Y > 650 {
+		t.Fatalf("expected bottom Collapse in WorkRun to keep Ran cmd-5 in view, got ok=%v rect=%+v", okAfterWork, trAfterWorkCollapse)
+	}
+	assertReactiveClean(t, tt)
+
+	fullState := NewSessionState("s-tool-full-collapse", "Full Collapse")
+	fullState.ExpandHeights.Set(ExpandHeights{
+		Steps:      ExpandHeightFull,
+		Thinking:   ExpandHeightCompact,
+		ToolOutput: ExpandHeightFull,
+		InlineDiff: ExpandHeightLarge,
+	})
+	fullState.AppendRow(NewMessageRow("u1", "t1", RoleUser, "run huge", false))
+	bigRow := NewMessageRow("w1", "t1", RoleTool, "", false)
+	bigRow.SetTools([]ToolBlock{{
+		ID:      "tb-big",
+		Kind:    "tool",
+		Name:    "bash",
+		Command: "huge-cmd",
+		Output:  makeBigOutput(100),
+		Status:  ToolStatusDone,
+	}})
+	fullState.AppendRow(bigRow)
+	for i := 1; i <= 12; i++ {
+		fullState.AppendRow(NewMessageRow(
+			fmt.Sprintf("a%d", i),
+			fmt.Sprintf("t%d", i+1),
+			RoleAssistant,
+			fmt.Sprintf("follow-up %d\nline 2\nline 3", i),
+			false,
+		))
+	}
+	ttFull := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: fullState})
+	}, 900, 700)
+	defer ttFull.Close()
+	ttFull.Frame()
+	fullState.Scroll.ScrollTo(0, 0)
+	ttFull.Frame()
+	if err := ttFull.Click("Ran huge-cmd"); err != nil {
+		t.Fatalf("click Ran huge-cmd: %v", err)
+	}
+	ttFull.Advance(300 * time.Millisecond)
+	btnRect, okBtn := ttFull.Find("Collapse output tb-big")
+	for step := 0; step < 30 && (!okBtn || btnRect.Y > 600 || btnRect.Y < 0); step++ {
+		fullState.Scroll.ScrollTo(0, fullState.Scroll.Y()+120)
+		ttFull.Frame()
+		btnRect, okBtn = ttFull.Find("Collapse output tb-big")
+	}
+	if !okBtn {
+		t.Fatal("failed to scroll bottom Collapse output tb-big button into view")
+	}
+	if err := ttFull.Click("Collapse output tb-big"); err != nil {
+		t.Fatalf("click bottom Collapse output tb-big: %v", err)
+	}
+	ttFull.Advance(300 * time.Millisecond)
+	if _, stillOpen := ttFull.Find("Collapse output tb-big"); stillOpen {
+		t.Fatal("expected full-height output drawer to collapse after bottom button click")
+	}
+	trAfter, okTr := ttFull.Find("Ran huge-cmd")
+	if !okTr || trAfter.Y < 0 || trAfter.Y > 650 {
+		t.Fatalf("expected bottom Collapse to restore Ran huge-cmd into view, got ok=%v rect=%+v", okTr, trAfter)
+	}
+	assertReactiveClean(t, ttFull)
+}

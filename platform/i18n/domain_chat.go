@@ -246,6 +246,7 @@ const (
 	KeyChatStepCountSingular        Key = "chat.step_count_singular"
 	KeyChatStopAction               Key = "chat.stop_action"
 	KeyChatToolArguments            Key = "chat.tool_arguments"
+	KeyChatToolCollapseOutput       Key = "chat.tool_collapse_output"
 	KeyChatToolOutput               Key = "chat.tool_output"
 	KeyChatToolRunAskSingular       Key = "chat.tool_run_ask_singular"
 	KeyChatToolRunAsks              Key = "chat.tool_run_asks"
@@ -678,6 +679,7 @@ func init() {
 		KeyChatStepCountSingular:          {en: "1 step", zh: "1 步"},
 		KeyChatStopAction:                 {en: "Stop", zh: "停止"},
 		KeyChatToolArguments:              {en: "Arguments", zh: "参数"},
+		KeyChatToolCollapseOutput:         {en: "Collapse", zh: "收起"},
 		KeyChatToolOutput:                 {en: "Output", zh: "输出"},
 		KeyChatToolRunAskSingular:         {en: "Asked 1 question", zh: "提问 1 次"},
 		KeyChatToolRunAsks:                {en: "Asked %d questions", zh: "提问 %d 次"},
