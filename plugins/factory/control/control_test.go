@@ -1630,3 +1630,407 @@ func TestPauseLiftPromotesEligibleDeferredWakeups(t *testing.T) {
 		)
 	}
 }
+
+func TestLayer1UnattendedWorkLimit(t *testing.T) {
+	fx := newTestFixture(t)
+	ctx := context.Background()
+	var clockMS atomic.Int64
+	clockMS.Store(1_700_000_000_000)
+	limiter := NewUnattendedWorkLimiter(fx.st, func() int64 { return clockMS.Load() })
+
+	seedRestartRun := func(issueID string, createdAt int64, weightedTokens int64) string {
+		rid := model.NewUUIDv7()
+		if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+			if _, err := tx.ExecContext(
+				wctx,
+				`INSERT INTO stage_runs (
+				     id, factory_id, agent_id, issue_id, status, wake_reason,
+				     started_at_ms, finished_at_ms, created_at_ms, updated_at_ms
+				 ) VALUES (?, ?, ?, ?, 'failed', 'task_retry', ?, ?, ?, ?)`,
+				rid, fx.factoryID, fx.agentID, issueID, createdAt, createdAt+1000, createdAt, createdAt+1000,
+			); err != nil {
+				return err
+			}
+			if weightedTokens > 0 {
+				_, err := tx.ExecContext(
+					wctx,
+					`INSERT INTO cost_events (
+					     id, factory_id, agent_id, issue_id, stage_run_id, provider, model,
+					     weighted_tokens, turns_delta, occurred_at_ms, created_at_ms
+					 ) VALUES (?, ?, ?, ?, ?, 'anthropic', 'claude', ?, 1, ?, ?)`,
+					model.NewUUIDv7(), fx.factoryID, fx.agentID, issueID, rid, weightedTokens, createdAt, createdAt,
+				)
+				return err
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed restart run: %v", err)
+		}
+		return rid
+	}
+
+	issue1 := fx.seedIssue(t, "unattended-restarts", model.IssueInProgress)
+	base := clockMS.Load()
+	for i := range 11 {
+		seedRestartRun(issue1, base-int64(11-i)*60_000, 1000)
+	}
+	cand1 := seedRestartRun(issue1, base, 0)
+	dec, err := limiter.Evaluate(ctx, fx.factoryID, issue1, cand1, base)
+	if err != nil || dec.Exceeded {
+		t.Fatalf("11 restarts should not exceed 12/6h cap: dec=%+v err=%v", dec, err)
+	}
+
+	seedRestartRun(issue1, base-5000, 1000)
+	cand2 := seedRestartRun(issue1, base+100, 0)
+	dec, err = limiter.Evaluate(ctx, fx.factoryID, issue1, cand2, base+100)
+	if err != nil || !dec.Exceeded || dec.LimitKind != "restarts" || dec.WindowHours != 6 {
+		t.Fatalf("12 restarts in 6h must exceed: dec=%+v err=%v", dec, err)
+	}
+
+	var status string
+	if err := fx.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+		return tx.QueryRowContext(rctx, `SELECT status FROM issues WHERE id = ?`, issue1).Scan(&status)
+	}); err != nil || status != string(model.IssueBlocked) {
+		t.Fatalf("expected issue blocked on unattended halt, status=%s err=%v", status, err)
+	}
+
+	later := base + UnattendedLongWindowMS + 60_000
+	decLater, err := limiter.Evaluate(ctx, fx.factoryID, issue1, cand2, later)
+	if err != nil || !decLater.Exceeded {
+		t.Fatalf("durable halt must persist past 24h until human acts: dec=%+v err=%v", decLater, err)
+	}
+
+	if err := RecordHumanIssueInteraction(ctx, fx.st, fx.factoryID, issue1, "human-ops", "issue.updated", later+1000); err != nil {
+		t.Fatalf("record human interaction: %v", err)
+	}
+	decReset, err := limiter.Evaluate(ctx, fx.factoryID, issue1, cand2, later+2000)
+	if err != nil || decReset.Exceeded {
+		t.Fatalf("human interaction must clear unattended halt: dec=%+v err=%v", decReset, err)
+	}
+
+	issueTok := fx.seedIssue(t, "unattended-tokens", model.IssueInProgress)
+	for i := range 4 {
+		seedRestartRun(issueTok, base-int64(4-i)*60_000, 2_500_000)
+	}
+	candTok := seedRestartRun(issueTok, base+10, 0)
+	decTok, err := limiter.Evaluate(ctx, fx.factoryID, issueTok, candTok, base+10)
+	if err != nil || !decTok.Exceeded || decTok.LimitKind != "restart_tokens" || decTok.Tokens < 10_000_000 {
+		t.Fatalf("4 restarts with 10M tokens must trigger restart_tokens halt: dec=%+v err=%v", decTok, err)
+	}
+
+	issueRuns := fx.seedIssue(t, "unattended-runs-6h", model.IssueInProgress)
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		for i := range 40 {
+			ts := base - int64(40-i)*30_000
+			if _, err := tx.ExecContext(
+				wctx,
+				`INSERT INTO stage_runs (
+				     id, factory_id, agent_id, issue_id, status, started_at_ms, finished_at_ms, created_at_ms, updated_at_ms
+				 ) VALUES (?, ?, ?, ?, 'succeeded', ?, ?, ?, ?)`,
+				model.NewUUIDv7(), fx.factoryID, fx.agentID, issueRuns, ts, ts+500, ts, ts+500,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed 40 runs: %v", err)
+	}
+	candRuns := fx.seedStageRun(t, fx.agentID, issueRuns, model.StageRunQueued, base+50)
+	decRuns, err := limiter.Evaluate(ctx, fx.factoryID, issueRuns, candRuns, base+50)
+	if err != nil || !decRuns.Exceeded || decRuns.LimitKind != "runs" || decRuns.WindowHours != 6 {
+		t.Fatalf("40 runs in 6h must exceed: dec=%+v err=%v", decRuns, err)
+	}
+}
+
+func TestLayer2AutomaticRunBrakeStateMachineAndHumanBypass(t *testing.T) {
+	fx := newTestFixture(t)
+	ctx := context.Background()
+	var clockMS atomic.Int64
+	clockMS.Store(1_700_000_000_000)
+	brake := NewAutomaticBrakeController(fx.st, func() int64 { return clockMS.Load() })
+
+	t0 := clockMS.Load()
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		for i := range 10 {
+			ts := t0 - int64(12-i)*10_000
+			if _, err := tx.ExecContext(
+				wctx,
+				`INSERT INTO stage_runs (
+				     id, factory_id, agent_id, status, error_code, finished_at_ms, created_at_ms, updated_at_ms
+				 ) VALUES (?, ?, ?, 'failed', 'workspace_prepare_failed', ?, ?, ?)`,
+				model.NewUUIDv7(), fx.factoryID, fx.agentID, ts, ts-500, ts,
+			); err != nil {
+				return err
+			}
+		}
+		for i := range 2 {
+			ts := t0 - int64(2-i)*5_000
+			if _, err := tx.ExecContext(
+				wctx,
+				`INSERT INTO stage_runs (
+				     id, factory_id, agent_id, status, started_at_ms, finished_at_ms, created_at_ms, updated_at_ms
+				 ) VALUES (?, ?, ?, 'succeeded', ?, ?, ?, ?)`,
+				model.NewUUIDv7(), fx.factoryID, fx.agentID, ts-500, ts, ts-500, ts,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed 12 runs with 83%% failure: %v", err)
+	}
+
+	st, err := brake.Refresh(ctx, fx.factoryID, t0)
+	if err != nil || st.State != model.BrakeOpen {
+		t.Fatalf("10/12 pre-start failures must open brake: st=%+v err=%v", st, err)
+	}
+
+	humanRun := model.NewUUIDv7()
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		_, err := tx.ExecContext(
+			wctx,
+			`INSERT INTO stage_runs (
+			     id, factory_id, agent_id, status, requested_by_user, created_at_ms, updated_at_ms
+			 ) VALUES (?, ?, ?, 'queued', 1, ?, ?)`,
+			humanRun, fx.factoryID, fx.agentID, t0+1000, t0+1000,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed human run: %v", err)
+	}
+	hDec, err := brake.ReserveAutomaticStart(ctx, fx.factoryID, humanRun, t0+1000)
+	if err != nil || hDec.Held || !hDec.Bypassed {
+		t.Fatalf("human-initiated run must always bypass open brake: dec=%+v err=%v", hDec, err)
+	}
+
+	autoEarly := fx.seedStageRun(t, fx.agentID, "", model.StageRunQueued, t0+10_000)
+	decEarly, err := brake.ReserveAutomaticStart(ctx, fx.factoryID, autoEarly, t0+10_000)
+	if err != nil || !decEarly.Held || decEarly.State != model.BrakeOpen {
+		t.Fatalf("automatic run before 60s probe window must be held: dec=%+v err=%v", decEarly, err)
+	}
+
+	tProbe1 := t0 + BrakeProbeIntervalMS
+	probe1 := fx.seedStageRun(t, fx.agentID, "", model.StageRunQueued, tProbe1)
+	decP1, err := brake.ReserveAutomaticStart(ctx, fx.factoryID, probe1, tProbe1)
+	if err != nil || decP1.Held {
+		t.Fatalf("first probe at +60s must be admitted: dec=%+v err=%v", decP1, err)
+	}
+	autoCompete := fx.seedStageRun(t, fx.agentID, "", model.StageRunQueued, tProbe1+100)
+	decComp, err := brake.ReserveAutomaticStart(ctx, fx.factoryID, autoCompete, tProbe1+100)
+	if err != nil || !decComp.Held {
+		t.Fatalf("competing automatic run during probe window must be held: dec=%+v err=%v", decComp, err)
+	}
+	stAfterP1, err := brake.RecordProbeOutcome(ctx, fx.factoryID, probe1, true, tProbe1+5000)
+	if err != nil || stAfterP1.State != model.BrakeOpen || stAfterP1.ProbeSuccesses != 1 {
+		t.Fatalf("1 healthy probe should keep open with probe_successes=1: st=%+v err=%v", stAfterP1, err)
+	}
+
+	tProbe2 := tProbe1 + BrakeProbeIntervalMS
+	probe2 := fx.seedStageRun(t, fx.agentID, "", model.StageRunQueued, tProbe2)
+	decP2, err := brake.ReserveAutomaticStart(ctx, fx.factoryID, probe2, tProbe2)
+	if err != nil || decP2.Held {
+		t.Fatalf("second probe at +120s must be admitted: dec=%+v err=%v", decP2, err)
+	}
+	stHalf, err := brake.RecordProbeOutcome(ctx, fx.factoryID, probe2, true, tProbe2+5000)
+	if err != nil || stHalf.State != model.BrakeHalfOpen {
+		t.Fatalf("2 healthy probes must enter half_open: st=%+v err=%v", stHalf, err)
+	}
+
+	halfStart := stHalf.StateChangedAt
+	for step := range BrakeReleaseSteps {
+		wantRate := 2 << step
+		if RampRateForStep(step) != wantRate {
+			t.Fatalf("RampRateForStep(%d) = %d, want %d", step, RampRateForStep(step), wantRate)
+		}
+		if step < 2 {
+			ts := halfStart + int64(step)*BrakeReleaseIntervalMS + 100
+			for j := range wantRate {
+				rID := fx.seedStageRun(t, fx.agentID, "", model.StageRunQueued, ts+int64(j))
+				d, err := brake.ReserveAutomaticStart(ctx, fx.factoryID, rID, ts+int64(j))
+				if err != nil || d.Held || d.RampRate != wantRate {
+					t.Fatalf("step %d slot %d/%d should admit: dec=%+v err=%v", step, j+1, wantRate, d, err)
+				}
+			}
+			extra := fx.seedStageRun(t, fx.agentID, "", model.StageRunQueued, ts+500)
+			dExtra, err := brake.ReserveAutomaticStart(ctx, fx.factoryID, extra, ts+500)
+			if err != nil || !dExtra.Held {
+				t.Fatalf("step %d exceeding rate %d must hold: dec=%+v err=%v", step, wantRate, dExtra, err)
+			}
+		}
+	}
+
+	tClosed := halfStart + int64(BrakeReleaseSteps)*BrakeReleaseIntervalMS + 100
+	stClosed, err := brake.Refresh(ctx, fx.factoryID, tClosed)
+	if err != nil || stClosed.State != model.BrakeClosed {
+		t.Fatalf("completing 6 ramp steps must restore closed: st=%+v err=%v", stClosed, err)
+	}
+
+	tRefuse := tClosed + 10_000
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		for i := range 5 {
+			ts := tRefuse + int64(i)*1000
+			if _, err := tx.ExecContext(
+				wctx,
+				`INSERT INTO stage_runs (
+				     id, factory_id, agent_id, status, error_code, finished_at_ms, created_at_ms, updated_at_ms
+				 ) VALUES (?, ?, ?, 'failed', 'dispatch_rejected', ?, ?, ?)`,
+				model.NewUUIDv7(), fx.factoryID, fx.agentID, ts, ts-100, ts,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed 5 dispatch rejects: %v", err)
+	}
+	stRefused, err := brake.Refresh(ctx, fx.factoryID, tRefuse+6000)
+	if err != nil || stRefused.State != model.BrakeOpen {
+		t.Fatalf("5 consecutive dispatch rejects must open brake: st=%+v err=%v", stRefused, err)
+	}
+}
+
+func TestLayer3IssueRewakeThrottle(t *testing.T) {
+	fx := newTestFixture(t)
+	ctx := context.Background()
+	base := int64(1_700_000_000_000)
+	throttler := NewIssueRewakeThrottler(fx.st, func() int64 { return base })
+	issueID := fx.seedIssue(t, "rewake-loop-issue", model.IssueInProgress)
+
+	addNoProgress := func(finMS int64, commitSHA string) {
+		if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+			_, err := tx.ExecContext(
+				wctx,
+				`INSERT INTO stage_runs (
+				     id, factory_id, agent_id, issue_id, status, git_commit_sha,
+				     started_at_ms, finished_at_ms, created_at_ms, updated_at_ms
+				 ) VALUES (?, ?, ?, ?, 'succeeded', ?, ?, ?, ?, ?)`,
+				model.NewUUIDv7(), fx.factoryID, fx.agentID, issueID, nullStr(commitSHA),
+				finMS-1000, finMS, finMS-1000, finMS,
+			)
+			return err
+		}); err != nil {
+			t.Fatalf("seed run: %v", err)
+		}
+	}
+
+	addNoProgress(base+1000, "")
+	d1, err := throttler.EvaluateRewake(ctx, fx.factoryID, fx.agentID, issueID, base+2000)
+	if err != nil || d1.Throttled || d1.Streak != 1 {
+		t.Fatalf("1 no-progress run should not throttle: %+v err=%v", d1, err)
+	}
+
+	addNoProgress(base+5000, "")
+	d2, err := throttler.EvaluateRewake(ctx, fx.factoryID, fx.agentID, issueID, base+6000)
+	if err != nil || !d2.Throttled || d2.BackoffMS != 120_000 {
+		t.Fatalf("2 no-progress runs must apply 120s backoff: %+v err=%v", d2, err)
+	}
+
+	for i := range 5 {
+		addNoProgress(base+10_000+int64(i)*1000, "")
+	}
+	dCap, err := throttler.EvaluateRewake(ctx, fx.factoryID, fx.agentID, issueID, base+20_000)
+	if err != nil || !dCap.Throttled || dCap.BackoffMS != 1_800_000 {
+		t.Fatalf("streak backoff must cap at 1800s: %+v err=%v", dCap, err)
+	}
+
+	dAfter, err := throttler.EvaluateRewake(ctx, fx.factoryID, fx.agentID, issueID, dCap.NextAllowedMS+1)
+	if err != nil || dAfter.Throttled {
+		t.Fatalf("rewake after backoff deadline should be allowed: %+v err=%v", dAfter, err)
+	}
+
+	if err := RecordHumanIssueInteraction(ctx, fx.st, fx.factoryID, issueID, "human-bob", "issue.updated", base+25_000); err != nil {
+		t.Fatalf("human interaction: %v", err)
+	}
+	dReset, err := throttler.EvaluateRewake(ctx, fx.factoryID, fx.agentID, issueID, base+26_000)
+	if err != nil || dReset.Throttled || dReset.Streak != 0 {
+		t.Fatalf("human interaction must immediately reset throttle: %+v err=%v", dReset, err)
+	}
+}
+
+func TestLayer4SilenceWatchdogExcludesWaitingHuman24h(t *testing.T) {
+	fx := newTestFixture(t)
+	ctx := context.Background()
+	t0 := int64(1_700_000_000_000)
+	t24h := t0 + 24*60*60*1000
+	wd := NewSilenceWatchdog(fx.st, SilenceWatchdogConfig{}, func() int64 { return t24h })
+
+	waitingHumanID := fx.seedStageRun(t, fx.agentID, "", model.StageRunWaitingHuman, t0)
+	waitingGateID := fx.seedStageRun(t, fx.agentID, "", model.StageRunWaitingGate, t0)
+	silentRunningID := model.NewUUIDv7()
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		_, err := tx.ExecContext(
+			wctx,
+			`INSERT INTO stage_runs (
+			     id, factory_id, agent_id, status, started_at_ms, process_started_at_ms,
+			     last_output_at_ms, created_at_ms, updated_at_ms
+			 ) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
+			silentRunningID, fx.factoryID, fx.agentID, t24h-20*60_000, t24h-20*60_000, t24h-16*60_000, t24h-20*60_000, t24h-16*60_000,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed silent running stage: %v", err)
+	}
+
+	findings, err := wd.ScanSilentRuns(ctx, fx.factoryID, t24h)
+	if err != nil {
+		t.Fatalf("ScanSilentRuns: %v", err)
+	}
+	if len(findings) != 1 || findings[0].RunID != silentRunningID || findings[0].Severity != "critical" {
+		t.Fatalf("expected only silentRunningID (never waiting_human/waiting_gate after 24h), got %+v", findings)
+	}
+
+	if _, err := wd.RecordDecision(ctx, WatchdogDecisionRequest{
+		FactoryID:      fx.factoryID,
+		RunID:          silentRunningID,
+		Decision:       "continue_snooze",
+		SnoozedUntilMS: t24h + 60_000,
+		Actor:          "human-ops",
+		NowMS:          t24h,
+	}); err != nil {
+		t.Fatalf("record snooze: %v", err)
+	}
+	snoozed, err := wd.ScanSilentRuns(ctx, fx.factoryID, t24h+30_000)
+	if err != nil || len(snoozed) != 0 {
+		t.Fatalf("snoozed run should not alert before snooze expires: %+v err=%v", snoozed, err)
+	}
+
+	if _, err := wd.RecordDecision(ctx, WatchdogDecisionRequest{
+		FactoryID: fx.factoryID,
+		RunID:     waitingHumanID,
+		Decision:  "terminate",
+		Actor:     "system",
+		NowMS:     t24h + 65_000,
+	}); err != nil {
+		t.Fatalf("record decision on waiting_human: %v", err)
+	}
+	if _, err := wd.RecordDecision(ctx, WatchdogDecisionRequest{
+		FactoryID: fx.factoryID,
+		RunID:     silentRunningID,
+		Decision:  "terminate",
+		Actor:     "human-ops",
+		Reason:    "hung worker",
+		NowMS:     t24h + 65_000,
+	}); err != nil {
+		t.Fatalf("terminate silent running: %v", err)
+	}
+
+	var whStatus, wgStatus, runStatus string
+	if err := fx.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+		if err := tx.QueryRowContext(rctx, `SELECT status FROM stage_runs WHERE id = ?`, waitingHumanID).Scan(&whStatus); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(rctx, `SELECT status FROM stage_runs WHERE id = ?`, waitingGateID).Scan(&wgStatus); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(rctx, `SELECT status FROM stage_runs WHERE id = ?`, silentRunningID).Scan(&runStatus)
+	}); err != nil {
+		t.Fatalf("read statuses after watchdog decisions: %v", err)
+	}
+	if whStatus != string(model.StageRunWaitingHuman) || wgStatus != string(model.StageRunWaitingGate) {
+		t.Fatalf("waiting_human/waiting_gate must never be killed by watchdog: wh=%s wg=%s", whStatus, wgStatus)
+	}
+	if runStatus != string(model.StageRunTimedOut) {
+		t.Fatalf("terminated silent running stage status = %s, want timed_out", runStatus)
+	}
+}

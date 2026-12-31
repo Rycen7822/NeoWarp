@@ -741,7 +741,10 @@ func (b *daemonChannelChatBridge) SendMessage(
 	}, nil
 }
 
-func (b *daemonChannelChatBridge) ResolveApproval(_ context.Context, req channels.ApprovalDecisionRequest) error {
+func (b *daemonChannelChatBridge) ResolveApproval(ctx context.Context, req channels.ApprovalDecisionRequest) error {
+	if handled, err := b.d.tryResolveFactoryChannelApproval(ctx, req); handled {
+		return err
+	}
 	eng := b.d.policyEngine()
 	if eng == nil {
 		return errors.New("policy engine unavailable")

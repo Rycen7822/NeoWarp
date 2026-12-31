@@ -3,13 +3,11 @@ package store
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,14 +73,10 @@ func (s *Store) BackupSnapshot(ctx context.Context, destPath string) (BackupResu
 		return BackupResult{}, fmt.Errorf("create backup directory: %w", err)
 	}
 
-	s.gateMu.RLock()
-	if s.closed {
-		s.gateMu.RUnlock()
-		return BackupResult{}, ErrClosed
+	if err := s.gate.enterRead(); err != nil {
+		return BackupResult{}, err
 	}
-	s.readWG.Add(1)
-	s.gateMu.RUnlock()
-	defer s.readWG.Done()
+	defer s.gate.leaveRead()
 
 	start := time.Now()
 	liveBytes, err := s.estimateLiveBytes(ctx)
@@ -104,12 +98,16 @@ func (s *Store) BackupSnapshot(ctx context.Context, destPath string) (BackupResu
 		}
 	}()
 
-	snapDB, err := sql.Open("sqlite", buildVacuumSnapshotURI(s.path, int(DefaultBusyTimeout/time.Millisecond)))
+	snapURI := buildSQLiteURI(s.path, true,
+		fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs(0)),
+		"temp_store(FILE)",
+		"trusted_schema(OFF)",
+		"mmap_size(0)",
+	)
+	snapDB, err := openSQLitePool(snapURI, 1)
 	if err != nil {
 		return BackupResult{}, fmt.Errorf("open snapshot connection: %w", err)
 	}
-	snapDB.SetMaxOpenConns(1)
-	snapDB.SetMaxIdleConns(1)
 	_, execErr := snapDB.ExecContext(ctx, "VACUUM INTO ?;", tmpPath)
 	closeErr := snapDB.Close()
 	if execErr != nil {
@@ -238,39 +236,21 @@ func (s *Store) estimateLiveBytes(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("query live pages: %w", err)
 	}
 	live := pageCount * pageSize
-	if info, err := os.Stat(s.path); err == nil && info.Size() > live {
-		live = info.Size()
+	if info, err := os.Stat(s.path); err == nil {
+		live = max(live, info.Size())
 	}
 	if walInfo, err := os.Stat(s.path + "-wal"); err == nil && walInfo.Size() > 0 {
 		live += walInfo.Size()
 	}
-	if live < int64(DefaultPageSizeBytes) {
-		live = int64(DefaultPageSizeBytes)
-	}
-	return live, nil
-}
-
-func buildVacuumSnapshotURI(absPath string, busyMs int) string {
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyMs))
-	q.Add("_pragma", "temp_store(FILE)")
-	q.Add("_pragma", "trusted_schema(OFF)")
-	q.Add("_pragma", "mmap_size(0)")
-	return formatSQLiteFileURI(absPath, q)
+	return max(live, int64(DefaultPageSizeBytes)), nil
 }
 
 func verifySnapshotIntegrity(ctx context.Context, snapPath string) error {
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "query_only(ON)")
-	q.Add("_pragma", "trusted_schema(OFF)")
-	q.Add("_pragma", "mmap_size(0)")
-	db, err := sql.Open("sqlite", formatSQLiteFileURI(snapPath, q))
+	uri := buildSQLiteURI(snapPath, true, "query_only(ON)", "trusted_schema(OFF)", "mmap_size(0)")
+	db, err := openSQLitePool(uri, 1)
 	if err != nil {
 		return fmt.Errorf("open snapshot for verification: %w", err)
 	}
-	db.SetMaxOpenConns(1)
 	defer db.Close()
 
 	var check string

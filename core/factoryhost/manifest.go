@@ -28,11 +28,10 @@ var (
 
 // PluginDir returns the declarative factory.d manifest directory under dataDir.
 func PluginDir(dataDir string) string {
-	trimmed := strings.TrimSpace(dataDir)
-	if trimmed == "" {
-		return ""
+	if trimmed := strings.TrimSpace(dataDir); trimmed != "" {
+		return filepath.Join(trimmed, "plugins", "factory.d")
 	}
-	return filepath.Join(trimmed, "plugins", "factory.d")
+	return ""
 }
 
 // ValidateManifest validates m against factory.v1 schema and path safety rules.
@@ -48,12 +47,12 @@ func NormalizeManifest(m factoryv1.Manifest) (factoryv1.Manifest, error) {
 			"%w: got %d, want %d", ErrUnsupportedProtocol, m.ProtocolVersion, factoryv1.ProtocolVersion,
 		)
 	}
-	id, err := normalizePluginID(m.ID)
-	if err != nil {
-		return factoryv1.Manifest{}, err
+	id := strings.ToLower(strings.TrimSpace(m.ID))
+	if !isValidSlug(id) {
+		return factoryv1.Manifest{}, fmt.Errorf("%w: invalid plugin id %q", ErrInvalidManifest, m.ID)
 	}
 	cmd := strings.TrimSpace(m.Command)
-	if err := validateCommandPath(cmd); err != nil {
+	if err := validateManifestPath(cmd, "command", true); err != nil {
 		return factoryv1.Manifest{}, err
 	}
 	args, err := normalizeArgs(m.Args)
@@ -73,13 +72,8 @@ func NormalizeManifest(m factoryv1.Manifest) (factoryv1.Manifest, error) {
 		return factoryv1.Manifest{}, err
 	}
 	skillDir := strings.TrimSpace(m.SkillDir)
-	if skillDir != "" {
-		if strings.ContainsAny(skillDir, "\x00\r\n") {
-			return factoryv1.Manifest{}, fmt.Errorf("%w: skill_dir contains control characters", ErrInvalidManifest)
-		}
-		if !isAbsoluteCommandPath(skillDir) && hasTraversalSegment(skillDir) {
-			return factoryv1.Manifest{}, fmt.Errorf("%w: relative skill_dir %q must not traverse directories", ErrInvalidManifest, skillDir)
-		}
+	if err := validateManifestPath(skillDir, "skill_dir", false); err != nil {
+		return factoryv1.Manifest{}, err
 	}
 	displayName := strings.TrimSpace(m.DisplayName)
 	if displayName == "" {
@@ -108,26 +102,13 @@ func DiscoverManifests(dataDir string) ([]factoryv1.Manifest, error) {
 		return nil, nil
 	}
 	pluginsRoot := filepath.Join(trimmed, "plugins")
-	if info, err := os.Lstat(pluginsRoot); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return nil, fmt.Errorf("%w: plugins root is not a regular directory", ErrInvalidManifest)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("factoryhost: stat plugins root %s: %w", pluginsRoot, err)
+	if exists, err := checkRegularDir(pluginsRoot, "plugins root"); err != nil || !exists {
+		return nil, err
 	}
-
 	factoryDir := filepath.Join(pluginsRoot, "factory.d")
-	dirInfo, err := os.Lstat(factoryDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if exists, err := checkRegularDir(factoryDir, "factory.d"); err != nil || !exists {
+		return nil, err
 	}
-	if err != nil {
-		return nil, fmt.Errorf("factoryhost: stat factory.d %s: %w", factoryDir, err)
-	}
-	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-		return nil, fmt.Errorf("%w: factory.d is not a regular directory", ErrInvalidManifest)
-	}
-
 	entries, err := os.ReadDir(factoryDir)
 	if err != nil {
 		return nil, fmt.Errorf("factoryhost: read factory.d %s: %w", factoryDir, err)
@@ -136,63 +117,14 @@ func DiscoverManifests(dataDir string) ([]factoryv1.Manifest, error) {
 	byID := make(map[string]factoryv1.Manifest)
 	var errs []error
 	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.EqualFold(filepath.Ext(name), ".json") {
-			continue
-		}
-		if !isSafeFilename(name) {
-			errs = append(errs, fmt.Errorf("%w: unsafe manifest filename %q", ErrInvalidManifest, name))
-			continue
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			errs = append(errs, fmt.Errorf("%w: symlink manifest %q is forbidden", ErrInvalidManifest, name))
-			continue
-		}
-		if entry.IsDir() {
-			continue
-		}
-		fullPath := filepath.Join(factoryDir, name)
-		if !isWithinDir(factoryDir, fullPath) {
-			errs = append(errs, fmt.Errorf("%w: manifest path escapes directory %q", ErrInvalidManifest, name))
-			continue
-		}
-		info, lerr := os.Lstat(fullPath)
+		items, lerr := loadManifestEntry(factoryDir, entry)
 		if lerr != nil {
-			errs = append(errs, fmt.Errorf("factoryhost: lstat %s: %w", name, lerr))
-			continue
+			errs = append(errs, lerr)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			errs = append(errs, fmt.Errorf("%w: symlink manifest %q is forbidden", ErrInvalidManifest, name))
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		if info.Size() > maxManifestBytes {
-			errs = append(errs, fmt.Errorf("%w: manifest %s exceeds %d bytes", ErrInvalidManifest, name, maxManifestBytes))
-			continue
-		}
-		rawBytes, rerr := os.ReadFile(fullPath)
-		if rerr != nil {
-			errs = append(errs, fmt.Errorf("factoryhost: read manifest %s: %w", name, rerr))
-			continue
-		}
-		items, perr := parseManifestDocument(rawBytes)
-		if perr != nil {
-			errs = append(errs, fmt.Errorf("factoryhost: parse manifest %s: %w", name, perr))
-			continue
-		}
-		for idx, item := range items {
-			item.SourcePath = fullPath
-			norm, verr := NormalizeManifest(item)
-			if verr != nil {
-				errs = append(errs, fmt.Errorf("factoryhost: manifest %s[%d]: %w", name, idx, verr))
-				continue
-			}
-			byID[norm.ID] = norm
+		for _, item := range items {
+			byID[item.ID] = item
 		}
 	}
-
 	if len(byID) == 0 {
 		return nil, errors.Join(errs...)
 	}
@@ -207,35 +139,23 @@ func DiscoverManifests(dataDir string) ([]factoryv1.Manifest, error) {
 // ResolveCommandPath resolves m.Command safely relative to its manifest directory or plugins root.
 func ResolveCommandPath(m factoryv1.Manifest) (string, error) {
 	cmd := strings.TrimSpace(m.Command)
-	if err := validateCommandPath(cmd); err != nil {
+	if err := validateManifestPath(cmd, "command", true); err != nil {
 		return "", err
 	}
-	if isAbsoluteCommandPath(cmd) || !strings.ContainsAny(cmd, `/\`) {
-		return cmd, nil
-	}
-	if strings.TrimSpace(m.SourcePath) == "" {
+	if isAbsoluteCommandPath(cmd) || !strings.ContainsAny(cmd, `/\`) || strings.TrimSpace(m.SourcePath) == "" {
 		return cmd, nil
 	}
 	baseDir := filepath.Dir(m.SourcePath)
 	relSlash := filepath.FromSlash(strings.ReplaceAll(cmd, `\`, "/"))
-	resolved := filepath.Join(baseDir, relSlash)
-	if !isWithinDir(baseDir, resolved) {
-		return "", fmt.Errorf("%w: relative command %q escapes manifest directory", ErrInvalidManifest, cmd)
-	}
-	if ok, err := checkRegularCommandFile(resolved); err != nil {
-		return "", err
-	} else if ok {
-		return resolved, nil
+	resolved, found, err := resolveCommandInDir(baseDir, relSlash, cmd)
+	if err != nil || found {
+		return resolved, err
 	}
 	if strings.EqualFold(filepath.Base(baseDir), "factory.d") {
-		pluginsRoot := filepath.Dir(baseDir)
-		alt := filepath.Join(pluginsRoot, relSlash)
-		if isWithinDir(pluginsRoot, alt) {
-			if ok, err := checkRegularCommandFile(alt); err != nil {
-				return "", err
-			} else if ok {
-				return alt, nil
-			}
+		if alt, ok, aerr := resolveCommandInDir(filepath.Dir(baseDir), relSlash, cmd); aerr != nil {
+			return "", aerr
+		} else if ok {
+			return alt, nil
 		}
 	}
 	return resolved, nil
@@ -262,21 +182,108 @@ func CloneManifest(m factoryv1.Manifest) factoryv1.Manifest {
 	return m
 }
 
-func checkRegularCommandFile(path string) (bool, error) {
-	info, err := os.Lstat(path)
+func checkRegularDir(dir, label string) (bool, error) {
+	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("factoryhost: stat %s %s: %w", label, dir, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return false, fmt.Errorf("%w: relative command target %q must not be a symlink", ErrInvalidManifest, path)
-	}
-	if info.IsDir() {
-		return false, fmt.Errorf("%w: command target %q is a directory", ErrInvalidManifest, path)
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false, fmt.Errorf("%w: %s is not a regular directory", ErrInvalidManifest, label)
 	}
 	return true, nil
+}
+
+func loadManifestEntry(factoryDir string, entry os.DirEntry) ([]factoryv1.Manifest, error) {
+	name := entry.Name()
+	if !strings.EqualFold(filepath.Ext(name), ".json") {
+		return nil, nil
+	}
+	if !isSafeFilename(name) {
+		return nil, fmt.Errorf("%w: unsafe manifest filename %q", ErrInvalidManifest, name)
+	}
+	if entry.Type()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: symlink manifest %q is forbidden", ErrInvalidManifest, name)
+	}
+	if entry.IsDir() {
+		return nil, nil
+	}
+	fullPath := filepath.Join(factoryDir, name)
+	if !isWithinDir(factoryDir, fullPath) {
+		return nil, fmt.Errorf("%w: manifest path escapes directory %q", ErrInvalidManifest, name)
+	}
+	info, err := os.Lstat(fullPath)
+	if err != nil {
+		return nil, fmt.Errorf("factoryhost: lstat %s: %w", name, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: symlink manifest %q is forbidden", ErrInvalidManifest, name)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	if info.Size() > maxManifestBytes {
+		return nil, fmt.Errorf("%w: manifest %s exceeds %d bytes", ErrInvalidManifest, name, maxManifestBytes)
+	}
+	rawBytes, err := os.ReadFile(fullPath)
+	if err != nil {
+		return nil, fmt.Errorf("factoryhost: read manifest %s: %w", name, err)
+	}
+	items, err := parseManifestDocument(rawBytes)
+	if err != nil {
+		return nil, fmt.Errorf("factoryhost: parse manifest %s: %w", name, err)
+	}
+	var valid []factoryv1.Manifest
+	var errs []error
+	for idx, item := range items {
+		item.SourcePath = fullPath
+		norm, verr := NormalizeManifest(item)
+		if verr != nil {
+			errs = append(errs, fmt.Errorf("factoryhost: manifest %s[%d]: %w", name, idx, verr))
+			continue
+		}
+		valid = append(valid, norm)
+	}
+	return valid, errors.Join(errs...)
+}
+
+func resolveCommandInDir(baseDir, relSlash, rawCmd string) (string, bool, error) {
+	resolved := filepath.Join(baseDir, relSlash)
+	if !isWithinDir(baseDir, resolved) {
+		return "", false, fmt.Errorf("%w: relative command %q escapes manifest directory", ErrInvalidManifest, rawCmd)
+	}
+	info, err := os.Lstat(resolved)
+	if errors.Is(err, os.ErrNotExist) {
+		return resolved, false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", false, fmt.Errorf("%w: relative command target %q must not be a symlink", ErrInvalidManifest, resolved)
+	}
+	if info.IsDir() {
+		return "", false, fmt.Errorf("%w: command target %q is a directory", ErrInvalidManifest, resolved)
+	}
+	return resolved, true, nil
+}
+
+func validateManifestPath(raw, label string, required bool) error {
+	if raw == "" {
+		if required {
+			return fmt.Errorf("%w: %s is required", ErrInvalidManifest, label)
+		}
+		return nil
+	}
+	if strings.ContainsAny(raw, "\x00\r\n") {
+		return fmt.Errorf("%w: %s contains control characters", ErrInvalidManifest, label)
+	}
+	if !isAbsoluteCommandPath(raw) && hasTraversalSegment(raw) {
+		return fmt.Errorf("%w: relative %s %q must not traverse directories", ErrInvalidManifest, label, raw)
+	}
+	return nil
 }
 
 func normalizeArgs(in []string) ([]string, error) {
@@ -334,12 +341,7 @@ func normalizeBotMCP(in *factoryv1.BotMCPSpec) (*factoryv1.BotMCPSpec, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &factoryv1.BotMCPSpec{
-		Name:      name,
-		Transport: transport,
-		Args:      args,
-		Env:       env,
-	}, nil
+	return &factoryv1.BotMCPSpec{Name: name, Transport: transport, Args: args, Env: env}, nil
 }
 
 func normalizeConfigSchema(fields []factoryv1.ConfigField) ([]factoryv1.ConfigField, error) {
@@ -385,8 +387,7 @@ func normalizeConfigSchema(fields []factoryv1.ConfigField) ([]factoryv1.ConfigFi
 }
 
 func parseManifestDocument(data []byte) ([]factoryv1.Manifest, error) {
-	trimmed := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
-	trimmed = bytes.TrimSpace(trimmed)
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("%w: empty manifest document", ErrInvalidManifest)
 	}
@@ -411,49 +412,19 @@ func parseManifestDocument(data []byte) ([]factoryv1.Manifest, error) {
 	}
 }
 
-func normalizePluginID(raw string) (string, error) {
-	id := strings.ToLower(strings.TrimSpace(raw))
-	if !isValidSlug(id) {
-		return "", fmt.Errorf("%w: invalid plugin id %q", ErrInvalidManifest, raw)
-	}
-	return id, nil
-}
-
-func validateCommandPath(cmd string) error {
-	if cmd == "" {
-		return fmt.Errorf("%w: command is required", ErrInvalidManifest)
-	}
-	if strings.ContainsAny(cmd, "\x00\r\n") {
-		return fmt.Errorf("%w: command contains control characters", ErrInvalidManifest)
-	}
-	if !isAbsoluteCommandPath(cmd) && hasTraversalSegment(cmd) {
-		return fmt.Errorf("%w: relative command path %q must not traverse directories", ErrInvalidManifest, cmd)
-	}
-	return nil
-}
-
 func isAbsoluteCommandPath(p string) bool {
 	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
 		return true
 	}
-	return len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+	return len(p) >= 3 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
 }
 
 func hasTraversalSegment(p string) bool {
-	normalized := strings.ReplaceAll(p, `\`, "/")
-	for _, seg := range strings.Split(normalized, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(strings.ReplaceAll(p, `\`, "/"), "/"), "..")
 }
 
 func isSafeFilename(name string) bool {
-	if name == "" || name == "." || name == ".." {
-		return false
-	}
-	if strings.ContainsAny(name, `/\:`+"\x00") || strings.Contains(name, "..") {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\:`+"\x00") || strings.Contains(name, "..") {
 		return false
 	}
 	return filepath.Base(name) == name
@@ -461,10 +432,7 @@ func isSafeFilename(name string) bool {
 
 func isWithinDir(baseDir, candidate string) bool {
 	rel, err := filepath.Rel(baseDir, candidate)
-	if err != nil {
-		return false
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}
 	return !filepath.IsAbs(rel)
@@ -476,18 +444,13 @@ func isValidSlug(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		isLower := c >= 'a' && c <= 'z'
-		isDigit := c >= '0' && c <= '9'
-		if i == 0 && !isLower && !isDigit {
+		alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !alnum {
 			return false
 		}
-		if !isLower && !isDigit && c != '-' && c != '_' && c != '.' {
+		if !alnum && c != '-' && c != '_' && c != '.' {
 			return false
 		}
 	}
 	return true
-}
-
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }

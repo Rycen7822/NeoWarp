@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -100,7 +101,6 @@ func ClassifyQueuedRun(run QueuedRunFacts, nowMS int64) DispatchClass {
 // ReconstructDispatchCounters derives recovery and aging share counters from recent starts (newest first).
 func ReconstructDispatchCounters(runs []QueuedRunFacts, recentStarts []RunStartRecord, nowMS int64) DispatchCounters {
 	var counters DispatchCounters
-
 	recoveryCount := 0
 	var earliestRecoveryMS int64
 	for _, r := range runs {
@@ -112,51 +112,39 @@ func ReconstructDispatchCounters(runs []QueuedRunFacts, recentStarts []RunStartR
 		}
 	}
 	if recoveryCount > 0 && recoveryCount < len(runs) {
-		seen := 0
-		found := false
-		for _, s := range recentStarts {
-			if s.StartedAtMS > 0 && s.StartedAtMS < earliestRecoveryMS {
-				continue
-			}
-			if seen >= RecoveryDispatchShare {
-				break
-			}
-			if countsAsRecoveryStart(s.WakeReason, s.PersonOrigin) {
-				counters.StartsSinceRecovery = seen
-				found = true
-				break
-			}
-			seen++
-		}
-		if !found {
-			counters.StartsSinceRecovery = seen
-		}
+		counters.StartsSinceRecovery = countStartsSince(
+			recentStarts, earliestRecoveryMS, RecoveryDispatchShare,
+			func(s RunStartRecord) bool { return countsAsRecoveryStart(s.WakeReason, s.PersonOrigin) },
+		)
 	}
-
 	if len(runs) > 1 {
-		if candidate, ok := oldestShareCandidate(runs, nowMS); ok {
-			seen := 0
-			found := false
-			for _, s := range recentStarts {
-				if s.StartedAtMS > 0 && s.StartedAtMS < candidate.CreatedAtMS {
-					continue
-				}
-				if seen >= OldestDispatchShare {
-					break
-				}
-				if servesOldestShare(s.CreatedAtMS, s.PersonWaiting, candidate, nowMS) {
-					counters.StartsSinceOldest = seen
-					found = true
-					break
-				}
-				seen++
-			}
-			if !found {
-				counters.StartsSinceOldest = seen
-			}
+		if cand, ok := oldestShareCandidate(runs, nowMS); ok {
+			counters.StartsSinceOldest = countStartsSince(
+				recentStarts, cand.CreatedAtMS, OldestDispatchShare,
+				func(s RunStartRecord) bool { return servesOldestShare(s.CreatedAtMS, s.PersonWaiting, cand, nowMS) },
+			)
 		}
 	}
 	return counters
+}
+
+func countStartsSince(
+	recentStarts []RunStartRecord,
+	floorMS int64,
+	limit int,
+	matches func(RunStartRecord) bool,
+) int {
+	seen := 0
+	for _, s := range recentStarts {
+		if s.StartedAtMS > 0 && s.StartedAtMS < floorMS {
+			continue
+		}
+		if seen >= limit || matches(s) {
+			return seen
+		}
+		seen++
+	}
+	return seen
 }
 
 // OrderQueuedRunsForDispatch returns queued runs in 4-tier fair order with anti-starvation shares.
@@ -182,12 +170,9 @@ func OrderQueuedRunsForDispatch(runs []QueuedRunFacts, counters DispatchCounters
 			}); ok {
 				pickIdx = indexOfRunID(remaining, agedRec.ID)
 			} else {
-				for i, r := range remaining {
-					if isRunReady(r) && isSystemRecoveryRun(r) {
-						pickIdx = i
-						break
-					}
-				}
+				pickIdx = slices.IndexFunc(remaining, func(r QueuedRunFacts) bool {
+					return isRunReady(r) && isSystemRecoveryRun(r)
+				})
 			}
 		}
 		if pickIdx < 0 {
@@ -230,18 +215,15 @@ func CountActiveAgentSlots(ctx context.Context, q store.Querier, factoryID, agen
 
 // AdmitNextRunForAgent atomically checks maxConcurrentRuns and starts the highest-fairness queued run.
 func AdmitNextRunForAgent(ctx context.Context, st *store.Store, req AdmitRunRequest) (AdmitRunResult, error) {
-	if st == nil {
-		return AdmitRunResult{}, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return AdmitRunResult{}, err
 	}
 	req.FactoryID = strings.TrimSpace(req.FactoryID)
 	req.AgentID = strings.TrimSpace(req.AgentID)
 	if req.FactoryID == "" || req.AgentID == "" {
 		return AdmitRunResult{}, fmt.Errorf("%w: factory_id and agent_id are required", store.ErrInvalidArgument)
 	}
-	nowMS := req.NowMS
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	nowMS := defaultNowMS(req.NowMS)
 
 	var out AdmitRunResult
 	err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
@@ -268,13 +250,7 @@ func AdmitNextRunForAgent(ctx context.Context, st *store.Store, req AdmitRunRequ
 		}
 		limit := clampConcurrentLimit(maxConc)
 		out.SlotLimit = limit
-
-		if factoryStatus != string(model.FactoryActive) ||
-			lifecycleState != string(model.LifecycleReady) ||
-			holdsCount > 0 ||
-			agentStatus == string(model.AgentPaused) ||
-			agentStatus == string(model.AgentTerminated) ||
-			agentStatus == string(model.AgentPendingApproval) {
+		if factoryStatus != string(model.FactoryActive) || !isAgentRunnable(agentStatus, lifecycleState, holdsCount) {
 			return nil
 		}
 
@@ -288,36 +264,27 @@ func AdmitNextRunForAgent(ctx context.Context, st *store.Store, req AdmitRunRequ
 		}
 
 		queued, wakeupByRun, err := loadQueuedRunsForAgent(wctx, tx, req.FactoryID, req.AgentID)
-		if err != nil {
+		if err != nil || len(queued) == 0 {
 			return err
 		}
-		if len(queued) == 0 {
-			return nil
-		}
-
 		recentStarts, err := loadRecentStartsForAgent(wctx, tx, req.FactoryID, req.AgentID, 64)
 		if err != nil {
 			return err
 		}
-		counters := ReconstructDispatchCounters(queued, recentStarts, nowMS)
-		ordered := OrderQueuedRunsForDispatch(queued, counters, nowMS)
-		chosen := ordered[0]
+		chosen := OrderQueuedRunsForDispatch(queued, ReconstructDispatchCounters(queued, recentStarts, nowMS), nowMS)[0]
 
 		res, err := tx.ExecContext(
 			wctx,
 			`UPDATE stage_runs
-			 SET status = 'running',
-			     started_at_ms = ?,
-			     controller_boot_id = COALESCE(?, controller_boot_id),
-			     updated_at_ms = ?
+			 SET status = 'running', started_at_ms = ?,
+			     controller_boot_id = COALESCE(?, controller_boot_id), updated_at_ms = ?
 			 WHERE id = ? AND factory_id = ? AND status = 'queued'`,
 			nowMS, nullStr(req.ControllerBootID), nowMS, chosen.ID, req.FactoryID,
 		)
 		if err != nil {
 			return fmt.Errorf("admit queued stage_run: %w", err)
 		}
-		affected, _ := res.RowsAffected()
-		if affected == 0 {
+		if affected, _ := res.RowsAffected(); affected == 0 {
 			return nil
 		}
 
@@ -341,10 +308,7 @@ func AdmitNextRunForAgent(ctx context.Context, st *store.Store, req AdmitRunRequ
 		tx.SignalOnCommit("run.started", req.FactoryID, out)
 		return nil
 	})
-	if err != nil {
-		return out, err
-	}
-	return out, nil
+	return out, err
 }
 
 func loadQueuedRunsForAgent(
@@ -370,32 +334,24 @@ func loadQueuedRunsForAgent(
 	wakeups := make(map[string]string)
 	for rows.Next() {
 		var (
-			id              string
-			createdAtMS     int64
-			wakeReason      sql.NullString
-			requestedByUser int
-			personTask      int
-			readinessRank   int
-			priorityRank    int
-			wakeupID        sql.NullString
+			r        QueuedRunFacts
+			reason   sql.NullString
+			byUser   int
+			pTask    int
+			wakeupID sql.NullString
 		)
 		if err := rows.Scan(
-			&id, &createdAtMS, &wakeReason, &requestedByUser, &personTask,
-			&readinessRank, &priorityRank, &wakeupID,
+			&r.ID, &r.CreatedAtMS, &reason, &byUser, &pTask,
+			&r.ReadinessRank, &r.PriorityRank, &wakeupID,
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan queued run: %w", err)
 		}
-		runs = append(runs, QueuedRunFacts{
-			ID:              id,
-			CreatedAtMS:     createdAtMS,
-			WakeReason:      wakeReason.String,
-			RequestedByUser: requestedByUser != 0,
-			PersonTask:      personTask != 0,
-			ReadinessRank:   readinessRank,
-			PriorityRank:    priorityRank,
-		})
+		r.WakeReason = reason.String
+		r.RequestedByUser = byUser != 0
+		r.PersonTask = pTask != 0
+		runs = append(runs, r)
 		if wakeupID.Valid {
-			wakeups[id] = wakeupID.String
+			wakeups[r.ID] = wakeupID.String
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -427,24 +383,23 @@ func loadRecentStartsForAgent(
 	var out []RunStartRecord
 	for rows.Next() {
 		var (
-			wakeReason      sql.NullString
-			createdAtMS     int64
-			startedAtMS     int64
-			requestedByUser int
-			personTask      int
+			reason      sql.NullString
+			createdAtMS int64
+			startedAtMS int64
+			byUserInt   int
+			pTaskInt    int
 		)
-		if err := rows.Scan(&wakeReason, &createdAtMS, &startedAtMS, &requestedByUser, &personTask); err != nil {
+		if err := rows.Scan(&reason, &createdAtMS, &startedAtMS, &byUserInt, &pTaskInt); err != nil {
 			return nil, fmt.Errorf("scan recent start: %w", err)
 		}
-		byUser := requestedByUser != 0
-		isRecovery := countsAsRecoveryStart(wakeReason.String, byUser)
-		personOrigin := !isRecovery && isPersonRequested(wakeReason.String, byUser)
+		byUser := byUserInt != 0
+		personOrigin := !countsAsRecoveryStart(reason.String, byUser) && isPersonRequested(reason.String, byUser)
 		out = append(out, RunStartRecord{
-			WakeReason:    wakeReason.String,
+			WakeReason:    reason.String,
 			CreatedAtMS:   createdAtMS,
 			StartedAtMS:   startedAtMS,
 			PersonOrigin:  personOrigin,
-			PersonWaiting: personTask != 0 || personOrigin,
+			PersonWaiting: pTaskInt != 0 || personOrigin,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -489,17 +444,10 @@ func isPersonWaitingRun(run QueuedRunFacts, nowMS int64) bool {
 	return run.PersonTask || ClassifyQueuedRun(run, nowMS) == DispatchPerson
 }
 
-func holdsRecoveryShare(run QueuedRunFacts) bool {
-	return isRunReady(run) && !isSystemRecoveryRun(run) && isPersonRequested(run.WakeReason, run.RequestedByUser)
-}
-
 func anyHoldsRecoveryShare(runs []QueuedRunFacts) bool {
-	for _, r := range runs {
-		if holdsRecoveryShare(r) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(runs, func(r QueuedRunFacts) bool {
+		return isRunReady(r) && !isSystemRecoveryRun(r) && isPersonRequested(r.WakeReason, r.RequestedByUser)
+	})
 }
 
 func hasRunAged(run QueuedRunFacts, nowMS int64) bool {
@@ -564,44 +512,22 @@ func dispatchTier(run QueuedRunFacts, nowMS int64) int {
 func sortForDispatch(runs []QueuedRunFacts, nowMS int64) []QueuedRunFacts {
 	out := slices.Clone(runs)
 	slices.SortStableFunc(out, func(a, b QueuedRunFacts) int {
-		if d := dispatchTier(a, nowMS) - dispatchTier(b, nowMS); d != 0 {
-			return d
-		}
-		if d := boolToInt(isBackgroundAutomationRun(a)) - boolToInt(isBackgroundAutomationRun(b)); d != 0 {
-			return d
-		}
-		if d := a.ReadinessRank - b.ReadinessRank; d != 0 {
-			return d
-		}
-		if d := a.PriorityRank - b.PriorityRank; d != 0 {
-			return d
-		}
-		if a.CreatedAtMS < b.CreatedAtMS {
-			return -1
-		}
-		if a.CreatedAtMS > b.CreatedAtMS {
-			return 1
-		}
-		return strings.Compare(a.ID, b.ID)
+		return cmp.Or(
+			cmp.Compare(dispatchTier(a, nowMS), dispatchTier(b, nowMS)),
+			cmp.Compare(boolToInt(isBackgroundAutomationRun(a)), boolToInt(isBackgroundAutomationRun(b))),
+			cmp.Compare(a.ReadinessRank, b.ReadinessRank),
+			cmp.Compare(a.PriorityRank, b.PriorityRank),
+			cmp.Compare(a.CreatedAtMS, b.CreatedAtMS),
+			strings.Compare(a.ID, b.ID),
+		)
 	})
 	return out
 }
 
 func indexOfRunID(runs []QueuedRunFacts, id string) int {
-	for i, r := range runs {
-		if r.ID == id {
-			return i
-		}
-	}
-	return -1
+	return slices.IndexFunc(runs, func(r QueuedRunFacts) bool { return r.ID == id })
 }
 
 func clampConcurrentLimit(limit int) int {
-	if limit < MinConcurrentRuns {
-		return MinConcurrentRuns
-	}
-	if limit > MaxConcurrentRunsCap {
-		return MaxConcurrentRunsCap
-	}
-	return limit
+	return min(max(limit, MinConcurrentRuns), MaxConcurrentRunsCap)
 }

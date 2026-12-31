@@ -5,12 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/core/bots/relay"
+	"github.com/Rycen7822/NeoWarp/core/channels"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
 	"github.com/Rycen7822/NeoWarp/core/factoryhost"
 	"github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/core/workspace"
@@ -20,14 +30,32 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
 	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
+const factoryChannelApprovalCap = 1024
+
+var daemonFactoryMCPBridges sync.Map
+
+type factoryChannelApprovalMeta struct {
+	ApprovalID string
+	FactoryID  string
+	RunID      string
+	StageID    string
+	RiskLevel  factoryv1.RiskLevel
+	PluginID   string
+}
+
 type factoryRuntime struct {
-	host     *factoryhost.Host
-	caps     *factoryhost.CapabilitiesBridge
-	shutOnce sync.Once
+	host             *factoryhost.Host
+	caps             *factoryhost.CapabilitiesBridge
+	credStore        *relay.CredentialStore
+	approvalsMu      sync.Mutex
+	pendingApprovals map[string]factoryChannelApprovalMeta
+	pushedApprovals  map[string]json.RawMessage
+	shutOnce         sync.Once
 }
 
 func (rt *factoryRuntime) Drain(ctx context.Context) error {
@@ -94,6 +122,7 @@ func (d *Daemon) drainFactory(ctx context.Context) {
 	if d == nil {
 		return
 	}
+	d.closeFactoryBotMCPBridge()
 	d.svcMu.Lock()
 	rt := d.factoryRT
 	d.factoryRT = nil
@@ -147,18 +176,32 @@ func (d *Daemon) ensureFactoryRuntime(manifests []factoryv1.Manifest) (*factoryR
 		agentBackend = factoryhost.NewAgentHostBackend(d.agentMgr)
 	}
 
+	var sealer relay.Sealer
+	if d.opts.ChannelSecretSealer != nil {
+		sealer = d.opts.ChannelSecretSealer
+	}
+	rt := &factoryRuntime{
+		host:             host,
+		credStore:        relay.NewCredentialStore(d.cfg.DataDir, sealer),
+		pendingApprovals: make(map[string]factoryChannelApprovalMeta),
+		pushedApprovals:  make(map[string]json.RawMessage),
+	}
+
 	caps := factoryhost.NewCapabilitiesBridge(host, factoryhost.CapabilitiesOptions{
-		Agent:     agentBackend,
-		Workspace: daemonFactoryWorkspaceResolver{d: d},
+		Agent:        agentBackend,
+		Workspace:    daemonFactoryWorkspaceResolver{d: d},
+		SecretLookup: d.makeFactorySecretLookup(rt),
 		OnEvent: func(_ string, ev factoryv1.FactoryEventNotification) {
 			if d.server != nil && !d.draining.Load() {
 				_, _ = d.server.PublishEvent("factory", rpcv1.MethodFactoryEvent, ev)
 			}
 		},
+		OnChannelPromptApproval: d.makeFactoryChannelPromptHandler(rt),
+		OnBoardPublishSummary:   d.handleFactoryBoardPublishSummary,
 	})
 	host.SetReverseHandlers(caps.ReverseHandlers())
+	rt.caps = caps
 
-	rt := &factoryRuntime{host: host, caps: caps}
 	d.factoryRT = rt
 	return rt, nil
 }
@@ -216,6 +259,8 @@ func (d *Daemon) handleFactoryConfigure(ctx context.Context, raw json.RawMessage
 	manifests, merr := factoryhost.DiscoverManifests(d.cfg.DataDir)
 	if !eff.Enabled {
 		d.drainFactory(ctx)
+		d.syncAllBotSkills(ctx)
+		d.markBotSessionsMCPDirty("")
 		return rpcv1.FactoryConfigureResult{
 			OK:     true,
 			Status: d.buildFactoryStatus(eff, manifests),
@@ -239,6 +284,9 @@ func (d *Daemon) handleFactoryConfigure(ctx context.Context, raw json.RawMessage
 			Message: err.Error(),
 		}, nil
 	}
+	d.invalidateFactoryBotMCPBridge()
+	d.syncAllBotSkills(ctx)
+	d.markBotSessionsMCPDirty("")
 	return rpcv1.FactoryConfigureResult{
 		OK:     true,
 		Status: d.buildFactoryStatus(eff, manifests),
@@ -663,4 +711,625 @@ func parseWSLUNCPath(raw string) (string, string, bool) {
 		return "", "", false
 	}
 	return distro, rest, true
+}
+
+func (d *Daemon) factoryBotSupervisorOptions(ctx context.Context) factoryhost.BotSupervisorOptions {
+	if d == nil {
+		return factoryhost.BotSupervisorOptions{}
+	}
+	cfg := d.loadSettingsForDaemon(ctx).EffectiveFactoryPlugin()
+	return factoryhost.BotSupervisorOptions{
+		DataDir:              d.cfg.DataDir,
+		BotsEnabled:          !d.botsSuspended.Load(),
+		FactoryEnabled:       cfg.Enabled,
+		AllowWorkerApprovals: cfg.AllowWorkerApprovals,
+	}
+}
+
+func (d *Daemon) resolveFactoryBotMCPSpec(
+	ctx context.Context,
+	botID, botName, sessionID string,
+) (adapters.MCPServerSpec, bool) {
+	return factoryhost.ResolveBotMCPServer(d.factoryBotSupervisorOptions(ctx), factoryhost.BotCallerContext{
+		BotID:     botID,
+		BotName:   botName,
+		SessionID: sessionID,
+	})
+}
+
+func (d *Daemon) resolveFactoryBotSkillDirs(ctx context.Context) []string {
+	return factoryhost.ResolveBotSkillDirs(d.factoryBotSupervisorOptions(ctx))
+}
+
+func (d *Daemon) ensureFactoryBotMCPBridge() *factoryhost.BotMCPHTTPBridge {
+	if v, ok := daemonFactoryMCPBridges.Load(d); ok {
+		return v.(*factoryhost.BotMCPHTTPBridge)
+	}
+	candidate := factoryhost.NewBotMCPHTTPBridge(d.factoryBotSupervisorOptions)
+	actual, loaded := daemonFactoryMCPBridges.LoadOrStore(d, candidate)
+	if loaded {
+		candidate.Close()
+		return actual.(*factoryhost.BotMCPHTTPBridge)
+	}
+	return candidate
+}
+
+func (d *Daemon) invalidateFactoryBotMCPBridge() {
+	if v, ok := daemonFactoryMCPBridges.Load(d); ok {
+		v.(*factoryhost.BotMCPHTTPBridge).Invalidate()
+	}
+}
+
+func (d *Daemon) closeFactoryBotMCPBridge() {
+	if v, ok := daemonFactoryMCPBridges.LoadAndDelete(d); ok {
+		v.(*factoryhost.BotMCPHTTPBridge).Close()
+	}
+}
+
+func (d *Daemon) serveBotOrFactoryProcessHTTP(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	owner, processID string,
+	body []byte,
+	isAgy bool,
+) error {
+	if strings.TrimSpace(processID) == factoryhost.BotMCPProcessID {
+		return d.ensureFactoryBotMCPBridge().ServeProcessHTTP(ctx, w, r, owner, processID, body, isAgy)
+	}
+	return d.ensureBotPluginBridge().ServeProcessHTTP(ctx, w, r, owner, processID, body, isAgy)
+}
+
+func (d *Daemon) makeFactorySecretLookup(rt *factoryRuntime) factoryhost.SecretLookupFunc {
+	return func(_ context.Context, req factoryv1.HostSecretLookupParams) (factoryv1.HostSecretLookupResult, error) {
+		scope := strings.ToLower(strings.TrimSpace(req.Scope))
+		key := strings.TrimSpace(req.Key)
+		if scope == "" || key == "" {
+			return factoryv1.HostSecretLookupResult{}, nil
+		}
+		if rt != nil && rt.credStore != nil {
+			factoryDir := filepath.Join(d.cfg.DataDir, "factory")
+			for _, targetURL := range []string{"factory://secret/" + scope, "factory://secret"} {
+				entry, err := rt.credStore.GetHeaders(factoryDir, key, targetURL)
+				if err != nil || entry == nil {
+					continue
+				}
+				if val := extractFactorySecretHeader(entry.Headers, key); val != "" {
+					return factoryv1.HostSecretLookupResult{Found: true, Value: val}, nil
+				}
+			}
+		}
+		vault := d.botUIRuntime().secrets
+		for _, botScope := range []string{"factory:" + scope, "factory"} {
+			if val, _, err := vault.Consume(botScope, "", key); err == nil && val != "" {
+				return factoryv1.HostSecretLookupResult{Found: true, Value: val}, nil
+			}
+		}
+		return factoryv1.HostSecretLookupResult{Found: false}, nil
+	}
+}
+
+func extractFactorySecretHeader(headers map[string]string, key string) string {
+	for _, k := range []string{"value", key, "Authorization", "authorization"} {
+		if v := strings.TrimSpace(headers[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (d *Daemon) makeFactoryChannelPromptHandler(
+	rt *factoryRuntime,
+) factoryhost.ReverseCallHandler[factoryv1.HostChannelPromptApprovalParams, factoryv1.HostChannelPromptApprovalResult] {
+	return func(
+		ctx context.Context,
+		pluginID string,
+		params factoryv1.HostChannelPromptApprovalParams,
+	) (factoryv1.HostChannelPromptApprovalResult, error) {
+		approvalID := strings.TrimSpace(params.ApprovalID)
+		if approvalID == "" {
+			return factoryv1.HostChannelPromptApprovalResult{}, &jsonlrpc.RPCError{
+				Code:    factoryv1.ErrCodeInvalidParams,
+				Message: "approval_id is required",
+			}
+		}
+		risk := params.RiskLevel
+		if !risk.Valid() {
+			risk = factoryv1.RiskL3
+		}
+		rt.recordPendingApproval(factoryChannelApprovalMeta{
+			ApprovalID: approvalID,
+			FactoryID:  strings.TrimSpace(params.FactoryID),
+			RunID:      strings.TrimSpace(params.RunID),
+			StageID:    strings.TrimSpace(params.StageID),
+			RiskLevel:  risk,
+			PluginID:   firstNonEmptyStr(pluginID, factoryhost.DefaultPluginID),
+		})
+
+		settings := d.loadSettingsForDaemon(ctx)
+		chRT := d.currentChannelsRuntime()
+		if chRT == nil && hasEnabledChannelConfig(settings.Channels, params.ChannelID) {
+			var err error
+			chRT, err = d.ensureChannelsRuntime(ctx)
+			if err != nil {
+				return factoryv1.HostChannelPromptApprovalResult{Delivered: false, Reason: err.Error()}, nil
+			}
+		}
+		if chRT == nil || chRT.host == nil {
+			return factoryv1.HostChannelPromptApprovalResult{
+				Delivered: false,
+				Reason:    "channels runtime unavailable",
+			}, nil
+		}
+
+		targets := d.resolveFactoryChannelTargets(ctx, chRT, settings.Channels, params.ChannelID, params.ExternalThreadID)
+		if len(targets) == 0 {
+			return factoryv1.HostChannelPromptApprovalResult{
+				Delivered: false,
+				Reason:    "no bound channel threads",
+			}, nil
+		}
+
+		facCfg := settings.EffectiveFactoryPlugin()
+		title := firstNonEmptyStr(
+			params.Title,
+			fmt.Sprintf("Factory Approval [%s] · %s", risk, firstNonEmptyStr(params.FactoryID, "factory")),
+		)
+		summary := buildFactoryApprovalCardSummary(params, risk, facCfg.AllowFeishuL3Approval)
+		actionID := firstNonEmptyStr(params.StageID, "factory.approval")
+		cardParams := map[string]any{
+			"approval_id": approvalID,
+			"factory_id":  strings.TrimSpace(params.FactoryID),
+			"risk_level":  string(risk),
+			"source":      "factory",
+		}
+		if rid := strings.TrimSpace(params.RunID); rid != "" {
+			cardParams["run_id"] = rid
+		}
+		if sid := strings.TrimSpace(params.StageID); sid != "" {
+			cardParams["stage_id"] = sid
+		}
+
+		var (
+			firstRef  json.RawMessage
+			delivered bool
+			allDup    = true
+			lastErr   error
+		)
+		for _, target := range targets {
+			pushKey := approvalID + "\x00" + target.ChannelID + "\x00" + target.ExternalThreadID
+			if prevRef, dup := rt.lookupPushedApproval(pushKey); dup {
+				if len(firstRef) == 0 {
+					firstRef = prevRef
+				}
+				delivered = true
+				continue
+			}
+			allDup = false
+			res, err := chRT.host.PromptApproval(ctx, target.ChannelID, channelv1.ApprovalPromptParams{
+				ApprovalID:       approvalID,
+				ExternalThreadID: target.ExternalThreadID,
+				Title:            title,
+				Summary:          summary,
+				RiskLevel:        mapFactoryRiskToChannelRisk(risk),
+				ActionID:         actionID,
+				ExpiresAt:        strings.TrimSpace(params.ExpiresAt),
+				Params:           cardParams,
+			})
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			rt.recordPushedApproval(pushKey, res.ExternalRef)
+			if len(firstRef) == 0 {
+				firstRef = res.ExternalRef
+			}
+			delivered = true
+		}
+		if !delivered {
+			reason := "channel approval delivery failed"
+			if lastErr != nil {
+				reason = lastErr.Error()
+			}
+			return factoryv1.HostChannelPromptApprovalResult{Delivered: false, Reason: reason}, nil
+		}
+		reason := ""
+		if allDup {
+			reason = "already_delivered"
+		}
+		return factoryv1.HostChannelPromptApprovalResult{
+			Delivered:   true,
+			ExternalRef: firstRef,
+			Reason:      reason,
+		}, nil
+	}
+}
+
+func (rt *factoryRuntime) recordPendingApproval(meta factoryChannelApprovalMeta) {
+	if rt == nil || meta.ApprovalID == "" {
+		return
+	}
+	rt.approvalsMu.Lock()
+	if rt.pendingApprovals == nil {
+		rt.pendingApprovals = make(map[string]factoryChannelApprovalMeta)
+	}
+	if len(rt.pendingApprovals) >= factoryChannelApprovalCap {
+		clear(rt.pendingApprovals)
+	}
+	rt.pendingApprovals[meta.ApprovalID] = meta
+	rt.approvalsMu.Unlock()
+}
+
+func (rt *factoryRuntime) lookupPendingApproval(approvalID string) (factoryChannelApprovalMeta, bool) {
+	if rt == nil || approvalID == "" {
+		return factoryChannelApprovalMeta{}, false
+	}
+	rt.approvalsMu.Lock()
+	meta, ok := rt.pendingApprovals[approvalID]
+	rt.approvalsMu.Unlock()
+	return meta, ok
+}
+
+func (rt *factoryRuntime) clearPendingApproval(approvalID string) {
+	if rt == nil || approvalID == "" {
+		return
+	}
+	rt.approvalsMu.Lock()
+	delete(rt.pendingApprovals, approvalID)
+	rt.approvalsMu.Unlock()
+}
+
+func (rt *factoryRuntime) lookupPushedApproval(key string) (json.RawMessage, bool) {
+	if rt == nil || key == "" {
+		return nil, false
+	}
+	rt.approvalsMu.Lock()
+	ref, ok := rt.pushedApprovals[key]
+	rt.approvalsMu.Unlock()
+	return ref, ok
+}
+
+func (rt *factoryRuntime) recordPushedApproval(key string, ref json.RawMessage) {
+	if rt == nil || key == "" {
+		return
+	}
+	rt.approvalsMu.Lock()
+	if rt.pushedApprovals == nil {
+		rt.pushedApprovals = make(map[string]json.RawMessage)
+	}
+	if len(rt.pushedApprovals) >= factoryChannelApprovalCap {
+		clear(rt.pushedApprovals)
+	}
+	rt.pushedApprovals[key] = slices.Clone(ref)
+	rt.approvalsMu.Unlock()
+}
+
+func hasEnabledChannelConfig(cfgs map[string]config.ChannelConfig, requestedChannel string) bool {
+	want := strings.ToLower(strings.TrimSpace(requestedChannel))
+	if want != "" {
+		return cfgs[want].Enabled
+	}
+	for _, cfg := range cfgs {
+		if cfg.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Daemon) resolveFactoryChannelTargets(
+	ctx context.Context,
+	chRT *channelsRuntime,
+	cfgs map[string]config.ChannelConfig,
+	requestedChannel, requestedThread string,
+) []botChannelTarget {
+	wantCh := strings.ToLower(strings.TrimSpace(requestedChannel))
+	wantThread := strings.TrimSpace(requestedThread)
+	seen := make(map[string]struct{})
+	var targets []botChannelTarget
+	addTarget := func(cid, tid string) {
+		c := strings.ToLower(strings.TrimSpace(cid))
+		t := strings.TrimSpace(tid)
+		if c == "" || t == "" {
+			return
+		}
+		if cfg, ok := cfgs[c]; ok && !cfg.Enabled {
+			return
+		}
+		key := c + "\x00" + t
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		targets = append(targets, botChannelTarget{ChannelID: c, ExternalThreadID: t})
+	}
+
+	if wantCh != "" && wantThread != "" {
+		addTarget(wantCh, wantThread)
+		return targets
+	}
+
+	var chIDs []string
+	if wantCh != "" {
+		chIDs = []string{wantCh}
+	} else {
+		for cid, cfg := range cfgs {
+			if cfg.Enabled {
+				chIDs = append(chIDs, strings.ToLower(strings.TrimSpace(cid)))
+			}
+		}
+		slices.Sort(chIDs)
+	}
+	if len(chIDs) == 0 || chRT.store == nil {
+		return nil
+	}
+
+	for _, cid := range chIDs {
+		if bindings, err := chRT.store.ListChatBindings(ctx, cid); err == nil {
+			for _, b := range bindings {
+				tid := strings.TrimSpace(b.ExternalThreadID)
+				if wantThread == "" || tid == wantThread {
+					addTarget(cid, tid)
+				}
+			}
+		}
+		if surfaces, err := chRT.store.ListSurfaces(ctx, cid); err == nil {
+			for _, s := range surfaces {
+				tid := strings.TrimSpace(s.ExternalThreadID)
+				if wantThread == "" || tid == wantThread {
+					addTarget(cid, tid)
+				}
+			}
+		}
+	}
+	return targets
+}
+
+func mapFactoryRiskToChannelRisk(risk factoryv1.RiskLevel) string {
+	switch risk {
+	case factoryv1.RiskL3:
+		return "high"
+	case factoryv1.RiskL2:
+		return "medium"
+	default:
+		return "low"
+	}
+}
+
+func buildFactoryApprovalCardSummary(
+	params factoryv1.HostChannelPromptApprovalParams,
+	risk factoryv1.RiskLevel,
+	allowFeishuL3 bool,
+) string {
+	var parts []string
+	if s := strings.TrimSpace(params.Summary); s != "" {
+		parts = append(parts, s)
+	}
+	var meta []string
+	if fid := strings.TrimSpace(params.FactoryID); fid != "" {
+		meta = append(meta, "Factory: `"+fid+"`")
+	}
+	if rid := strings.TrimSpace(params.RunID); rid != "" {
+		meta = append(meta, "Run: `"+rid+"`")
+	}
+	if sid := strings.TrimSpace(params.StageID); sid != "" {
+		meta = append(meta, "Stage: `"+sid+"`")
+	}
+	meta = append(meta, "Tier: `"+string(risk)+"`")
+	parts = append(parts, strings.Join(meta, " · "))
+	if risk == factoryv1.RiskL3 && !allowFeishuL3 {
+		parts = append(parts, "L3 approval requires NeoWarp desktop confirmation (enable allow_feishu_l3_approval to permit remote approval).")
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (d *Daemon) tryResolveFactoryChannelApproval(
+	ctx context.Context,
+	req channels.ApprovalDecisionRequest,
+) (bool, error) {
+	approvalID := strings.TrimSpace(req.ApprovalID)
+	if d == nil || approvalID == "" {
+		return false, nil
+	}
+	rt := d.currentFactoryRuntime()
+	if rt == nil || rt.host == nil {
+		return false, nil
+	}
+
+	meta, ok := rt.lookupPendingApproval(approvalID)
+	if !ok {
+		if pol := d.policyEngine(); pol != nil {
+			if _, isPolicy := pol.GetApproval(approvalID); isPolicy {
+				return false, nil
+			}
+		}
+		pluginID := selectFactoryPluginID(rt.host.ListManifests())
+		var listRes factoryv1.ApprovalListResult
+		if err := rt.host.Call(ctx, pluginID, factoryv1.MethodFactoryApprovalList, factoryv1.ApprovalListParams{
+			Status: "pending",
+		}, &listRes); err != nil {
+			return false, nil
+		}
+		for _, rec := range listRes.Approvals {
+			if strings.TrimSpace(rec.ApprovalID) == approvalID {
+				meta = factoryChannelApprovalMeta{
+					ApprovalID: approvalID,
+					FactoryID:  rec.FactoryID,
+					RunID:      rec.RunID,
+					RiskLevel:  rec.RiskLevel,
+					PluginID:   pluginID,
+				}
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false, nil
+		}
+	}
+
+	risk := meta.RiskLevel
+	if !risk.Valid() {
+		risk = factoryv1.RiskL3
+	}
+	facCfg := d.loadSettingsForDaemon(ctx).EffectiveFactoryPlugin()
+	if risk == factoryv1.RiskL3 && !facCfg.AllowFeishuL3Approval {
+		return true, errors.New("L3 factory approval requires NeoWarp desktop confirmation")
+	}
+
+	cid := strings.ToLower(strings.TrimSpace(req.ChannelID))
+	sender := strings.TrimSpace(req.SenderID)
+	actor := fmt.Sprintf("channel:%s:%s", cid, sender)
+	decision := factoryv1.DecisionReject
+	if req.Approve {
+		decision = factoryv1.DecisionApprove
+	}
+	pluginID := firstNonEmptyStr(meta.PluginID, selectFactoryPluginID(rt.host.ListManifests()))
+	_, err := rt.host.DecideApproval(ctx, pluginID, factoryv1.ApprovalDecideParams{
+		ApprovalID: approvalID,
+		Decision:   decision,
+		RiskLevel:  risk,
+		CallerKind: factoryv1.CallerHumanChannel,
+		Actor:      actor,
+		Comment:    strings.TrimSpace(req.Reason),
+	})
+	if err != nil {
+		return true, mapFactoryError(err)
+	}
+	rt.clearPendingApproval(approvalID)
+	if d.server != nil {
+		_, _ = d.server.PublishEvent("approval", "approval.resolved", map[string]any{
+			"request_id": approvalID,
+			"approved":   req.Approve,
+			"actor":      actor,
+			"reason":     req.Reason,
+			"source":     "factory",
+			"risk_level": string(risk),
+		})
+	}
+	return true, nil
+}
+
+func (d *Daemon) handleFactoryBoardPublishSummary(
+	ctx context.Context,
+	_ string,
+	params factoryv1.HostBoardPublishSummaryParams,
+) (factoryv1.HostBoardPublishSummaryResult, error) {
+	dataDir, err := d.surfaceDataDir()
+	if err != nil || strings.TrimSpace(dataDir) == "" {
+		dataDir = d.cfg.DataDir
+	}
+	boardID := factorySummaryBoardID(params.FactoryID)
+	title := firstNonEmptyStr(params.Title, "Factory · "+firstNonEmptyStr(params.FactoryID, "default"))
+	status := firstNonEmptyStr(params.Status, "idle")
+	src := renderFactorySummaryOpenUI(title, status, params)
+	state := map[string]any{
+		"factory_id":            strings.TrimSpace(params.FactoryID),
+		"status":                status,
+		"active_runs":           params.ActiveRuns,
+		"pending_approvals":     params.PendingApprovals,
+		"weighted_tokens_used":  params.WeightedTokensUsed,
+		"weighted_tokens_limit": params.WeightedTokensLimit,
+		"turns_used":            params.TurnsUsed,
+		"turns_limit":           params.TurnsLimit,
+	}
+	saved, err := bothome.PinBoard(dataDir, bothome.BoardRecord{
+		ID:           boardID,
+		Title:        title,
+		Subtitle:     status,
+		TemplateID:   "factory-summary",
+		OpenUISource: src,
+		State:        state,
+	})
+	if err != nil {
+		return factoryv1.HostBoardPublishSummaryResult{}, err
+	}
+	d.pushDesktopBoardSync()
+	d.syncWatchedFactoryBoardSurfaces(ctx, saved.ID)
+	return factoryv1.HostBoardPublishSummaryResult{
+		OK:        true,
+		SurfaceID: saved.ID,
+	}, nil
+}
+
+func (d *Daemon) syncWatchedFactoryBoardSurfaces(ctx context.Context, boardID string) {
+	chRT := d.currentChannelsRuntime()
+	if chRT == nil || chRT.watch == nil || strings.TrimSpace(boardID) == "" {
+		return
+	}
+	watches, err := chRT.watch.ListWatches(ctx, "")
+	if err != nil || len(watches) == 0 {
+		return
+	}
+	var matched []string
+	for _, w := range watches {
+		if !w.Paused && strings.EqualFold(w.SourceKind, "board") && w.SourceID == boardID {
+			matched = append(matched, w.SurfaceID)
+		}
+	}
+	if len(matched) == 0 {
+		return
+	}
+	parentCtx := chRT.lifeCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	go func() {
+		syncCtx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+		defer cancel()
+		for _, sid := range matched {
+			if syncCtx.Err() != nil {
+				return
+			}
+			_, _ = chRT.watch.SyncSurface(syncCtx, sid, false)
+		}
+	}()
+}
+
+func factorySummaryBoardID(factoryID string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(factoryID)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+		if b.Len() >= 36 {
+			break
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		slug = "default"
+	}
+	return "factory-" + slug
+}
+
+func renderFactorySummaryOpenUI(title, status string, p factoryv1.HostBoardPublishSummaryParams) string {
+	items := []string{
+		fmt.Sprintf("  Stat(%s, %s)", strconv.Quote("Status"), strconv.Quote(status)),
+		fmt.Sprintf("  Stat(%s, %d)", strconv.Quote("Active Runs"), p.ActiveRuns),
+		fmt.Sprintf("  Stat(%s, %d)", strconv.Quote("Pending Approvals"), p.PendingApprovals),
+	}
+	if p.WeightedTokensLimit > 0 || p.WeightedTokensUsed > 0 {
+		val := strconv.FormatInt(p.WeightedTokensUsed, 10)
+		if p.WeightedTokensLimit > 0 {
+			val = fmt.Sprintf("%d / %d", p.WeightedTokensUsed, p.WeightedTokensLimit)
+		}
+		items = append(items, fmt.Sprintf("  Stat(%s, %s)", strconv.Quote("Weighted Tokens"), strconv.Quote(val)))
+	}
+	if p.TurnsLimit > 0 || p.TurnsUsed > 0 {
+		val := strconv.FormatInt(p.TurnsUsed, 10)
+		if p.TurnsLimit > 0 {
+			val = fmt.Sprintf("%d / %d", p.TurnsUsed, p.TurnsLimit)
+		}
+		items = append(items, fmt.Sprintf("  Stat(%s, %s)", strconv.Quote("Turns"), strconv.Quote(val)))
+	}
+	if md := strings.TrimSpace(p.SummaryMarkdown); md != "" {
+		items = append(items, fmt.Sprintf("  Markdown(%s)", strconv.Quote(md)))
+	}
+	return fmt.Sprintf("root = Card(%s, [\n%s\n])", strconv.Quote(title), strings.Join(items, ",\n"))
 }

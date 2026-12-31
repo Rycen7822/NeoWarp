@@ -264,6 +264,41 @@ type flushReq struct {
 	reply chan error
 }
 
+type rwGate struct {
+	mu      sync.RWMutex
+	closed  bool
+	readWG  sync.WaitGroup
+	writeWG sync.WaitGroup
+}
+
+func (g *rwGate) beginClose() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	g.closed = true
+	return true
+}
+
+func (g *rwGate) enterRead() error  { return g.enter(&g.readWG) }
+func (g *rwGate) leaveRead()        { g.readWG.Done() }
+func (g *rwGate) waitReaders()      { g.readWG.Wait() }
+func (g *rwGate) enterWrite() error { return g.enter(&g.writeWG) }
+func (g *rwGate) leaveWrite()       { g.writeWG.Done() }
+func (g *rwGate) waitWriters()      { g.writeWG.Wait() }
+
+func (g *rwGate) enter(wg *sync.WaitGroup) error {
+	g.mu.RLock()
+	if g.closed {
+		g.mu.RUnlock()
+		return ErrClosed
+	}
+	wg.Add(1)
+	g.mu.RUnlock()
+	return nil
+}
+
 // Store owns the Single-Writer Actor, 4-8 Reader pool, Checkpoint coordinator, and signal bus.
 type Store struct {
 	dataDir           string
@@ -289,10 +324,7 @@ type Store struct {
 	actorStopCh chan struct{}
 	actorDoneCh chan struct{}
 
-	gateMu  sync.RWMutex
-	closed  bool
-	readWG  sync.WaitGroup
-	writeWG sync.WaitGroup
+	gate rwGate
 
 	bootTime       time.Time
 	activeReaders  atomic.Int64
@@ -326,39 +358,12 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, err
 	}
 
-	busyTimeout := opts.BusyTimeout
-	if busyTimeout <= 0 {
-		busyTimeout = DefaultBusyTimeout
-	}
-	busyMs := max(int(busyTimeout/time.Millisecond), 1)
-
-	readConns := opts.ReadMaxOpenConns
-	if readConns <= 0 {
-		readConns = DefaultReadMaxOpenConns
-	}
-	if readConns < MinReadMaxOpenConns {
-		readConns = MinReadMaxOpenConns
-	}
-	if readConns > MaxReadMaxOpenConns {
-		readConns = MaxReadMaxOpenConns
-	}
-
-	slowThreshold := opts.ReadSlowThreshold
-	if slowThreshold <= 0 {
-		slowThreshold = DefaultReadSlowThreshold
-	}
-	readMaxDur := opts.ReadMaxDuration
-	if readMaxDur <= 0 {
-		readMaxDur = DefaultReadMaxDuration
-	}
-	lane1Every := opts.Lane1FlushInterval
-	if lane1Every <= 0 {
-		lane1Every = DefaultLane1FlushInterval
-	}
-	lane1Max := opts.Lane1MaxBatch
-	if lane1Max <= 0 {
-		lane1Max = DefaultLane1MaxBatch
-	}
+	busyMs := busyTimeoutMs(opts.BusyTimeout)
+	readConns := min(max(positiveOr(opts.ReadMaxOpenConns, DefaultReadMaxOpenConns), MinReadMaxOpenConns), MaxReadMaxOpenConns)
+	slowThreshold := positiveOr(opts.ReadSlowThreshold, DefaultReadSlowThreshold)
+	readMaxDur := positiveOr(opts.ReadMaxDuration, DefaultReadMaxDuration)
+	lane1Every := positiveOr(opts.Lane1FlushInterval, DefaultLane1FlushInterval)
+	lane1Max := positiveOr(opts.Lane1MaxBatch, DefaultLane1MaxBatch)
 
 	mmapSize := defaultMmapSizeBytes()
 	syncMode := "NORMAL"
@@ -366,14 +371,10 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		syncMode = "FULL"
 	}
 
-	writerDSN := buildWriterURI(dbPath, busyMs, syncMode, mmapSize)
-	writer, err := sql.Open("sqlite", writerDSN)
+	writer, err := openSQLitePool(buildWriterURI(dbPath, busyMs, syncMode, mmapSize), 1)
 	if err != nil {
 		return nil, fmt.Errorf("open writer sqlite: %w", err)
 	}
-	writer.SetMaxOpenConns(1)
-	writer.SetMaxIdleConns(1)
-	writer.SetConnMaxLifetime(0)
 
 	var writerConn *sql.Conn
 	var reader *sql.DB
@@ -405,14 +406,10 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 		return nil, fmt.Errorf("apply control.db migrations: %w", err)
 	}
 
-	readerDSN := buildReaderURI(dbPath, busyMs, mmapSize)
-	reader, err = sql.Open("sqlite", readerDSN)
+	reader, err = openSQLitePool(buildReaderURI(dbPath, busyMs, mmapSize), readConns)
 	if err != nil {
 		return nil, fmt.Errorf("open reader sqlite: %w", err)
 	}
-	reader.SetMaxOpenConns(readConns)
-	reader.SetMaxIdleConns(readConns)
-	reader.SetConnMaxLifetime(0)
 	if err := verifyReaderPool(ctx, reader); err != nil {
 		return nil, err
 	}
@@ -467,17 +464,13 @@ func Open(ctx context.Context, opts OpenOptions) (*Store, error) {
 
 // Close shuts down in Windows-safe order: readers, checkpoint coordinator, truncate, writer.
 func (s *Store) Close() error {
-	s.gateMu.Lock()
-	if s.closed {
-		s.gateMu.Unlock()
+	if !s.gate.beginClose() {
 		return nil
 	}
-	s.closed = true
-	s.gateMu.Unlock()
 
 	var errs []error
 
-	s.readWG.Wait()
+	s.gate.waitReaders()
 	if s.reader != nil {
 		if err := s.reader.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close reader pool: %w", err))
@@ -490,7 +483,7 @@ func (s *Store) Close() error {
 		}
 	}
 
-	s.writeWG.Wait()
+	s.gate.waitWriters()
 	close(s.actorStopCh)
 	<-s.actorDoneCh
 
@@ -555,20 +548,21 @@ func (s *Store) InWriteTx(ctx context.Context, fn func(ctx context.Context, tx *
 	if fn == nil {
 		return fmt.Errorf("%w: nil write transaction callback", ErrInvalidArgument)
 	}
+	return s.submitLane0(ctx, false, fn)
+}
+
+func (s *Store) submitLane0(ctx context.Context, noTx bool, fn func(ctx context.Context, tx *WriteTx) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.gateMu.RLock()
-	if s.closed {
-		s.gateMu.RUnlock()
-		return ErrClosed
+	if err := s.gate.enterWrite(); err != nil {
+		return err
 	}
-	s.writeWG.Add(1)
-	s.gateMu.RUnlock()
-	defer s.writeWG.Done()
+	defer s.gate.leaveWrite()
 
 	job := writeJob{
 		ctx:   ctx,
+		noTx:  noTx,
 		fn:    fn,
 		reply: make(chan writeResult, 1),
 	}
@@ -597,14 +591,10 @@ func (s *Store) EnqueueHeartbeat(upd HeartbeatUpdate) error {
 	if strings.TrimSpace(upd.RunID) == "" || strings.TrimSpace(upd.FactoryID) == "" {
 		return fmt.Errorf("%w: factory_id and run_id are required", ErrInvalidArgument)
 	}
-	s.gateMu.RLock()
-	if s.closed {
-		s.gateMu.RUnlock()
-		return ErrClosed
+	if err := s.gate.enterWrite(); err != nil {
+		return err
 	}
-	s.writeWG.Add(1)
-	s.gateMu.RUnlock()
-	defer s.writeWG.Done()
+	defer s.gate.leaveWrite()
 
 	s.lane1HBCh <- upd
 	return nil
@@ -615,14 +605,10 @@ func (s *Store) EnqueueLane1(key string, fn func(ctx context.Context, tx *WriteT
 	if strings.TrimSpace(key) == "" || fn == nil {
 		return fmt.Errorf("%w: key and callback are required", ErrInvalidArgument)
 	}
-	s.gateMu.RLock()
-	if s.closed {
-		s.gateMu.RUnlock()
-		return ErrClosed
+	if err := s.gate.enterWrite(); err != nil {
+		return err
 	}
-	s.writeWG.Add(1)
-	s.gateMu.RUnlock()
-	defer s.writeWG.Done()
+	defer s.gate.leaveWrite()
 
 	s.lane1FnCh <- lane1CustomItem{key: key, fn: fn}
 	return nil
@@ -633,14 +619,10 @@ func (s *Store) FlushLane1(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.gateMu.RLock()
-	if s.closed {
-		s.gateMu.RUnlock()
-		return ErrClosed
+	if err := s.gate.enterWrite(); err != nil {
+		return err
 	}
-	s.writeWG.Add(1)
-	s.gateMu.RUnlock()
-	defer s.writeWG.Done()
+	defer s.gate.leaveWrite()
 
 	req := flushReq{ctx: ctx, reply: make(chan error, 1)}
 	select {
@@ -667,14 +649,10 @@ func (s *Store) InReadTx(ctx context.Context, fn func(ctx context.Context, tx *R
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s.gateMu.RLock()
-	if s.closed {
-		s.gateMu.RUnlock()
-		return ErrClosed
+	if err := s.gate.enterRead(); err != nil {
+		return err
 	}
-	s.readWG.Add(1)
-	s.gateMu.RUnlock()
-	defer s.readWG.Done()
+	defer s.gate.leaveRead()
 
 	s.readCalls.Add(1)
 	s.activeReaders.Add(1)
@@ -696,8 +674,7 @@ func (s *Store) InReadTx(ctx context.Context, fn func(ctx context.Context, tx *R
 		s.slowReads.Add(1)
 		elapsed := time.Since(start)
 		buf := make([]byte, 64*1024)
-		n := runtime.Stack(buf, true)
-		stack := buf[:n]
+		stack := buf[:runtime.Stack(buf, true)]
 		if s.onSlowRead != nil {
 			s.onSlowRead(elapsed, stack)
 			return
@@ -734,45 +711,48 @@ func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	return ver, err
 }
 
+type pragmaScan struct {
+	sql string
+	dst any
+}
+
+func scanPragmas(ctx context.Context, q Querier, scans ...pragmaScan) error {
+	for _, sc := range scans {
+		if err := q.QueryRowContext(ctx, sc.sql).Scan(sc.dst); err != nil {
+			return fmt.Errorf("%s: %w", sc.sql, err)
+		}
+	}
+	return nil
+}
+
 // Pragmas inspects active PRAGMA settings across the writer and reader pools.
 func (s *Store) Pragmas(ctx context.Context) (PragmaState, error) {
 	var st PragmaState
 	err := s.InWriteTx(ctx, func(wctx context.Context, tx *WriteTx) error {
-		queries := []struct {
-			sql string
-			dst any
-		}{
-			{"PRAGMA journal_mode;", &st.JournalMode},
-			{"PRAGMA synchronous;", &st.Synchronous},
-			{"PRAGMA checkpoint_fullfsync;", &st.CheckpointFullFsync},
-			{"PRAGMA busy_timeout;", &st.BusyTimeout},
-			{"PRAGMA wal_autocheckpoint;", &st.WALAutocheckpoint},
-			{"PRAGMA journal_size_limit;", &st.JournalSizeLimit},
-			{"PRAGMA foreign_keys;", &st.ForeignKeys},
-			{"PRAGMA cache_size;", &st.WriterCacheSize},
-			{"PRAGMA temp_store;", &st.TempStore},
-			{"PRAGMA trusted_schema;", &st.TrustedSchema},
-			{"PRAGMA auto_vacuum;", &st.AutoVacuum},
-			{"PRAGMA mmap_size;", &st.WriterMmapSize},
-		}
-		for _, q := range queries {
-			if err := tx.QueryRowContext(wctx, q.sql).Scan(q.dst); err != nil {
-				return fmt.Errorf("%s: %w", q.sql, err)
-			}
-		}
-		return nil
+		return scanPragmas(wctx, tx,
+			pragmaScan{"PRAGMA journal_mode;", &st.JournalMode},
+			pragmaScan{"PRAGMA synchronous;", &st.Synchronous},
+			pragmaScan{"PRAGMA checkpoint_fullfsync;", &st.CheckpointFullFsync},
+			pragmaScan{"PRAGMA busy_timeout;", &st.BusyTimeout},
+			pragmaScan{"PRAGMA wal_autocheckpoint;", &st.WALAutocheckpoint},
+			pragmaScan{"PRAGMA journal_size_limit;", &st.JournalSizeLimit},
+			pragmaScan{"PRAGMA foreign_keys;", &st.ForeignKeys},
+			pragmaScan{"PRAGMA cache_size;", &st.WriterCacheSize},
+			pragmaScan{"PRAGMA temp_store;", &st.TempStore},
+			pragmaScan{"PRAGMA trusted_schema;", &st.TrustedSchema},
+			pragmaScan{"PRAGMA auto_vacuum;", &st.AutoVacuum},
+			pragmaScan{"PRAGMA mmap_size;", &st.WriterMmapSize},
+		)
 	})
 	if err != nil {
 		return st, err
 	}
 	err = s.InReadTx(ctx, func(rctx context.Context, tx *ReadTx) error {
-		if err := tx.QueryRowContext(rctx, "PRAGMA query_only;").Scan(&st.ReaderQueryOnly); err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(rctx, "PRAGMA cache_size;").Scan(&st.ReaderCacheSize); err != nil {
-			return err
-		}
-		return tx.QueryRowContext(rctx, "PRAGMA mmap_size;").Scan(&st.ReaderMmapSize)
+		return scanPragmas(rctx, tx,
+			pragmaScan{"PRAGMA query_only;", &st.ReaderQueryOnly},
+			pragmaScan{"PRAGMA cache_size;", &st.ReaderCacheSize},
+			pragmaScan{"PRAGMA mmap_size;", &st.ReaderMmapSize},
+		)
 	})
 	return st, err
 }
@@ -788,41 +768,14 @@ func (s *Store) CheckpointTruncate(ctx context.Context) (CheckpointResult, error
 }
 
 func (s *Store) execWriterCheckpoint(ctx context.Context, mode string) (CheckpointResult, error) {
-	if err := ctx.Err(); err != nil {
-		return CheckpointResult{}, err
-	}
-	s.gateMu.RLock()
-	if s.closed {
-		s.gateMu.RUnlock()
-		return CheckpointResult{}, ErrClosed
-	}
-	s.writeWG.Add(1)
-	s.gateMu.RUnlock()
-	defer s.writeWG.Done()
-
 	var res CheckpointResult
-	job := writeJob{
-		ctx:  ctx,
-		noTx: true,
-		fn: func(jctx context.Context, tx *WriteTx) error {
-			return tx.QueryRowContext(
-				jctx, fmt.Sprintf("PRAGMA wal_checkpoint(%s);", mode),
-			).Scan(&res.Busy, &res.LogFrames, &res.Checkpointed)
-		},
-		reply: make(chan writeResult, 1),
-	}
-	select {
-	case s.lane0Ch <- job:
-	case <-ctx.Done():
-		return CheckpointResult{}, ctx.Err()
-	}
-	out := <-job.reply
-	if out.panicVal != nil {
-		panic(out.panicVal)
-	}
-	if out.err != nil {
-		s.classifyBusyError(out.err)
-		return CheckpointResult{}, out.err
+	err := s.submitLane0(ctx, true, func(jctx context.Context, tx *WriteTx) error {
+		var qErr error
+		res, qErr = queryCheckpoint(jctx, tx, mode)
+		return qErr
+	})
+	if err != nil {
+		return CheckpointResult{}, err
 	}
 	return res, nil
 }
@@ -854,16 +807,9 @@ func (s *Store) runWriterActor() {
 		}
 	}
 	disarmFlush := func() {
-		if flushTimer != nil {
-			if !flushTimer.Stop() {
-				select {
-				case <-flushTimer.C:
-				default:
-				}
-			}
-			flushTimer = nil
-			flushC = nil
-		}
+		stopTimer(flushTimer)
+		flushTimer = nil
+		flushC = nil
 	}
 
 	flushPending := func(ctx context.Context) error {
@@ -903,18 +849,22 @@ func (s *Store) runWriterActor() {
 		return res.err
 	}
 
+	runLane0 := func(job writeJob) {
+		res := s.executeJob(job)
+		if !job.noTx && res.err == nil && res.panicVal == nil {
+			s.lane0Writes.Add(1)
+			if s.ckpt != nil {
+				s.ckpt.NotifyWrite()
+			}
+		}
+		job.reply <- res
+	}
+
 	drainLane0 := func() {
 		for {
 			select {
 			case job := <-s.lane0Ch:
-				res := s.executeJob(job)
-				if !job.noTx && res.err == nil && res.panicVal == nil {
-					s.lane0Writes.Add(1)
-					if s.ckpt != nil {
-						s.ckpt.NotifyWrite()
-					}
-				}
-				job.reply <- res
+				runLane0(job)
 			default:
 				return
 			}
@@ -934,34 +884,26 @@ func (s *Store) runWriterActor() {
 		}
 	}
 
+	onLane1Item := func() {
+		if len(pendingHB)+len(pendingFn) >= s.lane1MaxBatch {
+			drainLane0()
+			_ = flushPending(context.Background())
+		} else {
+			armFlush()
+		}
+	}
+
 	for {
 		drainLane0()
 		select {
 		case job := <-s.lane0Ch:
-			res := s.executeJob(job)
-			if !job.noTx && res.err == nil && res.panicVal == nil {
-				s.lane0Writes.Add(1)
-				if s.ckpt != nil {
-					s.ckpt.NotifyWrite()
-				}
-			}
-			job.reply <- res
+			runLane0(job)
 		case hb := <-s.lane1HBCh:
 			mergeHeartbeat(pendingHB, hb)
-			if len(pendingHB)+len(pendingFn) >= s.lane1MaxBatch {
-				drainLane0()
-				_ = flushPending(context.Background())
-			} else {
-				armFlush()
-			}
+			onLane1Item()
 		case item := <-s.lane1FnCh:
 			pendingFn[item.key] = item.fn
-			if len(pendingHB)+len(pendingFn) >= s.lane1MaxBatch {
-				drainLane0()
-				_ = flushPending(context.Background())
-			} else {
-				armFlush()
-			}
+			onLane1Item()
 		case req := <-s.lane1Flush:
 			drainLane0()
 			drainLane1Inputs()
@@ -991,8 +933,7 @@ func (s *Store) finalizeWriterConn() {
 
 	_, _ = s.writerConn.ExecContext(ctx, "PRAGMA optimize(0x10002);")
 	if !s.litestreamMode {
-		var busy, logFrames, ckpt int
-		_ = s.writerConn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);").Scan(&busy, &logFrames, &ckpt)
+		_, _ = queryCheckpoint(ctx, s.writerConn, "TRUNCATE")
 	}
 	_ = s.writerConn.Close()
 	s.writerConn = nil
@@ -1053,18 +994,10 @@ func mergeHeartbeat(dst map[string]HeartbeatUpdate, upd HeartbeatUpdate) {
 		dst[upd.RunID] = upd
 		return
 	}
-	if upd.LastOutputAtMS > cur.LastOutputAtMS {
-		cur.LastOutputAtMS = upd.LastOutputAtMS
-	}
-	if upd.LastOutputSeq > cur.LastOutputSeq {
-		cur.LastOutputSeq = upd.LastOutputSeq
-	}
-	if upd.LastOutputBytes > cur.LastOutputBytes {
-		cur.LastOutputBytes = upd.LastOutputBytes
-	}
-	if upd.LastDurableSeq > cur.LastDurableSeq {
-		cur.LastDurableSeq = upd.LastDurableSeq
-	}
+	cur.LastOutputAtMS = max(cur.LastOutputAtMS, upd.LastOutputAtMS)
+	cur.LastOutputSeq = max(cur.LastOutputSeq, upd.LastOutputSeq)
+	cur.LastOutputBytes = max(cur.LastOutputBytes, upd.LastOutputBytes)
+	cur.LastDurableSeq = max(cur.LastDurableSeq, upd.LastDurableSeq)
 	if upd.LastOutputStream != "" {
 		cur.LastOutputStream = upd.LastOutputStream
 	}
@@ -1104,13 +1037,10 @@ func (s *Store) classifyBusyError(err error) {
 	}
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) {
-		c := coded.Code()
-		if c == 517 {
-			s.busySnapshotErrors.Add(1)
-			s.busyErrors.Add(1)
-			return
-		}
-		if c == 5 || (c&0xFF) == 5 {
+		if c := coded.Code(); (c & 0xFF) == 5 {
+			if c == 517 {
+				s.busySnapshotErrors.Add(1)
+			}
 			s.busyErrors.Add(1)
 			return
 		}
@@ -1225,47 +1155,96 @@ func verifyReaderPool(ctx context.Context, reader *sql.DB) error {
 	return nil
 }
 
-func buildWriterURI(absPath string, busyMs int, syncMode string, mmapSize int64) string {
+func positiveOr[T ~int | ~int64](v, fallback T) T {
+	if v <= 0 {
+		return fallback
+	}
+	return v
+}
+
+func busyTimeoutMs(d time.Duration) int {
+	return max(int(positiveOr(d, DefaultBusyTimeout)/time.Millisecond), 1)
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil && !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+}
+
+func openSQLitePool(dsn string, conns int) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(conns)
+	db.SetMaxIdleConns(conns)
+	db.SetConnMaxLifetime(0)
+	return db, nil
+}
+
+func queryCheckpoint(ctx context.Context, q Querier, mode string) (CheckpointResult, error) {
+	var res CheckpointResult
+	err := q.QueryRowContext(
+		ctx, fmt.Sprintf("PRAGMA wal_checkpoint(%s);", mode),
+	).Scan(&res.Busy, &res.LogFrames, &res.Checkpointed)
+	return res, err
+}
+
+func buildSQLiteURI(absPath string, readOnly bool, pragmas ...string) string {
 	q := url.Values{}
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyMs))
-	q.Add("_pragma", "foreign_keys(ON)")
-	q.Add("_pragma", "trusted_schema(OFF)")
-	q.Add("_pragma", "checkpoint_fullfsync(ON)")
-	q.Add("_pragma", "wal_autocheckpoint(0)")
-	q.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", DefaultJournalSizeLimit))
-	q.Add("_pragma", fmt.Sprintf("cache_size(%d)", DefaultWriterCacheSizeKiB))
-	q.Add("_pragma", "temp_store(MEMORY)")
-	q.Add("_pragma", fmt.Sprintf("mmap_size(%d)", mmapSize))
-	q.Add("_pragma", fmt.Sprintf("synchronous(%s)", syncMode))
+	if readOnly {
+		q.Set("mode", "ro")
+	}
+	for _, p := range pragmas {
+		q.Add("_pragma", p)
+	}
 	return formatSQLiteFileURI(absPath, q)
+}
+
+func buildWriterURI(absPath string, busyMs int, syncMode string, mmapSize int64) string {
+	return buildSQLiteURI(absPath, false,
+		fmt.Sprintf("busy_timeout(%d)", busyMs),
+		"foreign_keys(ON)",
+		"trusted_schema(OFF)",
+		"checkpoint_fullfsync(ON)",
+		"wal_autocheckpoint(0)",
+		fmt.Sprintf("journal_size_limit(%d)", DefaultJournalSizeLimit),
+		fmt.Sprintf("cache_size(%d)", DefaultWriterCacheSizeKiB),
+		"temp_store(MEMORY)",
+		fmt.Sprintf("mmap_size(%d)", mmapSize),
+		fmt.Sprintf("synchronous(%s)", syncMode),
+	)
 }
 
 func buildReaderURI(absPath string, busyMs int, mmapSize int64) string {
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "query_only(ON)")
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyMs))
-	q.Add("_pragma", "foreign_keys(ON)")
-	q.Add("_pragma", "trusted_schema(OFF)")
-	q.Add("_pragma", fmt.Sprintf("cache_size(%d)", DefaultReaderCacheSizeKiB))
-	q.Add("_pragma", "temp_store(MEMORY)")
-	q.Add("_pragma", fmt.Sprintf("mmap_size(%d)", mmapSize))
-	q.Add("_pragma", "synchronous(NORMAL)")
-	return formatSQLiteFileURI(absPath, q)
+	return buildSQLiteURI(absPath, true,
+		"query_only(ON)",
+		fmt.Sprintf("busy_timeout(%d)", busyMs),
+		"foreign_keys(ON)",
+		"trusted_schema(OFF)",
+		fmt.Sprintf("cache_size(%d)", DefaultReaderCacheSizeKiB),
+		"temp_store(MEMORY)",
+		fmt.Sprintf("mmap_size(%d)", mmapSize),
+		"synchronous(NORMAL)",
+	)
 }
 
 func buildCheckpointURI(absPath string, busyMs int) string {
-	q := url.Values{}
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyMs))
-	q.Add("_pragma", "checkpoint_fullfsync(ON)")
-	q.Add("_pragma", "wal_autocheckpoint(0)")
-	q.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", DefaultJournalSizeLimit))
-	q.Add("_pragma", fmt.Sprintf("cache_size(%d)", DefaultCkptCacheSizeKiB))
-	q.Add("_pragma", "temp_store(MEMORY)")
-	q.Add("_pragma", "trusted_schema(OFF)")
-	q.Add("_pragma", "mmap_size(0)")
-	q.Add("_pragma", "synchronous(NORMAL)")
-	return formatSQLiteFileURI(absPath, q)
+	return buildSQLiteURI(absPath, false,
+		fmt.Sprintf("busy_timeout(%d)", busyMs),
+		"checkpoint_fullfsync(ON)",
+		"wal_autocheckpoint(0)",
+		fmt.Sprintf("journal_size_limit(%d)", DefaultJournalSizeLimit),
+		fmt.Sprintf("cache_size(%d)", DefaultCkptCacheSizeKiB),
+		"temp_store(MEMORY)",
+		"trusted_schema(OFF)",
+		"mmap_size(0)",
+		"synchronous(NORMAL)",
+	)
 }
 
 func formatSQLiteFileURI(absPath string, q url.Values) string {

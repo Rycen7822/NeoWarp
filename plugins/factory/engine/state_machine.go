@@ -13,6 +13,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/plugins/factory/blueprint"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/checkpoint"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/control"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/runnerhost"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/store"
@@ -32,32 +33,50 @@ const (
 
 // StepOutcome summarizes one persisted stage transition performed by Step.
 type StepOutcome struct {
-	BlueprintRunID string
-	StageRunID     string
-	StageKey       string
-	NextStageKey   string
-	Status         StepStatus
-	CheckpointID   string
-	CommitSHA      string
-	ReusedCommit   bool
-	Reattached     bool
-	L1Iterations   int
-	OutputRepairs  int
+	BlueprintRunID     string
+	StageRunID         string
+	StageKey           string
+	NextStageKey       string
+	Status             StepStatus
+	CheckpointID       string
+	CommitSHA          string
+	ReusedCommit       bool
+	Reattached         bool
+	FidelityDowngraded bool
+	L1Iterations       int
+	OutputRepairs      int
 }
 
 type dagRuntimeState struct {
-	NextStageKey     string                    `json:"next_stage_key,omitempty"`
-	WorkspaceDir     string                    `json:"workspace_dir,omitempty"`
-	WorkspaceKey     string                    `json:"workspace_key,omitempty"`
-	BaseRef          string                    `json:"base_ref,omitempty"`
-	WorktreePrepared bool                      `json:"worktree_prepared,omitempty"`
-	SafetyPreset     model.SafetyPreset        `json:"safety_preset,omitempty"`
-	StageVisits      map[string]int            `json:"stage_visits,omitempty"`
-	GoalGateOutcomes map[string]string         `json:"goal_gate_outcomes,omitempty"`
-	ThreadSessions   map[string]string         `json:"thread_sessions,omitempty"`
-	Context          map[string]any            `json:"context,omitempty"`
-	GateResults      map[string]map[string]any `json:"gate_results,omitempty"`
-	LastRationale    string                    `json:"last_rationale,omitempty"`
+	NextStageKey             string                    `json:"next_stage_key,omitempty"`
+	WorkspaceDir             string                    `json:"workspace_dir,omitempty"`
+	WorkspaceKey             string                    `json:"workspace_key,omitempty"`
+	BaseRef                  string                    `json:"base_ref,omitempty"`
+	WorktreePrepared         bool                      `json:"worktree_prepared,omitempty"`
+	SafetyPreset             model.SafetyPreset        `json:"safety_preset,omitempty"`
+	StageVisits              map[string]int            `json:"stage_visits,omitempty"`
+	GoalGateOutcomes         map[string]string         `json:"goal_gate_outcomes,omitempty"`
+	ThreadSessions           map[string]string         `json:"thread_sessions,omitempty"`
+	Context                  map[string]any            `json:"context,omitempty"`
+	GateResults              map[string]map[string]any `json:"gate_results,omitempty"`
+	LastRationale            string                    `json:"last_rationale,omitempty"`
+	LastGateChoice           string                    `json:"last_gate_choice,omitempty"`
+	LastStageKey             string                    `json:"last_stage_key,omitempty"`
+	LastOutputJSON           string                    `json:"last_output_json,omitempty"`
+	LastBootID               string                    `json:"last_boot_id,omitempty"`
+	FirstHopFidelityOverride string                    `json:"first_hop_fidelity_override,omitempty"`
+	PendingApprovalID        string                    `json:"pending_approval_id,omitempty"`
+	PendingGateMode          string                    `json:"pending_gate_mode,omitempty"`
+	PendingStageRunID        string                    `json:"pending_stage_run_id,omitempty"`
+	PendingStageOutcome      string                    `json:"pending_stage_outcome,omitempty"`
+	PendingStageOutputJSON   string                    `json:"pending_stage_output_json,omitempty"`
+	PendingStageSessionID    string                    `json:"pending_stage_session_id,omitempty"`
+	PendingStageLastSeq      int64                     `json:"pending_stage_last_seq,omitempty"`
+	PendingStageChecksPassed bool                      `json:"pending_stage_checks_passed,omitempty"`
+	PendingSandboxSnapshotID string                    `json:"pending_sandbox_snapshot_id,omitempty"`
+	NextBeforeGateIdx        int                       `json:"next_before_gate_idx,omitempty"`
+	NextAfterGateIdx         int                       `json:"next_after_gate_idx,omitempty"`
+	BeforeGateRejected       bool                      `json:"before_gate_rejected,omitempty"`
 }
 
 type loadedBlueprintRun struct {
@@ -156,6 +175,17 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 		return StepOutcome{}, err
 	}
 
+	if s.policy != nil {
+		if pErr := s.policy.InspectStage(ctx, run.factoryID, run.id, stageKey, run.dag.SafetyPreset, map[string]any{
+			"kind":                stage.Kind,
+			"workspace_isolation": stage.WorkspaceIsolation,
+			"worker":              stage.Worker,
+		}); pErr != nil {
+			_ = s.finishBlueprintRun(ctx, run.id, run.controlEpoch, model.BlueprintRunFailed, run.dag, run.totalVisits, stageKey)
+			return StepOutcome{BlueprintRunID: run.id, StageKey: stageKey, Status: StepFailed}, pErr
+		}
+	}
+
 	if !hasRunningStage {
 		stageRow, err = s.createRunningStageRow(ctx, run, stage, workDir, baseSHA)
 		if err != nil {
@@ -170,45 +200,107 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 		}
 	}
 
-	execCtx, cancelExec := context.WithCancelCause(ctx)
-	s.trackActiveStage(run.id, stageRow.id, cancelExec)
-	defer func() {
-		s.untrackActiveStage(run.id, stageRow.id)
-		cancelExec(nil)
-	}()
-
-	execRes, err := s.executeStageWithChecks(execCtx, run, stage, &stageRow, workDir)
-	isDetaching := errors.Is(err, runnerhost.ErrDetaching) ||
-		errors.Is(context.Cause(execCtx), runnerhost.ErrDetaching) ||
-		errors.Is(context.Cause(ctx), runnerhost.ErrDetaching)
-	if isDetaching && (err != nil || ctx.Err() != nil) {
-		if execRes.sessionID != "" || execRes.lastSeq > stageRow.lastDurableSeq {
-			s.persistStageSession(context.Background(), stageRow.id, execRes.sessionID, execRes.lastSeq)
-		}
-		return StepOutcome{
-			BlueprintRunID: run.id,
-			StageRunID:     stageRow.id,
-			StageKey:       stageKey,
-			Status:         StepYielded,
-		}, nil
-	}
-	if !isDetaching && (err != nil || execCtx.Err() != nil) {
-		cancelled, finErr := s.finalizeStageCancellation(ctx, run.id, stageRow.id, run.controlEpoch, execRes.sessionID, stage, err)
-		if finErr != nil {
-			return StepOutcome{}, finErr
-		}
-		if cancelled {
+	if run.dag.PendingGateMode != "after" && !run.dag.BeforeGateRejected {
+		if gate, idx, ok := findNextTriggeredGate(run, stage, "before", run.dag.NextBeforeGateIdx, nil); ok {
+			run.dag.NextBeforeGateIdx = idx
+			if _, gErr := s.suspendForStageGate(ctx, run, stage, &stageRow, gate, "before", nil); gErr != nil {
+				if errors.Is(gErr, control.ErrConflict) {
+					return s.handleGateControlRace(ctx, run, stageRow.id, stageKey, "", stage)
+				}
+				return StepOutcome{}, gErr
+			}
 			return StepOutcome{
 				BlueprintRunID: run.id,
 				StageRunID:     stageRow.id,
 				StageKey:       stageKey,
-				Status:         StepCancelled,
+				Status:         StepYielded,
 			}, nil
 		}
-		if err != nil {
-			execRes.outcome = "failed"
-			execRes.stopReason = model.StopReasonCompleted
-			execRes.errorMessage = err.Error()
+	}
+
+	if run.dag.FirstHopFidelityOverride == "" &&
+		run.dag.LastBootID != "" && run.dag.LastBootID != s.bootID &&
+		stageRow.conversationID == "" && resolveEffectiveFidelity(run.bp, stage) == "full" {
+		run.dag.FirstHopFidelityOverride = "summary:high"
+	}
+	fidelityDowngraded := run.dag.FirstHopFidelityOverride != ""
+
+	var execRes stageExecOutcome
+	if run.dag.PendingGateMode == "after" && run.dag.PendingStageRunID == stageRow.id {
+		var outMap map[string]any
+		if run.dag.PendingStageOutputJSON != "" {
+			_ = json.Unmarshal([]byte(run.dag.PendingStageOutputJSON), &outMap)
+		}
+		stStatus := model.StageRunSucceeded
+		if run.dag.PendingStageOutcome == "failed" {
+			stStatus = model.StageRunFailed
+		}
+		execRes = stageExecOutcome{
+			outcome:      firstNonEmpty(run.dag.PendingStageOutcome, "succeeded"),
+			stageStatus:  stStatus,
+			stopReason:   model.StopReasonCompleted,
+			sessionID:    run.dag.PendingStageSessionID,
+			lastSeq:      run.dag.PendingStageLastSeq,
+			outputJSON:   run.dag.PendingStageOutputJSON,
+			outputMap:    outMap,
+			checksPassed: run.dag.PendingStageChecksPassed,
+		}
+	} else if run.dag.BeforeGateRejected {
+		execRes = stageExecOutcome{
+			outcome:      "failed",
+			stageStatus:  model.StageRunFailed,
+			stopReason:   model.StopReasonCompleted,
+			errorMessage: "before-gate rejected",
+			exitCode:     1,
+		}
+	} else {
+		execCtx, cancelExec := context.WithCancelCause(ctx)
+		s.trackActiveStage(run.id, stageRow.id, cancelExec)
+		defer func() {
+			s.untrackActiveStage(run.id, stageRow.id)
+			cancelExec(nil)
+		}()
+
+		var err error
+		if strings.EqualFold(stage.Kind, "parallel") || hasForEachExtension(stage) {
+			execRes, err = s.executeParallelStage(execCtx, run, stage, &stageRow, workDir)
+		} else if rqRes, handled, rqErr := s.executeReviewQuorumStage(execCtx, run, stage, &stageRow, workDir); handled {
+			execRes, err = rqRes, rqErr
+		} else {
+			execRes, err = s.executeStageWithChecks(execCtx, run, stage, &stageRow, workDir)
+		}
+		isDetaching := errors.Is(err, runnerhost.ErrDetaching) ||
+			errors.Is(context.Cause(execCtx), runnerhost.ErrDetaching) ||
+			errors.Is(context.Cause(ctx), runnerhost.ErrDetaching)
+		if isDetaching && (err != nil || ctx.Err() != nil) {
+			if execRes.sessionID != "" || execRes.lastSeq > stageRow.lastDurableSeq {
+				s.persistStageSession(context.Background(), stageRow.id, execRes.sessionID, execRes.lastSeq)
+			}
+			return StepOutcome{
+				BlueprintRunID: run.id,
+				StageRunID:     stageRow.id,
+				StageKey:       stageKey,
+				Status:         StepYielded,
+			}, nil
+		}
+		if !isDetaching && (err != nil || execCtx.Err() != nil) {
+			cancelled, finErr := s.finalizeStageCancellation(ctx, run.id, stageRow.id, run.controlEpoch, execRes.sessionID, stage, err)
+			if finErr != nil {
+				return StepOutcome{}, finErr
+			}
+			if cancelled {
+				return StepOutcome{
+					BlueprintRunID: run.id,
+					StageRunID:     stageRow.id,
+					StageKey:       stageKey,
+					Status:         StepCancelled,
+				}, nil
+			}
+			if err != nil {
+				execRes.outcome = "failed"
+				execRes.stopReason = model.StopReasonCompleted
+				execRes.errorMessage = err.Error()
+			}
 		}
 	}
 
@@ -223,6 +315,25 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 			st = StepYielded
 		}
 		return StepOutcome{BlueprintRunID: run.id, StageRunID: stageRow.id, StageKey: stageKey, Status: st}, nil
+	}
+
+	if !run.dag.BeforeGateRejected && !(run.dag.PendingGateMode == "after" && execRes.outcome == "failed") {
+		if gate, idx, ok := findNextTriggeredGate(run, stage, "after", run.dag.NextAfterGateIdx, &execRes); ok {
+			run.dag.NextAfterGateIdx = idx
+			if _, gErr := s.suspendForStageGate(ctx, run, stage, &stageRow, gate, "after", &execRes); gErr != nil {
+				if errors.Is(gErr, control.ErrConflict) {
+					return s.handleGateControlRace(ctx, run, stageRow.id, stageKey, execRes.sessionID, stage)
+				}
+				return StepOutcome{}, gErr
+			}
+			return StepOutcome{
+				BlueprintRunID:     run.id,
+				StageRunID:         stageRow.id,
+				StageKey:           stageKey,
+				Status:             StepYielded,
+				FidelityDowngraded: fidelityDowngraded,
+			}, nil
+		}
 	}
 
 	if run.dag.StageVisits == nil {
@@ -260,6 +371,7 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 		StageVisits:      stageRow.visitNum,
 		TotalVisits:      nextVisitsTotal,
 		ChecksPassed:     execRes.checksPassed,
+		PreferredLabel:   run.dag.LastGateChoice,
 		GoalGateOutcomes: run.dag.GoalGateOutcomes,
 		StageVisitCounts: run.dag.StageVisits,
 		SemanticRouter:   s.semanticRouter,
@@ -272,6 +384,22 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 	}
 
 	run.dag.NextStageKey = routeDec.NextStage
+	run.dag.LastStageKey = stageKey
+	run.dag.LastOutputJSON = execRes.outputJSON
+	run.dag.LastBootID = s.bootID
+	run.dag.LastGateChoice = ""
+	run.dag.FirstHopFidelityOverride = ""
+	run.dag.PendingApprovalID = ""
+	run.dag.PendingGateMode = ""
+	run.dag.PendingStageRunID = ""
+	run.dag.PendingStageOutcome = ""
+	run.dag.PendingStageOutputJSON = ""
+	run.dag.PendingStageSessionID = ""
+	run.dag.PendingStageLastSeq = 0
+	run.dag.PendingStageChecksPassed = false
+	run.dag.NextBeforeGateIdx = 0
+	run.dag.NextAfterGateIdx = 0
+	run.dag.BeforeGateRejected = false
 	ctxBytes, _ := json.Marshal(run.dag.Context)
 	cpRes, err := checkpoint.RecordStageCheckpoint(ctx, s.st, checkpoint.GitCheckpointRequest{
 		BlueprintRunID:  run.id,
@@ -308,6 +436,8 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 		return StepOutcome{}, err
 	}
 
+	s.enqueueAsyncScorers(run, stageRow.id, stageKey, stage.Worker, execRes.outputJSON, firstNonEmpty(workDir, run.dag.WorkspaceDir))
+
 	s.emitEvent("stage.completed", map[string]any{
 		"factory_id":       run.factoryID,
 		"blueprint_run_id": run.id,
@@ -320,17 +450,18 @@ func (s *Service) Step(ctx context.Context, blueprintRunID string) (StepOutcome,
 	})
 
 	return StepOutcome{
-		BlueprintRunID: run.id,
-		StageRunID:     stageRow.id,
-		StageKey:       stageKey,
-		NextStageKey:   routeDec.NextStage,
-		Status:         stepStatus,
-		CheckpointID:   cpRes.CheckpointID,
-		CommitSHA:      cpRes.CommitSHA,
-		ReusedCommit:   cpRes.Reused,
-		Reattached:     execRes.reattached,
-		L1Iterations:   execRes.l1Iterations,
-		OutputRepairs:  execRes.outputRepairs,
+		BlueprintRunID:     run.id,
+		StageRunID:         stageRow.id,
+		StageKey:           stageKey,
+		NextStageKey:       routeDec.NextStage,
+		Status:             stepStatus,
+		CheckpointID:       cpRes.CheckpointID,
+		CommitSHA:          cpRes.CommitSHA,
+		ReusedCommit:       cpRes.Reused,
+		Reattached:         execRes.reattached,
+		FidelityDowngraded: fidelityDowngraded,
+		L1Iterations:       execRes.l1Iterations,
+		OutputRepairs:      execRes.outputRepairs,
 	}, nil
 }
 
@@ -417,13 +548,29 @@ func (s *Service) executeStageWithChecks(
 
 	sessionID := row.conversationID
 	reattaching := sessionID != ""
-	if !reattaching && stage.ThreadID != "" {
+	effectiveFidelity := resolveEffectiveFidelity(run.bp, stage)
+	if run.dag.FirstHopFidelityOverride != "" {
+		effectiveFidelity = run.dag.FirstHopFidelityOverride
+	}
+	if !reattaching && stage.ThreadID != "" && effectiveFidelity != "summary:high" {
 		sessionID = run.dag.ThreadSessions[stage.ThreadID]
 	}
 
 	worker, _ := run.bp.Worker(stage.Worker)
 	harness, modelName, systemPrompt := resolveStageModelAndPrompt(stage, worker)
 	promptText := stage.Prompt
+	if !reattaching && s.handoff != nil && (run.dag.LastStageKey != "" || run.dag.FirstHopFidelityOverride != "") {
+		if hText, hErr := s.handoff.BuildHandoff(ctx, HandoffContextRequest{
+			RunID:           run.id,
+			FromStageKey:    run.dag.LastStageKey,
+			ToStageKey:      stage.Key,
+			Fidelity:        effectiveFidelity,
+			ContextSnapshot: run.dag.Context,
+			LastOutputJSON:  run.dag.LastOutputJSON,
+		}); hErr == nil && strings.TrimSpace(hText) != "" {
+			promptText = strings.TrimSpace(hText) + "\n\n" + promptText
+		}
+	}
 	if reattaching {
 		promptText = ""
 	}
@@ -1007,7 +1154,7 @@ func (s *Service) findInFlightStageRun(ctx context.Context, blueprintRunID strin
 			`SELECT id, stage_key, ordinal, visit_num, attempt_num, agent_id, status,
 			        control_epoch, workspace_path, git_base_sha, openhands_conversation_id, last_durable_seq
 			 FROM stage_runs
-			 WHERE blueprint_run_id = ? AND status = 'running'
+			 WHERE blueprint_run_id = ? AND parent_stage_run_id IS NULL AND status = 'running'
 			 ORDER BY ordinal DESC, id DESC
 			 LIMIT 1`,
 			blueprintRunID,
@@ -1055,7 +1202,7 @@ func (s *Service) createRunningStageRow(
 		var prevVisits int
 		if err := tx.QueryRowContext(
 			wctx,
-			`SELECT COUNT(*) FROM stage_runs WHERE blueprint_run_id = ? AND stage_key = ?`,
+			`SELECT COUNT(*) FROM stage_runs WHERE blueprint_run_id = ? AND parent_stage_run_id IS NULL AND stage_key = ?`,
 			run.id, stage.Key,
 		).Scan(&prevVisits); err != nil {
 			return err
@@ -1429,6 +1576,86 @@ func normalizeWorkspaceIsolation(iso string) string {
 	default:
 		return "worktree"
 	}
+}
+
+func (s *Service) handleGateControlRace(
+	ctx context.Context,
+	run *loadedBlueprintRun,
+	stageRunID, stageKey, sessionID string,
+	stage *blueprint.CompiledStage,
+) (StepOutcome, error) {
+	_, _ = s.finalizeStageCancellation(ctx, run.id, stageRunID, run.controlEpoch, sessionID, stage, context.Canceled)
+	_, curStatus, _ := s.readBlueprintRunControl(ctx, run.id)
+	st := StepCancelled
+	if curStatus == model.BlueprintRunPaused {
+		st = StepYielded
+	}
+	return StepOutcome{
+		BlueprintRunID: run.id,
+		StageRunID:     stageRunID,
+		StageKey:       stageKey,
+		Status:         st,
+	}, nil
+}
+
+func hasForEachExtension(stage *blueprint.CompiledStage) bool {
+	_, ok := lookupStageExt(stage, "forEach", "for_each")
+	return ok
+}
+
+func findNextTriggeredGate(
+	run *loadedBlueprintRun,
+	stage *blueprint.CompiledStage,
+	mode string,
+	startIdx int,
+	execRes *stageExecOutcome,
+) (blueprint.CompiledGate, int, bool) {
+	if stage == nil || len(stage.Gates) == 0 {
+		return blueprint.CompiledGate{}, 0, false
+	}
+	filtered := make([]blueprint.CompiledGate, 0, len(stage.Gates))
+	for _, g := range stage.Gates {
+		gm := strings.ToLower(strings.TrimSpace(g.Mode))
+		if gm == "auto" {
+			continue
+		}
+		if gm == "" || gm == "human" {
+			gm = "after"
+		}
+		if gm == mode {
+			filtered = append(filtered, g)
+		}
+	}
+	for i := startIdx; i < len(filtered); i++ {
+		g := filtered[i]
+		if strings.TrimSpace(g.When) != "" {
+			outMap := map[string]any{}
+			outcome := "running"
+			checksPassed := true
+			if execRes != nil {
+				if execRes.outputMap != nil {
+					outMap = execRes.outputMap
+				}
+				outcome = execRes.outcome
+				checksPassed = execRes.checksPassed
+			}
+			env := buildRouteExprEnv(RouteInput{
+				Blueprint:    run.bp,
+				Stage:        stage,
+				Outcome:      outcome,
+				Output:       outMap,
+				Context:      run.dag.Context,
+				GateResults:  run.dag.GateResults,
+				ChecksPassed: checksPassed,
+			}, outcome)
+			ok, err := blueprint.EvalCondition(g.When, env)
+			if err == nil && !ok {
+				continue
+			}
+		}
+		return g, i, true
+	}
+	return blueprint.CompiledGate{}, len(filtered), false
 }
 
 func ensureWorkerAgentTx(

@@ -107,10 +107,7 @@ func ComputeConfigFingerprint(input SessionConfigInput) (string, error) {
 
 	secretItems := make([]any, len(secrets))
 	for i, s := range secrets {
-		secretItems[i] = map[string]any{
-			"name":           s.Name,
-			"version_digest": s.VersionDigest,
-		}
+		secretItems[i] = map[string]any{"name": s.Name, "version_digest": s.VersionDigest}
 	}
 	skillItems := make([]any, len(skills))
 	for i, sk := range skills {
@@ -138,11 +135,11 @@ func ComputeConfigFingerprint(input SessionConfigInput) (string, error) {
 		"workspace_config":             normalizeMap(input.WorkspaceConfig),
 	}
 
-	var buf bytes.Buffer
-	if err := writeCanonicalJSON(&buf, canonical); err != nil {
+	encoded, err := encodeCanonicalJSON(canonical)
+	if err != nil {
 		return "", fmt.Errorf("encode canonical session config: %w", err)
 	}
-	sum := sha256.Sum256(buf.Bytes())
+	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:]), nil
 }
 
@@ -154,8 +151,6 @@ func EvaluateSessionFreshness(existing *TaskSession, check SessionFreshnessCheck
 	}
 	if existing == nil {
 		return SessionFreshnessDecision{
-			ReuseSession:        false,
-			Rotate:              false,
 			StripResumeDelta:    true,
 			ComputedFingerprint: fp,
 			Reasons:             []string{"no_existing_session"},
@@ -201,8 +196,8 @@ func LookupTaskSession(
 	st *store.Store,
 	factoryID, agentID, adapterType, taskKey string,
 ) (*TaskSession, error) {
-	if st == nil {
-		return nil, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return nil, err
 	}
 	factoryID = strings.TrimSpace(factoryID)
 	agentID = strings.TrimSpace(agentID)
@@ -216,46 +211,22 @@ func LookupTaskSession(
 
 	var session *TaskSession
 	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-		var (
-			id         string
-			fp         string
-			cred       sql.NullString
-			displayID  sql.NullString
-			paramsJSON string
-			lastRunID  sql.NullString
-			lastErr    sql.NullString
-			createdMS  int64
-			updatedMS  int64
-		)
-		qErr := tx.QueryRowContext(
+		row := tx.QueryRowContext(
 			rctx,
 			`SELECT id, config_fingerprint, credential_identity, session_display_id,
 			        json(session_params_jsonb), last_run_id, last_error, created_at_ms, updated_at_ms
 			 FROM agent_task_sessions
 			 WHERE factory_id = ? AND agent_id = ? AND adapter_type = ? AND task_key = ?`,
 			factoryID, agentID, adapterType, taskKey,
-		).Scan(&id, &fp, &cred, &displayID, &paramsJSON, &lastRunID, &lastErr, &createdMS, &updatedMS)
+		)
+		s, qErr := scanTaskSessionRow(row, factoryID, agentID, adapterType, taskKey)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return nil
 		}
 		if qErr != nil {
 			return fmt.Errorf("lookup agent_task_sessions: %w", qErr)
 		}
-		session = &TaskSession{
-			ID:                 id,
-			FactoryID:          factoryID,
-			AgentID:            agentID,
-			AdapterType:        adapterType,
-			TaskKey:            taskKey,
-			ConfigFingerprint:  fp,
-			CredentialIdentity: cred.String,
-			SessionDisplayID:   displayID.String,
-			SessionParamsJSON:  paramsJSON,
-			LastRunID:          lastRunID.String,
-			LastError:          lastErr.String,
-			CreatedAtMS:        createdMS,
-			UpdatedAtMS:        updatedMS,
-		}
+		session = &s
 		return nil
 	})
 	return session, err
@@ -263,8 +234,8 @@ func LookupTaskSession(
 
 // UpsertTaskSession atomically inserts or rotates an agent_task_sessions row in one BEGIN IMMEDIATE tx.
 func UpsertTaskSession(ctx context.Context, st *store.Store, sess TaskSession) (TaskSession, error) {
-	if st == nil {
-		return TaskSession{}, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return TaskSession{}, err
 	}
 	sess.FactoryID = strings.TrimSpace(sess.FactoryID)
 	sess.AgentID = strings.TrimSpace(sess.AgentID)
@@ -282,10 +253,7 @@ func UpsertTaskSession(ctx context.Context, st *store.Store, sess TaskSession) (
 	if err != nil {
 		return TaskSession{}, fmt.Errorf("%w: invalid session_params_json: %v", store.ErrInvalidArgument, err)
 	}
-	nowMS := sess.UpdatedAtMS
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	nowMS := defaultNowMS(sess.UpdatedAtMS)
 	rowID := strings.TrimSpace(sess.ID)
 	if rowID == "" {
 		rowID = model.NewUUIDv7()
@@ -293,18 +261,7 @@ func UpsertTaskSession(ctx context.Context, st *store.Store, sess TaskSession) (
 
 	var out TaskSession
 	err = st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
-		var (
-			id        string
-			fp        string
-			cred      sql.NullString
-			displayID sql.NullString
-			retParams string
-			lastRunID sql.NullString
-			lastErr   sql.NullString
-			createdMS int64
-			updatedMS int64
-		)
-		qErr := tx.QueryRowContext(
+		row := tx.QueryRowContext(
 			wctx,
 			`INSERT INTO agent_task_sessions (
 			     id, factory_id, agent_id, adapter_type, task_key,
@@ -324,28 +281,40 @@ func UpsertTaskSession(ctx context.Context, st *store.Store, sess TaskSession) (
 			rowID, sess.FactoryID, sess.AgentID, sess.AdapterType, sess.TaskKey,
 			sess.ConfigFingerprint, nullStr(sess.CredentialIdentity), nullStr(sess.SessionDisplayID),
 			paramsJSON, nullStr(sess.LastRunID), nullStr(sess.LastError), nowMS, nowMS,
-		).Scan(&id, &fp, &cred, &displayID, &retParams, &lastRunID, &lastErr, &createdMS, &updatedMS)
+		)
+		s, qErr := scanTaskSessionRow(row, sess.FactoryID, sess.AgentID, sess.AdapterType, sess.TaskKey)
 		if qErr != nil {
 			return fmt.Errorf("upsert agent_task_sessions: %w", qErr)
 		}
-		out = TaskSession{
-			ID:                 id,
-			FactoryID:          sess.FactoryID,
-			AgentID:            sess.AgentID,
-			AdapterType:        sess.AdapterType,
-			TaskKey:            sess.TaskKey,
-			ConfigFingerprint:  fp,
-			CredentialIdentity: cred.String,
-			SessionDisplayID:   displayID.String,
-			SessionParamsJSON:  retParams,
-			LastRunID:          lastRunID.String,
-			LastError:          lastErr.String,
-			CreatedAtMS:        createdMS,
-			UpdatedAtMS:        updatedMS,
-		}
+		out = s
 		return nil
 	})
 	return out, err
+}
+
+func scanTaskSessionRow(row *sql.Row, factoryID, agentID, adapterType, taskKey string) (TaskSession, error) {
+	var (
+		s         TaskSession
+		cred      sql.NullString
+		displayID sql.NullString
+		lastRunID sql.NullString
+		lastErr   sql.NullString
+	)
+	if err := row.Scan(
+		&s.ID, &s.ConfigFingerprint, &cred, &displayID, &s.SessionParamsJSON,
+		&lastRunID, &lastErr, &s.CreatedAtMS, &s.UpdatedAtMS,
+	); err != nil {
+		return TaskSession{}, err
+	}
+	s.FactoryID = factoryID
+	s.AgentID = agentID
+	s.AdapterType = adapterType
+	s.TaskKey = taskKey
+	s.CredentialIdentity = cred.String
+	s.SessionDisplayID = displayID.String
+	s.LastRunID = lastRunID.String
+	s.LastError = lastErr.String
+	return s, nil
 }
 
 func normalizeMap(m map[string]any) map[string]any {
@@ -355,100 +324,16 @@ func normalizeMap(m map[string]any) map[string]any {
 	return m
 }
 
-func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
-	switch val := v.(type) {
-	case nil:
-		buf.WriteString("null")
-		return nil
-	case map[string]any:
-		keys := make([]string, 0, len(val))
-		for k := range val {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			kb, err := json.Marshal(k)
-			if err != nil {
-				return err
-			}
-			buf.Write(kb)
-			buf.WriteByte(':')
-			if err := writeCanonicalJSON(buf, val[k]); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte('}')
-		return nil
-	case map[string]string:
-		keys := make([]string, 0, len(val))
-		for k := range val {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			kb, err := json.Marshal(k)
-			if err != nil {
-				return err
-			}
-			vb, err := json.Marshal(val[k])
-			if err != nil {
-				return err
-			}
-			buf.Write(kb)
-			buf.WriteByte(':')
-			buf.Write(vb)
-		}
-		buf.WriteByte('}')
-		return nil
-	case []any:
-		buf.WriteByte('[')
-		for i, item := range val {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			if err := writeCanonicalJSON(buf, item); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte(']')
-		return nil
-	case []string:
-		buf.WriteByte('[')
-		for i, item := range val {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			sb, err := json.Marshal(item)
-			if err != nil {
-				return err
-			}
-			buf.Write(sb)
-		}
-		buf.WriteByte(']')
-		return nil
-	default:
-		b, err := json.Marshal(val)
-		if err != nil {
-			return err
-		}
-		var decoded any
-		dec := json.NewDecoder(bytes.NewReader(b))
-		dec.UseNumber()
-		if err := dec.Decode(&decoded); err == nil {
-			switch nested := decoded.(type) {
-			case map[string]any, []any:
-				return writeCanonicalJSON(buf, nested)
-			}
-		}
-		buf.Write(b)
-		return nil
+func encodeCanonicalJSON(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
 	}
+	var normalized any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&normalized); err != nil {
+		return nil, err
+	}
+	return json.Marshal(normalized)
 }

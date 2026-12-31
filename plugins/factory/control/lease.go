@@ -75,21 +75,15 @@ type ControllerLease struct {
 
 // AcquireBootLease registers this controller once via INSERT so renewals only ever UPDATE.
 func AcquireBootLease(ctx context.Context, st *store.Store, cfg LeaseConfig) (*ControllerLease, error) {
-	if st == nil {
-		return nil, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return nil, err
 	}
 	ttl, renewEvery, selfFence, fenceGrace, err := resolveLeaseTiming(cfg)
 	if err != nil {
 		return nil, err
 	}
-	bootID := strings.TrimSpace(cfg.BootID)
-	if bootID == "" {
-		bootID = model.NewUUIDv7()
-	}
-	procSpace := strings.TrimSpace(cfg.ProcessSpace)
-	if procSpace == "" {
-		procSpace = CurrentProcessSpaceHash()
-	}
+	bootID := defaultString(cfg.BootID, model.NewUUIDv7)
+	procSpace := defaultString(cfg.ProcessSpace, CurrentProcessSpaceHash)
 	pid := cfg.PID
 	if pid <= 0 {
 		pid = os.Getpid()
@@ -106,10 +100,7 @@ func AcquireBootLease(ctx context.Context, st *store.Store, cfg LeaseConfig) (*C
 	nowMS := nowFn().UTC().UnixMilli()
 	expiresMS := nowMS + ttl.Milliseconds()
 
-	var (
-		epoch  int64
-		retExp int64
-	)
+	var epoch, retExp int64
 	err = st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
 		return tx.QueryRowContext(
 			wctx,
@@ -168,8 +159,7 @@ func (l *ControllerLease) Renew(ctx context.Context, holdsWork bool) (int64, err
 		l.mu.Unlock()
 		return 0, ErrLeaseFenced
 	}
-	epoch := l.epoch
-	now := l.now().UTC()
+	epoch, now := l.epoch, l.now().UTC()
 	l.mu.Unlock()
 
 	nowMS := now.UnixMilli()
@@ -187,10 +177,7 @@ func (l *ControllerLease) Renew(ctx context.Context, holdsWork bool) (int64, err
 			`UPDATE controller_instances
 			 SET lease_expires_at_ms = CASE WHEN ? = 1 THEN ? ELSE lease_expires_at_ms END,
 			     renewed_at_ms = CASE WHEN ? = 1 THEN ? ELSE renewed_at_ms END
-			 WHERE boot_id = ?
-			   AND epoch = ?
-			   AND fenced_at_ms IS NULL
-			   AND stopped_at_ms IS NULL
+			 WHERE boot_id = ? AND epoch = ? AND fenced_at_ms IS NULL AND stopped_at_ms IS NULL
 			 RETURNING epoch, lease_expires_at_ms`,
 			holdsInt, nextExpMS, holdsInt, nowMS, l.bootID, epoch,
 		).Scan(&retEpoch, &retExpMS)
@@ -222,8 +209,7 @@ func (l *ControllerLease) BeginDrain(ctx context.Context) error {
 		l.mu.Unlock()
 		return ErrLeaseFenced
 	}
-	epoch := l.epoch
-	nowMS := l.now().UTC().UnixMilli()
+	epoch, nowMS := l.epoch, l.now().UTC().UnixMilli()
 	l.mu.Unlock()
 
 	var updated int64
@@ -261,8 +247,7 @@ func (l *ControllerLease) Stop(ctx context.Context) error {
 		l.mu.Unlock()
 		return nil
 	}
-	epoch := l.epoch
-	nowMS := l.now().UTC().UnixMilli()
+	epoch, nowMS := l.epoch, l.now().UTC().UnixMilli()
 	l.stopped = true
 	l.mu.Unlock()
 
@@ -306,22 +291,16 @@ func ProveControllerInstance(
 	nowMS int64,
 	readOnly bool,
 ) (ControllerInstanceState, error) {
-	if st == nil {
-		return "", fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return "", err
 	}
 	peerBootID = strings.TrimSpace(peerBootID)
 	if peerBootID == "" {
 		return "", fmt.Errorf("%w: peer boot_id is required", store.ErrInvalidArgument)
 	}
-	if ttl <= 0 {
-		ttl = DefaultLeaseTTL
-	}
-	if grace <= 0 {
-		grace = DefaultLeaseFenceGrace
-	}
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	ttl = defaultDuration(ttl, DefaultLeaseTTL)
+	grace = defaultDuration(grace, DefaultLeaseFenceGrace)
+	nowMS = defaultNowMS(nowMS)
 
 	var (
 		peerEpoch   int64
@@ -343,7 +322,6 @@ func ProveControllerInstance(
 	if err != nil {
 		return "", fmt.Errorf("read peer controller lease: %w", err)
 	}
-
 	if stoppedAt.Valid {
 		return ControllerStateStopped, nil
 	}
@@ -354,23 +332,16 @@ func ProveControllerInstance(
 		return ControllerStateLive, nil
 	}
 
-	lastAliveMS := expiresAtMS
+	touchedFloorMS := int64(0)
 	if touchedAtMS > 0 {
-		if tExp := touchedAtMS + ttl.Milliseconds(); tExp > lastAliveMS {
-			lastAliveMS = tExp
-		}
+		touchedFloorMS = touchedAtMS + ttl.Milliseconds()
 	}
 	graceCutoffMS := nowMS - grace.Milliseconds()
-	if lastAliveMS >= graceCutoffMS {
+	if max(expiresAtMS, touchedFloorMS) >= graceCutoffMS {
 		return ControllerStateGrace, nil
 	}
 	if readOnly || myEpoch <= 0 || peerEpoch >= myEpoch {
 		return ControllerStateExpired, nil
-	}
-
-	touchedFloorMS := int64(0)
-	if touchedAtMS > 0 {
-		touchedFloorMS = touchedAtMS + ttl.Milliseconds()
 	}
 
 	var fenced bool
@@ -380,11 +351,8 @@ func ProveControllerInstance(
 			wctx,
 			`UPDATE controller_instances
 			 SET fenced_at_ms = ?, fenced_by_epoch = ?
-			 WHERE boot_id = ?
-			   AND fenced_at_ms IS NULL
-			   AND stopped_at_ms IS NULL
-			   AND epoch < ?
-			   AND MAX(lease_expires_at_ms, ?) < ?
+			 WHERE boot_id = ? AND fenced_at_ms IS NULL AND stopped_at_ms IS NULL
+			   AND epoch < ? AND MAX(lease_expires_at_ms, ?) < ?
 			 RETURNING boot_id`,
 			nowMS, myEpoch, peerBootID, myEpoch, touchedFloorMS, graceCutoffMS,
 		).Scan(&fencedBoot)
@@ -395,9 +363,7 @@ func ProveControllerInstance(
 		if errors.Is(qErr, sql.ErrNoRows) {
 			var curFenced sql.NullInt64
 			if err2 := tx.QueryRowContext(
-				wctx,
-				`SELECT fenced_at_ms FROM controller_instances WHERE boot_id = ?`,
-				peerBootID,
+				wctx, `SELECT fenced_at_ms FROM controller_instances WHERE boot_id = ?`, peerBootID,
 			).Scan(&curFenced); err2 == nil && curFenced.Valid {
 				fenced = true
 			}
@@ -420,8 +386,7 @@ func (l *ControllerLease) handleRenewFailure(now time.Time, holdsWork bool, err 
 		l.failingSince = now
 		l.hasFailStreak = true
 	}
-	elapsed := now.Sub(l.failingSince)
-	shouldFence := holdsWork && elapsed >= l.selfFence
+	shouldFence := holdsWork && now.Sub(l.failingSince) >= l.selfFence
 	l.mu.Unlock()
 	if shouldFence {
 		l.markLost("lease_lost")
@@ -442,22 +407,10 @@ func (l *ControllerLease) markLost(reason string) {
 }
 
 func resolveLeaseTiming(cfg LeaseConfig) (time.Duration, time.Duration, time.Duration, time.Duration, error) {
-	ttl := cfg.TTL
-	if ttl <= 0 {
-		ttl = DefaultLeaseTTL
-	}
-	renewEvery := cfg.RenewEvery
-	if renewEvery <= 0 {
-		renewEvery = DefaultLeaseRenewInterval
-	}
-	selfFence := cfg.SelfFence
-	if selfFence <= 0 {
-		selfFence = DefaultLeaseSelfFence
-	}
-	fenceGrace := cfg.FenceGrace
-	if fenceGrace <= 0 {
-		fenceGrace = DefaultLeaseFenceGrace
-	}
+	ttl := defaultDuration(cfg.TTL, DefaultLeaseTTL)
+	renewEvery := defaultDuration(cfg.RenewEvery, DefaultLeaseRenewInterval)
+	selfFence := defaultDuration(cfg.SelfFence, DefaultLeaseSelfFence)
+	fenceGrace := defaultDuration(cfg.FenceGrace, DefaultLeaseFenceGrace)
 	if renewEvery+selfFence > ttl {
 		return 0, 0, 0, 0, fmt.Errorf(
 			"%w: lease timing invariant violated (renew+selfFence=%s > ttl=%s)",
@@ -465,6 +418,20 @@ func resolveLeaseTiming(cfg LeaseConfig) (time.Duration, time.Duration, time.Dur
 		)
 	}
 	return ttl, renewEvery, selfFence, fenceGrace, nil
+}
+
+func defaultDuration(v, def time.Duration) time.Duration {
+	if v <= 0 {
+		return def
+	}
+	return v
+}
+
+func defaultString(v string, fallback func() string) string {
+	if s := strings.TrimSpace(v); s != "" {
+		return s
+	}
+	return fallback()
 }
 
 // OwnerVerdict classifies fail-closed process ownership proof outcomes.
@@ -515,7 +482,7 @@ func ProveRunProcessGone(ctx context.Context, stamp RunProcessStamp, probe Proce
 	if local.Verdict != ProofUnprovable || stamp.BootID == "" || probe.ControllerLease == nil {
 		return local
 	}
-	if !isCrossSpaceUnprovable(local.Reason) {
+	if local.Reason != "different_process_space" && local.Reason != "unknown_process_space" {
 		return local
 	}
 	if stamp.ProcessGroupID > 0 && !(stamp.IsolatedPIDNamespace && stamp.PID == 1) {
@@ -568,12 +535,9 @@ func proveLocalProcessGone(stamp RunProcessStamp, probe ProcessProbe) OwnerProof
 		return OwnerProof{Verdict: ProofUnprovable, Reason: "pid_probe_failed"}
 	}
 
-	var pidReason string
-	if !exists {
-		pidReason = "pid_dead"
-	} else {
-		order := compareObservedStart(stamp, probe, stamp.PID, stamp.ProcessStartedAtMS, stamp.ProcessStartedAt100ns)
-		switch order {
+	pidReason := "pid_dead"
+	if exists {
+		switch compareObservedStart(probe, stamp.PID, stamp.ProcessStartedAtMS, stamp.ProcessStartedAt100ns) {
 		case "same":
 			return OwnerProof{Verdict: ProofAlive, Reason: "pid_alive"}
 		case "later":
@@ -598,14 +562,11 @@ func proveLocalProcessGone(stamp RunProcessStamp, probe ProcessProbe) OwnerProof
 			if !leaderExists {
 				return OwnerProof{Verdict: ProofAlive, Reason: "process_group_alive"}
 			}
-			recordedMS := stamp.ProcessGroupStartedAtMS
-			recorded100ns := int64(0)
+			recordedMS, recorded100ns := stamp.ProcessGroupStartedAtMS, int64(0)
 			if stamp.ProcessGroupID == stamp.PID {
-				recordedMS = stamp.ProcessStartedAtMS
-				recorded100ns = stamp.ProcessStartedAt100ns
+				recordedMS, recorded100ns = stamp.ProcessStartedAtMS, stamp.ProcessStartedAt100ns
 			}
-			order := compareObservedStart(stamp, probe, stamp.ProcessGroupID, recordedMS, recorded100ns)
-			switch order {
+			switch compareObservedStart(probe, stamp.ProcessGroupID, recordedMS, recorded100ns) {
 			case "same":
 				return OwnerProof{Verdict: ProofAlive, Reason: "process_group_alive"}
 			case "later":
@@ -614,29 +575,23 @@ func proveLocalProcessGone(stamp RunProcessStamp, probe ProcessProbe) OwnerProof
 			}
 		}
 	}
-
 	return OwnerProof{Verdict: ProofGone, Reason: pidReason}
 }
 
-func compareObservedStart(
-	_ RunProcessStamp,
-	probe ProcessProbe,
-	pid int,
-	recordedMS int64,
-	recorded100ns int64,
-) string {
+func compareObservedStart(probe ProcessProbe, pid int, recordedMS, recorded100ns int64) string {
 	if recorded100ns > 0 && probe.ReadStartedAt100ns != nil {
 		observed, err := probe.ReadStartedAt100ns(pid)
 		if err != nil || observed <= 0 {
 			return "unknown"
 		}
-		if observed == recorded100ns {
+		switch {
+		case observed == recorded100ns:
 			return "same"
-		}
-		if observed > recorded100ns {
+		case observed > recorded100ns:
 			return "later"
+		default:
+			return "earlier"
 		}
-		return "earlier"
 	}
 	if recordedMS <= 0 || probe.ReadStartedAtMS == nil {
 		return "unknown"
@@ -649,16 +604,12 @@ func compareObservedStart(
 	if precision <= 0 {
 		precision = UnixStartPrecisionMS
 	}
-	diff := observedMS - recordedMS
-	if diff >= precision {
+	switch diff := observedMS - recordedMS; {
+	case diff >= precision:
 		return "later"
-	}
-	if diff <= -precision {
+	case diff <= -precision:
 		return "earlier"
+	default:
+		return "same"
 	}
-	return "same"
-}
-
-func isCrossSpaceUnprovable(reason string) bool {
-	return reason == "different_process_space" || reason == "unknown_process_space"
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/plugins/factory/blueprint"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/engine"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/policy"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/runnerhost"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/store"
 )
@@ -56,7 +57,7 @@ func cliCompile(args []string) int {
 	comp := blueprint.NewCompiler(blueprint.CompileOptions{
 		GlobalSafetyPreset: preset,
 		StrictImports:      *strictImports || preset == model.SafetyStrict,
-		SkillScanner:       &blueprint.BasicSkillScanner{},
+		SkillScanner:       policy.NewSkillScanner(),
 	})
 	ctx := context.Background()
 
@@ -268,7 +269,7 @@ func newCLIEngine(st *store.Store, rawSafety string) (*engine.Service, *runnerho
 		GlobalSafetyPreset: preset,
 		StrictImports:      preset == model.SafetyStrict,
 		ImportCacheDir:     filepath.Join(st.DataDir(), "imports-cache"),
-		SkillScanner:       &blueprint.BasicSkillScanner{},
+		SkillScanner:       policy.NewSkillScanner(),
 	})
 	svc := engine.NewService(engine.ServiceConfig{
 		Store:              st,
@@ -277,6 +278,7 @@ func newCLIEngine(st *store.Store, rawSafety string) (*engine.Service, *runnerho
 		Runners:            runners,
 		Compiler:           comp,
 		GlobalSafetyPreset: preset,
+		Handoff:            pluginHandoffBuilder{},
 	})
 	return svc, runners
 }

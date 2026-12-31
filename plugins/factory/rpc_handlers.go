@@ -9,13 +9,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/plugins/factory/blueprint"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/continuity"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/control"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/engine"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/policy"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/prwatch"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/runnerhost"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/store"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/triggers"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/wire"
 )
 
@@ -52,6 +57,10 @@ func (p *Plugin) HandleRPC(ctx context.Context, method string, raw json.RawMessa
 		return p.handleRunResume(ctx, raw)
 	case wire.MethodFactoryRunCancel:
 		return p.handleRunCancel(ctx, raw)
+	case wire.MethodFactoryRunFork:
+		return p.handleRunFork(ctx, raw)
+	case wire.MethodFactoryRunRewind:
+		return p.handleRunRewind(ctx, raw)
 	case wire.MethodFactoryStageLogs:
 		return p.handleStageLogs(ctx, raw)
 	case wire.MethodFactoryBenchmarkRun:
@@ -88,6 +97,12 @@ func (p *Plugin) HandleRPC(ctx context.Context, method string, raw json.RawMessa
 		return p.handleApprovalList(ctx, raw)
 	case wire.MethodFactoryApprovalDecide:
 		return p.handleApprovalDecide(ctx, raw)
+	case wire.MethodFactoryPRWatchList:
+		return p.handlePRWatchList(ctx, raw)
+	case wire.MethodFactoryPRWatchSync:
+		return p.handlePRWatchSync(ctx, raw)
+	case wire.MethodFactoryScorerList:
+		return p.handleScorerList(ctx, raw)
 	case wire.MethodFactoryBackupSnapshot:
 		return p.handleBackupSnapshot(ctx, raw)
 	default:
@@ -143,13 +158,17 @@ type factoryRegisterParams struct {
 }
 
 type factoryRecord struct {
-	FactoryID            string `json:"factory_id"`
-	Name                 string `json:"name"`
-	Status               string `json:"status"`
-	IssuePrefix          string `json:"issue_prefix"`
-	SafetyPresetOverride string `json:"safety_preset_override,omitempty"`
-	AllowWorkerApprovals bool   `json:"allow_worker_approvals,omitempty"`
-	ControlEpoch         int64  `json:"control_epoch"`
+	FactoryID             string `json:"factory_id"`
+	Name                  string `json:"name"`
+	Status                string `json:"status"`
+	IssuePrefix           string `json:"issue_prefix"`
+	SafetyPresetOverride  string `json:"safety_preset_override,omitempty"`
+	EffectiveSafetyPreset string `json:"effective_safety_preset,omitempty"`
+	AllowWorkerApprovals  bool   `json:"allow_worker_approvals,omitempty"`
+	ActiveRuns            int    `json:"active_runs,omitempty"`
+	PendingApprovals      int    `json:"pending_approvals,omitempty"`
+	EmergencyStopped      bool   `json:"emergency_stopped,omitempty"`
+	ControlEpoch          int64  `json:"control_epoch"`
 }
 
 func (p *Plugin) handleFactoryRegister(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
@@ -181,10 +200,11 @@ func (p *Plugin) handleFactoryRegister(ctx context.Context, raw json.RawMessage)
 		if err != nil {
 			return nil, err
 		}
+		eff := model.TightenSafetyPreset(p.currentSafetyPreset(), model.SafetyPreset(safetyOverride))
 		return factoryRecord{
 			FactoryID: fid, Name: name, Status: string(model.FactoryActive),
 			IssuePrefix: prefix, SafetyPresetOverride: safetyOverride,
-			AllowWorkerApprovals: params.AllowWorkerApprovals,
+			EffectiveSafetyPreset: string(eff), AllowWorkerApprovals: params.AllowWorkerApprovals,
 		}, nil
 	})
 }
@@ -194,12 +214,18 @@ func (p *Plugin) handleFactoryList(ctx context.Context) (any, *wire.RPCError) {
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	globalSafety := p.currentSafetyPreset()
 	var items []factoryRecord
 	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
 		rows, err := tx.QueryContext(
 			rctx,
-			`SELECT id, name, status, issue_prefix, safety_preset_override, allow_worker_approvals, control_epoch
-			 FROM factories ORDER BY created_at_ms ASC, id ASC`,
+			`SELECT f.id, f.name, f.status, f.issue_prefix, f.safety_preset_override,
+			        f.allow_worker_approvals, f.control_epoch, COALESCE(f.pause_reason, ''),
+			        (SELECT COUNT(*) FROM blueprint_runs br
+			         WHERE br.factory_id = f.id AND br.status IN ('queued', 'running', 'waiting_human', 'waiting_gate')),
+			        (SELECT COUNT(*) FROM approvals a
+			         WHERE a.factory_id = f.id AND a.status = 'pending')
+			 FROM factories f ORDER BY f.created_at_ms ASC, f.id ASC`,
 		)
 		if err != nil {
 			return err
@@ -208,13 +234,17 @@ func (p *Plugin) handleFactoryList(ctx context.Context) (any, *wire.RPCError) {
 		for rows.Next() {
 			var rec factoryRecord
 			var allowInt int
+			var pauseReason string
 			if err := rows.Scan(
 				&rec.FactoryID, &rec.Name, &rec.Status, &rec.IssuePrefix,
 				&rec.SafetyPresetOverride, &allowInt, &rec.ControlEpoch,
+				&pauseReason, &rec.ActiveRuns, &rec.PendingApprovals,
 			); err != nil {
 				return err
 			}
 			rec.AllowWorkerApprovals = allowInt == 1
+			rec.EmergencyStopped = pauseReason == "emergency_stop"
+			rec.EffectiveSafetyPreset = string(model.TightenSafetyPreset(globalSafety, model.SafetyPreset(rec.SafetyPresetOverride)))
 			items = append(items, rec)
 		}
 		return rows.Err()
@@ -234,22 +264,32 @@ func (p *Plugin) handleFactoryGet(ctx context.Context, raw json.RawMessage) (any
 		if fid == "" {
 			return nil, fmt.Errorf("%w: factory_id is required", store.ErrInvalidArgument)
 		}
+		globalSafety := p.currentSafetyPreset()
 		var rec factoryRecord
 		err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
 			var allowInt int
+			var pauseReason string
 			qErr := tx.QueryRowContext(
 				rctx,
-				`SELECT id, name, status, issue_prefix, safety_preset_override, allow_worker_approvals, control_epoch
-				 FROM factories WHERE id = ?`,
+				`SELECT f.id, f.name, f.status, f.issue_prefix, f.safety_preset_override,
+				        f.allow_worker_approvals, f.control_epoch, COALESCE(f.pause_reason, ''),
+				        (SELECT COUNT(*) FROM blueprint_runs br
+				         WHERE br.factory_id = f.id AND br.status IN ('queued', 'running', 'waiting_human', 'waiting_gate')),
+				        (SELECT COUNT(*) FROM approvals a
+				         WHERE a.factory_id = f.id AND a.status = 'pending')
+				 FROM factories f WHERE f.id = ?`,
 				fid,
 			).Scan(
 				&rec.FactoryID, &rec.Name, &rec.Status, &rec.IssuePrefix,
 				&rec.SafetyPresetOverride, &allowInt, &rec.ControlEpoch,
+				&pauseReason, &rec.ActiveRuns, &rec.PendingApprovals,
 			)
 			if errors.Is(qErr, sql.ErrNoRows) {
 				return store.ErrNotFound
 			}
 			rec.AllowWorkerApprovals = allowInt == 1
+			rec.EmergencyStopped = pauseReason == "emergency_stop"
+			rec.EffectiveSafetyPreset = string(model.TightenSafetyPreset(globalSafety, model.SafetyPreset(rec.SafetyPresetOverride)))
 			return qErr
 		})
 		return rec, err
@@ -359,15 +399,12 @@ func (p *Plugin) handleFactoryCompile(ctx context.Context, raw json.RawMessage) 
 		err   error
 	)
 	if params.StrictImports || strings.TrimSpace(string(params.FactorySafetyOverride)) != "" {
-		p.mu.Lock()
-		globalPreset := model.SafetyPreset(p.safetyPreset)
-		p.mu.Unlock()
 		comp := blueprint.NewCompiler(blueprint.CompileOptions{
-			GlobalSafetyPreset:    globalPreset,
+			GlobalSafetyPreset:    p.currentSafetyPreset(),
 			FactorySafetyOverride: model.SafetyPreset(params.FactorySafetyOverride),
 			StrictImports:         params.StrictImports,
 			ImportCacheDir:        filepath.Join(st.DataDir(), "imports-cache"),
-			SkillScanner:          &blueprint.BasicSkillScanner{},
+			SkillScanner:          p.getSkillScanner(),
 		})
 		res, defID, err = comp.CompileAndPersist(ctx, st, fid, rootDir)
 	} else {
@@ -505,6 +542,11 @@ func (p *Plugin) handleRunList(ctx context.Context, raw json.RawMessage) (any, *
 	return map[string]any{"runs": runs}, nil
 }
 
+type runDetailResponse struct {
+	engine.BlueprintRunDetail
+	BlueprintSnapshotJSON json.RawMessage `json:"blueprint_snapshot_json,omitempty"`
+}
+
 func (p *Plugin) handleRunGet(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
 	type getReq struct {
 		RunID string `json:"run_id"`
@@ -517,11 +559,24 @@ func (p *Plugin) handleRunGet(ctx context.Context, raw json.RawMessage) (any, *w
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	detail, err := eng.GetRun(ctx, strings.TrimSpace(params.RunID))
+	rid := strings.TrimSpace(params.RunID)
+	detail, err := eng.GetRun(ctx, rid)
 	if err != nil {
 		return nil, mapControlError(err)
 	}
-	return detail, nil
+	out := runDetailResponse{BlueprintRunDetail: detail}
+	if st, sErr := p.requireStore(); sErr == nil {
+		var snapJSON string
+		_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+			return tx.QueryRowContext(
+				rctx, `SELECT json(blueprint_snapshot_jsonb) FROM blueprint_runs WHERE id = ?`, rid,
+			).Scan(&snapJSON)
+		})
+		if trimmed := strings.TrimSpace(snapJSON); trimmed != "" && trimmed != "{}" {
+			out.BlueprintSnapshotJSON = json.RawMessage(trimmed)
+		}
+	}
+	return out, nil
 }
 
 func (p *Plugin) handleRunPause(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
@@ -561,6 +616,110 @@ func (p *Plugin) handleRunResume(ctx context.Context, raw json.RawMessage) (any,
 		return nil, mapControlError(err)
 	}
 	return map[string]any{"ok": true, "run_id": rid}, nil
+}
+
+type runForkOrRewindReq struct {
+	SourceRunID  string `json:"source_run_id,omitempty"`
+	RunID        string `json:"run_id,omitempty"`
+	CheckpointID string `json:"checkpoint_id,omitempty"`
+	StageRunID   string `json:"stage_run_id,omitempty"`
+	RerunLast    bool   `json:"rerun_last,omitempty"`
+	WorkDir      string `json:"work_dir,omitempty"`
+	WorktreeDir  string `json:"worktree_dir,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+	ExecuteSync  bool   `json:"execute_sync,omitempty"`
+}
+
+func (p *Plugin) resolveForkTargets(ctx context.Context, req runForkOrRewindReq) (string, string, *wire.RPCError) {
+	srcRunID := firstString(req.SourceRunID, req.RunID)
+	cpID := strings.TrimSpace(req.CheckpointID)
+	if srcRunID == "" {
+		return "", "", &wire.RPCError{Code: wire.ErrCodeInvalidParams, Message: "source_run_id or run_id is required"}
+	}
+	if cpID != "" {
+		return srcRunID, cpID, nil
+	}
+	stageRunID := strings.TrimSpace(req.StageRunID)
+	if stageRunID == "" {
+		return "", "", &wire.RPCError{Code: wire.ErrCodeInvalidParams, Message: "checkpoint_id or stage_run_id is required"}
+	}
+	st, rpcErr := p.requireStore()
+	if rpcErr != nil {
+		return "", "", rpcErr
+	}
+	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+		qErr := tx.QueryRowContext(
+			rctx,
+			`SELECT id FROM stage_checkpoints
+			 WHERE blueprint_run_id = ? AND stage_run_id = ?
+			 ORDER BY created_at_ms DESC, id DESC LIMIT 1`,
+			srcRunID, stageRunID,
+		).Scan(&cpID)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return store.ErrNotFound
+		}
+		return qErr
+	})
+	if err != nil {
+		return "", "", mapControlError(err)
+	}
+	return srcRunID, cpID, nil
+}
+
+func (p *Plugin) handleRunFork(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
+	params, rpcErr := decodeReq[runForkOrRewindReq]("run.fork", raw, false)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	srcRunID, cpID, rpcErr := p.resolveForkTargets(ctx, params)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	eng, rpcErr := p.ensureEngineStarted()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	res, err := eng.ForkRun(ctx, engine.ForkRunRequest{
+		SourceRunID:  srcRunID,
+		CheckpointID: cpID,
+		RerunLast:    params.RerunLast,
+		WorkDir:      strings.TrimSpace(params.WorkDir),
+		WorktreeDir:  strings.TrimSpace(params.WorktreeDir),
+		Actor:        strings.TrimSpace(params.Actor),
+		ExecuteSync:  params.ExecuteSync,
+	})
+	if err != nil {
+		return nil, mapControlError(err)
+	}
+	return res, nil
+}
+
+func (p *Plugin) handleRunRewind(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
+	params, rpcErr := decodeReq[runForkOrRewindReq]("run.rewind", raw, false)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	srcRunID, cpID, rpcErr := p.resolveForkTargets(ctx, params)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	eng, rpcErr := p.ensureEngineStarted()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	res, err := eng.RewindRun(ctx, engine.RewindRunRequest{
+		SourceRunID:  srcRunID,
+		CheckpointID: cpID,
+		RerunLast:    params.RerunLast,
+		WorkDir:      strings.TrimSpace(params.WorkDir),
+		WorktreeDir:  strings.TrimSpace(params.WorktreeDir),
+		Actor:        strings.TrimSpace(params.Actor),
+		ExecuteSync:  params.ExecuteSync,
+	})
+	if err != nil {
+		return nil, mapControlError(err)
+	}
+	return res, nil
 }
 
 type runCancelResult struct {
@@ -767,6 +926,82 @@ func (p *Plugin) handleBenchmarkCompare(raw json.RawMessage) (any, *wire.RPCErro
 		return nil, rpcErr
 	}
 	return engine.CompareBenchmarks(params.Baseline, params.Candidate), nil
+}
+
+func (p *Plugin) handlePRWatchList(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
+	type listReq struct {
+		FactoryID string `json:"factory_id,omitempty"`
+	}
+	return withStoreReq(p, "prwatch.list", raw, true, func(st *store.Store, params listReq) (any, error) {
+		repo := prwatch.NewRepository(st)
+		recs, err := repo.List(ctx, strings.TrimSpace(params.FactoryID))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"watches": recs}, nil
+	})
+}
+
+func (p *Plugin) handlePRWatchSync(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
+	type syncReq struct {
+		FactoryID      string           `json:"factory_id"`
+		BlueprintRunID string           `json:"blueprint_run_id,omitempty"`
+		RunID          string           `json:"run_id,omitempty"`
+		Repo           string           `json:"repo"`
+		PRNumber       int              `json:"pr_number"`
+		Snapshot       prwatch.Snapshot `json:"snapshot"`
+		Config         prwatch.Config   `json:"config,omitempty"`
+		NowMS          int64            `json:"now_ms,omitempty"`
+	}
+	return withStoreReq(p, "prwatch.sync", raw, false, func(st *store.Store, params syncReq) (any, error) {
+		fid := strings.TrimSpace(params.FactoryID)
+		repoName := strings.TrimSpace(params.Repo)
+		if fid == "" || repoName == "" || params.PRNumber <= 0 {
+			return nil, fmt.Errorf("%w: factory_id, repo, and pr_number > 0 are required", store.ErrInvalidArgument)
+		}
+		now := time.Now().UTC()
+		if params.NowMS > 0 {
+			now = time.UnixMilli(params.NowMS).UTC()
+		}
+		repo := prwatch.NewRepository(st)
+		saved, verdict, err := repo.Sync(
+			ctx, fid, firstString(params.BlueprintRunID, params.RunID),
+			repoName, params.PRNumber, params.Snapshot, now, params.Config,
+		)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"record": saved, "verdict": verdict}, nil
+	})
+}
+
+func (p *Plugin) handleScorerList(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
+	type listReq struct {
+		FactoryID      string `json:"factory_id,omitempty"`
+		BlueprintRunID string `json:"blueprint_run_id,omitempty"`
+		RunID          string `json:"run_id,omitempty"`
+		ScorerSlug     string `json:"scorer_slug,omitempty"`
+		Limit          int    `json:"limit,omitempty"`
+	}
+	params, rpcErr := decodeReq[listReq]("scorer.list", raw, true)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	eng, rpcErr := p.ensureEngineStarted()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	evals, err := eng.ListScorerEvaluations(
+		ctx,
+		strings.TrimSpace(params.FactoryID),
+		firstString(params.BlueprintRunID, params.RunID),
+		strings.TrimSpace(params.ScorerSlug),
+		params.Limit,
+	)
+	if err != nil {
+		return nil, mapControlError(err)
+	}
+	return map[string]any{"evaluations": evals}, nil
 }
 
 func (p *Plugin) handleIssueCreate(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
@@ -1076,12 +1311,87 @@ func (p *Plugin) handleQuotaSummary(ctx context.Context, raw json.RawMessage) (a
 	})
 }
 
+type brakeStatusResponse struct {
+	FactoryID        string                   `json:"factory_id"`
+	State            model.BrakeState         `json:"state"`
+	Reason           string                   `json:"reason,omitempty"`
+	ReasonJSON       string                   `json:"reason_json,omitempty"`
+	StateChangedAtMS int64                    `json:"state_changed_at_ms,omitempty"`
+	OpenedAtMS       int64                    `json:"opened_at_ms,omitempty"`
+	NextProbeAtMS    int64                    `json:"next_probe_at_ms,omitempty"`
+	ProbeRunID       string                   `json:"probe_run_id,omitempty"`
+	ProbeSuccesses   int                      `json:"probe_successes,omitempty"`
+	UpdatedAtMS      int64                    `json:"updated_at_ms,omitempty"`
+	EmergencyStopped bool                     `json:"emergency_stopped,omitempty"`
+	SilentRuns       []control.SilenceFinding `json:"silent_runs,omitempty"`
+}
+
+func formatBrakeResponse(
+	ctx context.Context,
+	st *store.Store,
+	watchdog *control.SilenceWatchdogService,
+	bs control.BrakeStatus,
+) brakeStatusResponse {
+	out := brakeStatusResponse{
+		FactoryID:        bs.FactoryID,
+		State:            bs.State,
+		ReasonJSON:       bs.ReasonJSON,
+		StateChangedAtMS: bs.StateChangedAt,
+		OpenedAtMS:       bs.OpenedAtMS,
+		NextProbeAtMS:    bs.NextProbeAtMS,
+		ProbeRunID:       bs.ProbeRunID,
+		ProbeSuccesses:   bs.ProbeSuccesses,
+		UpdatedAtMS:      bs.UpdatedAtMS,
+	}
+	if bs.ReasonJSON != "" && bs.ReasonJSON != "{}" {
+		var rmap map[string]any
+		if json.Unmarshal([]byte(bs.ReasonJSON), &rmap) == nil {
+			if trig, ok := rmap["trigger"].(string); ok {
+				out.Reason = trig
+			}
+		}
+	}
+	if st != nil && bs.FactoryID != "" {
+		var pauseReason sql.NullString
+		_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+			return tx.QueryRowContext(
+				rctx, `SELECT pause_reason FROM factories WHERE id = ?`, bs.FactoryID,
+			).Scan(&pauseReason)
+		})
+		out.EmergencyStopped = pauseReason.String == "emergency_stop"
+		if watchdog != nil {
+			if silent, err := watchdog.ScanSilentRuns(ctx, bs.FactoryID, 0); err == nil && len(silent) > 0 {
+				out.SilentRuns = silent
+			}
+		}
+	}
+	return out
+}
+
 func (p *Plugin) handleBrakeStatus(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
 	type req struct {
 		FactoryID string `json:"factory_id"`
+		Refresh   bool   `json:"refresh,omitempty"`
 	}
 	return withStoreReq(p, "brake.status", raw, false, func(st *store.Store, params req) (any, error) {
-		return control.GetBrakeStatus(ctx, st, strings.TrimSpace(params.FactoryID))
+		fid := strings.TrimSpace(params.FactoryID)
+		p.mu.Lock()
+		ctrl := p.brakeCtrl
+		wd := p.silenceWatchdog
+		p.mu.Unlock()
+		var (
+			bs  control.BrakeStatus
+			err error
+		)
+		if params.Refresh && ctrl != nil {
+			bs, err = ctrl.Refresh(ctx, fid, 0)
+		} else {
+			bs, err = control.GetBrakeStatus(ctx, st, fid)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return formatBrakeResponse(ctx, st, wd, bs), nil
 	})
 }
 
@@ -1092,10 +1402,17 @@ func (p *Plugin) handleBrakeReset(ctx context.Context, raw json.RawMessage) (any
 		CallerKind wire.CallerKind `json:"caller_kind"`
 	}
 	return withStoreReq(p, "brake.reset", raw, false, func(st *store.Store, params req) (any, error) {
-		return control.ResetBrake(
+		bs, err := control.ResetBrake(
 			ctx, st, strings.TrimSpace(params.FactoryID), strings.TrimSpace(params.Actor),
 			model.CallerKind(params.CallerKind), 0,
 		)
+		if err != nil {
+			return nil, err
+		}
+		p.mu.Lock()
+		wd := p.silenceWatchdog
+		p.mu.Unlock()
+		return formatBrakeResponse(ctx, st, wd, bs), nil
 	})
 }
 
@@ -1177,12 +1494,9 @@ func (p *Plugin) handleApprovalList(ctx context.Context, raw json.RawMessage) (a
 		}
 		out := make([]wire.ApprovalRecord, 0, len(rows))
 		for _, r := range rows {
-			var payload json.RawMessage
-			if strings.TrimSpace(r.PayloadJSON) != "" {
-				payload = json.RawMessage(r.PayloadJSON)
-			}
+			payload := enrichApprovalPayload(ctx, st, r)
 			out = append(out, wire.ApprovalRecord{
-				ApprovalID: r.ID, FactoryID: r.FactoryID, RunID: r.StageRunID,
+				ApprovalID: r.ID, FactoryID: r.FactoryID, RunID: firstString(r.BlueprintRunID, r.StageRunID),
 				ApprovalType: string(r.Type), RiskLevel: wire.RiskLevel(r.RiskLevel),
 				Status: string(r.Status), Title: r.GateName, Payload: payload, CreatedAtMs: r.CreatedAtMS,
 			})
@@ -1191,18 +1505,86 @@ func (p *Plugin) handleApprovalList(ctx context.Context, raw json.RawMessage) (a
 	})
 }
 
+func enrichApprovalPayload(ctx context.Context, st *store.Store, r control.ApprovalSummary) json.RawMessage {
+	m := make(map[string]any)
+	if trimmed := strings.TrimSpace(r.PayloadJSON); trimmed != "" && trimmed != "{}" {
+		_ = json.Unmarshal([]byte(trimmed), &m)
+	}
+	var (
+		reqQuorum int
+		recJSON   string
+		defChoice sql.NullString
+	)
+	_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+		return tx.QueryRowContext(
+			rctx,
+			`SELECT required_quorum, json(records_jsonb), default_choice FROM approvals WHERE id = ?`,
+			r.ID,
+		).Scan(&reqQuorum, &recJSON, &defChoice)
+	})
+	if reqQuorum > 0 {
+		if _, exists := m["required_quorum"]; !exists {
+			m["required_quorum"] = reqQuorum
+		}
+	}
+	if defChoice.Valid && defChoice.String != "" {
+		if _, exists := m["default_choice"]; !exists {
+			m["default_choice"] = defChoice.String
+		}
+	}
+	if strings.TrimSpace(recJSON) != "" && strings.TrimSpace(recJSON) != "[]" {
+		var recs []json.RawMessage
+		if json.Unmarshal([]byte(recJSON), &recs) == nil && len(recs) > 0 {
+			m["records"] = recs
+		}
+	}
+	if r.GateName != "" {
+		if _, exists := m["gate_name"]; !exists {
+			m["gate_name"] = r.GateName
+		}
+	}
+	if len(m) == 0 {
+		if strings.TrimSpace(r.PayloadJSON) != "" {
+			return json.RawMessage(r.PayloadJSON)
+		}
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return json.RawMessage(r.PayloadJSON)
+	}
+	return b
+}
+
+type approvalDecideExtendedParams struct {
+	wire.ApprovalDecideParams
+	Choice      string   `json:"choice,omitempty"`
+	ActorRoles  []string `json:"actor_roles,omitempty"`
+	ActorGroups []string `json:"actor_groups,omitempty"`
+}
+
+type approvalDecideExtendedResult struct {
+	wire.ApprovalDecideResult
+	ApprovedCount    int  `json:"approved_count,omitempty"`
+	RequiredQuorum   int  `json:"required_quorum,omitempty"`
+	PendingMoreVotes bool `json:"pending_more_votes,omitempty"`
+	RunResumed       bool `json:"run_resumed,omitempty"`
+}
+
 func (p *Plugin) handleApprovalDecide(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
-	params, rpcErr := decodeReq[wire.ApprovalDecideParams]("approval.decide", raw, false)
+	params, rpcErr := decodeReq[approvalDecideExtendedParams]("approval.decide", raw, false)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	p.mu.Lock()
+	allowBot := p.allowWorkerApprovals
+	allowFeishuL3 := p.allowFeishuL3Approval
+	p.mu.Unlock()
+
 	if params.CallerKind == wire.CallerBot {
 		if params.RiskLevel == wire.RiskL3 {
 			return nil, &wire.RPCError{Code: wire.ErrCodeForbidden, Message: "bot caller cannot approve L3 human-redline action"}
 		}
-		p.mu.Lock()
-		allowBot := p.allowWorkerApprovals
-		p.mu.Unlock()
 		if !allowBot {
 			return nil, &wire.RPCError{Code: wire.ErrCodeForbidden, Message: "bot approvals disabled by allow_worker_approvals=false"}
 		}
@@ -1211,13 +1593,38 @@ func (p *Plugin) handleApprovalDecide(ctx context.Context, raw json.RawMessage) 
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	res, err := control.DecideApproval(ctx, st, control.ApprovalDecideRequest{
-		ApprovalID:             strings.TrimSpace(params.ApprovalID),
+	aid := strings.TrimSpace(params.ApprovalID)
+	if params.CallerKind == wire.CallerHumanChannel && !allowFeishuL3 {
+		isL3 := params.RiskLevel == wire.RiskL3
+		if !isL3 && aid != "" {
+			var storedRisk string
+			_ = st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+				return tx.QueryRowContext(rctx, `SELECT risk_level FROM approvals WHERE id = ?`, aid).Scan(&storedRisk)
+			})
+			isL3 = model.RiskLevel(storedRisk) == model.RiskL3
+		}
+		if isL3 {
+			return nil, &wire.RPCError{
+				Code:    wire.ErrCodeForbidden,
+				Message: "remote channel L3 approval disabled; confirm on NeoWarp desktop",
+			}
+		}
+	}
+
+	eng, rpcErr := p.ensureEngineStarted()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	res, err := eng.DecideApproval(ctx, engine.ApprovalDecideRequest{
+		ApprovalID:             aid,
 		Decision:               string(params.Decision),
-		RiskLevel:              model.RiskLevel(params.RiskLevel),
+		Choice:                 strings.TrimSpace(params.Choice),
+		Comment:                strings.TrimSpace(params.Comment),
 		CallerKind:             model.CallerKind(params.CallerKind),
 		Actor:                  strings.TrimSpace(params.Actor),
-		Comment:                strings.TrimSpace(params.Comment),
+		ActorRoles:             params.ActorRoles,
+		ActorGroups:            params.ActorGroups,
+		RiskLevel:              model.RiskLevel(params.RiskLevel),
 		IncreaseWeightedTokens: params.IncreaseWeightedTokens,
 		IncreaseTurns:          params.IncreaseTurns,
 	})
@@ -1231,7 +1638,18 @@ func (p *Plugin) handleApprovalDecide(ctx context.Context, raw json.RawMessage) 
 	p.emitEvent(wire.FactoryEventNotification{
 		Kind: wire.EventApprovalDecided, ApprovalID: res.ApprovalID, Summary: string(res.Status),
 	})
-	return wire.ApprovalDecideResult{OK: true, ApprovalID: res.ApprovalID, Status: string(res.Status), ResumeClaimID: claimID}, nil
+	return approvalDecideExtendedResult{
+		ApprovalDecideResult: wire.ApprovalDecideResult{
+			OK:            true,
+			ApprovalID:    res.ApprovalID,
+			Status:        string(res.Status),
+			ResumeClaimID: claimID,
+		},
+		ApprovedCount:    res.ApprovedCount,
+		RequiredQuorum:   res.RequiredQuorum,
+		PendingMoreVotes: res.PendingMoreVotes,
+		RunResumed:       res.RunResumed,
+	}, nil
 }
 
 func (p *Plugin) handleBackupSnapshot(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
@@ -1357,7 +1775,16 @@ func mapControlError(err error) *wire.RPCError {
 		return nil
 	}
 	var forbErr *control.ForbiddenError
-	if errors.As(err, &forbErr) || errors.Is(err, control.ErrForbiddenBotL3) {
+	if errors.As(err, &forbErr) ||
+		errors.Is(err, control.ErrForbiddenBotL3) ||
+		errors.Is(err, engine.ErrApprovalForbidden) ||
+		errors.Is(err, engine.ErrForbiddenBotToolApproval) ||
+		errors.Is(err, policy.ErrBotL3Forbidden) ||
+		errors.Is(err, continuity.ErrBotL3Forbidden) ||
+		errors.Is(err, triggers.ErrForbiddenHeader) ||
+		errors.Is(err, triggers.ErrInvalidSignature) ||
+		errors.Is(err, triggers.ErrCronDisabled) ||
+		errors.Is(err, triggers.ErrWebhookDisabled) {
 		return &wire.RPCError{Code: wire.ErrCodeForbidden, Message: err.Error()}
 	}
 	var chkErr *control.CheckoutConflictError
@@ -1378,14 +1805,23 @@ func mapControlError(err error) *wire.RPCError {
 		})
 		return &wire.RPCError{Code: wire.ErrCodeConflict, Message: budErr.Error(), Data: data}
 	}
-	if errors.Is(err, control.ErrConflict) || errors.Is(err, control.ErrBudgetHardStop) ||
-		errors.Is(err, control.ErrAgentSlotsFull) {
+	if errors.Is(err, control.ErrConflict) ||
+		errors.Is(err, control.ErrBudgetHardStop) ||
+		errors.Is(err, control.ErrAgentSlotsFull) ||
+		errors.Is(err, engine.ErrDuplicateApprovalVote) ||
+		errors.Is(err, engine.ErrCannotForkParallelBranch) ||
+		errors.Is(err, engine.ErrCannotForkTerminalCheckpoint) ||
+		errors.Is(err, engine.ErrCannotRewindNonTerminal) ||
+		errors.Is(err, engine.ErrRunAlreadySuperseded) ||
+		errors.Is(err, engine.ErrRecursiveSubagentForbidden) ||
+		errors.Is(err, engine.ErrApprovalAlreadyClaimed) ||
+		errors.Is(err, triggers.ErrDuplicateEvent) {
 		return &wire.RPCError{Code: wire.ErrCodeConflict, Message: err.Error()}
 	}
 	if errors.Is(err, control.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
 		return &wire.RPCError{Code: wire.ErrCodeNotFound, Message: err.Error()}
 	}
-	if errors.Is(err, store.ErrInvalidArgument) {
+	if errors.Is(err, store.ErrInvalidArgument) || errors.Is(err, triggers.ErrInvalidRequest) {
 		return &wire.RPCError{Code: wire.ErrCodeInvalidParams, Message: err.Error()}
 	}
 	return &wire.RPCError{Code: wire.ErrCodeInternal, Message: err.Error()}

@@ -90,7 +90,7 @@ func ValidateL3Caller(risk factoryv1.RiskLevel, caller factoryv1.CallerKind) err
 		return nil
 	}
 	if risk.RequiresHuman() && !caller.IsHuman() {
-		return newForbiddenError("caller_kind \"bot\" cannot approve or decide L3 human-redline actions")
+		return newForbiddenError(`caller_kind "bot" cannot approve or decide L3 human-redline actions`)
 	}
 	return nil
 }
@@ -108,7 +108,7 @@ func GuardEmergencyResume(params factoryv1.EmergencyResumeParams) error {
 func newForbiddenError(detail string) error {
 	msg := ErrForbiddenBotL3.Error()
 	if detail != "" {
-		msg = msg + ": " + detail
+		msg += ": " + detail
 	}
 	return &forbiddenError{
 		rpc: &jsonlrpc.RPCError{Code: factoryv1.ErrCodeForbidden, Message: msg},
@@ -228,7 +228,15 @@ type managedPlugin struct {
 
 // NewHost creates a Host with bounded startup, call, shutdown, and restart settings.
 func NewHost(opts HostOptions) *Host {
-	h := &Host{
+	clock := opts.Clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	launcher := opts.Launcher
+	if launcher == nil {
+		launcher = launchSubprocessTransport
+	}
+	return &Host{
 		dataDir:         strings.TrimSpace(opts.DataDir),
 		startupTimeout:  defaultDuration(opts.StartupTimeout, DefaultStartupTimeout),
 		callTimeout:     defaultDuration(opts.CallTimeout, DefaultCallTimeout),
@@ -236,16 +244,12 @@ func NewHost(opts HostOptions) *Host {
 		baseBackoff:     defaultDuration(opts.BaseBackoff, DefaultBaseBackoff),
 		maxBackoff:      defaultDuration(opts.MaxBackoff, DefaultMaxBackoff),
 		stableDuration:  defaultDuration(opts.StableDuration, DefaultStableDuration),
-		launcher:        opts.Launcher,
+		launcher:        launcher,
 		handlers:        opts.Handlers,
 		reverseHandlers: make(map[string]ReverseRPCHandler),
-		now:             defaultClock(opts.Clock),
+		now:             clock,
 		plugins:         make(map[string]*managedPlugin),
 	}
-	if h.launcher == nil {
-		h.launcher = launchSubprocessTransport
-	}
-	return h
 }
 
 // SetReverseHandlers replaces the typed callbacks handling plugin-initiated requests and events.
@@ -339,15 +343,16 @@ func (h *Host) Configure(ctx context.Context, pluginID string, cfg factoryv1.Con
 	if err != nil {
 		return err
 	}
-	cfgCopy := cloneConfigureParams(cfg)
-	if strings.TrimSpace(cfgCopy.DataDir) == "" {
-		cfgCopy.DataDir = h.dataDir
+	cfg.FactorySafetyOverrides = maps.Clone(cfg.FactorySafetyOverrides)
+	cfg.Settings = maps.Clone(cfg.Settings)
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		cfg.DataDir = h.dataDir
 	}
-	if !cfgCopy.Enabled {
+	if !cfg.Enabled {
 		mp.disable(ctx, "disabled")
 		return nil
 	}
-	return mp.enableAndConfigure(ctx, cfgCopy)
+	return mp.enableAndConfigure(ctx, cfg)
 }
 
 // Call proxies a JSON-RPC 2.0 request to pluginID after enforcing Host-side L3 redline guards.
@@ -355,23 +360,13 @@ func (h *Host) Call(ctx context.Context, pluginID, method string, params, out an
 	if err := guardOutboundCall(method, params); err != nil {
 		return err
 	}
-	mp, err := h.lookupPlugin(pluginID)
+	inst, err := h.runningInstance(pluginID)
 	if err != nil {
 		return err
 	}
-	inst := mp.currentInstance()
-	if inst == nil {
-		return fmt.Errorf("%w: %s", ErrPluginNotRunning, pluginID)
-	}
 	callCtx, cancel := withDefaultTimeout(ctx, h.callTimeout)
 	defer cancel()
-	if err := inst.peer.Call(callCtx, method, params, out); err != nil {
-		if errors.Is(err, jsonlrpc.ErrPeerClosed) {
-			return fmt.Errorf("%w: %w", ErrPluginNotRunning, err)
-		}
-		return err
-	}
-	return nil
+	return wrapPeerError(inst.peer.Call(callCtx, method, params, out))
 }
 
 // DecideApproval enforces the Host-side L3 redline guard and calls factory.approval.decide.
@@ -390,21 +385,11 @@ func (h *Host) DecideApproval(
 
 // Notify sends a one-way JSON-RPC 2.0 notification (such as host.agent.event) to pluginID.
 func (h *Host) Notify(pluginID, method string, params any) error {
-	mp, err := h.lookupPlugin(pluginID)
+	inst, err := h.runningInstance(pluginID)
 	if err != nil {
 		return err
 	}
-	inst := mp.currentInstance()
-	if inst == nil {
-		return fmt.Errorf("%w: %s", ErrPluginNotRunning, pluginID)
-	}
-	if err := inst.peer.Notify(method, params); err != nil {
-		if errors.Is(err, jsonlrpc.ErrPeerClosed) {
-			return fmt.Errorf("%w: %w", ErrPluginNotRunning, err)
-		}
-		return err
-	}
-	return nil
+	return wrapPeerError(inst.peer.Notify(method, params))
 }
 
 // Status returns the current runtime status snapshot for pluginID.
@@ -432,14 +417,10 @@ func (h *Host) AllStatuses() []RuntimeStatus {
 }
 
 // Drain executes an ordered SxS drain shutdown across all running factory plugins.
-func (h *Host) Drain(ctx context.Context) error {
-	return h.Shutdown(ctx, "sxs_drain")
-}
+func (h *Host) Drain(ctx context.Context) error { return h.Shutdown(ctx, "sxs_drain") }
 
 // ShutdownAll gracefully drains and stops every running factory plugin.
-func (h *Host) ShutdownAll(ctx context.Context) error {
-	return h.Shutdown(ctx, "sxs_drain")
-}
+func (h *Host) ShutdownAll(ctx context.Context) error { return h.Shutdown(ctx, "sxs_drain") }
 
 // Shutdown marks the host closed and stops all running factory plugins with reason.
 func (h *Host) Shutdown(ctx context.Context, reason string) error {
@@ -448,10 +429,7 @@ func (h *Host) Shutdown(ctx context.Context, reason string) error {
 	}
 	h.mu.Lock()
 	h.closed = true
-	list := make([]*managedPlugin, 0, len(h.plugins))
-	for _, mp := range h.plugins {
-		list = append(list, mp)
-	}
+	list := slices.Collect(maps.Values(h.plugins))
 	h.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -509,6 +487,27 @@ func decodeGuardParams[T any](params any, out *T) error {
 	}
 }
 
+func (h *Host) runningInstance(pluginID string) (*pluginInstance, error) {
+	mp, err := h.lookupPlugin(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	mp.mu.Lock()
+	inst := mp.inst
+	mp.mu.Unlock()
+	if inst == nil {
+		return nil, fmt.Errorf("%w: %s", ErrPluginNotRunning, pluginID)
+	}
+	return inst, nil
+}
+
+func wrapPeerError(err error) error {
+	if errors.Is(err, jsonlrpc.ErrPeerClosed) {
+		return fmt.Errorf("%w: %w", ErrPluginNotRunning, err)
+	}
+	return err
+}
+
 func (h *Host) sortedPlugins() []*managedPlugin {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -534,12 +533,6 @@ func (h *Host) lookupPlugin(pluginID string) (*managedPlugin, error) {
 	return mp, nil
 }
 
-func (mp *managedPlugin) currentInstance() *pluginInstance {
-	mp.mu.Lock()
-	defer mp.mu.Unlock()
-	return mp.inst
-}
-
 func (mp *managedPlugin) enableAndConfigure(ctx context.Context, cfg factoryv1.ConfigureParams) error {
 	mp.mu.Lock()
 	existing := mp.inst
@@ -554,7 +547,9 @@ func (mp *managedPlugin) enableAndConfigure(ctx context.Context, cfg factoryv1.C
 		defer cancel()
 		var res factoryv1.ConfigureResult
 		if err := existing.peer.Call(callCtx, factoryv1.MethodFactoryConfigure, cfg, &res); err == nil {
-			mp.applyConfigureResult(res)
+			mp.mu.Lock()
+			mp.applyConfigureLocked(res, false)
+			mp.mu.Unlock()
 			if !res.OK {
 				return configureRejectedError(res)
 			}
@@ -580,13 +575,7 @@ func (mp *managedPlugin) enableAndConfigure(ctx context.Context, cfg factoryv1.C
 	defer cancel()
 	inst, initRes, cfgRes, err := mp.host.startConfiguredInstance(startCtx, manifest, cfg, mp)
 	if err != nil {
-		mp.mu.Lock()
-		if mp.gen == myGen {
-			mp.status.State = factoryv1.StateError
-			mp.status.LastError = err.Error()
-			mp.status.UpdatedAt = mp.host.now()
-		}
-		mp.mu.Unlock()
+		mp.recordGenError(myGen, err)
 		return err
 	}
 
@@ -603,7 +592,7 @@ func (mp *managedPlugin) enableAndConfigure(ctx context.Context, cfg factoryv1.C
 	mp.inst = inst
 	mp.stopLoop = stopLoop
 	mp.loopDone = loopDone
-	mp.applyInitAndConfigureLocked(inst, initRes, cfgRes)
+	mp.applyStartedLocked(inst, initRes, cfgRes)
 	mp.mu.Unlock()
 
 	go mp.superviseLoop(loopCtx, myGen, inst, loopDone)
@@ -632,12 +621,8 @@ func (mp *managedPlugin) disable(ctx context.Context, reason string) {
 
 func (mp *managedPlugin) stopSupervisor(ctx context.Context, reason string) {
 	mp.mu.Lock()
-	inst := mp.inst
-	mp.inst = nil
-	stopLoop := mp.stopLoop
-	mp.stopLoop = nil
-	loopDone := mp.loopDone
-	mp.loopDone = nil
+	inst, stopLoop, loopDone := mp.inst, mp.stopLoop, mp.loopDone
+	mp.inst, mp.stopLoop, mp.loopDone = nil, nil, nil
 	mp.mu.Unlock()
 
 	if stopLoop != nil {
@@ -659,6 +644,20 @@ func (mp *managedPlugin) stopSupervisor(ctx context.Context, reason string) {
 	}
 }
 
+func (mp *managedPlugin) stillActiveLocked(myGen uint64, loopCtx context.Context) bool {
+	return mp.gen == myGen && mp.enabled && loopCtx.Err() == nil
+}
+
+func (mp *managedPlugin) recordGenError(myGen uint64, err error) {
+	mp.mu.Lock()
+	if mp.gen == myGen {
+		mp.status.State = factoryv1.StateError
+		mp.status.LastError = err.Error()
+		mp.status.UpdatedAt = mp.host.now()
+	}
+	mp.mu.Unlock()
+}
+
 func (mp *managedPlugin) superviseLoop(
 	loopCtx context.Context,
 	myGen uint64,
@@ -678,124 +677,112 @@ func (mp *managedPlugin) superviseLoop(
 		uptime := time.Since(current.startedAt)
 		readErr := current.peer.Err()
 		current.shutdown(mp.host.shutdownTimeout, "reap_exited")
-
 		if uptime >= mp.host.stableDuration {
 			backoff = mp.host.baseBackoff
 		}
 
 		mp.mu.Lock()
-		if mp.gen != myGen || !mp.enabled || loopCtx.Err() != nil {
-			if mp.inst == current {
-				mp.inst = nil
-			}
-			mp.mu.Unlock()
-			return
-		}
 		if mp.inst == current {
 			mp.inst = nil
+		}
+		if !mp.stillActiveLocked(myGen, loopCtx) {
+			mp.mu.Unlock()
+			return
 		}
 		mp.status.RestartCount++
 		mp.status.PID = 0
 		mp.status.State = factoryv1.StateError
+		mp.status.LastError = "plugin process exited unexpectedly"
 		if readErr != nil {
 			mp.status.LastError = readErr.Error()
-		} else {
-			mp.status.LastError = "plugin process exited unexpectedly"
 		}
 		mp.status.UpdatedAt = mp.host.now()
 		mp.mu.Unlock()
 
-		var nextInst *pluginInstance
-		var initRes factoryv1.InitializeResult
-		var cfgRes factoryv1.ConfigureResult
-		for {
-			timer := time.NewTimer(backoff)
-			select {
-			case <-loopCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-			backoff = min(backoff*2, mp.host.maxBackoff)
-
-			mp.mu.Lock()
-			if mp.gen != myGen || !mp.enabled || loopCtx.Err() != nil {
-				mp.mu.Unlock()
-				return
-			}
-			manifest := CloneManifest(mp.manifest)
-			cfg := cloneConfigureParams(mp.cfg)
-			mp.status.State = factoryv1.StateConnecting
-			mp.status.UpdatedAt = mp.host.now()
-			mp.mu.Unlock()
-
-			startCtx, cancel := context.WithTimeout(loopCtx, mp.host.startupTimeout)
-			var err error
-			nextInst, initRes, cfgRes, err = mp.host.startConfiguredInstance(startCtx, manifest, cfg, mp)
-			cancel()
-			if err == nil {
-				break
-			}
-			mp.mu.Lock()
-			if mp.gen == myGen {
-				mp.status.State = factoryv1.StateError
-				mp.status.LastError = err.Error()
-				mp.status.UpdatedAt = mp.host.now()
-			}
-			mp.mu.Unlock()
-			if loopCtx.Err() != nil {
-				return
-			}
-		}
-
-		mp.mu.Lock()
-		if mp.gen != myGen || !mp.enabled || loopCtx.Err() != nil {
-			mp.mu.Unlock()
-			nextInst.shutdown(mp.host.shutdownTimeout, "superseded")
+		nextInst, ok := mp.restartWithBackoff(loopCtx, myGen, &backoff)
+		if !ok {
 			return
 		}
-		mp.inst = nextInst
-		mp.applyInitAndConfigureLocked(nextInst, initRes, cfgRes)
-		mp.mu.Unlock()
 		current = nextInst
 	}
 }
 
-func (mp *managedPlugin) applyInitAndConfigureLocked(
+func (mp *managedPlugin) restartWithBackoff(
+	loopCtx context.Context,
+	myGen uint64,
+	backoff *time.Duration,
+) (*pluginInstance, bool) {
+	for {
+		timer := time.NewTimer(*backoff)
+		select {
+		case <-loopCtx.Done():
+			timer.Stop()
+			return nil, false
+		case <-timer.C:
+		}
+		*backoff = min((*backoff)*2, mp.host.maxBackoff)
+
+		mp.mu.Lock()
+		if !mp.stillActiveLocked(myGen, loopCtx) {
+			mp.mu.Unlock()
+			return nil, false
+		}
+		manifest := CloneManifest(mp.manifest)
+		cfg := mp.cfg
+		cfg.FactorySafetyOverrides = maps.Clone(cfg.FactorySafetyOverrides)
+		cfg.Settings = maps.Clone(cfg.Settings)
+		mp.status.State = factoryv1.StateConnecting
+		mp.status.UpdatedAt = mp.host.now()
+		mp.mu.Unlock()
+
+		startCtx, cancel := context.WithTimeout(loopCtx, mp.host.startupTimeout)
+		nextInst, initRes, cfgRes, err := mp.host.startConfiguredInstance(startCtx, manifest, cfg, mp)
+		cancel()
+		if err != nil {
+			mp.recordGenError(myGen, err)
+			if loopCtx.Err() != nil {
+				return nil, false
+			}
+			continue
+		}
+
+		mp.mu.Lock()
+		if !mp.stillActiveLocked(myGen, loopCtx) {
+			mp.mu.Unlock()
+			nextInst.shutdown(mp.host.shutdownTimeout, "superseded")
+			return nil, false
+		}
+		mp.inst = nextInst
+		mp.applyStartedLocked(nextInst, initRes, cfgRes)
+		mp.mu.Unlock()
+		return nextInst, true
+	}
+}
+
+func (mp *managedPlugin) applyStartedLocked(
 	inst *pluginInstance,
 	initRes factoryv1.InitializeResult,
 	cfgRes factoryv1.ConfigureResult,
 ) {
 	mp.status.PID = inst.pid
-	if strings.TrimSpace(initRes.PluginVersion) != "" {
-		mp.status.PluginVersion = strings.TrimSpace(initRes.PluginVersion)
+	if v := strings.TrimSpace(initRes.PluginVersion); v != "" {
+		mp.status.PluginVersion = v
 	}
 	if initRes.BootEpoch > 0 {
 		mp.status.BootEpoch = initRes.BootEpoch
 	}
-	if cfgRes.State.Valid() {
-		mp.status.State = cfgRes.State
-	} else if mp.status.State == factoryv1.StateConnecting || mp.status.State == factoryv1.StateDisconnected {
-		mp.status.State = factoryv1.StateConnected
-	}
-	if cfgRes.EffectiveSafetyPreset.Valid() {
-		mp.status.EffectiveSafetyPreset = cfgRes.EffectiveSafetyPreset
-	}
-	mp.status.LastError = ""
-	if cfgRes.Message != "" {
-		mp.status.Details = cfgRes.Message
-	}
-	mp.status.UpdatedAt = mp.host.now()
+	mp.applyConfigureLocked(cfgRes, true)
 }
 
-func (mp *managedPlugin) applyConfigureResult(res factoryv1.ConfigureResult) {
-	mp.mu.Lock()
+func (mp *managedPlugin) applyConfigureLocked(res factoryv1.ConfigureResult, promoteConnected bool) {
 	if !res.OK {
 		mp.status.State = factoryv1.StateError
 		mp.status.LastError = configureRejectedMessage(res)
 	} else {
 		if res.State.Valid() {
 			mp.status.State = res.State
+		} else if promoteConnected && (mp.status.State == factoryv1.StateConnecting || mp.status.State == factoryv1.StateDisconnected) {
+			mp.status.State = factoryv1.StateConnected
 		}
 		if res.EffectiveSafetyPreset.Valid() {
 			mp.status.EffectiveSafetyPreset = res.EffectiveSafetyPreset
@@ -806,7 +793,6 @@ func (mp *managedPlugin) applyConfigureResult(res factoryv1.ConfigureResult) {
 		mp.status.Details = res.Message
 	}
 	mp.status.UpdatedAt = mp.host.now()
-	mp.mu.Unlock()
 }
 
 func configureRejectedMessage(res factoryv1.ConfigureResult) string {
@@ -826,49 +812,18 @@ func (h *Host) startConfiguredInstance(
 	cfg factoryv1.ConfigureParams,
 	mp *managedPlugin,
 ) (*pluginInstance, factoryv1.InitializeResult, factoryv1.ConfigureResult, error) {
-	inst, initRes, err := h.spawnAndInitialize(handshakeCtx, manifest, cfg.DataDir, mp)
-	if err != nil {
-		return nil, factoryv1.InitializeResult{}, factoryv1.ConfigureResult{}, err
-	}
-	stopCancel := context.AfterFunc(handshakeCtx, func() {
-		inst.forceKill()
-	})
-	var cfgRes factoryv1.ConfigureResult
-	cfgErr := inst.peer.Call(handshakeCtx, factoryv1.MethodFactoryConfigure, cfg, &cfgRes)
-	stopCancel()
-	if cfgErr != nil {
-		inst.shutdown(h.shutdownTimeout, "configure_failed")
-		return nil, factoryv1.InitializeResult{}, factoryv1.ConfigureResult{}, annotateStderr(cfgErr, inst.transport.Stderr)
-	}
-	if !cfgRes.OK {
-		inst.shutdown(h.shutdownTimeout, "configure_rejected")
-		return nil, factoryv1.InitializeResult{}, cfgRes, configureRejectedError(cfgRes)
-	}
-	return inst, initRes, cfgRes, nil
-}
-
-func (h *Host) spawnAndInitialize(
-	handshakeCtx context.Context,
-	manifest factoryv1.Manifest,
-	dataDir string,
-	mp *managedPlugin,
-) (*pluginInstance, factoryv1.InitializeResult, error) {
 	if err := handshakeCtx.Err(); err != nil {
-		return nil, factoryv1.InitializeResult{}, err
+		return nil, factoryv1.InitializeResult{}, factoryv1.ConfigureResult{}, err
 	}
 	tr, err := h.launcher(manifest)
 	if err != nil {
-		return nil, factoryv1.InitializeResult{}, err
+		return nil, factoryv1.InitializeResult{}, factoryv1.ConfigureResult{}, err
 	}
 	pid := 0
 	if tr.Proc != nil {
 		pid = tr.Proc.PID()
 	}
-	inst := &pluginInstance{
-		transport: tr,
-		pid:       pid,
-		startedAt: time.Now(),
-	}
+	inst := &pluginInstance{transport: tr, pid: pid, startedAt: time.Now()}
 	pluginID := manifest.ID
 	inst.peer = jsonlrpc.NewPeerPaused(tr.Reader, tr.Writer, jsonlrpc.StreamCloser(tr.Reader, tr.Writer), jsonlrpc.Config{
 		OnNotification: func(method string, params json.RawMessage) {
@@ -881,31 +836,57 @@ func (h *Host) spawnAndInitialize(
 	})
 	inst.peer.Start()
 
+	dataDir := cfg.DataDir
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = h.dataDir
 	}
-	stopCancel := context.AfterFunc(handshakeCtx, func() {
-		inst.forceKill()
-	})
+	clientVer := strings.TrimSpace(buildinfo.Version)
+	if clientVer == "" {
+		clientVer = "1.0.0"
+	}
 	var initRes factoryv1.InitializeResult
-	initErr := inst.peer.Call(handshakeCtx, factoryv1.MethodFactoryInitialize, factoryv1.InitializeParams{
+	initParams := factoryv1.InitializeParams{
 		ProtocolVersion: factoryv1.ProtocolVersion,
 		Client:          "neowarp",
-		ClientVersion:   hostClientVersion(),
+		ClientVersion:   clientVer,
 		DataDir:         dataDir,
-	}, &initRes)
-	stopCancel()
-	if initErr != nil {
-		inst.shutdown(h.shutdownTimeout, "init_failed")
-		return nil, factoryv1.InitializeResult{}, annotateStderr(initErr, tr.Stderr)
+	}
+	if err := inst.callHandshake(handshakeCtx, factoryv1.MethodFactoryInitialize, initParams, &initRes, h.shutdownTimeout, "init_failed"); err != nil {
+		return nil, factoryv1.InitializeResult{}, factoryv1.ConfigureResult{}, err
 	}
 	if initRes.ProtocolVersion != 0 && initRes.ProtocolVersion != factoryv1.ProtocolVersion {
 		inst.shutdown(h.shutdownTimeout, "protocol_mismatch")
-		return nil, factoryv1.InitializeResult{}, fmt.Errorf(
+		return nil, factoryv1.InitializeResult{}, factoryv1.ConfigureResult{}, fmt.Errorf(
 			"%w: plugin returned %d, want %d", ErrUnsupportedProtocol, initRes.ProtocolVersion, factoryv1.ProtocolVersion,
 		)
 	}
-	return inst, initRes, nil
+
+	var cfgRes factoryv1.ConfigureResult
+	if err := inst.callHandshake(handshakeCtx, factoryv1.MethodFactoryConfigure, cfg, &cfgRes, h.shutdownTimeout, "configure_failed"); err != nil {
+		return nil, factoryv1.InitializeResult{}, factoryv1.ConfigureResult{}, err
+	}
+	if !cfgRes.OK {
+		inst.shutdown(h.shutdownTimeout, "configure_rejected")
+		return nil, factoryv1.InitializeResult{}, cfgRes, configureRejectedError(cfgRes)
+	}
+	return inst, initRes, cfgRes, nil
+}
+
+func (inst *pluginInstance) callHandshake(
+	ctx context.Context,
+	method string,
+	params, out any,
+	shutdownTimeout time.Duration,
+	failReason string,
+) error {
+	stopCancel := context.AfterFunc(ctx, inst.forceKill)
+	err := inst.peer.Call(ctx, method, params, out)
+	stopCancel()
+	if err != nil {
+		inst.shutdown(shutdownTimeout, failReason)
+		return annotateStderr(err, inst.transport.Stderr)
+	}
+	return nil
 }
 
 func (h *Host) handleNotification(pluginID string, mp *managedPlugin, method string, params json.RawMessage) {
@@ -1009,18 +990,13 @@ func (inst *pluginInstance) shutdown(timeout time.Duration, reason string) {
 		return
 	}
 	inst.closeOnce.Do(func() {
-		if timeout <= 0 {
-			timeout = DefaultShutdownTimeout
-		}
+		timeout = defaultDuration(timeout, DefaultShutdownTimeout)
 		deadline := time.Now().Add(timeout)
 		if inst.peer != nil {
 			select {
 			case <-inst.peer.Done():
 			default:
-				rpcBudget := min(timeout/2, time.Second)
-				if rpcBudget < 50*time.Millisecond {
-					rpcBudget = 50 * time.Millisecond
-				}
+				rpcBudget := max(min(timeout/2, time.Second), 50*time.Millisecond)
 				callCtx, cancel := context.WithTimeout(context.Background(), rpcBudget)
 				_ = inst.peer.Call(callCtx, factoryv1.MethodFactoryShutdown, factoryv1.ShutdownParams{
 					Reason:    reason,
@@ -1031,10 +1007,7 @@ func (inst *pluginInstance) shutdown(timeout time.Duration, reason string) {
 			_ = inst.peer.Close()
 			<-inst.peer.Done()
 		}
-		grace := time.Until(deadline)
-		if grace < 50*time.Millisecond {
-			grace = 50 * time.Millisecond
-		}
+		grace := max(time.Until(deadline), 50*time.Millisecond)
 		if inst.transport != nil {
 			if inst.transport.Close != nil {
 				_ = inst.transport.Close(grace)
@@ -1053,11 +1026,15 @@ func (inst *pluginInstance) forceKill() {
 		_ = inst.peer.Close()
 	}
 	if inst.transport != nil {
-		if inst.transport.Job != nil {
-			_ = inst.transport.Job.Terminate(1)
-		} else if inst.transport.Proc != nil {
-			_ = inst.transport.Proc.Terminate()
-		}
+		terminateProcess(inst.transport.Proc, inst.transport.Job)
+	}
+}
+
+func terminateProcess(proc *procutil.JobProcess, job *procutil.Job) {
+	if job != nil {
+		_ = job.Terminate(1)
+	} else if proc != nil {
+		_ = proc.Terminate()
 	}
 }
 
@@ -1070,15 +1047,14 @@ func launchSubprocessTransport(manifest factoryv1.Manifest) (*PluginTransport, e
 	if err != nil {
 		return nil, err
 	}
-	stderrBuf := newLimitedBuffer(maxStderrCaptureBytes)
-	spec := procspawn.LaunchSpec{
+	stderrBuf := &limitedBuffer{max: maxStderrCaptureBytes}
+	piped, err := procspawn.StartPiped(nil, procspawn.LaunchSpec{
 		Program:    program,
 		Args:       slices.Clone(manifest.Args),
 		EnvOverlay: maps.Clone(manifest.Env),
 		Stderr:     stderrBuf,
 		JobOpts:    procutil.JobStartOptions{Job: job},
-	}
-	piped, err := procspawn.StartPiped(nil, spec)
+	})
 	if err != nil {
 		_ = job.Close()
 		return nil, err
@@ -1104,19 +1080,12 @@ func stopJobProcess(proc *procutil.JobProcess, job *procutil.Job, grace time.Dur
 		_ = proc.Wait()
 		close(waitDone)
 	}()
-	if grace <= 0 {
-		grace = 200 * time.Millisecond
-	}
-	timer := time.NewTimer(grace)
+	timer := time.NewTimer(defaultDuration(grace, 200*time.Millisecond))
 	select {
 	case <-waitDone:
 		timer.Stop()
 	case <-timer.C:
-		if job != nil {
-			_ = job.Terminate(1)
-		} else {
-			_ = proc.Terminate()
-		}
+		terminateProcess(proc, job)
 		<-waitDone
 	}
 	if job != nil {
@@ -1126,31 +1095,11 @@ func stopJobProcess(proc *procutil.JobProcess, job *procutil.Job, grace time.Dur
 	}
 }
 
-func cloneConfigureParams(cfg factoryv1.ConfigureParams) factoryv1.ConfigureParams {
-	cfg.FactorySafetyOverrides = maps.Clone(cfg.FactorySafetyOverrides)
-	cfg.Settings = maps.Clone(cfg.Settings)
-	return cfg
-}
-
-func hostClientVersion() string {
-	if v := strings.TrimSpace(buildinfo.Version); v != "" {
-		return v
-	}
-	return "1.0.0"
-}
-
 func defaultDuration(v, fallback time.Duration) time.Duration {
 	if v > 0 {
 		return v
 	}
 	return fallback
-}
-
-func defaultClock(clock func() time.Time) func() time.Time {
-	if clock != nil {
-		return clock
-	}
-	return func() time.Time { return time.Now().UTC() }
 }
 
 func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
@@ -1167,11 +1116,10 @@ func annotateStderr(err error, buf *limitedBuffer) error {
 	if err == nil || buf == nil {
 		return err
 	}
-	detail := strings.TrimSpace(buf.String())
-	if detail == "" {
-		return err
+	if detail := strings.TrimSpace(buf.String()); detail != "" {
+		return fmt.Errorf("%w (stderr: %s)", err, detail)
 	}
-	return fmt.Errorf("%w (stderr: %s)", err, detail)
+	return err
 }
 
 type limitedBuffer struct {
@@ -1180,20 +1128,11 @@ type limitedBuffer struct {
 	buf bytes.Buffer
 }
 
-func newLimitedBuffer(limit int) *limitedBuffer {
-	return &limitedBuffer{max: limit}
-}
-
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	rem := b.max - b.buf.Len()
-	if rem > 0 {
-		if len(p) > rem {
-			_, _ = b.buf.Write(p[:rem])
-		} else {
-			_, _ = b.buf.Write(p)
-		}
+	if rem := b.max - b.buf.Len(); rem > 0 {
+		_, _ = b.buf.Write(p[:min(len(p), rem)])
 	}
 	return len(p), nil
 }

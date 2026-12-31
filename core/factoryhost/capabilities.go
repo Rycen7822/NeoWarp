@@ -617,7 +617,8 @@ func isForbiddenSecretScope(s string) bool {
 
 func isPrivilegedSecretScope(scope string) bool {
 	switch scope {
-	case "publish", "safe_output", "safe_outputs", "runner", "github_publish", "git_publish":
+	case "publish", "safe_output", "safe_outputs", "safe_output_publish",
+		"runner", "runner_lookup_secret", "github_publish", "git_publish":
 		return true
 	default:
 		return false

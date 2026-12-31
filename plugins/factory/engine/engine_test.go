@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/plugins/factory/blueprint"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/checkpoint"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/control"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/runnerhost"
 	"github.com/Rycen7822/NeoWarp/plugins/factory/store"
@@ -1112,5 +1114,972 @@ func TestSxSDrainStopDetachesWithoutCancellingLiveAgentAndReattaches(t *testing.
 	if err != nil || strings.Count(chunk.Data, `"seq":1`) != 1 ||
 		strings.Count(chunk.Data, `"seq":2`) != 1 || strings.Count(chunk.Data, `"seq":3`) != 1 {
 		t.Fatalf("expected zero duplicate Tier 2 events across SxS detach+reattach, got %+v err=%v", chunk, err)
+	}
+}
+
+func TestParallelAndForEachIsolationFenceCASAndCrashSkip(t *testing.T) {
+	fx := newEngineFixture(t)
+	ctx := context.Background()
+
+	if err := ValidateParallelBranchIsolation(&blueprint.CompiledStage{Key: "b1", Kind: "agent"}); !errors.Is(err, ErrParallelIsolationRequired) {
+		t.Fatalf("expected ErrParallelIsolationRequired, got %v", err)
+	}
+	if err := ValidateParallelBranchIsolation(&blueprint.CompiledStage{
+		Key: "b2", Kind: "agent", WorkspaceIsolation: "local_repo",
+	}); !errors.Is(err, ErrParallelLocalRepoForbidden) {
+		t.Fatalf("expected ErrParallelLocalRepoForbidden, got %v", err)
+	}
+	if err := ValidateParallelBranchIsolation(&blueprint.CompiledStage{
+		Key: "b3", Kind: "agent", WorkspaceIsolation: "readonly_shared",
+	}); !errors.Is(err, ErrParallelWriteRequiresIso) {
+		t.Fatalf("expected ErrParallelWriteRequiresIso for write agent on readonly_shared, got %v", err)
+	}
+	if err := ValidateParallelBranchIsolation(&blueprint.CompiledStage{
+		Key: "b4", Kind: "prompt", WorkspaceIsolation: "readonly_shared",
+	}); err != nil {
+		t.Fatalf("expected read-only prompt on readonly_shared allowed, got %v", err)
+	}
+	if err := ValidateParallelBranchIsolation(&blueprint.CompiledStage{
+		Key: "b5", Kind: "agent", WorkspaceIsolation: "worktree",
+	}); err != nil {
+		t.Fatalf("expected write agent on worktree allowed, got %v", err)
+	}
+	if err := ValidateParallelBranchIsolation(&blueprint.CompiledStage{
+		Key: "b6", Kind: "agent", WorkspaceIsolation: "readonly_shared",
+		Extensions: map[string]any{"x-readOnly": true},
+	}); err != nil {
+		t.Fatalf("expected x-readOnly agent on readonly_shared allowed, got %v", err)
+	}
+	if _, _, ok := findNextTriggeredGate(
+		&loadedBlueprintRun{},
+		&blueprint.CompiledStage{Gates: []blueprint.CompiledGate{
+			{Name: "auto_g", Mode: "auto"},
+			{Name: "human_g", Mode: "human"},
+		}},
+		"after", 0, nil,
+	); !ok {
+		t.Fatalf("expected YAML default mode='human' gate to trigger in after-phase while skipping 'auto'")
+	}
+
+	reFence := regexp.MustCompile(`(?s)^<untrusted-([0-9a-f]{16})>\n(.*)\n</untrusted-([0-9a-f]{16})>$`)
+	bigItem := []byte(strings.Repeat("Z", store.CASThresholdBytes+2048))
+	fencedBig, casSHA, err := FenceUntrustedItem(bigItem, fx.cas)
+	if err != nil || casSHA == "" {
+		t.Fatalf("expected >64KiB forEach item CAS offload, got sha=%q err=%v", casSHA, err)
+	}
+	matches := reFence.FindStringSubmatch(fencedBig)
+	if len(matches) != 4 || matches[1] != matches[3] {
+		t.Fatalf("invalid random untrusted fence format: %q", fencedBig[:min(len(fencedBig), 120)])
+	}
+	if len(fencedBig) > ForEachPreviewMaxChars+200 {
+		t.Fatalf("expected 300-char preview only for CAS-offloaded item, got len=%d", len(fencedBig))
+	}
+	if _, err := fx.cas.Get(casSHA); err != nil {
+		t.Fatalf("expected CAS blob %s readable: %v", casSHA, err)
+	}
+
+	tooMany := make([]any, MaxForEachItems+1)
+	for i := range tooMany {
+		tooMany[i] = i
+	}
+	overBP := &blueprint.FrozenBlueprint{
+		SchemaVersion: "1.0.0",
+		FactoryName:   "foreach-limit",
+		ForemanWorker: "coder",
+		StageOrder:    []string{"fan"},
+		Workers:       map[string]*blueprint.CompiledWorker{"coder": {Name: "coder", Role: "implement"}},
+		Stages: map[string]*blueprint.CompiledStage{
+			"fan": {
+				Key:                "fan",
+				Kind:               "parallel",
+				Worker:             "coder",
+				WorkspaceIsolation: "readonly_shared",
+				Extensions:         map[string]any{"forEach": tooMany},
+				Branches:           []blueprint.CompiledStage{{Key: "item", Kind: "prompt", Worker: "coder", WorkspaceIsolation: "readonly_shared"}},
+				Transitions:        []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+		},
+	}
+	mgrLim := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	svcLim := NewService(ServiceConfig{Store: fx.st, Logs: fx.logs, CAS: fx.cas, Runners: mgrLim})
+	overRes, err := svcLim.StartRun(ctx, StartRunRequest{
+		FactoryID: fx.factoryID, Blueprint: overBP, ExecuteSync: true,
+	})
+	if err != nil || overRes.Status != model.BlueprintRunFailed {
+		t.Fatalf("expected >200 forEach items to fail closed, got %+v err=%v", overRes, err)
+	}
+
+	var (
+		inFlight atomic.Int32
+		maxSeen  atomic.Int32
+		execMu   sync.Mutex
+		prompts  []string
+	)
+	runner := &scriptRunner{
+		id:   "par-runner",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, req runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxSeen.Load()
+				if cur <= prev || maxSeen.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+			inFlight.Add(-1)
+			execMu.Lock()
+			prompts = append(prompts, req.Prompt)
+			execMu.Unlock()
+			return runnerhost.StageExecResult{SessionID: "par-" + req.StageRunID, Output: `{"ok":true}`}, nil
+		},
+	}
+	mgr := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	mgr.RegisterRunner(runner)
+	svc := NewService(ServiceConfig{Store: fx.st, Logs: fx.logs, CAS: fx.cas, Runners: mgr})
+
+	feBP := &blueprint.FrozenBlueprint{
+		SchemaVersion: "1.0.0",
+		FactoryName:   "foreach-crash-skip",
+		ForemanWorker: "coder",
+		StageOrder:    []string{"batch"},
+		Workers:       map[string]*blueprint.CompiledWorker{"coder": {Name: "coder", Role: "implement"}},
+		Stages: map[string]*blueprint.CompiledStage{
+			"batch": {
+				Key:                "batch",
+				Kind:               "parallel",
+				Worker:             "coder",
+				MaxParallel:        2,
+				JoinPolicy:         "wait_all",
+				WorkspaceIsolation: "readonly_shared",
+				Extensions: map[string]any{
+					"forEach": []any{"item-0", "item-1", "item-2", strings.Repeat("B", store.CASThresholdBytes+512)},
+				},
+				Branches: []blueprint.CompiledStage{{
+					Key:                "handle",
+					Kind:               "prompt",
+					Worker:             "coder",
+					Runner:             "par-runner",
+					WorkspaceIsolation: "readonly_shared",
+					Prompt:             "process {{item}}",
+				}},
+				Transitions: []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+		},
+	}
+
+	started, err := svc.StartRun(ctx, StartRunRequest{FactoryID: fx.factoryID, Blueprint: feBP})
+	if err != nil {
+		t.Fatalf("StartRun forEach: %v", err)
+	}
+	parentStageID := model.NewUUIDv7()
+	now := model.NowMS()
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		agentID, err := ensureWorkerAgentTx(wctx, tx, fx.factoryID, "coder", feBP, now)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			wctx, `UPDATE blueprint_runs SET status = 'running', current_stage_key = 'batch' WHERE id = ?`, started.RunID,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			wctx,
+			`INSERT INTO stage_runs (
+			     id, factory_id, blueprint_run_id, stage_key, ordinal, visit_num, attempt_num,
+			     agent_id, status, workspace_isolation, started_at_ms, created_at_ms, updated_at_ms
+			 ) VALUES (?, ?, ?, 'batch', 1, 1, 1, ?, 'running', 'readonly_shared', ?, ?, ?)`,
+			parentStageID, fx.factoryID, started.RunID, agentID, now, now, now,
+		); err != nil {
+			return err
+		}
+		for idx := 0; idx < 2; idx++ {
+			if _, err := tx.ExecContext(
+				wctx,
+				`INSERT INTO stage_runs (
+				     id, factory_id, blueprint_run_id, stage_key, ordinal, visit_num, attempt_num,
+				     parent_stage_run_id, branch_index, agent_id, status, outcome,
+				     workspace_isolation, result_jsonb, started_at_ms, finished_at_ms, created_at_ms, updated_at_ms
+				 ) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 'succeeded', 'succeeded', 'readonly_shared', jsonb(?), ?, ?, ?, ?)`,
+				model.NewUUIDv7(), fx.factoryID, started.RunID, fmt.Sprintf("batch[%d]", idx), idx+2,
+				parentStageID, idx, agentID, fmt.Sprintf(`{"reused":%d}`, idx), now, now, now, now,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed crashed parallel run: %v", err)
+	}
+
+	st, err := svc.RunToCompletion(ctx, started.RunID)
+	if err != nil || st != model.BlueprintRunSucceeded {
+		t.Fatalf("forEach crash recovery failed: status=%s err=%v", st, err)
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("expected crash recovery to skip 2 succeeded branches and run only 2, ran %d", len(prompts))
+	}
+	if maxSeen.Load() > 2 {
+		t.Fatalf("maxParallel=2 exceeded: peak=%d", maxSeen.Load())
+	}
+	sawCASPreview := false
+	for _, p := range prompts {
+		if !strings.Contains(p, "<untrusted-") {
+			t.Fatalf("expected random untrusted fence in branch prompt, got %q", p)
+		}
+		if strings.Contains(p, "[externalized_cas sha256=") {
+			sawCASPreview = true
+		}
+	}
+	if !sawCASPreview {
+		t.Fatalf("expected >64KiB branch #3 item offloaded to CAS with preview")
+	}
+}
+
+func TestL2ReviewQuorumHeterogeneityDiffLineFilterAndReadOnlyEnforcement(t *testing.T) {
+	fx := newEngineFixture(t)
+	ctx := context.Background()
+
+	if err := ValidateReviewQuorumLanes([]ReviewLaneConfig{{ID: "a", Model: "m1"}}); !errors.Is(err, ErrReviewQuorumHeterogeneity) {
+		t.Fatalf("expected heterogeneity error for 1 lane, got %v", err)
+	}
+	if err := ValidateReviewQuorumLanes([]ReviewLaneConfig{
+		{ID: "a", Harness: "h1", Model: "same-model"},
+		{ID: "b", Harness: "h1", Model: "same-model"},
+	}); !errors.Is(err, ErrReviewQuorumHeterogeneity) {
+		t.Fatalf("expected heterogeneity error for identical model+harness, got %v", err)
+	}
+
+	appSrc := "package app\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+	if err := os.WriteFile(filepath.Join(fx.repoDir, "app.go"), []byte(appSrc), 0o600); err != nil {
+		t.Fatalf("write app.go: %v", err)
+	}
+	runGitCmd := func(args ...string) {
+		t.Helper()
+		if _, err := runEngineGit(ctx, fx.repoDir, args...); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+	runGitCmd("add", "app.go")
+	runGitCmd("-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-q", "-m", "add app.go")
+
+	var mutateWorkspace atomic.Bool
+	runner := &scriptRunner{
+		id:   "rq-runner",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, req runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			if req.Model == "gpt-5" && mutateWorkspace.Load() {
+				_ = os.WriteFile(filepath.Join(req.WorkspaceDir, "evil.tmp"), []byte("x"), 0o600)
+			}
+			if req.Model == "claude-sonnet-4-6" {
+				return runnerhost.StageExecResult{
+					Output: `{"verdict":"pass_with_findings","summary":"minor note","findings":[` +
+						`{"title":"Minor nit","file":"app.go","start":4,"end":4,"severity":"low"},` +
+						`{"title":"Hallucinated line","file":"app.go","start":999,"end":999,"severity":"critical"}]}`,
+				}, nil
+			}
+			return runnerhost.StageExecResult{
+				Output: `{"verdict":"pass","summary":"looks good","findings":[]}`,
+			}, nil
+		},
+	}
+	mgr := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	mgr.RegisterRunner(runner)
+	svc := NewService(ServiceConfig{Store: fx.st, Logs: fx.logs, CAS: fx.cas, Runners: mgr})
+
+	cfg := ReviewQuorumConfig{
+		FactoryID:       fx.factoryID,
+		RunID:           "run-rq",
+		WorkspaceDir:    fx.repoDir,
+		MinPassRatio:    0.5,
+		BlockOnSeverity: "high",
+		MaxParallel:     1,
+		Lanes: []ReviewLaneConfig{
+			{ID: "lane-claude", Harness: "claude", Model: "claude-sonnet-4-6", Runner: "rq-runner"},
+			{ID: "lane-gpt", Harness: "codex", Model: "gpt-5", Runner: "rq-runner"},
+		},
+	}
+
+	sumOK, err := svc.RunReviewQuorum(ctx, cfg)
+	if err != nil {
+		t.Fatalf("RunReviewQuorum clean: %v", err)
+	}
+	if !sumOK.Passed || !sumOK.ReadOnlyPassed || sumOK.Verdict != ReviewVerdictPassWithFindings {
+		t.Fatalf("expected clean pass_with_findings, got %+v", sumOK)
+	}
+	if sumOK.FindingsCount != 1 || sumOK.FilteredOutCount != 1 {
+		t.Fatalf("expected 1 valid diff finding and 1 filtered hallucinated line, got %+v", sumOK)
+	}
+
+	mutateWorkspace.Store(true)
+	sumDirty, err := svc.RunReviewQuorum(ctx, cfg)
+	if err != nil {
+		t.Fatalf("RunReviewQuorum dirty: %v", err)
+	}
+	if sumDirty.Passed || sumDirty.ReadOnlyPassed || sumDirty.Verdict != ReviewVerdictFail {
+		t.Fatalf("expected ReadOnlyEnforcement failure on 1-byte write, got %+v", sumDirty)
+	}
+}
+
+type spyChannelNotifier struct {
+	mu      sync.Mutex
+	prompts []ChannelApprovalPrompt
+}
+
+func (n *spyChannelNotifier) PromptApproval(_ context.Context, req ChannelApprovalPrompt) error {
+	n.mu.Lock()
+	n.prompts = append(n.prompts, req)
+	n.mu.Unlock()
+	return nil
+}
+
+func TestZeroSlotHumanGateRBACQuorumAntiDoubleVoteBotRedlineAndSubagent(t *testing.T) {
+	fx := newEngineFixture(t)
+	ctx := context.Background()
+
+	var fakeNow atomic.Int64
+	fakeNow.Store(1_700_000_000_000)
+
+	var agentCalls atomic.Int32
+	runner := &scriptRunner{
+		id:   "gate-runner",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, req runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			n := agentCalls.Add(1)
+			return runnerhost.StageExecResult{
+				SessionID: fmt.Sprintf("gs-%d", n),
+				Output:    `{"summary":"plan ready"}`,
+			}, nil
+		},
+	}
+	mgr := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	mgr.RegisterRunner(runner)
+	notifier := &spyChannelNotifier{}
+	svc := NewService(ServiceConfig{
+		Store:           fx.st,
+		Logs:            fx.logs,
+		CAS:             fx.cas,
+		Runners:         mgr,
+		ChannelNotifier: notifier,
+		Now:             func() int64 { return fakeNow.Load() },
+	})
+
+	bp := &blueprint.FrozenBlueprint{
+		SchemaVersion: "1.0.0",
+		FactoryName:   "gate-demo",
+		ForemanWorker: "coder",
+		StageOrder:    []string{"plan", "deploy", "abort"},
+		Workers:       map[string]*blueprint.CompiledWorker{"coder": {Name: "coder", Role: "implement", MaxConcurrentRuns: 1}},
+		Stages: map[string]*blueprint.CompiledStage{
+			"plan": {
+				Key:                "plan",
+				Kind:               "agent",
+				Worker:             "coder",
+				Runner:             "gate-runner",
+				WorkspaceIsolation: "local_repo",
+				Prompt:             "draft plan",
+				Gates: []blueprint.CompiledGate{{
+					Name:             "release_signoff",
+					Mode:             "after",
+					Prompt:           "Approve release?",
+					RequiredQuorum:   2,
+					AllowSelfApprove: false,
+				}},
+				Extensions: map[string]any{
+					"gateRBAC": map[string]any{
+						"release_signoff": map[string]any{
+							"approver_kind":      "role",
+							"allowed_roles":      []string{"reviewer"},
+							"requester_actor":    "alice",
+							"allow_self_approve": false,
+						},
+					},
+				},
+				Transitions: []blueprint.CompiledTransition{
+					{Stage: "deploy", Label: "ship"},
+					{Stage: "abort", Unconditional: true},
+				},
+			},
+			"deploy": {
+				Key:                "deploy",
+				Kind:               "agent",
+				Worker:             "coder",
+				Runner:             "gate-runner",
+				WorkspaceIsolation: "local_repo",
+				Prompt:             "deploy",
+				Transitions:        []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+			"abort": {
+				Key:                "abort",
+				Kind:               "agent",
+				Worker:             "coder",
+				Runner:             "gate-runner",
+				WorkspaceIsolation: "local_repo",
+				Prompt:             "abort",
+				Transitions:        []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+		},
+	}
+
+	started, err := svc.StartRun(ctx, StartRunRequest{FactoryID: fx.factoryID, Blueprint: bp, WorkDir: fx.repoDir})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	step1, err := svc.Step(ctx, started.RunID)
+	if err != nil || step1.Status != StepYielded {
+		t.Fatalf("expected Step to yield at waiting_human gate, got %+v err=%v", step1, err)
+	}
+	detWait, err := svc.GetRun(ctx, started.RunID)
+	if err != nil || detWait.Status != model.BlueprintRunWaitingHuman || len(detWait.Stages) != 1 ||
+		detWait.Stages[0].Status != model.StageRunWaitingHuman {
+		t.Fatalf("expected waiting_human persisted on run & stage, got %+v err=%v", detWait, err)
+	}
+	if len(notifier.prompts) != 1 || notifier.prompts[0].RiskLevel != model.RiskL3 {
+		t.Fatalf("expected channel notifier to receive L3 approval card, got %+v", notifier.prompts)
+	}
+
+	var agentID string
+	_ = fx.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+		return tx.QueryRowContext(rctx, `SELECT agent_id FROM stage_runs WHERE id = ?`, detWait.Stages[0].StageRunID).Scan(&agentID)
+	})
+	admitRes, err := control.AdmitNextRunForAgent(ctx, fx.st, control.AdmitRunRequest{
+		FactoryID: fx.factoryID, AgentID: agentID, ControllerBootID: "boot-1", NowMS: fakeNow.Load(),
+	})
+	if err != nil || admitRes.ActiveSlots != 0 {
+		t.Fatalf("waiting_human MUST release maxConcurrentRuns slot (want active=0), got %+v err=%v", admitRes, err)
+	}
+
+	fakeNow.Add(24 * time.Hour.Milliseconds())
+	expired, err := svc.ProcessExpiredApprovals(ctx)
+	if err != nil || expired != 0 {
+		t.Fatalf("non-expiring waiting_human must survive 24h silence, expired=%d err=%v", expired, err)
+	}
+
+	approvals, err := svc.ListApprovals(ctx, fx.factoryID, model.ApprovalPending, model.RiskL3)
+	if err != nil || len(approvals) != 1 {
+		t.Fatalf("expected 1 pending L3 approval, got %+v err=%v", approvals, err)
+	}
+	appID := approvals[0].ID
+
+	if _, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: appID, Decision: "approved", RiskLevel: model.RiskL1,
+		CallerKind: model.CallerBot, Actor: "bot:supervisor",
+	}); !errors.Is(err, ErrForbiddenBotL3) {
+		t.Fatalf("expected 403 ErrForbiddenBotL3 when bot attempts L3 approval (even spoofing RiskL1), got %v", err)
+	}
+
+	if _, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: appID, Decision: "approved", CallerKind: model.CallerHumanDesktop,
+		Actor: "alice", ActorRoles: []string{"reviewer"},
+	}); !errors.Is(err, ErrApprovalForbidden) {
+		t.Fatalf("expected self-approval rejection for requester alice, got %v", err)
+	}
+
+	var forbErr *control.ForbiddenError
+	if _, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: appID, Decision: "approved", CallerKind: model.CallerHumanDesktop,
+		Actor: "mallory", ActorRoles: []string{"viewer"},
+	}); !errors.Is(err, ErrApprovalForbidden) || !errors.As(err, &forbErr) || forbErr.HTTPStatus() != 403 {
+		t.Fatalf("expected 403 RBAC ErrApprovalForbidden for non-reviewer mallory, got %v", err)
+	}
+
+	vote1, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: appID, Decision: "approved", Choice: "ship",
+		CallerKind: model.CallerHumanDesktop, Actor: "bob", ActorRoles: []string{"reviewer"},
+	})
+	if err != nil || !vote1.PendingMoreVotes || vote1.ApprovedCount != 1 || vote1.RunResumed {
+		t.Fatalf("expected 1/2 quorum pending vote, got %+v err=%v", vote1, err)
+	}
+
+	if _, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: appID, Decision: "approved", Choice: "ship",
+		CallerKind: model.CallerHumanDesktop, Actor: "bob", ActorRoles: []string{"reviewer"},
+	}); !errors.Is(err, ErrDuplicateApprovalVote) || !errors.Is(err, control.ErrConflict) {
+		t.Fatalf("expected 409 anti-double-vote ErrDuplicateApprovalVote for bob, got %v", err)
+	}
+
+	vote2, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: appID, Decision: "approved", Choice: "ship",
+		CallerKind: model.CallerHumanChannel, Actor: "carol", ActorRoles: []string{"reviewer"},
+	})
+	if err != nil || vote2.Status != model.ApprovalApproved || !vote2.RunResumed || vote2.ApprovedCount != 2 {
+		t.Fatalf("expected 2/2 quorum approval and run resume, got %+v err=%v", vote2, err)
+	}
+
+	step2, err := svc.Step(ctx, started.RunID)
+	if err != nil || step2.NextStageKey != "deploy" {
+		t.Fatalf("expected gate choice 'ship' to route to deploy, got %+v err=%v", step2, err)
+	}
+	if agentCalls.Load() != 1 {
+		t.Fatalf("resuming after after-gate MUST NOT re-run plan LLM turn, calls=%d", agentCalls.Load())
+	}
+	finalStatus, err := svc.RunToCompletion(ctx, started.RunID)
+	if err != nil || finalStatus != model.BlueprintRunSucceeded {
+		t.Fatalf("expected deploy to succeed, got %s err=%v", finalStatus, err)
+	}
+
+	toolAppID, err := svc.CreateApproval(ctx, CreateApprovalRequest{
+		FactoryID: fx.factoryID, Type: model.ApprovalToolConfirmation, RiskLevel: model.RiskL2,
+		Title: "Run linter", Prompt: "Allow lint fix?",
+	})
+	if err != nil {
+		t.Fatalf("CreateApproval L2 tool: %v", err)
+	}
+	forbErr = nil
+	if _, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: toolAppID, Decision: "approved", RiskLevel: model.RiskL2,
+		CallerKind: model.CallerBot, Actor: "bot:sup",
+	}); !errors.Is(err, ErrForbiddenBotToolApproval) || !errors.As(err, &forbErr) || forbErr.HTTPStatus() != 403 {
+		t.Fatalf("expected 403 ErrForbiddenBotToolApproval when allow_worker_approvals=0, got %v", err)
+	}
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		_, err := tx.ExecContext(wctx, `UPDATE factories SET allow_worker_approvals = 1 WHERE id = ?`, fx.factoryID)
+		return err
+	}); err != nil {
+		t.Fatalf("enable allow_worker_approvals: %v", err)
+	}
+	botOK, err := svc.DecideApproval(ctx, ApprovalDecideRequest{
+		ApprovalID: toolAppID, Decision: "approved", RiskLevel: model.RiskL2,
+		CallerKind: model.CallerBot, Actor: "bot:sup",
+	})
+	if err != nil || botOK.Status != model.ApprovalApproved {
+		t.Fatalf("expected bot L2 tool_confirmation allowed when allow_worker_approvals=1, got %+v err=%v", botOK, err)
+	}
+
+	parentStageID := detWait.Stages[0].StageRunID
+	callsBeforeSub := agentCalls.Load()
+	sub1, err := svc.SummonSubagent(ctx, SummonSubagentRequest{
+		BlueprintRunID: started.RunID, ParentStageRunID: parentStageID,
+		SubagentKey: "research", Runner: "gate-runner", Prompt: "gather facts",
+	})
+	if err != nil || sub1.Reused || sub1.StageRunID == "" {
+		t.Fatalf("SummonSubagent first call failed: %+v err=%v", sub1, err)
+	}
+	sub2, err := svc.SummonSubagent(ctx, SummonSubagentRequest{
+		BlueprintRunID: started.RunID, ParentStageRunID: parentStageID,
+		SubagentKey: "research", Runner: "gate-runner", Prompt: "gather facts",
+	})
+	if err != nil || !sub2.Reused || sub2.StageRunID != sub1.StageRunID || agentCalls.Load() != callsBeforeSub+1 {
+		t.Fatalf("expected crash-recovery reuse of subagent FinalOutput, got %+v err=%v", sub2, err)
+	}
+	if _, err := svc.SummonSubagent(ctx, SummonSubagentRequest{
+		BlueprintRunID: started.RunID, ParentStageRunID: sub1.StageRunID,
+		SubagentKey: "nested", Runner: "gate-runner", Prompt: "recursive",
+	}); !errors.Is(err, ErrRecursiveSubagentForbidden) {
+		t.Fatalf("expected ErrRecursiveSubagentForbidden, got %v", err)
+	}
+
+	fwdID, err := svc.ForwardSubagentApproval(ctx, parentStageID, sub1.StageRunID, toolAppID)
+	if err != nil || fwdID == "" {
+		t.Fatalf("ForwardSubagentApproval: %v", err)
+	}
+	var (
+		claimWins atomic.Int32
+		claimWG   sync.WaitGroup
+	)
+	for i := 0; i < 10; i++ {
+		claimWG.Add(1)
+		go func() {
+			defer claimWG.Done()
+			if subID, aID, cErr := svc.ClaimForwardedApproval(parentStageID, fwdID); cErr == nil &&
+				subID == sub1.StageRunID && aID == toolAppID {
+				claimWins.Add(1)
+			}
+		}()
+	}
+	claimWG.Wait()
+	if claimWins.Load() != 1 {
+		t.Fatalf("expected exactly 1 single-consumer claim winner, got %d", claimWins.Load())
+	}
+
+	raceNotifier := &spyChannelNotifier{}
+	var raceSvc *Service
+	raceRunner := &scriptRunner{
+		id:   "gate-race-runner",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, req runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			_ = raceSvc.CancelRun(context.Background(), req.RunID, "cancelled before gate")
+			return runnerhost.StageExecResult{SessionID: "gr-1", Output: `{"ok":true}`}, nil
+		},
+	}
+	raceMgr := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	raceMgr.RegisterRunner(raceRunner)
+	raceSvc = NewService(ServiceConfig{
+		Store: fx.st, Logs: fx.logs, CAS: fx.cas, Runners: raceMgr, ChannelNotifier: raceNotifier,
+	})
+	raceBP := &blueprint.FrozenBlueprint{
+		SchemaVersion: "1.0.0",
+		FactoryName:   "gate-cancel-race",
+		ForemanWorker: "coder",
+		StageOrder:    []string{"plan"},
+		Workers:       map[string]*blueprint.CompiledWorker{"coder": {Name: "coder", Role: "implement"}},
+		Stages: map[string]*blueprint.CompiledStage{
+			"plan": {
+				Key: "plan", Kind: "agent", Worker: "coder", Runner: "gate-race-runner",
+				WorkspaceIsolation: "local_repo", Prompt: "race",
+				Gates:       []blueprint.CompiledGate{{Name: "after_g", Mode: "after", Prompt: "Approve?", RequiredQuorum: 1}},
+				Transitions: []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+		},
+	}
+	raceRun, err := raceSvc.StartRun(ctx, StartRunRequest{FactoryID: fx.factoryID, Blueprint: raceBP})
+	if err != nil {
+		t.Fatalf("StartRun race: %v", err)
+	}
+	raceOut, err := raceSvc.Step(ctx, raceRun.RunID)
+	if err != nil || raceOut.Status != StepCancelled {
+		t.Fatalf("expected StepCancelled on CancelRun gate race, got %+v err=%v", raceOut, err)
+	}
+	var orphanCount int
+	_ = fx.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+		return tx.QueryRowContext(
+			rctx, `SELECT COUNT(*) FROM approvals WHERE blueprint_run_id = ? AND status = 'pending'`, raceRun.RunID,
+		).Scan(&orphanCount)
+	})
+	if orphanCount != 0 || len(raceNotifier.prompts) != 0 {
+		t.Fatalf("CancelRun race must NOT commit orphaned approval or notify channel: orphans=%d prompts=%d",
+			orphanCount, len(raceNotifier.prompts))
+	}
+}
+
+type spyHandoffBuilder struct {
+	mu         sync.Mutex
+	fidelities []string
+}
+
+func (b *spyHandoffBuilder) BuildHandoff(_ context.Context, req HandoffContextRequest) (string, error) {
+	b.mu.Lock()
+	b.fidelities = append(b.fidelities, req.ToStageKey+":"+req.Fidelity)
+	b.mu.Unlock()
+	return "[HANDOFF fidelity=" + req.Fidelity + "]", nil
+}
+
+func TestForkAndRewindTimeTravelFidelityDowngradeAndGuardrails(t *testing.T) {
+	fx := newEngineFixture(t)
+	ctx := context.Background()
+
+	runner := &scriptRunner{
+		id:   "tt-runner",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, req runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			name := "step.txt"
+			if strings.Contains(req.Prompt, "stage-1") {
+				name = "s1.txt"
+			} else if strings.Contains(req.Prompt, "stage-2") {
+				name = "s2.txt"
+			} else if strings.Contains(req.Prompt, "stage-3") {
+				name = "s3.txt"
+			}
+			_ = os.WriteFile(filepath.Join(req.WorkspaceDir, name), []byte(req.RunID+"\n"), 0o600)
+			return runnerhost.StageExecResult{SessionID: "tt-" + req.StageRunID, Output: `{"file":"` + name + `"}`}, nil
+		},
+	}
+	mgr := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	mgr.RegisterRunner(runner)
+	handoffSpy := &spyHandoffBuilder{}
+	svc := NewService(ServiceConfig{
+		Store: fx.st, Logs: fx.logs, CAS: fx.cas, Runners: mgr, Handoff: handoffSpy, BootID: "boot-tt-1",
+	})
+
+	bp := &blueprint.FrozenBlueprint{
+		SchemaVersion:   "1.0.0",
+		FactoryName:     "timetravel-demo",
+		ForemanWorker:   "coder",
+		DefaultFidelity: "full",
+		Checkpoint:      blueprint.CompiledCheckpointConfig{GitBranch: true},
+		StageOrder:      []string{"s1", "s2", "s3"},
+		Workers:         map[string]*blueprint.CompiledWorker{"coder": {Name: "coder", Role: "implement"}},
+		Stages: map[string]*blueprint.CompiledStage{
+			"s1": {
+				Key: "s1", Kind: "agent", Worker: "coder", Runner: "tt-runner",
+				WorkspaceIsolation: "local_repo", Fidelity: "full", ThreadID: "t1", Prompt: "stage-1",
+				Transitions: []blueprint.CompiledTransition{{Stage: "s2", Unconditional: true}},
+			},
+			"s2": {
+				Key: "s2", Kind: "agent", Worker: "coder", Runner: "tt-runner",
+				WorkspaceIsolation: "local_repo", Fidelity: "full", ThreadID: "t1", Prompt: "stage-2",
+				Transitions: []blueprint.CompiledTransition{{Stage: "s3", Unconditional: true}},
+			},
+			"s3": {
+				Key: "s3", Kind: "agent", Worker: "coder", Runner: "tt-runner",
+				WorkspaceIsolation: "local_repo", Fidelity: "full", ThreadID: "t1", Prompt: "stage-3",
+				Transitions: []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+		},
+	}
+
+	started, err := svc.StartRun(ctx, StartRunRequest{
+		FactoryID: fx.factoryID, Blueprint: bp, WorkDir: fx.repoDir,
+	})
+	if err != nil {
+		t.Fatalf("StartRun: %v", err)
+	}
+	o1, err := svc.Step(ctx, started.RunID)
+	if err != nil || o1.CheckpointID == "" || o1.CommitSHA == "" {
+		t.Fatalf("step s1: %+v err=%v", o1, err)
+	}
+	if _, err := svc.RewindRun(ctx, RewindRunRequest{
+		SourceRunID: started.RunID, CheckpointID: o1.CheckpointID,
+	}); !errors.Is(err, ErrCannotRewindNonTerminal) {
+		t.Fatalf("expected ErrCannotRewindNonTerminal on running source, got %v", err)
+	}
+
+	o2, err := svc.Step(ctx, started.RunID)
+	if err != nil || o2.CheckpointID == "" {
+		t.Fatalf("step s2: %+v err=%v", o2, err)
+	}
+	o3, err := svc.Step(ctx, started.RunID)
+	if err != nil || o3.Status != StepCompleted {
+		t.Fatalf("step s3: %+v err=%v", o3, err)
+	}
+
+	if _, err := svc.ForkRun(ctx, ForkRunRequest{
+		SourceRunID: started.RunID, CheckpointID: o3.CheckpointID, RerunLast: false,
+	}); !errors.Is(err, ErrCannotForkTerminalCheckpoint) {
+		t.Fatalf("expected ErrCannotForkTerminalCheckpoint for terminal s3 without rerun_last, got %v", err)
+	}
+
+	parCPID := model.NewUUIDv7()
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		var agentID string
+		if err := tx.QueryRowContext(wctx, `SELECT agent_id FROM stage_runs WHERE id = ?`, o1.StageRunID).Scan(&agentID); err != nil {
+			return err
+		}
+		childID := model.NewUUIDv7()
+		now := model.NowMS()
+		if _, err := tx.ExecContext(
+			wctx,
+			`INSERT INTO stage_runs (
+			     id, factory_id, blueprint_run_id, stage_key, ordinal, visit_num, attempt_num,
+			     parent_stage_run_id, branch_index, agent_id, status, workspace_isolation, created_at_ms, updated_at_ms
+			 ) VALUES (?, ?, ?, 'b0', 99, 1, 1, ?, 0, ?, 'succeeded', 'worktree', ?, ?)`,
+			childID, fx.factoryID, started.RunID, o1.StageRunID, agentID, now, now,
+		); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(
+			wctx,
+			`INSERT INTO stage_checkpoints (
+			     id, blueprint_run_id, stage_run_id, next_stage_key, outcome, created_at_ms
+			 ) VALUES (?, ?, ?, 's2', 'succeeded', ?)`,
+			parCPID, started.RunID, childID, now,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed parallel child checkpoint: %v", err)
+	}
+	if _, err := svc.ForkRun(ctx, ForkRunRequest{
+		SourceRunID: started.RunID, CheckpointID: parCPID,
+	}); !errors.Is(err, ErrCannotForkParallelBranch) {
+		t.Fatalf("expected ErrCannotForkParallelBranch, got %v", err)
+	}
+
+	handoffSpy.mu.Lock()
+	handoffSpy.fidelities = nil
+	handoffSpy.mu.Unlock()
+
+	forkRes, err := svc.ForkRun(ctx, ForkRunRequest{
+		SourceRunID:  started.RunID,
+		CheckpointID: o1.CheckpointID,
+		WorkDir:      fx.repoDir,
+		WorktreeDir:  filepath.Join(t.TempDir(), "fork-wt"),
+		ExecuteSync:  true,
+	})
+	if err != nil || forkRes.Status != model.BlueprintRunSucceeded {
+		t.Fatalf("ForkRun failed: %+v err=%v", forkRes, err)
+	}
+	if !forkRes.FidelityDowngraded || forkRes.ResumeStageKey != "s2" || forkRes.BaseCommitSHA != o1.CommitSHA {
+		t.Fatalf("unexpected ForkRun result: %+v (want fidelity downgraded, s2, sha=%s)", forkRes, o1.CommitSHA)
+	}
+	if _, err := os.Stat(filepath.Join(forkRes.WorkspaceDir, "s1.txt")); err != nil {
+		t.Fatalf("fork worktree missing s1.txt from checkpoint #1: %v", err)
+	}
+	handoffSpy.mu.Lock()
+	gotFid := append([]string(nil), handoffSpy.fidelities...)
+	handoffSpy.mu.Unlock()
+	if len(gotFid) < 2 || gotFid[0] != "s2:summary:high" || gotFid[1] != "s3:full" {
+		t.Fatalf("expected first hop s2:summary:high then s3:full, got %v", gotFid)
+	}
+
+	rewindRes, err := svc.RewindRun(ctx, RewindRunRequest{
+		SourceRunID:  started.RunID,
+		CheckpointID: o2.CheckpointID,
+		WorkDir:      fx.repoDir,
+		WorktreeDir:  filepath.Join(t.TempDir(), "rewind-wt"),
+	})
+	if err != nil || !rewindRes.SupersededSource || rewindRes.ResumeStageKey != "s3" {
+		t.Fatalf("RewindRun failed: %+v err=%v", rewindRes, err)
+	}
+	var supBy string
+	if err := fx.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
+		return tx.QueryRowContext(rctx, `SELECT superseded_by_run_id FROM blueprint_runs WHERE id = ?`, started.RunID).Scan(&supBy)
+	}); err != nil || supBy != rewindRes.NewRunID {
+		t.Fatalf("expected source superseded_by_run_id=%s, got %q err=%v", rewindRes.NewRunID, supBy, err)
+	}
+	if _, err := svc.RewindRun(ctx, RewindRunRequest{
+		SourceRunID: started.RunID, CheckpointID: o2.CheckpointID,
+	}); !errors.Is(err, ErrRunAlreadySuperseded) {
+		t.Fatalf("expected ErrRunAlreadySuperseded on second rewind, got %v", err)
+	}
+}
+
+func TestAsyncNonBlockingL3ScorersAndSampling(t *testing.T) {
+	fx := newEngineFixture(t)
+	ctx := context.Background()
+
+	runner := &scriptRunner{
+		id:   "sc-runner",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, _ runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			return runnerhost.StageExecResult{SessionID: "sc-1", Output: `{"code":"clean"}`}, nil
+		},
+	}
+	mgr := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	mgr.RegisterRunner(runner)
+
+	releaseJudge := make(chan struct{})
+	judgeStarted := make(chan string, 2)
+	svc := NewService(ServiceConfig{
+		Store:   fx.st,
+		Logs:    fx.logs,
+		CAS:     fx.cas,
+		Runners: mgr,
+		ScorerEvaluator: func(ectx context.Context, in ScorerEvalInput) (ScorerEvalOutput, error) {
+			judgeStarted <- in.Scorer.Model
+			select {
+			case <-releaseJudge:
+			case <-ectx.Done():
+				return ScorerEvalOutput{}, ectx.Err()
+			}
+			return ScorerEvalOutput{
+				LabelValue: "excellent",
+				Score:      0.95,
+				Rationale:  "Clean code with strong invariants.",
+			}, nil
+		},
+	})
+
+	bp := &blueprint.FrozenBlueprint{
+		SchemaVersion: "1.0.0",
+		FactoryName:   "scorer-demo",
+		ForemanWorker: "coder",
+		StageOrder:    []string{"implement"},
+		Workers:       map[string]*blueprint.CompiledWorker{"coder": {Name: "coder", Role: "implement", Model: "worker-model"}},
+		Stages: map[string]*blueprint.CompiledStage{
+			"implement": {
+				Key: "implement", Kind: "agent", Worker: "coder", Runner: "sc-runner",
+				WorkspaceIsolation: "local_repo", Prompt: "write code",
+				Transitions: []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+		},
+		Scorers: map[string]*blueprint.CompiledScorer{
+			"quality": {
+				Slug:         "quality",
+				Name:         "Code Quality",
+				Stages:       []string{"implement"},
+				SamplingRate: 1.0,
+				PassingScore: 0.8,
+				Model:        "isolated-scorer-model",
+				Labels:       []blueprint.ScorerLabel{{Value: "excellent", Score: 1.0}},
+				Rubric:       "Judge quality.",
+			},
+			"zero-sample": {
+				Slug:         "zero-sample",
+				Name:         "Zero Sampled",
+				Stages:       []string{"implement"},
+				SamplingRate: 0.0,
+				PassingScore: 0.8,
+				Model:        "isolated-scorer-model",
+				Rubric:       "Never runs.",
+			},
+		},
+	}
+
+	started, err := svc.StartRun(ctx, StartRunRequest{
+		FactoryID: fx.factoryID, Blueprint: bp, ExecuteSync: true,
+	})
+	if err != nil || started.Status != model.BlueprintRunSucceeded {
+		t.Fatalf("stage MUST complete without waiting on blocked L3 scorer, got %+v err=%v", started, err)
+	}
+
+	select {
+	case judgeModel := <-judgeStarted:
+		if judgeModel != "isolated-scorer-model" {
+			t.Fatalf("expected scorer to use isolated scorerDefaults model, got %q", judgeModel)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for async L3 scorer goroutine to start")
+	}
+
+	close(releaseJudge)
+	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := svc.WaitScorers(waitCtx); err != nil {
+		t.Fatalf("WaitScorers: %v", err)
+	}
+
+	evals, err := svc.ListScorerEvaluations(ctx, fx.factoryID, started.RunID, "", 10)
+	if err != nil || len(evals) != 1 {
+		t.Fatalf("expected 1 persisted scorer evaluation (samplingRate=1 vs 0), got %+v err=%v", evals, err)
+	}
+	if evals[0].ScorerSlug != "quality" || !evals[0].Passed || evals[0].Score != 0.95 || evals[0].RationaleBlobSHA256 == "" {
+		t.Fatalf("unexpected scorer evaluation record: %+v", evals[0])
+	}
+	ratBytes, err := fx.cas.Get(evals[0].RationaleBlobSHA256)
+	if err != nil || !strings.Contains(string(ratBytes), "Clean code") {
+		t.Fatalf("expected scorer rationale stored in CAS, got %q err=%v", string(ratBytes), err)
+	}
+
+	var scorerWorkDir atomic.Value
+	runnerJudge := &scriptRunner{
+		id:   "sc-runner-judge",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, req runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			if req.Model == "isolated-scorer-model" {
+				scorerWorkDir.Store(req.WorkspaceDir)
+				return runnerhost.StageExecResult{
+					Output: `{"label_value":"excellent","score":0.92,"rationale":"runner judge ok"}`,
+				}, nil
+			}
+			return runnerhost.StageExecResult{SessionID: "sc-2", Output: `{"code":"ok"}`}, nil
+		},
+	}
+	mgrJudge := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	mgrJudge.RegisterRunner(runnerJudge)
+	svcJudge := NewService(ServiceConfig{Store: fx.st, Logs: fx.logs, CAS: fx.cas, Runners: mgrJudge})
+	bpJudge := *bp
+	bpJudge.SnapshotJSON = nil
+	bpJudge.SHA256 = ""
+	bpJudge.Stages = map[string]*blueprint.CompiledStage{
+		"implement": {
+			Key: "implement", Kind: "agent", Worker: "coder", Runner: "sc-runner-judge",
+			WorkspaceIsolation: "local_repo", Prompt: "write code",
+			Transitions: []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+		},
+	}
+	bpJudge.Scorers = map[string]*blueprint.CompiledScorer{
+		"quality": {
+			Slug: "quality", Name: "Code Quality", Stages: []string{"implement"},
+			SamplingRate: 1.0, PassingScore: 0.8, Model: "isolated-scorer-model",
+			Runner: "sc-runner-judge", Rubric: "Judge.",
+		},
+	}
+	started2, err := svcJudge.StartRun(ctx, StartRunRequest{
+		FactoryID: fx.factoryID, Blueprint: &bpJudge, WorkDir: fx.repoDir, ExecuteSync: true,
+	})
+	if err != nil || started2.Status != model.BlueprintRunSucceeded {
+		t.Fatalf("runner-backed scorer run failed: %+v err=%v", started2, err)
+	}
+	if err := svcJudge.WaitScorers(waitCtx); err != nil {
+		t.Fatalf("WaitScorers runner judge: %v", err)
+	}
+	gotWS, _ := scorerWorkDir.Load().(string)
+	if gotWS != fx.repoDir {
+		t.Fatalf("evalScorerViaRunner must pass non-empty WorkspaceDir=%q, got %q", fx.repoDir, gotWS)
+	}
+	evals2, err := svcJudge.ListScorerEvaluations(ctx, fx.factoryID, started2.RunID, "quality", 10)
+	if err != nil || len(evals2) != 1 || !evals2[0].Passed {
+		t.Fatalf("expected runner-backed scorer evaluation persisted, got %+v err=%v", evals2, err)
 	}
 }

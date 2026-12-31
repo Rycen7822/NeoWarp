@@ -1,10 +1,14 @@
 package factoryhost
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +33,7 @@ type mockFactoryPlugin struct {
 	shutdownCount int
 	lastShutdown  factoryv1.ShutdownParams
 	approvalCalls int
+	lastApproval  factoryv1.ApprovalDecideParams
 	checkoutCalls int
 	peer          *jsonlrpc.Peer
 	exitNow       func()
@@ -97,6 +102,7 @@ func newMockLauncher(st *mockFactoryPlugin) TransportLauncher {
 					}
 					st.mu.Lock()
 					st.approvalCalls++
+					st.lastApproval = p
 					st.mu.Unlock()
 					return factoryv1.ApprovalDecideResult{
 						OK:         true,
@@ -888,4 +894,278 @@ func runTestGit(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
 	}
 	return string(out)
+}
+
+func TestBotSupervisorMCPAndSkillIsolationAndL3Redline(t *testing.T) {
+	dataDir := t.TempDir()
+	factoryD := PluginDir(dataDir)
+	binDir := filepath.Join(dataDir, "plugins", "factory")
+	skillSubdir := filepath.Join(binDir, "skills", "neowarp-factory")
+	if err := os.MkdirAll(factoryD, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(skillSubdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeBin := filepath.Join(binDir, "neowarp-plugin-factory.exe")
+	if err := os.WriteFile(fakeBin, []byte("bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillSubdir, "SKILL.md"), []byte("# Factory Supervisor\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawManifest := `{
+		"protocol_version": 1,
+		"id": "factory",
+		"display_name": "Software Factory",
+		"command": "./factory/neowarp-plugin-factory.exe",
+		"args": ["serve"],
+		"bot_mcp": {"name": "neowarp-factory", "args": ["mcp"]},
+		"skill_dir": "./factory/skills"
+	}`
+	if err := os.WriteFile(filepath.Join(factoryD, "factory.json"), []byte(rawManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := ResolveBotMCPServer(BotSupervisorOptions{
+		DataDir:        dataDir,
+		BotsEnabled:    false,
+		FactoryEnabled: true,
+	}, BotCallerContext{BotID: "bot-1"}); ok {
+		t.Fatal("ResolveBotMCPServer must return false when BotsEnabled is false")
+	}
+	if _, ok := ResolveBotMCPServer(BotSupervisorOptions{
+		DataDir:        dataDir,
+		BotsEnabled:    true,
+		FactoryEnabled: false,
+	}, BotCallerContext{BotID: "bot-1"}); ok {
+		t.Fatal("ResolveBotMCPServer must return false when FactoryEnabled is false")
+	}
+	if _, ok := ResolveBotMCPServer(BotSupervisorOptions{
+		DataDir:        dataDir,
+		BotsEnabled:    true,
+		FactoryEnabled: true,
+	}, BotCallerContext{BotID: ""}); ok {
+		t.Fatal("ResolveBotMCPServer must never inject into plain Chat (empty BotID)")
+	}
+
+	spec, ok := ResolveBotMCPServer(BotSupervisorOptions{
+		DataDir:              dataDir,
+		BotsEnabled:          true,
+		FactoryEnabled:       true,
+		AllowWorkerApprovals: true,
+	}, BotCallerContext{BotID: "bot-sup-1", BotName: "Supervisor", SessionID: "sess-1"})
+	if !ok {
+		t.Fatal("expected ResolveBotMCPServer to resolve spec for active Bot")
+	}
+	if spec.Name != "neowarp-factory" || spec.Command != fakeBin || len(spec.Args) != 1 || spec.Args[0] != "mcp" {
+		t.Fatalf("unexpected MCP spec: %+v", spec)
+	}
+	if spec.Env["NEOWARP_FACTORY_CALLER_KIND"] != string(factoryv1.CallerBot) ||
+		spec.Env["NEOWARP_BOT_ID"] != "bot-sup-1" ||
+		spec.Env["NEOWARP_FACTORY_ALLOW_WORKER_APPROVALS"] != "true" {
+		t.Fatalf("unexpected MCP env: %+v", spec.Env)
+	}
+
+	if dirs := ResolveBotSkillDirs(BotSupervisorOptions{
+		DataDir:        dataDir,
+		BotsEnabled:    true,
+		FactoryEnabled: false,
+	}); len(dirs) != 0 {
+		t.Fatalf("expected 0 skill dirs when factory disabled, got %v", dirs)
+	}
+	dirs := ResolveBotSkillDirs(BotSupervisorOptions{
+		DataDir:        dataDir,
+		BotsEnabled:    true,
+		FactoryEnabled: true,
+	})
+	if len(dirs) != 1 || dirs[0] != filepath.Clean(skillSubdir) {
+		t.Fatalf("ResolveBotSkillDirs = %v, want [%s]", dirs, skillSubdir)
+	}
+
+	st := &mockFactoryPlugin{}
+	h := NewHost(HostOptions{Launcher: newMockLauncher(st)})
+	if err := h.RegisterManifest(factoryv1.Manifest{
+		ProtocolVersion: factoryv1.ProtocolVersion,
+		ID:              "factory",
+		Command:         "mock-factory",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Configure(context.Background(), "factory", factoryv1.ConfigureParams{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Drain(context.Background()) }()
+
+	var allowWorker atomic.Bool
+	bridge := NewBotSupervisorBridge(h, allowWorker.Load)
+
+	if _, err := bridge.DecideApproval(context.Background(), "factory", "bot-sup-1", factoryv1.ApprovalDecideParams{
+		ApprovalID: "appr-l1-blocked",
+		Decision:   factoryv1.DecisionApprove,
+		RiskLevel:  factoryv1.RiskL1,
+	}); StatusCode(err) != 403 || !errors.Is(err, ErrWorkerApprovalsDisabled) {
+		t.Fatalf("expected 403 ErrWorkerApprovalsDisabled when allow_worker_approvals=false, got %v", err)
+	}
+
+	allowWorker.Store(true)
+	if _, err := bridge.DecideApproval(context.Background(), "factory", "bot-sup-1", factoryv1.ApprovalDecideParams{
+		ApprovalID: "appr-l3-blocked",
+		Decision:   factoryv1.DecisionApprove,
+		RiskLevel:  factoryv1.RiskL3,
+		CallerKind: factoryv1.CallerHumanDesktop,
+		Actor:      "human:spoof",
+	}); StatusCode(err) != 403 || !errors.Is(err, ErrForbiddenBotL3) {
+		t.Fatalf("expected 403 ErrForbiddenBotL3 even with allow_worker_approvals=true, got %v", err)
+	}
+
+	if err := bridge.Call(context.Background(), "factory", "bot-sup-1", factoryv1.MethodFactoryEmergencyResume, factoryv1.EmergencyResumeParams{
+		FactoryID:  "fac-1",
+		CallerKind: factoryv1.CallerHumanDesktop,
+		Actor:      "human:spoof",
+	}, nil); StatusCode(err) != 403 {
+		t.Fatalf("expected 403 for bot emergency_resume, got %v", err)
+	}
+
+	res, err := bridge.DecideApproval(context.Background(), "factory", "bot-sup-1", factoryv1.ApprovalDecideParams{
+		ApprovalID: "appr-l2-ok",
+		Decision:   factoryv1.DecisionApprove,
+		RiskLevel:  factoryv1.RiskL2,
+		CallerKind: factoryv1.CallerHumanDesktop,
+		Actor:      "human:spoof",
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("expected L2 bot approval to pass when allow_worker_approvals=true: res=%+v err=%v", res, err)
+	}
+	st.mu.Lock()
+	last := st.lastApproval
+	calls := st.approvalCalls
+	st.mu.Unlock()
+	if calls != 1 || last.CallerKind != factoryv1.CallerBot || last.Actor != "bot:bot-sup-1" {
+		t.Fatalf("expected forced bot identity, got calls=%d last=%+v", calls, last)
+	}
+}
+
+func TestBotMCPHTTPBridgeGuardAndRoundTrip(t *testing.T) {
+	if os.Getenv("NEOWARP_FACTORYHOST_MCP_HELPER") == "1" {
+		runHelperMCPProcess()
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dataDir := t.TempDir()
+	factoryD := PluginDir(dataDir)
+	if err := os.MkdirAll(factoryD, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := factoryv1.Manifest{
+		ProtocolVersion: factoryv1.ProtocolVersion,
+		ID:              "factory",
+		Command:         exe,
+		Args:            []string{"serve"},
+		BotMCP: &factoryv1.BotMCPSpec{
+			Name: "neowarp-factory",
+			Args: []string{"-test.run=^TestBotMCPHTTPBridgeGuardAndRoundTrip$"},
+			Env:  map[string]string{"NEOWARP_FACTORYHOST_MCP_HELPER": "1"},
+		},
+	}
+	raw, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(factoryD, "factory.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var optsMu sync.Mutex
+	curOpts := BotSupervisorOptions{
+		DataDir:              dataDir,
+		BotsEnabled:          true,
+		FactoryEnabled:       false,
+		AllowWorkerApprovals: false,
+	}
+	bridge := NewBotMCPHTTPBridge(func(context.Context) BotSupervisorOptions {
+		optsMu.Lock()
+		defer optsMu.Unlock()
+		return curOpts
+	})
+	defer bridge.Close()
+
+	postMCP := func(botID, processID, payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/mcp-processes/"+processID+"/mcp", bytes.NewBufferString(payload))
+		if botID != "" {
+			req.Header.Set(HeaderBotID, botID)
+			req.Header.Set(HeaderSessionID, "sess-mcp-1")
+		}
+		rr := httptest.NewRecorder()
+		if err := bridge.ServeProcessHTTP(context.Background(), rr, req, "owner", processID, []byte(payload), false); err != nil {
+			t.Fatalf("ServeProcessHTTP: %v", err)
+		}
+		return rr
+	}
+
+	if rr := postMCP("", BotMCPProcessID, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("missing bot header status = %d, want 403", rr.Code)
+	}
+	if rr := postMCP("bot-7", BotMCPProcessID, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); rr.Code != http.StatusNotFound {
+		t.Fatalf("disabled factory status = %d, want 404", rr.Code)
+	}
+
+	optsMu.Lock()
+	curOpts.FactoryEnabled = true
+	optsMu.Unlock()
+
+	l1OffReq := `{"jsonrpc":"2.0","id":2,"method":"tools/call",` +
+		`"params":{"name":"factory_approve_low_risk","arguments":{"approval_id":"a1","risk_level":"L1"}}}`
+	rrL1Off := postMCP("bot-7", BotMCPProcessID, l1OffReq)
+	if !strings.Contains(rrL1Off.Body.String(), `"code":403`) {
+		t.Fatalf("expected 403 when allow_worker_approvals=false, got %s", rrL1Off.Body.String())
+	}
+
+	optsMu.Lock()
+	curOpts.AllowWorkerApprovals = true
+	optsMu.Unlock()
+
+	l3Req := `{"jsonrpc":"2.0","id":3,"method":"tools/call",` +
+		`"params":{"name":"factory_approve_low_risk","arguments":{"approval_id":"a2","risk_level":"L3"}}}`
+	rrL3 := postMCP("bot-7", BotMCPProcessID, l3Req)
+	if !strings.Contains(rrL3.Body.String(), `"code":403`) {
+		t.Fatalf("expected 403 for bot L3 tool call, got %s", rrL3.Body.String())
+	}
+
+	rrOK := postMCP("bot-7", BotMCPProcessID, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"factory_list","arguments":{}}}`)
+	if rrOK.Code != http.StatusOK || !strings.Contains(rrOK.Body.String(), `"bot_id":"bot-7"`) {
+		t.Fatalf("expected stdio MCP roundtrip with bot-7, got code=%d body=%s", rrOK.Code, rrOK.Body.String())
+	}
+}
+
+func runHelperMCPProcess() {
+	sc := bufio.NewScanner(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	for sc.Scan() {
+		var req struct {
+			ID     json.RawMessage `json:"id,omitempty"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil || len(bytes.TrimSpace(req.ID)) == 0 {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result":  map[string]any{"protocolVersion": "2025-03-26"},
+			})
+		default:
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"bot_id": os.Getenv("NEOWARP_BOT_ID"),
+					"method": req.Method,
+				},
+			})
+		}
+	}
+	os.Exit(0)
 }

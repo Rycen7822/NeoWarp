@@ -22,6 +22,11 @@ const (
 	DefaultQuotaWarnPercent   = 80
 )
 
+const budgetPolicySelectCols = `id, scope_type, scope_id, window_kind,
+	weighted_tokens_limit, turns_limit, default_reserve_weighted_tokens,
+	default_reserve_turns, display_usd_budget_micro_cents, warn_percent,
+	hard_stop_enabled, notify_enabled`
+
 // BudgetHardStopError describes a 409 Conflict returned after committing hard-stop records.
 type BudgetHardStopError struct {
 	ScopeType  model.BudgetScopeType
@@ -210,6 +215,23 @@ type ApprovalDecideResult struct {
 	ResumeClaimIDs []string
 }
 
+// ApprovalSummary describes one approval row for inbox listing.
+type ApprovalSummary struct {
+	ID              string
+	FactoryID       string
+	BlueprintRunID  string
+	StageRunID      string
+	GateName        string
+	Type            model.ApprovalType
+	RiskLevel       model.RiskLevel
+	Status          model.ApprovalStatus
+	DecisionChannel model.DecisionChannel
+	DecidedByUserID string
+	PayloadJSON     string
+	CreatedAtMS     int64
+	UpdatedAtMS     int64
+}
+
 // QuotaScopeSummary aggregates live Token+Turn usage, active holds, and display USD telemetry.
 type QuotaScopeSummary struct {
 	PolicyID                   string
@@ -229,8 +251,8 @@ type QuotaScopeSummary struct {
 
 // UpsertBudgetPolicy creates or updates a Token+Turn budget policy in one BEGIN IMMEDIATE tx.
 func UpsertBudgetPolicy(ctx context.Context, st *store.Store, req BudgetPolicyUpsert) (string, error) {
-	if st == nil {
-		return "", fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return "", err
 	}
 	req.FactoryID = strings.TrimSpace(req.FactoryID)
 	req.ScopeID = strings.TrimSpace(req.ScopeID)
@@ -250,25 +272,17 @@ func UpsertBudgetPolicy(ctx context.Context, st *store.Store, req BudgetPolicyUp
 	if warnPct <= 0 {
 		warnPct = DefaultQuotaWarnPercent
 	}
-	if warnPct > 99 {
-		warnPct = 99
-	}
-	nowMS := req.NowMS
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	warnPct = min(warnPct, 99)
+	nowMS := defaultNowMS(req.NowMS)
 
 	var policyID string
 	err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
-		id := model.NewUUIDv7()
 		err := tx.QueryRowContext(
 			wctx,
 			`INSERT INTO budget_policies (
 			     id, factory_id, scope_type, scope_id, window_kind,
-			     weighted_tokens_limit, turns_limit,
-			     default_reserve_weighted_tokens, default_reserve_turns,
-			     display_usd_budget_micro_cents, warn_percent,
-			     hard_stop_enabled, notify_enabled, is_active,
+			     weighted_tokens_limit, turns_limit, default_reserve_weighted_tokens, default_reserve_turns,
+			     display_usd_budget_micro_cents, warn_percent, hard_stop_enabled, notify_enabled, is_active,
 			     created_at_ms, updated_at_ms
 			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(factory_id, scope_type, scope_id, window_kind) DO UPDATE SET
@@ -283,7 +297,7 @@ func UpsertBudgetPolicy(ctx context.Context, st *store.Store, req BudgetPolicyUp
 			     is_active = excluded.is_active,
 			     updated_at_ms = excluded.updated_at_ms
 			 RETURNING id`,
-			id, req.FactoryID, string(req.ScopeType), req.ScopeID, string(req.WindowKind),
+			model.NewUUIDv7(), req.FactoryID, string(req.ScopeType), req.ScopeID, string(req.WindowKind),
 			req.WeightedTokensLimit, req.TurnsLimit,
 			clampNonNegative(req.DefaultReserveWeightedTokens), clampNonNegative(req.DefaultReserveTurns),
 			req.DisplayUSDBudgetMicroCents, warnPct,
@@ -300,8 +314,8 @@ func UpsertBudgetPolicy(ctx context.Context, st *store.Store, req BudgetPolicyUp
 
 // ReserveBudget atomically pre-reserves Token+Turn quotas across factory/project/agent with Commit-Before-409.
 func ReserveBudget(ctx context.Context, st *store.Store, req ReserveBudgetRequest) (ReserveBudgetResult, error) {
-	if st == nil {
-		return ReserveBudgetResult{}, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return ReserveBudgetResult{}, err
 	}
 	req.FactoryID = strings.TrimSpace(req.FactoryID)
 	req.ProjectID = strings.TrimSpace(req.ProjectID)
@@ -313,52 +327,24 @@ func ReserveBudget(ctx context.Context, st *store.Store, req ReserveBudgetReques
 	if req.WeightedTokens < 0 || req.Turns < 0 || req.DisplayCostMicroCents < 0 {
 		return ReserveBudgetResult{}, fmt.Errorf("%w: negative reservation amount", store.ErrInvalidArgument)
 	}
-	nowMS := req.NowMS
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	nowMS := defaultNowMS(req.NowMS)
 
-	var out ReserveBudgetResult
-	var commitErr error
-
+	var (
+		out       ReserveBudgetResult
+		commitErr error
+	)
 	txErr := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
 		runInfo, err := loadRunAdmissionScopes(wctx, tx, req.FactoryID, req.RunID, req.AgentID, req.ProjectID)
 		if err != nil {
 			return err
 		}
-		if runInfo.factoryPaused {
-			return &BudgetHardStopError{
-				ScopeType: model.BudgetScopeFactory,
-				ScopeID:   req.FactoryID,
-				Message:   "factory is paused and cannot reserve budget",
-			}
-		}
-		if runInfo.projectPaused {
-			return &BudgetHardStopError{
-				ScopeType: model.BudgetScopeProject,
-				ScopeID:   runInfo.projectID,
-				Message:   "project is paused and cannot reserve budget",
-			}
-		}
-		if runInfo.agentBlocked {
-			return &BudgetHardStopError{
-				ScopeType: model.BudgetScopeAgent,
-				ScopeID:   runInfo.agentID,
-				Message:   "agent is paused or not ready to reserve budget",
-			}
-		}
-		if runInfo.runStatus != model.StageRunQueued && runInfo.runStatus != model.StageRunRunning {
-			return fmt.Errorf("%w: run %s status %s cannot reserve budget", ErrConflict, req.RunID, runInfo.runStatus)
-		}
-		if runInfo.costAccounted {
-			return fmt.Errorf("%w: run %s already accounted", ErrConflict, req.RunID)
+		if err := runInfo.validateReservable(req.FactoryID, req.RunID); err != nil {
+			return err
 		}
 
 		var existingID string
 		err = tx.QueryRowContext(
-			wctx,
-			`SELECT id FROM budget_reservations WHERE factory_id = ? AND run_id = ?`,
-			req.FactoryID, req.RunID,
+			wctx, `SELECT id FROM budget_reservations WHERE factory_id = ? AND run_id = ?`, req.FactoryID, req.RunID,
 		).Scan(&existingID)
 		if err == nil {
 			return fmt.Errorf("%w: reservation %s already exists for run %s", ErrConflict, existingID, req.RunID)
@@ -372,8 +358,7 @@ func ReserveBudget(ctx context.Context, st *store.Store, req ReserveBudgetReques
 			return err
 		}
 
-		reserveTokens := req.WeightedTokens
-		reserveTurns := req.Turns
+		reserveTokens, reserveTurns := req.WeightedTokens, req.Turns
 		for _, p := range policies {
 			if reserveTokens == 0 && p.defaultReserveTokens > reserveTokens {
 				reserveTokens = p.defaultReserveTokens
@@ -397,25 +382,17 @@ func ReserveBudget(ctx context.Context, st *store.Store, req ReserveBudgetReques
 			if !p.hardStopEnabled {
 				continue
 			}
-			exp := exposures[i]
-			breachMetric, observed, limit := checkHardStopBreach(p, exp, reserveTokens, reserveTurns)
+			breachMetric, observed, limit := checkHardStopBreach(p, exposures[i], reserveTokens, reserveTurns)
 			if breachMetric == "" {
 				continue
 			}
-			incidentID, approvalID, err := recordHardStopAndPause(
-				wctx, tx, p, exp, breachMetric, observed, limit, req.RunID, nowMS,
-			)
+			incID, appID, err := recordHardStopAndPause(wctx, tx, p, exposures[i], breachMetric, observed, limit, req.RunID, nowMS)
 			if err != nil {
 				return err
 			}
 			commitErr = &BudgetHardStopError{
-				ScopeType:  p.scopeType,
-				ScopeID:    p.scopeID,
-				Metric:     breachMetric,
-				Observed:   observed,
-				Limit:      limit,
-				IncidentID: incidentID,
-				ApprovalID: approvalID,
+				ScopeType: p.scopeType, ScopeID: p.scopeID, Metric: breachMetric,
+				Observed: observed, Limit: limit, IncidentID: incID, ApprovalID: appID,
 			}
 			tx.SignalOnCommit("budget.hard_stop", req.FactoryID, commitErr)
 			return nil
@@ -426,40 +403,31 @@ func ReserveBudget(ctx context.Context, st *store.Store, req ReserveBudgetReques
 				continue
 			}
 			exp := exposures[i]
-			if p.weightedTokensLimit > 0 {
-				projected := exp.committedTokens + reserveTokens
-				if meetsWarnThreshold(projected, p.weightedTokensLimit, p.warnPercent) {
-					incID, created, err := ensureSoftIncident(
-						wctx, tx, p, exp, QuotaMetricWeightedTokens, projected, p.weightedTokensLimit, nowMS,
-					)
-					if err != nil {
-						return err
-					}
-					out.Warning = true
-					if created && incID != "" {
-						out.SoftIncidentIDs = append(out.SoftIncidentIDs, incID)
-					}
-				}
+			checks := [2]struct {
+				metric    string
+				limit     int64
+				projected int64
+			}{
+				{QuotaMetricWeightedTokens, p.weightedTokensLimit, exp.committedTokens + reserveTokens},
+				{QuotaMetricTurns, p.turnsLimit, exp.committedTurns + reserveTurns},
 			}
-			if p.turnsLimit > 0 {
-				projected := exp.committedTurns + reserveTurns
-				if meetsWarnThreshold(projected, p.turnsLimit, p.warnPercent) {
-					incID, created, err := ensureSoftIncident(
-						wctx, tx, p, exp, QuotaMetricTurns, projected, p.turnsLimit, nowMS,
-					)
-					if err != nil {
-						return err
-					}
-					out.Warning = true
-					if created && incID != "" {
-						out.SoftIncidentIDs = append(out.SoftIncidentIDs, incID)
-					}
+			for _, chk := range checks {
+				if chk.limit <= 0 || !meetsWarnThreshold(chk.projected, chk.limit, p.warnPercent) {
+					continue
+				}
+				incID, created, err := ensureSoftIncident(wctx, tx, p, exp, chk.metric, chk.projected, chk.limit, nowMS)
+				if err != nil {
+					return err
+				}
+				out.Warning = true
+				if created && incID != "" {
+					out.SoftIncidentIDs = append(out.SoftIncidentIDs, incID)
 				}
 			}
 		}
 
 		resID := model.NewUUIDv7()
-		_, err = tx.ExecContext(
+		if _, err := tx.ExecContext(
 			wctx,
 			`INSERT INTO budget_reservations (
 			     id, factory_id, run_id, agent_id, project_id,
@@ -468,8 +436,7 @@ func ReserveBudget(ctx context.Context, st *store.Store, req ReserveBudgetReques
 			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'held', ?, ?)`,
 			resID, req.FactoryID, req.RunID, runInfo.agentID, nullStr(runInfo.projectID),
 			reserveTokens, reserveTurns, req.DisplayCostMicroCents, nowMS, nowMS,
-		)
-		if err != nil {
+		); err != nil {
 			return fmt.Errorf("insert budget reservation: %w", err)
 		}
 		if _, err := tx.ExecContext(
@@ -497,8 +464,8 @@ func ReserveBudget(ctx context.Context, st *store.Store, req ReserveBudgetReques
 
 // SettleBudget settles actual Token+Turn usage or releases a held reservation in one BEGIN IMMEDIATE tx.
 func SettleBudget(ctx context.Context, st *store.Store, req SettleBudgetRequest) (SettleBudgetResult, error) {
-	if st == nil {
-		return SettleBudgetResult{}, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return SettleBudgetResult{}, err
 	}
 	req.ReservationID = strings.TrimSpace(req.ReservationID)
 	if req.ReservationID == "" {
@@ -507,20 +474,13 @@ func SettleBudget(ctx context.Context, st *store.Store, req SettleBudgetRequest)
 	if req.InputTokens < 0 || req.OutputTokens < 0 || req.CachedInputTokens < 0 || req.ActualTurns < 0 || req.CostMicroCents < 0 {
 		return SettleBudgetResult{}, fmt.Errorf("%w: negative settlement usage", store.ErrInvalidArgument)
 	}
-	nowMS := req.NowMS
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	nowMS := defaultNowMS(req.NowMS)
 
 	var out SettleBudgetResult
 	err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
 		var (
-			factoryID string
-			runID     string
-			agentID   string
-			projectID sql.NullString
-			state     string
-			issueID   sql.NullString
+			factoryID, runID, agentID, state string
+			projectID, issueID               sql.NullString
 		)
 		err := tx.QueryRowContext(
 			wctx,
@@ -550,81 +510,43 @@ func SettleBudget(ctx context.Context, st *store.Store, req SettleBudgetRequest)
 			); err != nil {
 				return fmt.Errorf("release budget reservation: %w", err)
 			}
-			if _, err := tx.ExecContext(
-				wctx,
-				`UPDATE stage_runs
-				 SET cost_accounting_pending = 0, cost_accounted_at_ms = ?, updated_at_ms = ?
-				 WHERE id = ? AND factory_id = ?`,
-				nowMS, nowMS, runID, factoryID,
-			); err != nil {
-				return fmt.Errorf("clear cost pending on release: %w", err)
+			if err := markRunCostAccountedTx(wctx, tx, factoryID, runID, nowMS); err != nil {
+				return err
 			}
-			out = SettleBudgetResult{
-				ReservationID: req.ReservationID,
-				CostStatus:    model.CostStatusUnpriced,
-				Released:      true,
-			}
+			out = SettleBudgetResult{ReservationID: req.ReservationID, CostStatus: model.CostStatusUnpriced, Released: true}
 			tx.SignalOnCommit("budget.released", factoryID, out)
 			return nil
 		}
 
 		weighted := model.WeightedTokens(req.InputTokens, req.OutputTokens, req.CachedInputTokens)
-		costMicro := req.CostMicroCents
-		costStatus := req.CostStatus
-		if costStatus == "" {
-			if costMicro > 0 {
-				costStatus = model.CostStatusExact
-			} else if req.Pricing != nil {
-				costMicro, costStatus = req.Pricing.PriceUsage(
-					req.Provider, req.Model, req.InputTokens, req.OutputTokens, req.CachedInputTokens,
-				)
-			} else {
-				costStatus = model.CostStatusUnpriced
-			}
+		costMicro, costStatus, err := resolveSettlementCost(req)
+		if err != nil {
+			return err
 		}
-		if !validCostStatus(costStatus) {
-			return fmt.Errorf("%w: invalid cost_status %q", store.ErrInvalidArgument, costStatus)
-		}
+		provider := defaultLabel(req.Provider, "unknown")
+		modelName := defaultLabel(req.Model, "unknown")
+		idemKey := defaultLabel(req.IdempotencyKey, "settle:"+req.ReservationID)
 
-		provider := strings.TrimSpace(req.Provider)
-		if provider == "" {
-			provider = "unknown"
-		}
-		modelName := strings.TrimSpace(req.Model)
-		if modelName == "" {
-			modelName = "unknown"
-		}
-		idemKey := strings.TrimSpace(req.IdempotencyKey)
-		if idemKey == "" {
-			idemKey = "settle:" + req.ReservationID
-		}
-
-		eventID := model.NewUUIDv7()
 		if _, err := tx.ExecContext(
 			wctx,
 			`INSERT INTO cost_events (
 			     id, factory_id, agent_id, project_id, issue_id, stage_run_id,
 			     idempotency_key, provider, model, cost_status,
 			     input_tokens, cached_input_tokens, output_tokens,
-			     weighted_tokens, turns_delta, cost_micro_cents,
-			     occurred_at_ms, created_at_ms
+			     weighted_tokens, turns_delta, cost_micro_cents, occurred_at_ms, created_at_ms
 			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			eventID, factoryID, agentID, projectID, issueID, runID,
+			model.NewUUIDv7(), factoryID, agentID, projectID, issueID, runID,
 			idemKey, provider, modelName, string(costStatus),
 			req.InputTokens, req.CachedInputTokens, req.OutputTokens,
 			weighted, req.ActualTurns, costMicro, nowMS, nowMS,
 		); err != nil {
 			return fmt.Errorf("insert cost_event: %w", err)
 		}
-
 		if _, err := tx.ExecContext(
 			wctx,
 			`UPDATE budget_reservations
-			 SET state = 'settled',
-			     settled_weighted_tokens = ?,
-			     settled_turns = ?,
-			     display_cost_micro_cents = ?,
-			     settled_at_ms = ?
+			 SET state = 'settled', settled_weighted_tokens = ?, settled_turns = ?,
+			     display_cost_micro_cents = ?, settled_at_ms = ?
 			 WHERE id = ? AND state = 'held'`,
 			weighted, req.ActualTurns, costMicro, nowMS, req.ReservationID,
 		); err != nil {
@@ -646,15 +568,8 @@ func SettleBudget(ctx context.Context, st *store.Store, req SettleBudgetRequest)
 		); err != nil {
 			return fmt.Errorf("update factory display spend: %w", err)
 		}
-
-		if _, err := tx.ExecContext(
-			wctx,
-			`UPDATE stage_runs
-			 SET cost_accounting_pending = 0, cost_accounted_at_ms = ?, updated_at_ms = ?
-			 WHERE id = ? AND factory_id = ?`,
-			nowMS, nowMS, runID, factoryID,
-		); err != nil {
-			return fmt.Errorf("mark run cost accounted: %w", err)
+		if err := markRunCostAccountedTx(wctx, tx, factoryID, runID, nowMS); err != nil {
+			return err
 		}
 
 		out = SettleBudgetResult{
@@ -667,16 +582,13 @@ func SettleBudget(ctx context.Context, st *store.Store, req SettleBudgetRequest)
 		tx.SignalOnCommit("budget.settled", factoryID, out)
 		return nil
 	})
-	if err != nil {
-		return SettleBudgetResult{}, err
-	}
-	return out, nil
+	return out, err
 }
 
 // DecideApproval resolves an approval, strictly rejecting bot L3 decisions and writing budget_resume_claims.
 func DecideApproval(ctx context.Context, st *store.Store, req ApprovalDecideRequest) (ApprovalDecideResult, error) {
-	if st == nil {
-		return ApprovalDecideResult{}, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return ApprovalDecideResult{}, err
 	}
 	req.ApprovalID = strings.TrimSpace(req.ApprovalID)
 	req.Actor = strings.TrimSpace(req.Actor)
@@ -703,24 +615,17 @@ func DecideApproval(ctx context.Context, st *store.Store, req ApprovalDecideRequ
 			RiskLevel:  model.RiskL3,
 		}
 	}
-	nowMS := req.NowMS
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	nowMS := defaultNowMS(req.NowMS)
 
 	var out ApprovalDecideResult
 	err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
 		var (
-			factoryID    string
-			stageRunID   sql.NullString
-			approvalType string
-			riskRaw      string
-			statusRaw    string
+			factoryID, approvalType, riskRaw, statusRaw string
+			stageRunID                                  sql.NullString
 		)
 		err := tx.QueryRowContext(
 			wctx,
-			`SELECT factory_id, stage_run_id, type, risk_level, status
-			 FROM approvals WHERE id = ?`,
+			`SELECT factory_id, stage_run_id, type, risk_level, status FROM approvals WHERE id = ?`,
 			req.ApprovalID,
 		).Scan(&factoryID, &stageRunID, &approvalType, &riskRaw, &statusRaw)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -730,9 +635,8 @@ func DecideApproval(ctx context.Context, st *store.Store, req ApprovalDecideRequ
 			return fmt.Errorf("load approval: %w", err)
 		}
 
-		storedRisk := model.RiskLevel(riskRaw)
 		if req.CallerKind == model.CallerBot &&
-			(storedRisk == model.RiskL3 || model.ApprovalType(approvalType) == model.ApprovalBudgetOverride) {
+			(model.RiskLevel(riskRaw) == model.RiskL3 || model.ApprovalType(approvalType) == model.ApprovalBudgetOverride) {
 			return &ForbiddenError{
 				Code:       "bot_l3_forbidden",
 				CallerKind: req.CallerKind,
@@ -761,7 +665,6 @@ func DecideApproval(ctx context.Context, st *store.Store, req ApprovalDecideRequ
 
 		out.ApprovalID = req.ApprovalID
 		out.Status = decision
-
 		if model.ApprovalType(approvalType) == model.ApprovalBudgetOverride && decision == model.ApprovalApproved {
 			claims, err := applyBudgetOverrideApproval(wctx, tx, factoryID, req, stageRunID.String, nowMS)
 			if err != nil {
@@ -769,31 +672,10 @@ func DecideApproval(ctx context.Context, st *store.Store, req ApprovalDecideRequ
 			}
 			out.ResumeClaimIDs = claims
 		}
-
 		tx.SignalOnCommit("approval.decided", factoryID, out)
 		return nil
 	})
-	if err != nil {
-		return ApprovalDecideResult{}, err
-	}
-	return out, nil
-}
-
-// ApprovalSummary describes one approval row for inbox listing.
-type ApprovalSummary struct {
-	ID              string
-	FactoryID       string
-	BlueprintRunID  string
-	StageRunID      string
-	GateName        string
-	Type            model.ApprovalType
-	RiskLevel       model.RiskLevel
-	Status          model.ApprovalStatus
-	DecisionChannel model.DecisionChannel
-	DecidedByUserID string
-	PayloadJSON     string
-	CreatedAtMS     int64
-	UpdatedAtMS     int64
+	return out, err
 }
 
 // ListApprovals queries factory approvals via the read-only pool with optional filters.
@@ -804,8 +686,8 @@ func ListApprovals(
 	status model.ApprovalStatus,
 	riskLevel model.RiskLevel,
 ) ([]ApprovalSummary, error) {
-	if st == nil {
-		return nil, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return nil, err
 	}
 	var out []ApprovalSummary
 	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
@@ -836,19 +718,13 @@ func ListApprovals(
 
 		for rows.Next() {
 			var (
-				rec       ApprovalSummary
-				bpID      sql.NullString
-				stageID   sql.NullString
-				gateName  sql.NullString
-				typeRaw   string
-				riskRaw   string
-				statusRaw string
-				chanRaw   sql.NullString
-				decidedBy sql.NullString
+				rec                                       ApprovalSummary
+				bpID, stageID, gateName, chanRaw, decided sql.NullString
+				typeRaw, riskRaw, statusRaw               string
 			)
 			if err := rows.Scan(
 				&rec.ID, &rec.FactoryID, &bpID, &stageID, &gateName,
-				&typeRaw, &riskRaw, &statusRaw, &chanRaw, &decidedBy,
+				&typeRaw, &riskRaw, &statusRaw, &chanRaw, &decided,
 				&rec.PayloadJSON, &rec.CreatedAtMS, &rec.UpdatedAtMS,
 			); err != nil {
 				return fmt.Errorf("scan approval: %w", err)
@@ -860,7 +736,7 @@ func ListApprovals(
 			rec.RiskLevel = model.RiskLevel(riskRaw)
 			rec.Status = model.ApprovalStatus(statusRaw)
 			rec.DecisionChannel = model.DecisionChannel(chanRaw.String)
-			rec.DecidedByUserID = decidedBy.String
+			rec.DecidedByUserID = decided.String
 			out = append(out, rec)
 		}
 		return rows.Err()
@@ -870,56 +746,39 @@ func ListApprovals(
 
 // ClaimBudgetResume atomically claims a pending budget_resume_claims row without touching result_jsonb.
 func ClaimBudgetResume(ctx context.Context, st *store.Store, factoryID, runID string, nowMS int64) (bool, error) {
-	if st == nil {
-		return false, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
-	}
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
-	var claimed bool
-	err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
-		res, err := tx.ExecContext(
-			wctx,
-			`UPDATE budget_resume_claims
-			 SET state = 'claimed', claimed_at_ms = ?
-			 WHERE factory_id = ? AND run_id = ? AND state = 'pending'`,
-			nowMS, strings.TrimSpace(factoryID), strings.TrimSpace(runID),
-		)
-		if err != nil {
-			return fmt.Errorf("claim budget resume: %w", err)
-		}
-		n, _ := res.RowsAffected()
-		claimed = n > 0
-		return nil
-	})
-	return claimed, err
+	return transitionBudgetResumeClaim(ctx, st, factoryID, runID, "claimed", "claimed_at_ms", "state = 'pending'", nowMS)
 }
 
 // SettleBudgetResume marks a claimed budget_resume_claims row settled without touching result_jsonb.
 func SettleBudgetResume(ctx context.Context, st *store.Store, factoryID, runID string, nowMS int64) (bool, error) {
-	if st == nil {
-		return false, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	return transitionBudgetResumeClaim(ctx, st, factoryID, runID, "settled", "settled_at_ms", "state IN ('pending', 'claimed')", nowMS)
+}
+
+func transitionBudgetResumeClaim(
+	ctx context.Context,
+	st *store.Store,
+	factoryID, runID, nextState, tsCol, stateWhere string,
+	nowMS int64,
+) (bool, error) {
+	if err := requireStore(st); err != nil {
+		return false, err
 	}
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
-	var settled bool
+	nowMS = defaultNowMS(nowMS)
+	var updated bool
 	err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
-		res, err := tx.ExecContext(
-			wctx,
-			`UPDATE budget_resume_claims
-			 SET state = 'settled', settled_at_ms = ?
-			 WHERE factory_id = ? AND run_id = ? AND state IN ('pending', 'claimed')`,
-			nowMS, strings.TrimSpace(factoryID), strings.TrimSpace(runID),
+		q := fmt.Sprintf(
+			`UPDATE budget_resume_claims SET state = ?, %s = ? WHERE factory_id = ? AND run_id = ? AND %s`,
+			tsCol, stateWhere,
 		)
+		res, err := tx.ExecContext(wctx, q, nextState, nowMS, strings.TrimSpace(factoryID), strings.TrimSpace(runID))
 		if err != nil {
-			return fmt.Errorf("settle budget resume: %w", err)
+			return fmt.Errorf("%s budget resume: %w", nextState, err)
 		}
 		n, _ := res.RowsAffected()
-		settled = n > 0
+		updated = n > 0
 		return nil
 	})
-	return settled, err
+	return updated, err
 }
 
 // SummarizeQuotas reads active Token+Turn limits, usage, holds, and display USD telemetry via ReadTx.
@@ -931,55 +790,33 @@ func SummarizeQuotas(
 	scopeID string,
 	nowMS int64,
 ) ([]QuotaScopeSummary, error) {
-	if st == nil {
-		return nil, fmt.Errorf("%w: store is required", store.ErrInvalidArgument)
+	if err := requireStore(st); err != nil {
+		return nil, err
 	}
 	factoryID = strings.TrimSpace(factoryID)
 	if factoryID == "" {
 		return nil, fmt.Errorf("%w: factory_id is required", store.ErrInvalidArgument)
 	}
-	if nowMS <= 0 {
-		nowMS = model.NowMS()
-	}
+	nowMS = defaultNowMS(nowMS)
 
 	var out []QuotaScopeSummary
 	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-		query := `SELECT id, scope_type, scope_id, window_kind,
-		                 weighted_tokens_limit, turns_limit, default_reserve_weighted_tokens,
-		                 default_reserve_turns, display_usd_budget_micro_cents,
-		                 warn_percent, hard_stop_enabled, notify_enabled
-		          FROM budget_policies
-		          WHERE factory_id = ? AND is_active = 1`
+		where := `factory_id = ? AND is_active = 1`
 		args := []any{factoryID}
 		if scopeType != "" {
-			query += ` AND scope_type = ?`
+			where += ` AND scope_type = ?`
 			args = append(args, string(scopeType))
 		}
-		if strings.TrimSpace(scopeID) != "" {
-			query += ` AND scope_id = ?`
-			args = append(args, strings.TrimSpace(scopeID))
+		if sid := strings.TrimSpace(scopeID); sid != "" {
+			where += ` AND scope_id = ?`
+			args = append(args, sid)
 		}
-		query += ` ORDER BY CASE scope_type WHEN 'factory' THEN 1 WHEN 'project' THEN 2 ELSE 3 END, scope_id`
-
-		rows, err := tx.QueryContext(rctx, query, args...)
+		policies, err := queryBudgetPolicies(
+			rctx, tx, factoryID, where+` ORDER BY CASE scope_type WHEN 'factory' THEN 1 WHEN 'project' THEN 2 ELSE 3 END, scope_id`, args...,
+		)
 		if err != nil {
-			return fmt.Errorf("query budget policies: %w", err)
-		}
-		var policies []budgetPolicyRow
-		for rows.Next() {
-			p, err := scanBudgetPolicyRow(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			p.factoryID = factoryID
-			policies = append(policies, p)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
 			return err
 		}
-		rows.Close()
 
 		for _, p := range policies {
 			winStart, winEnd := resolveBudgetWindow(p.windowKind, nowMS)
@@ -1022,27 +859,38 @@ type runAdmissionScopes struct {
 	agentBlocked  bool
 }
 
+func (r runAdmissionScopes) validateReservable(factoryID, runID string) error {
+	switch {
+	case r.factoryPaused:
+		return &BudgetHardStopError{ScopeType: model.BudgetScopeFactory, ScopeID: factoryID, Message: "factory is paused and cannot reserve budget"}
+	case r.projectPaused:
+		return &BudgetHardStopError{ScopeType: model.BudgetScopeProject, ScopeID: r.projectID, Message: "project is paused and cannot reserve budget"}
+	case r.agentBlocked:
+		return &BudgetHardStopError{ScopeType: model.BudgetScopeAgent, ScopeID: r.agentID, Message: "agent is paused or not ready to reserve budget"}
+	case r.runStatus != model.StageRunQueued && r.runStatus != model.StageRunRunning:
+		return fmt.Errorf("%w: run %s status %s cannot reserve budget", ErrConflict, runID, r.runStatus)
+	case r.costAccounted:
+		return fmt.Errorf("%w: run %s already accounted", ErrConflict, runID)
+	default:
+		return nil
+	}
+}
+
 func loadRunAdmissionScopes(
 	ctx context.Context,
 	tx *store.WriteTx,
 	factoryID, runID, agentHint, projectHint string,
 ) (runAdmissionScopes, error) {
 	var (
-		runAgentID    string
-		runProjectID  sql.NullString
-		runStatusRaw  string
-		costAccounted sql.NullInt64
-		factoryStatus string
-		factoryPaused sql.NullInt64
-		agentStatus   string
-		agentLife     string
-		agentHolds    int
+		runAgentID, runStatusRaw, factoryStatus, agentStatus, agentLife string
+		runProjectID                                                    sql.NullString
+		costAccounted, factoryPaused                                    sql.NullInt64
+		agentHolds                                                      int
 	)
 	err := tx.QueryRowContext(
 		ctx,
 		`SELECT r.agent_id, r.project_id, r.status, r.cost_accounted_at_ms,
-		        f.status, f.paused_at_ms,
-		        a.status, a.lifecycle_state, a.lifecycle_holds_count
+		        f.status, f.paused_at_ms, a.status, a.lifecycle_state, a.lifecycle_holds_count
 		 FROM stage_runs r
 		 INNER JOIN factories f ON f.id = r.factory_id
 		 INNER JOIN agents a ON a.id = r.agent_id AND a.factory_id = r.factory_id
@@ -1050,8 +898,7 @@ func loadRunAdmissionScopes(
 		runID, factoryID,
 	).Scan(
 		&runAgentID, &runProjectID, &runStatusRaw, &costAccounted,
-		&factoryStatus, &factoryPaused,
-		&agentStatus, &agentLife, &agentHolds,
+		&factoryStatus, &factoryPaused, &agentStatus, &agentLife, &agentHolds,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return runAdmissionScopes{}, ErrNotFound
@@ -1063,18 +910,13 @@ func loadRunAdmissionScopes(
 		return runAdmissionScopes{}, fmt.Errorf("%w: run agent mismatch", ErrConflict)
 	}
 
-	projectID := projectHint
-	if projectID == "" {
-		projectID = runProjectID.String
-	}
+	projectID := defaultLabel(projectHint, runProjectID.String)
 	projectPaused := false
 	if projectID != "" {
 		var pStatus string
 		var pPaused sql.NullInt64
 		err := tx.QueryRowContext(
-			ctx,
-			`SELECT status, paused_at_ms FROM projects WHERE id = ? AND factory_id = ?`,
-			projectID, factoryID,
+			ctx, `SELECT status, paused_at_ms FROM projects WHERE id = ? AND factory_id = ?`, projectID, factoryID,
 		).Scan(&pStatus, &pPaused)
 		if errors.Is(err, sql.ErrNoRows) {
 			return runAdmissionScopes{}, ErrNotFound
@@ -1085,12 +927,6 @@ func loadRunAdmissionScopes(
 		projectPaused = pStatus == string(model.ProjectPaused) || pPaused.Valid
 	}
 
-	agentBlocked := agentLife != string(model.LifecycleReady) ||
-		agentHolds > 0 ||
-		agentStatus == string(model.AgentPaused) ||
-		agentStatus == string(model.AgentTerminated) ||
-		agentStatus == string(model.AgentPendingApproval)
-
 	return runAdmissionScopes{
 		agentID:       runAgentID,
 		projectID:     projectID,
@@ -1098,7 +934,7 @@ func loadRunAdmissionScopes(
 		costAccounted: costAccounted.Valid,
 		factoryPaused: factoryStatus == string(model.FactoryPaused) || factoryPaused.Valid,
 		projectPaused: projectPaused,
-		agentBlocked:  agentBlocked,
+		agentBlocked:  !isAgentRunnable(agentStatus, agentLife, agentHolds),
 	}, nil
 }
 
@@ -1135,65 +971,54 @@ func loadMatchingBudgetPolicies(
 	q store.Querier,
 	factoryID, projectID, agentID string,
 ) ([]budgetPolicyRow, error) {
-	rows, err := q.QueryContext(
-		ctx,
-		`SELECT id, scope_type, scope_id, window_kind,
-		        weighted_tokens_limit, turns_limit,
-		        default_reserve_weighted_tokens, default_reserve_turns,
-		        display_usd_budget_micro_cents, warn_percent,
-		        hard_stop_enabled, notify_enabled
-		 FROM budget_policies
-		 WHERE factory_id = ? AND is_active = 1
-		   AND (
-		       (scope_type = 'factory' AND scope_id = ?)
-		       OR (scope_type = 'agent' AND scope_id = ?)
-		       OR (? <> '' AND scope_type = 'project' AND scope_id = ?)
-		   )
+	return queryBudgetPolicies(
+		ctx, q, factoryID,
+		`factory_id = ? AND is_active = 1
+		 AND ((scope_type = 'factory' AND scope_id = ?)
+		      OR (scope_type = 'agent' AND scope_id = ?)
+		      OR (? <> '' AND scope_type = 'project' AND scope_id = ?))
 		 ORDER BY CASE scope_type WHEN 'factory' THEN 1 WHEN 'project' THEN 2 ELSE 3 END, id`,
 		factoryID, factoryID, agentID, projectID, projectID,
 	)
+}
+
+func queryBudgetPolicies(
+	ctx context.Context,
+	q store.Querier,
+	factoryID, whereAndOrder string,
+	args ...any,
+) ([]budgetPolicyRow, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+budgetPolicySelectCols+` FROM budget_policies WHERE `+whereAndOrder, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query matching budget policies: %w", err)
+		return nil, fmt.Errorf("query budget policies: %w", err)
 	}
 	defer rows.Close()
 
 	var out []budgetPolicyRow
 	for rows.Next() {
-		p, err := scanBudgetPolicyRow(rows)
-		if err != nil {
-			return nil, err
+		var (
+			p                    budgetPolicyRow
+			scopeRaw, windowRaw  string
+			hardStop, notifyFlag int
+		)
+		if err := rows.Scan(
+			&p.id, &scopeRaw, &p.scopeID, &windowRaw,
+			&p.weightedTokensLimit, &p.turnsLimit, &p.defaultReserveTokens, &p.defaultReserveTurns,
+			&p.displayUSDBudgetMicroCents, &p.warnPercent, &hardStop, &notifyFlag,
+		); err != nil {
+			return nil, fmt.Errorf("scan budget policy: %w", err)
 		}
 		p.factoryID = factoryID
+		p.scopeType = model.BudgetScopeType(scopeRaw)
+		p.windowKind = model.BudgetWindowKind(windowRaw)
+		p.hardStopEnabled = hardStop != 0
+		p.notifyEnabled = notifyFlag != 0
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate matching budget policies: %w", err)
+		return nil, fmt.Errorf("iterate budget policies: %w", err)
 	}
 	return out, nil
-}
-
-func scanBudgetPolicyRow(rows *sql.Rows) (budgetPolicyRow, error) {
-	var (
-		p          budgetPolicyRow
-		scopeRaw   string
-		windowRaw  string
-		hardStop   int
-		notifyFlag int
-	)
-	if err := rows.Scan(
-		&p.id, &scopeRaw, &p.scopeID, &windowRaw,
-		&p.weightedTokensLimit, &p.turnsLimit,
-		&p.defaultReserveTokens, &p.defaultReserveTurns,
-		&p.displayUSDBudgetMicroCents, &p.warnPercent,
-		&hardStop, &notifyFlag,
-	); err != nil {
-		return budgetPolicyRow{}, fmt.Errorf("scan budget policy: %w", err)
-	}
-	p.scopeType = model.BudgetScopeType(scopeRaw)
-	p.windowKind = model.BudgetWindowKind(windowRaw)
-	p.hardStopEnabled = hardStop != 0
-	p.notifyEnabled = notifyFlag != 0
-	return p, nil
 }
 
 func computePolicyExposure(
@@ -1202,44 +1027,32 @@ func computePolicyExposure(
 	p budgetPolicyRow,
 	winStartMS, winEndMS int64,
 ) (policyExposure, error) {
-	var exp policyExposure
-	exp.windowStartMS = winStartMS
-	exp.windowEndMS = winEndMS
-
-	var ledgerQ, heldQ string
-	var ledgerArgs, heldArgs []any
-	switch p.scopeType {
-	case model.BudgetScopeFactory:
-		ledgerQ = `SELECT COALESCE(SUM(weighted_tokens), 0), COALESCE(SUM(turns_delta), 0), COALESCE(SUM(cost_micro_cents), 0)
-		           FROM cost_events WHERE factory_id = ? AND occurred_at_ms >= ?`
-		ledgerArgs = []any{p.factoryID, winStartMS}
-		heldQ = `SELECT COALESCE(SUM(weighted_tokens_held), 0), COALESCE(SUM(turns_held), 0)
-		         FROM budget_reservations WHERE factory_id = ? AND state = 'held'`
-		heldArgs = []any{p.factoryID}
-	case model.BudgetScopeProject:
-		ledgerQ = `SELECT COALESCE(SUM(weighted_tokens), 0), COALESCE(SUM(turns_delta), 0), COALESCE(SUM(cost_micro_cents), 0)
-		           FROM cost_events WHERE factory_id = ? AND project_id = ? AND occurred_at_ms >= ?`
-		ledgerArgs = []any{p.factoryID, p.scopeID, winStartMS}
-		heldQ = `SELECT COALESCE(SUM(weighted_tokens_held), 0), COALESCE(SUM(turns_held), 0)
-		         FROM budget_reservations WHERE factory_id = ? AND project_id = ? AND state = 'held'`
-		heldArgs = []any{p.factoryID, p.scopeID}
-	case model.BudgetScopeAgent:
-		ledgerQ = `SELECT COALESCE(SUM(weighted_tokens), 0), COALESCE(SUM(turns_delta), 0), COALESCE(SUM(cost_micro_cents), 0)
-		           FROM cost_events WHERE factory_id = ? AND agent_id = ? AND occurred_at_ms >= ?`
-		ledgerArgs = []any{p.factoryID, p.scopeID, winStartMS}
-		heldQ = `SELECT COALESCE(SUM(weighted_tokens_held), 0), COALESCE(SUM(turns_held), 0)
-		         FROM budget_reservations WHERE factory_id = ? AND agent_id = ? AND state = 'held'`
-		heldArgs = []any{p.factoryID, p.scopeID}
+	exp := policyExposure{windowStartMS: winStartMS, windowEndMS: winEndMS}
+	scopeFilter := ""
+	ledgerArgs := []any{p.factoryID}
+	heldArgs := []any{p.factoryID}
+	if p.scopeType == model.BudgetScopeProject {
+		scopeFilter = ` AND project_id = ?`
+		ledgerArgs = append(ledgerArgs, p.scopeID)
+		heldArgs = append(heldArgs, p.scopeID)
+	} else if p.scopeType == model.BudgetScopeAgent {
+		scopeFilter = ` AND agent_id = ?`
+		ledgerArgs = append(ledgerArgs, p.scopeID)
+		heldArgs = append(heldArgs, p.scopeID)
 	}
+	ledgerArgs = append(ledgerArgs, winStartMS)
 
+	ledgerQ := `SELECT COALESCE(SUM(weighted_tokens), 0), COALESCE(SUM(turns_delta), 0), COALESCE(SUM(cost_micro_cents), 0)
+	            FROM cost_events WHERE factory_id = ?` + scopeFilter + ` AND occurred_at_ms >= ?`
 	if err := q.QueryRowContext(ctx, ledgerQ, ledgerArgs...).Scan(
 		&exp.ledgerTokens, &exp.ledgerTurns, &exp.displayUSDUsed,
 	); err != nil {
 		return policyExposure{}, fmt.Errorf("aggregate cost_events exposure: %w", err)
 	}
-	if err := q.QueryRowContext(ctx, heldQ, heldArgs...).Scan(
-		&exp.heldTokens, &exp.heldTurns,
-	); err != nil {
+
+	heldQ := `SELECT COALESCE(SUM(weighted_tokens_held), 0), COALESCE(SUM(turns_held), 0)
+	          FROM budget_reservations WHERE factory_id = ?` + scopeFilter + ` AND state = 'held'`
+	if err := q.QueryRowContext(ctx, heldQ, heldArgs...).Scan(&exp.heldTokens, &exp.heldTurns); err != nil {
 		return policyExposure{}, fmt.Errorf("aggregate budget_reservations exposure: %w", err)
 	}
 	exp.committedTokens = exp.ledgerTokens + exp.heldTokens
@@ -1263,6 +1076,43 @@ func checkHardStopBreach(p budgetPolicyRow, exp policyExposure, reserveTokens, r
 	return "", 0, 0
 }
 
+func lookupOpenBudgetIncident(
+	ctx context.Context,
+	tx *store.WriteTx,
+	p budgetPolicyRow,
+	metric, thresholdType string,
+	winStartMS int64,
+) (string, string, bool, error) {
+	var (
+		incID string
+		appID sql.NullString
+		err   error
+	)
+	if p.windowKind == model.BudgetWindowRolling24H {
+		err = tx.QueryRowContext(
+			ctx,
+			`SELECT id, approval_id FROM budget_incidents
+			 WHERE policy_id = ? AND metric = ? AND threshold_type = ? AND status = 'open'
+			 ORDER BY created_at_ms DESC LIMIT 1`,
+			p.id, metric, thresholdType,
+		).Scan(&incID, &appID)
+	} else {
+		err = tx.QueryRowContext(
+			ctx,
+			`SELECT id, approval_id FROM budget_incidents
+			 WHERE policy_id = ? AND metric = ? AND window_start_ms = ? AND threshold_type = ? AND status = 'open'`,
+			p.id, metric, winStartMS, thresholdType,
+		).Scan(&incID, &appID)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("lookup open %s budget incident: %w", thresholdType, err)
+	}
+	return incID, appID.String, true, nil
+}
+
 func recordHardStopAndPause(
 	ctx context.Context,
 	tx *store.WriteTx,
@@ -1273,49 +1123,22 @@ func recordHardStopAndPause(
 	runID string,
 	nowMS int64,
 ) (string, string, error) {
-	var existingIncID string
-	var existingApprovalID sql.NullString
-	var err error
-	if p.windowKind == model.BudgetWindowRolling24H {
-		err = tx.QueryRowContext(
-			ctx,
-			`SELECT id, approval_id FROM budget_incidents
-			 WHERE policy_id = ? AND metric = ? AND threshold_type = 'hard' AND status = 'open'
-			 ORDER BY created_at_ms DESC LIMIT 1`,
-			p.id, metric,
-		).Scan(&existingIncID, &existingApprovalID)
-	} else {
-		err = tx.QueryRowContext(
-			ctx,
-			`SELECT id, approval_id FROM budget_incidents
-			 WHERE policy_id = ? AND metric = ? AND window_start_ms = ? AND threshold_type = 'hard' AND status = 'open'`,
-			p.id, metric, exp.windowStartMS,
-		).Scan(&existingIncID, &existingApprovalID)
+	incidentID, approvalID, found, err := lookupOpenBudgetIncident(ctx, tx, p, metric, "hard", exp.windowStartMS)
+	if err != nil {
+		return "", "", err
 	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", "", fmt.Errorf("lookup open hard budget incident: %w", err)
-	}
-
-	incidentID := existingIncID
-	approvalID := existingApprovalID.String
-	if errors.Is(err, sql.ErrNoRows) {
+	if !found {
 		approvalID = model.NewUUIDv7()
 		incidentID = model.NewUUIDv7()
 		payloadBytes, _ := json.Marshal(map[string]any{
-			"policy_id":       p.id,
-			"scope_type":      p.scopeType,
-			"scope_id":        p.scopeID,
-			"metric":          metric,
-			"amount_observed": observed,
-			"amount_limit":    limit,
-			"window_start_ms": exp.windowStartMS,
-			"window_end_ms":   exp.windowEndMS,
+			"policy_id": p.id, "scope_type": p.scopeType, "scope_id": p.scopeID,
+			"metric": metric, "amount_observed": observed, "amount_limit": limit,
+			"window_start_ms": exp.windowStartMS, "window_end_ms": exp.windowEndMS,
 		})
 		if _, err := tx.ExecContext(
 			ctx,
 			`INSERT INTO approvals (
-			     id, factory_id, stage_run_id, type, risk_level, status,
-			     payload_jsonb, created_at_ms, updated_at_ms
+			     id, factory_id, stage_run_id, type, risk_level, status, payload_jsonb, created_at_ms, updated_at_ms
 			 ) VALUES (?, ?, ?, 'budget_override_required', 'L3', 'pending', jsonb(?), ?, ?)`,
 			approvalID, p.factoryID, nullStr(runID), string(payloadBytes), nowMS, nowMS,
 		); err != nil {
@@ -1324,10 +1147,8 @@ func recordHardStopAndPause(
 		if _, err := tx.ExecContext(
 			ctx,
 			`INSERT INTO budget_incidents (
-			     id, factory_id, policy_id, scope_type, scope_id, metric,
-			     window_start_ms, window_end_ms, threshold_type,
-			     amount_limit, amount_observed, status, approval_id,
-			     created_at_ms, updated_at_ms
+			     id, factory_id, policy_id, scope_type, scope_id, metric, window_start_ms, window_end_ms,
+			     threshold_type, amount_limit, amount_observed, status, approval_id, created_at_ms, updated_at_ms
 			 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'hard', ?, ?, 'open', ?, ?, ?)`,
 			incidentID, p.factoryID, p.id, string(p.scopeType), p.scopeID, metric,
 			exp.windowStartMS, exp.windowEndMS, limit, observed, approvalID, nowMS, nowMS,
@@ -1336,16 +1157,12 @@ func recordHardStopAndPause(
 		}
 	}
 
-	if err := pauseScopeForBudget(ctx, tx, p.factoryID, p.scopeType, p.scopeID, nowMS); err != nil {
+	if err := setScopeBudgetPause(ctx, tx, p.factoryID, p.scopeType, p.scopeID, true, nowMS); err != nil {
 		return "", "", err
 	}
 	detailsBytes, _ := json.Marshal(map[string]any{
-		"scope_type":  p.scopeType,
-		"scope_id":    p.scopeID,
-		"metric":      metric,
-		"observed":    observed,
-		"limit":       limit,
-		"approval_id": approvalID,
+		"scope_type": p.scopeType, "scope_id": p.scopeID, "metric": metric,
+		"observed": observed, "limit": limit, "approval_id": approvalID,
 	})
 	if _, err := tx.ExecContext(
 		ctx,
@@ -1369,28 +1186,17 @@ func ensureSoftIncident(
 	nowMS int64,
 ) (string, bool, error) {
 	if p.windowKind == model.BudgetWindowRolling24H {
-		var existingID string
-		err := tx.QueryRowContext(
-			ctx,
-			`SELECT id FROM budget_incidents
-			 WHERE policy_id = ? AND metric = ? AND threshold_type = 'soft' AND status = 'open'
-			 ORDER BY created_at_ms DESC LIMIT 1`,
-			p.id, metric,
-		).Scan(&existingID)
-		if err == nil {
-			return existingID, false, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", false, fmt.Errorf("lookup open rolling soft incident: %w", err)
+		existingID, _, found, err := lookupOpenBudgetIncident(ctx, tx, p, metric, "soft", exp.windowStartMS)
+		if err != nil || found {
+			return existingID, false, err
 		}
 	}
 	incID := model.NewUUIDv7()
 	res, err := tx.ExecContext(
 		ctx,
 		`INSERT OR IGNORE INTO budget_incidents (
-		     id, factory_id, policy_id, scope_type, scope_id, metric,
-		     window_start_ms, window_end_ms, threshold_type,
-		     amount_limit, amount_observed, status, created_at_ms, updated_at_ms
+		     id, factory_id, policy_id, scope_type, scope_id, metric, window_start_ms, window_end_ms,
+		     threshold_type, amount_limit, amount_observed, status, created_at_ms, updated_at_ms
 		 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'soft', ?, ?, 'open', ?, ?)`,
 		incID, p.factoryID, p.id, string(p.scopeType), p.scopeID, metric,
 		exp.windowStartMS, exp.windowEndMS, limit, observed, nowMS, nowMS,
@@ -1402,47 +1208,6 @@ func ensureSoftIncident(
 	return incID, affected > 0, nil
 }
 
-func pauseScopeForBudget(
-	ctx context.Context,
-	tx *store.WriteTx,
-	factoryID string,
-	scopeType model.BudgetScopeType,
-	scopeID string,
-	nowMS int64,
-) error {
-	switch scopeType {
-	case model.BudgetScopeFactory:
-		_, err := tx.ExecContext(
-			ctx,
-			`UPDATE factories
-			 SET status = 'paused', pause_reason = 'budget_hard_stop', paused_at_ms = COALESCE(paused_at_ms, ?), updated_at_ms = ?
-			 WHERE id = ? AND status = 'active'`,
-			nowMS, nowMS, scopeID,
-		)
-		return err
-	case model.BudgetScopeProject:
-		_, err := tx.ExecContext(
-			ctx,
-			`UPDATE projects
-			 SET status = 'paused', pause_reason = 'budget_hard_stop', paused_at_ms = COALESCE(paused_at_ms, ?), updated_at_ms = ?
-			 WHERE id = ? AND factory_id = ? AND status = 'active'`,
-			nowMS, nowMS, scopeID, factoryID,
-		)
-		return err
-	case model.BudgetScopeAgent:
-		_, err := tx.ExecContext(
-			ctx,
-			`UPDATE agents
-			 SET status = 'paused', pause_reason = 'budget_hard_stop', paused_at_ms = COALESCE(paused_at_ms, ?), updated_at_ms = ?
-			 WHERE id = ? AND factory_id = ? AND status NOT IN ('paused', 'terminated')`,
-			nowMS, nowMS, scopeID, factoryID,
-		)
-		return err
-	default:
-		return nil
-	}
-}
-
 func applyBudgetOverrideApproval(
 	ctx context.Context,
 	tx *store.WriteTx,
@@ -1451,18 +1216,11 @@ func applyBudgetOverrideApproval(
 	linkedRunID string,
 	nowMS int64,
 ) ([]string, error) {
-	var (
-		incidentID string
-		policyID   string
-		scopeType  string
-		scopeID    string
-	)
+	var incidentID, policyID, scopeType, scopeID string
 	err := tx.QueryRowContext(
 		ctx,
 		`SELECT id, policy_id, scope_type, scope_id
-		 FROM budget_incidents
-		 WHERE approval_id = ? AND status = 'open'
-		 LIMIT 1`,
+		 FROM budget_incidents WHERE approval_id = ? AND status = 'open' LIMIT 1`,
 		req.ApprovalID,
 	).Scan(&incidentID, &policyID, &scopeType, &scopeID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1477,48 +1235,37 @@ func applyBudgetOverrideApproval(
 			ctx,
 			`UPDATE budget_policies
 			 SET weighted_tokens_limit = weighted_tokens_limit + ?,
-			     turns_limit = turns_limit + ?,
-			     updated_at_ms = ?
+			     turns_limit = turns_limit + ?, updated_at_ms = ?
 			 WHERE id = ?`,
 			clampNonNegative(req.IncreaseWeightedTokens), clampNonNegative(req.IncreaseTurns), nowMS, policyID,
 		); err != nil {
 			return nil, fmt.Errorf("raise budget policy limits: %w", err)
 		}
 	}
-
 	if _, err := tx.ExecContext(
-		ctx,
-		`UPDATE budget_incidents
-		 SET status = 'resolved', resolved_at_ms = ?, updated_at_ms = ?
-		 WHERE id = ?`,
+		ctx, `UPDATE budget_incidents SET status = 'resolved', resolved_at_ms = ?, updated_at_ms = ? WHERE id = ?`,
 		nowMS, nowMS, incidentID,
 	); err != nil {
 		return nil, fmt.Errorf("resolve budget incident: %w", err)
 	}
-
-	if err := unpauseScopeFromBudget(ctx, tx, factoryID, model.BudgetScopeType(scopeType), scopeID, nowMS); err != nil {
+	if err := setScopeBudgetPause(ctx, tx, factoryID, model.BudgetScopeType(scopeType), scopeID, false, nowMS); err != nil {
+		return nil, err
+	}
+	if _, err := promoteEligibleDeferredWakeupsTx(ctx, tx, factoryID, nowMS); err != nil {
 		return nil, err
 	}
 
-	seen := make(map[string]struct{})
-	runIDs := make([]string, 0, 1+len(req.ResumeRunIDs))
-	if linkedRunID != "" {
-		seen[linkedRunID] = struct{}{}
-		runIDs = append(runIDs, linkedRunID)
-	}
-	for _, rID := range req.ResumeRunIDs {
+	seen := make(map[string]struct{}, 1+len(req.ResumeRunIDs))
+	claimed := make([]string, 0, 1+len(req.ResumeRunIDs))
+	for _, rID := range append([]string{linkedRunID}, req.ResumeRunIDs...) {
 		rID = strings.TrimSpace(rID)
 		if rID == "" {
 			continue
 		}
-		if _, ok := seen[rID]; !ok {
-			seen[rID] = struct{}{}
-			runIDs = append(runIDs, rID)
+		if _, dup := seen[rID]; dup {
+			continue
 		}
-	}
-
-	claimed := make([]string, 0, len(runIDs))
-	for _, rID := range runIDs {
+		seen[rID] = struct{}{}
 		if _, err := tx.ExecContext(
 			ctx,
 			`INSERT OR IGNORE INTO budget_resume_claims (
@@ -1533,47 +1280,61 @@ func applyBudgetOverrideApproval(
 	return claimed, nil
 }
 
-func unpauseScopeFromBudget(
+type scopeTarget struct {
+	table       string
+	activeState string
+	pauseGuard  string
+	scoped      bool
+}
+
+func resolveScopeTarget(scopeType model.BudgetScopeType) (scopeTarget, bool) {
+	switch scopeType {
+	case model.BudgetScopeFactory:
+		return scopeTarget{table: "factories", activeState: "active", pauseGuard: "status = 'active'", scoped: false}, true
+	case model.BudgetScopeProject:
+		return scopeTarget{table: "projects", activeState: "active", pauseGuard: "status = 'active'", scoped: true}, true
+	case model.BudgetScopeAgent:
+		return scopeTarget{table: "agents", activeState: "idle", pauseGuard: "status NOT IN ('paused', 'terminated')", scoped: true}, true
+	default:
+		return scopeTarget{}, false
+	}
+}
+
+func setScopeBudgetPause(
 	ctx context.Context,
 	tx *store.WriteTx,
 	factoryID string,
 	scopeType model.BudgetScopeType,
 	scopeID string,
+	pause bool,
 	nowMS int64,
 ) error {
-	var err error
-	switch scopeType {
-	case model.BudgetScopeFactory:
-		_, err = tx.ExecContext(
-			ctx,
-			`UPDATE factories
-			 SET status = 'active', pause_reason = NULL, paused_at_ms = NULL, updated_at_ms = ?
-			 WHERE id = ? AND status = 'paused' AND pause_reason = 'budget_hard_stop'`,
-			nowMS, scopeID,
-		)
-	case model.BudgetScopeProject:
-		_, err = tx.ExecContext(
-			ctx,
-			`UPDATE projects
-			 SET status = 'active', pause_reason = NULL, paused_at_ms = NULL, updated_at_ms = ?
-			 WHERE id = ? AND factory_id = ? AND status = 'paused' AND pause_reason = 'budget_hard_stop'`,
-			nowMS, scopeID, factoryID,
-		)
-	case model.BudgetScopeAgent:
-		_, err = tx.ExecContext(
-			ctx,
-			`UPDATE agents
-			 SET status = 'idle', pause_reason = NULL, paused_at_ms = NULL, updated_at_ms = ?
-			 WHERE id = ? AND factory_id = ? AND status = 'paused' AND pause_reason = 'budget_hard_stop'`,
-			nowMS, scopeID, factoryID,
-		)
-	default:
+	target, ok := resolveScopeTarget(scopeType)
+	if !ok {
 		return nil
 	}
-	if err != nil {
+	whereScope := `id = ?`
+	scopeArgs := []any{scopeID}
+	if target.scoped {
+		whereScope = `id = ? AND factory_id = ?`
+		scopeArgs = append(scopeArgs, factoryID)
+	}
+	if pause {
+		q := fmt.Sprintf(
+			`UPDATE %s SET status = 'paused', pause_reason = 'budget_hard_stop',
+			     paused_at_ms = COALESCE(paused_at_ms, ?), updated_at_ms = ?
+			 WHERE %s AND %s`,
+			target.table, whereScope, target.pauseGuard,
+		)
+		_, err := tx.ExecContext(ctx, q, append([]any{nowMS, nowMS}, scopeArgs...)...)
 		return err
 	}
-	_, err = promoteEligibleDeferredWakeupsTx(ctx, tx, factoryID, nowMS)
+	q := fmt.Sprintf(
+		`UPDATE %s SET status = '%s', pause_reason = NULL, paused_at_ms = NULL, updated_at_ms = ?
+		 WHERE %s AND status = 'paused' AND pause_reason = 'budget_hard_stop'`,
+		target.table, target.activeState, whereScope,
+	)
+	_, err := tx.ExecContext(ctx, q, append([]any{nowMS}, scopeArgs...)...)
 	return err
 }
 
@@ -1584,42 +1345,67 @@ func isScopePaused(
 	scopeType model.BudgetScopeType,
 	scopeID string,
 ) (bool, error) {
-	var status string
-	var err error
-	switch scopeType {
-	case model.BudgetScopeFactory:
-		err = q.QueryRowContext(ctx, `SELECT status FROM factories WHERE id = ?`, scopeID).Scan(&status)
-	case model.BudgetScopeProject:
-		err = q.QueryRowContext(ctx, `SELECT status FROM projects WHERE id = ? AND factory_id = ?`, scopeID, factoryID).Scan(&status)
-	case model.BudgetScopeAgent:
-		err = q.QueryRowContext(ctx, `SELECT status FROM agents WHERE id = ? AND factory_id = ?`, scopeID, factoryID).Scan(&status)
-	default:
+	target, ok := resolveScopeTarget(scopeType)
+	if !ok {
 		return false, nil
 	}
+	query := fmt.Sprintf(`SELECT status FROM %s WHERE id = ?`, target.table)
+	args := []any{scopeID}
+	if target.scoped {
+		query += ` AND factory_id = ?`
+		args = append(args, factoryID)
+	}
+	var status string
+	err := q.QueryRowContext(ctx, query, args...).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
+	return status == "paused", err
+}
+
+func markRunCostAccountedTx(ctx context.Context, tx *store.WriteTx, factoryID, runID string, nowMS int64) error {
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE stage_runs SET cost_accounting_pending = 0, cost_accounted_at_ms = ?, updated_at_ms = ?
+		 WHERE id = ? AND factory_id = ?`,
+		nowMS, nowMS, runID, factoryID,
+	); err != nil {
+		return fmt.Errorf("mark run cost accounted: %w", err)
 	}
-	return status == "paused", nil
+	return nil
+}
+
+func resolveSettlementCost(req SettleBudgetRequest) (int64, model.CostStatus, error) {
+	costMicro := req.CostMicroCents
+	costStatus := req.CostStatus
+	if costStatus == "" {
+		switch {
+		case costMicro > 0:
+			costStatus = model.CostStatusExact
+		case req.Pricing != nil:
+			costMicro, costStatus = req.Pricing.PriceUsage(
+				req.Provider, req.Model, req.InputTokens, req.OutputTokens, req.CachedInputTokens,
+			)
+		default:
+			costStatus = model.CostStatusUnpriced
+		}
+	}
+	if !validCostStatus(costStatus) {
+		return 0, "", fmt.Errorf("%w: invalid cost_status %q", store.ErrInvalidArgument, costStatus)
+	}
+	return costMicro, costStatus, nil
 }
 
 func resolveBudgetWindow(kind model.BudgetWindowKind, nowMS int64) (int64, int64) {
 	switch kind {
 	case model.BudgetWindowRolling24H:
-		start := nowMS - 86_400_000
-		if start < 0 {
-			start = 0
-		}
-		return start, nowMS
+		return max(nowMS-86_400_000, 0), nowMS
 	case model.BudgetWindowLifetime:
 		return 0, 253402300800000
 	default:
 		t := time.UnixMilli(nowMS).UTC()
 		start := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
-		end := start.AddDate(0, 1, 0)
-		return start.UnixMilli(), end.UnixMilli()
+		return start.UnixMilli(), start.AddDate(0, 1, 0).UnixMilli()
 	}
 }
 
@@ -1628,9 +1414,7 @@ func validBudgetScope(s model.BudgetScopeType) bool {
 }
 
 func validBudgetWindow(w model.BudgetWindowKind) bool {
-	return w == model.BudgetWindowCalendarMonthUTC ||
-		w == model.BudgetWindowRolling24H ||
-		w == model.BudgetWindowLifetime
+	return w == model.BudgetWindowCalendarMonthUTC || w == model.BudgetWindowRolling24H || w == model.BudgetWindowLifetime
 }
 
 func validCostStatus(s model.CostStatus) bool {
@@ -1662,10 +1446,14 @@ func callerDecisionChannel(kind model.CallerKind) (model.DecisionChannel, bool) 
 }
 
 func clampNonNegative(v int64) int64 {
-	if v < 0 {
-		return 0
+	return max(v, 0)
+}
+
+func defaultLabel(v, fallback string) string {
+	if s := strings.TrimSpace(v); s != "" {
+		return s
 	}
-	return v
+	return fallback
 }
 
 func meetsWarnThreshold(observed, limit int64, warnPercent int) bool {
@@ -1682,8 +1470,6 @@ func int64MulDivRoundHalfUp(a, b, denom int64) int64 {
 		return 0
 	}
 	num := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	half := new(big.Int).Div(big.NewInt(denom), big.NewInt(2))
-	num.Add(num, half)
-	num.Div(num, big.NewInt(denom))
-	return num.Int64()
+	num.Add(num, new(big.Int).Div(big.NewInt(denom), big.NewInt(2)))
+	return num.Div(num, big.NewInt(denom)).Int64()
 }

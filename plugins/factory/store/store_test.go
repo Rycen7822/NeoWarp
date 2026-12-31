@@ -943,3 +943,43 @@ func TestLogsCASAndTelemetryFTS5(t *testing.T) {
 		t.Fatalf("immediate remove telemetry.db after Close failed: %v", err)
 	}
 }
+
+func TestOpenStandaloneDBLocalOnlyReadOnlyAndWindowsClose(t *testing.T) {
+	ctx := context.Background()
+	if _, err := OpenStandaloneDB(ctx, `\\wsl.localhost\Ubuntu\tmp\hist.sqlite`, StandaloneOptions{WAL: true}); !errors.Is(err, ErrNetworkFilesystem) {
+		t.Fatalf("expected ErrNetworkFilesystem for UNC standalone db, got %v", err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "history.sqlite")
+	db, err := OpenStandaloneDB(ctx, dbPath, StandaloneOptions{WAL: true, MaxPageCount: 32768})
+	if err != nil {
+		t.Fatalf("OpenStandaloneDB rw: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO notes (id, body) VALUES ('n1', 'hello');`); err != nil {
+		t.Fatalf("insert note: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close rw standalone: %v", err)
+	}
+
+	ro, err := OpenStandaloneDB(ctx, dbPath, StandaloneOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("OpenStandaloneDB ro: %v", err)
+	}
+	var body string
+	if err := ro.QueryRowContext(ctx, `SELECT body FROM notes WHERE id = 'n1'`).Scan(&body); err != nil || body != "hello" {
+		t.Fatalf("read standalone = (%q, %v)", body, err)
+	}
+	if _, err := ro.ExecContext(ctx, `INSERT INTO notes (id, body) VALUES ('n2', 'nope')`); err == nil {
+		t.Fatal("ReadOnly standalone DB must reject writes")
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatalf("close ro standalone: %v", err)
+	}
+	if err := os.Remove(dbPath); err != nil {
+		t.Fatalf("immediate remove after standalone Close failed: %v", err)
+	}
+}

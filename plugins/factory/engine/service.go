@@ -21,6 +21,45 @@ import (
 
 var reCommitSHA40 = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 
+// PolicyInspector inspects stage execution actions before running under the active safety preset.
+type PolicyInspector interface {
+	InspectStage(ctx context.Context, factoryID, runID, stageKey string, preset model.SafetyPreset, meta map[string]any) error
+}
+
+// ChannelApprovalPrompt describes an interactive approval card pushed to an external channel.
+type ChannelApprovalPrompt struct {
+	ApprovalID  string
+	FactoryID   string
+	RunID       string
+	StageRunID  string
+	GateName    string
+	RiskLevel   model.RiskLevel
+	Title       string
+	Summary     string
+	ExpiresAtMS int64
+}
+
+// ChannelNotifier delivers interactive approval cards to external channels such as Feishu.
+type ChannelNotifier interface {
+	PromptApproval(ctx context.Context, req ChannelApprovalPrompt) error
+}
+
+// HandoffContextRequest carries prior stage outcomes for zero-LLM handoff context synthesis.
+type HandoffContextRequest struct {
+	RunID            string
+	FromStageKey     string
+	ToStageKey       string
+	Fidelity         string
+	ContextSnapshot  map[string]any
+	LastOutputJSON   string
+	FailureSummaries []string
+}
+
+// HandoffBuilder synthesizes bounded zero-LLM handoff text across stage or fidelity transitions.
+type HandoffBuilder interface {
+	BuildHandoff(ctx context.Context, req HandoffContextRequest) (string, error)
+}
+
 // ServiceConfig wires storage, runners, blueprint compiler, and event hooks into Service.
 type ServiceConfig struct {
 	Store              *store.Store
@@ -31,6 +70,11 @@ type ServiceConfig struct {
 	GlobalSafetyPreset model.SafetyPreset
 	BootID             string
 	SemanticRouter     SemanticRouterFunc
+	Policy             PolicyInspector
+	ChannelNotifier    ChannelNotifier
+	Handoff            HandoffBuilder
+	ScorerEvaluator    ScorerEvalFunc
+	Now                func() int64
 	EventSink          func(eventType string, payload any)
 }
 
@@ -159,7 +203,13 @@ type Service struct {
 	globalSafetyPreset model.SafetyPreset
 	bootID             string
 	semanticRouter     SemanticRouterFunc
+	policy             PolicyInspector
+	channelNotifier    ChannelNotifier
+	handoff            HandoffBuilder
+	scorerEval         ScorerEvalFunc
+	nowFn              func() int64
 	eventSink          func(eventType string, payload any)
+	passthrough        *ActionPassthrough
 
 	mu            sync.Mutex
 	watchers      map[string]*blueprint.Watcher
@@ -172,6 +222,7 @@ type Service struct {
 	started       bool
 	stopped       bool
 	wg            sync.WaitGroup
+	scorerWg      sync.WaitGroup
 }
 
 // NewService constructs a Factory blueprint execution Service.
@@ -208,7 +259,13 @@ func NewService(cfg ServiceConfig) *Service {
 		globalSafetyPreset: preset,
 		bootID:             bootID,
 		semanticRouter:     cfg.SemanticRouter,
+		policy:             cfg.Policy,
+		channelNotifier:    cfg.ChannelNotifier,
+		handoff:            cfg.Handoff,
+		scorerEval:         cfg.ScorerEvaluator,
+		nowFn:              cfg.Now,
 		eventSink:          cfg.EventSink,
+		passthrough:        NewActionPassthrough(),
 		watchers:           make(map[string]*blueprint.Watcher),
 		activeCancels:      make(map[string]context.CancelCauseFunc),
 		inFlightRuns:       make(map[string]struct{}),
@@ -292,6 +349,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	waitDone := make(chan struct{})
 	go func() {
 		s.wg.Wait()
+		s.scorerWg.Wait()
 		close(waitDone)
 	}()
 	select {
@@ -887,7 +945,31 @@ func (s *Service) transitionRunControl(
 			 WHERE blueprint_run_id = ? AND status = 'running'`,
 			nowMS, blueprintRunID,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if targetStatus == model.BlueprintRunCancelled {
+			if _, err := tx.ExecContext(
+				wctx,
+				`UPDATE stage_runs
+				 SET status = 'cancelled', outcome = 'cancelled', stop_reason = 'user_cancelled',
+				     control_epoch = control_epoch + 1, finished_at_ms = COALESCE(finished_at_ms, ?), updated_at_ms = ?
+				 WHERE blueprint_run_id = ? AND status IN ('queued', 'waiting_human', 'waiting_gate')`,
+				nowMS, nowMS, blueprintRunID,
+			); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(
+				wctx,
+				`UPDATE approvals
+				 SET status = 'expired', decision_note = 'run_cancelled', decided_at_ms = ?, updated_at_ms = ?
+				 WHERE blueprint_run_id = ? AND status = 'pending'`,
+				nowMS, nowMS, blueprintRunID,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return err
@@ -1046,6 +1128,13 @@ func (s *Service) emitEvent(eventType string, payload any) {
 	if s.eventSink != nil {
 		s.eventSink(eventType, payload)
 	}
+}
+
+func (s *Service) nowMS() int64 {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return model.NowMS()
 }
 
 func (s *Service) isStopping() bool {

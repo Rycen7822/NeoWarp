@@ -57,35 +57,20 @@ type checkpointCoord struct {
 }
 
 func startCheckpointCoord(ctx context.Context, cfg checkpointConfig) (*checkpointCoord, error) {
-	if cfg.passiveFrames <= 0 {
-		cfg.passiveFrames = DefaultCheckpointPassiveFrames
-	}
-	if cfg.passiveMaxAge <= 0 {
-		cfg.passiveMaxAge = DefaultCheckpointPassiveMaxAge
-	}
-	if cfg.truncateFrames <= 0 {
-		cfg.truncateFrames = DefaultCheckpointTruncateFrames
-	}
-	if cfg.truncateIdle <= 0 {
-		cfg.truncateIdle = DefaultCheckpointTruncateIdle
-	}
-	if cfg.starvedThreshold <= 0 {
-		cfg.starvedThreshold = DefaultCheckpointStarvedAfter
-	}
-	if cfg.busyMs <= 0 {
-		cfg.busyMs = int(DefaultBusyTimeout / time.Millisecond)
-	}
+	cfg.passiveFrames = positiveOr(cfg.passiveFrames, DefaultCheckpointPassiveFrames)
+	cfg.passiveMaxAge = positiveOr(cfg.passiveMaxAge, DefaultCheckpointPassiveMaxAge)
+	cfg.truncateFrames = positiveOr(cfg.truncateFrames, DefaultCheckpointTruncateFrames)
+	cfg.truncateIdle = positiveOr(cfg.truncateIdle, DefaultCheckpointTruncateIdle)
+	cfg.starvedThreshold = positiveOr(cfg.starvedThreshold, DefaultCheckpointStarvedAfter)
+	cfg.busyMs = positiveOr(cfg.busyMs, busyTimeoutMs(0))
 
-	db, err := sql.Open("sqlite", buildCheckpointURI(cfg.dbPath, cfg.busyMs))
+	db, err := openSQLitePool(buildCheckpointURI(cfg.dbPath, cfg.busyMs), 1)
 	if err != nil {
 		return nil, fmt.Errorf("open checkpoint sqlite: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
 
-	var busy, logFrames, ckpt int
-	if err := db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(NOOP);").Scan(&busy, &logFrames, &ckpt); err != nil {
+	initRes, err := queryCheckpoint(ctx, db, "NOOP")
+	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("verify wal_checkpoint(NOOP): %w", err)
 	}
@@ -97,8 +82,7 @@ func startCheckpointCoord(ctx context.Context, cfg checkpointConfig) (*checkpoin
 		stopCh:   make(chan struct{}),
 		doneCh:   make(chan struct{}),
 	}
-	c.lastLogFrames.Store(int64(logFrames))
-	c.lastCheckpointed.Store(int64(ckpt))
+	c.recordFrames(initRes)
 	go c.loop()
 	return c, nil
 }
@@ -131,6 +115,11 @@ func (c *checkpointCoord) Metrics() checkpointMetrics {
 	}
 }
 
+func (c *checkpointCoord) recordFrames(res CheckpointResult) {
+	c.lastLogFrames.Store(int64(res.LogFrames))
+	c.lastCheckpointed.Store(int64(res.Checkpointed))
+}
+
 func (c *checkpointCoord) loop() {
 	defer close(c.doneCh)
 
@@ -143,16 +132,6 @@ func (c *checkpointCoord) loop() {
 	lastCkptAt := time.Now()
 	var starvedSince time.Time
 
-	stopTimer := func(t *time.Timer) {
-		if t != nil {
-			if !t.Stop() {
-				select {
-				case <-t.C:
-				default:
-				}
-			}
-		}
-	}
 	defer func() {
 		stopTimer(debounceTimer)
 		stopTimer(retryTimer)
@@ -173,95 +152,75 @@ func (c *checkpointCoord) loop() {
 		ctx, cancel := context.WithTimeout(context.Background(), DefaultBusyTimeout)
 		defer cancel()
 
-		busy, logFrames, ckpt, err := c.runNoop(ctx)
+		res, err := queryCheckpoint(ctx, c.db, "NOOP")
 		if err != nil {
 			return
 		}
-		c.lastLogFrames.Store(int64(logFrames))
-		c.lastCheckpointed.Store(int64(ckpt))
+		c.recordFrames(res)
 
-		if logFrames >= 0 && logFrames < lastAttemptLog {
+		if res.LogFrames >= 0 && res.LogFrames < lastAttemptLog {
 			lastAttemptLog = 0
 		}
-		uncheckpointed := 0
-		if logFrames > ckpt {
-			uncheckpointed = logFrames - ckpt
-		}
-		base := ckpt
-		if lastAttemptLog > base {
-			base = lastAttemptLog
-		}
-		added := 0
-		if logFrames > base {
-			added = logFrames - base
-		}
+		uncheckpointed := max(res.LogFrames-res.Checkpointed, 0)
+		added := max(res.LogFrames-max(res.Checkpointed, lastAttemptLog), 0)
 
 		readerIdle := time.Duration(0)
 		if c.cfg.readerIdleFor != nil {
 			readerIdle = c.cfg.readerIdleFor()
 		}
 
-		needTruncate := logFrames >= c.cfg.truncateFrames ||
-			(logFrames > 0 && readerIdle >= c.cfg.truncateIdle)
+		needTruncate := res.LogFrames >= c.cfg.truncateFrames ||
+			(res.LogFrames > 0 && readerIdle >= c.cfg.truncateIdle)
 		needPassive := !needTruncate && (added >= c.cfg.passiveFrames ||
 			(uncheckpointed > 0 && (forceAge || time.Since(lastCkptAt) >= c.cfg.passiveMaxAge)))
 
-		attempted := false
+		attempted := needTruncate || needPassive
 		if needTruncate {
-			attempted = true
-			lastAttemptLog = logFrames
-			tBusy, tLog, tCkpt, tErr := c.runTruncate(ctx)
-			if tErr == nil {
+			lastAttemptLog = res.LogFrames
+			if next, err := c.runTruncate(ctx); err == nil {
 				c.truncateCount.Add(1)
 				lastCkptAt = time.Now()
-				busy, logFrames, ckpt = tBusy, tLog, tCkpt
+				res = next
 			}
 		} else if needPassive {
-			attempted = true
-			lastAttemptLog = logFrames
-			pBusy, pLog, pCkpt, pErr := c.runPassive(ctx)
-			if pErr == nil {
+			lastAttemptLog = res.LogFrames
+			if next, err := queryCheckpoint(ctx, c.db, "PASSIVE"); err == nil {
 				c.passiveCount.Add(1)
 				lastCkptAt = time.Now()
-				busy, logFrames, ckpt = pBusy, pLog, pCkpt
+				res = next
 			}
 		}
 
 		if attempted {
-			if nBusy, nLog, nCkpt, nErr := c.runNoop(ctx); nErr == nil {
-				if busy == 0 {
-					busy = nBusy
+			if noop, err := queryCheckpoint(ctx, c.db, "NOOP"); err == nil {
+				if res.Busy == 0 {
+					res.Busy = noop.Busy
 				}
-				logFrames = nLog
-				ckpt = nCkpt
+				res.LogFrames = noop.LogFrames
+				res.Checkpointed = noop.Checkpointed
 			}
-			c.lastLogFrames.Store(int64(logFrames))
-			c.lastCheckpointed.Store(int64(ckpt))
-			if logFrames >= 0 && logFrames < lastAttemptLog {
+			c.recordFrames(res)
+			if res.LogFrames >= 0 && res.LogFrames < lastAttemptLog {
 				lastAttemptLog = 0
 			}
 		}
 
-		stillPending := logFrames > ckpt
-		if busy == 1 && (stillPending || logFrames > 0) {
+		stillPending := res.LogFrames > res.Checkpointed
+		if res.Busy == 1 && (stillPending || res.LogFrames > 0) {
 			if starvedSince.IsZero() {
 				starvedSince = time.Now()
 			} else if time.Since(starvedSince) > c.cfg.starvedThreshold {
 				c.starvedCount.Add(1)
 				starvedSince = time.Now()
 			}
-		} else if !stillPending && busy == 0 {
+		} else if !stillPending && res.Busy == 0 {
 			starvedSince = time.Time{}
 		}
 
 		switch {
 		case stillPending:
-			wait := c.cfg.passiveMaxAge
-			if c.cfg.truncateIdle < wait {
-				wait = c.cfg.truncateIdle
-			}
-			scheduleRetry(wait)
-		case logFrames > 0:
+			scheduleRetry(min(c.cfg.passiveMaxAge, c.cfg.truncateIdle))
+		case res.LogFrames > 0:
 			rem := c.cfg.truncateIdle - readerIdle
 			if rem <= 0 {
 				rem = c.cfg.truncateIdle
@@ -295,24 +254,10 @@ func (c *checkpointCoord) loop() {
 	}
 }
 
-func (c *checkpointCoord) runNoop(ctx context.Context) (int, int, int, error) {
-	var busy, logFrames, ckpt int
-	err := c.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(NOOP);").Scan(&busy, &logFrames, &ckpt)
-	return busy, logFrames, ckpt, err
-}
-
-func (c *checkpointCoord) runPassive(ctx context.Context) (int, int, int, error) {
-	var busy, logFrames, ckpt int
-	err := c.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE);").Scan(&busy, &logFrames, &ckpt)
-	return busy, logFrames, ckpt, err
-}
-
-func (c *checkpointCoord) runTruncate(ctx context.Context) (int, int, int, error) {
+func (c *checkpointCoord) runTruncate(ctx context.Context) (CheckpointResult, error) {
 	_, _ = c.db.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout = %d;", TruncateBusyTimeoutMs))
 	defer func() {
 		_, _ = c.db.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout = %d;", c.cfg.busyMs))
 	}()
-	var busy, logFrames, ckpt int
-	err := c.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);").Scan(&busy, &logFrames, &ckpt)
-	return busy, logFrames, ckpt, err
+	return queryCheckpoint(ctx, c.db, "TRUNCATE")
 }

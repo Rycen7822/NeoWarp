@@ -112,5 +112,21 @@ $manifestJSON = $manifestObj | ConvertTo-Json -Depth 10
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($manifestOutPath, $manifestJSON + "`n", $utf8NoBom)
 
+$skillsSrcDir = Join-Path $pluginDir 'skills'
+$skillsDstDir = Join-Path $factoryBinDir 'skills'
+if (Test-Path -LiteralPath $skillsSrcDir) {
+    if (Test-Path -LiteralPath $skillsDstDir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $skillsDstDir -Recurse -File)) {
+            Remove-Item -LiteralPath $f.FullName -Force
+        }
+        foreach ($d in @(Get-ChildItem -LiteralPath $skillsDstDir -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending)) {
+            Remove-Item -LiteralPath $d.FullName -Force
+        }
+        Remove-Item -LiteralPath $skillsDstDir -Force
+    }
+    Copy-Item -LiteralPath $skillsSrcDir -Destination $skillsDstDir -Recurse -Force
+    Write-Output "Copied Factory skills: $skillsDstDir"
+}
+
 Write-Output "Built Factory plugin binary: $binOutPath"
 Write-Output "Wrote Factory plugin manifest: $manifestOutPath"

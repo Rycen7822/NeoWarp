@@ -13,6 +13,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/botplugins"
 	"github.com/Rycen7822/NeoWarp/core/bots/relay"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/core/factoryhost"
 	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/protocol/botpluginv1"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
@@ -61,6 +62,7 @@ func (d *Daemon) closeBotPluginBridge() {
 	if bridge != nil {
 		bridge.Close()
 	}
+	d.closeFactoryBotMCPBridge()
 }
 
 func (d *Daemon) invalidateBotPluginBridge(pluginID string) {
@@ -91,29 +93,34 @@ func (d *Daemon) resolveEnabledBotPluginMCPServers(
 	if d == nil || d.botsSuspended.Load() {
 		return nil
 	}
+	var out []adapters.MCPServerSpec
 	cfgs := d.loadBotPluginConfigs(ctx)
-	if len(cfgs) == 0 {
-		return nil
-	}
-	h := d.ensureBotPluginsHost()
-	_, _ = h.Reload()
-	manifests := h.Manifests()
 	var enabled []botpluginv1.Manifest
-	for _, m := range manifests {
-		if m.MCP == nil || !cfgs[m.ID].Enabled {
-			continue
-		}
-		if cmdPath, err := botplugins.ResolvePluginPath(d.cfg.DataDir, m.Command); err == nil {
-			if info, serr := os.Stat(cmdPath); serr == nil && !info.IsDir() {
-				enabled = append(enabled, m)
+	var h *botplugins.Host
+	if len(cfgs) > 0 {
+		h = d.ensureBotPluginsHost()
+		_, _ = h.Reload()
+		for _, m := range h.Manifests() {
+			if m.MCP == nil || !cfgs[m.ID].Enabled {
+				continue
+			}
+			if cmdPath, err := botplugins.ResolvePluginPath(d.cfg.DataDir, m.Command); err == nil {
+				if info, serr := os.Stat(cmdPath); serr == nil && !info.IsDir() {
+					enabled = append(enabled, m)
+				}
 			}
 		}
 	}
-	if len(enabled) == 0 {
+
+	factorySpec, hasFactoryMCP := d.resolveFactoryBotMCPSpec(ctx, botID, botName, sessionID)
+	if len(enabled) == 0 && !hasFactoryMCP {
 		return nil
 	}
 
 	if botSvc, err := d.ensureBotsService(ctx); err == nil && botSvc != nil {
+		if hasFactoryMCP {
+			botSvc.Relay().SetProcessHandler(d.serveBotOrFactoryProcessHTTP)
+		}
 		owner := "bot-plugin:" + strings.TrimSpace(botID)
 		if owner == "bot-plugin:" {
 			owner = "bot-plugin:global"
@@ -121,8 +128,7 @@ func (d *Daemon) resolveEnabledBotPluginMCPServers(
 		if grant, gerr := botSvc.GrantRelay(owner, relay.RelayFolders{Host: d.cfg.DataDir}, relay.GrantOptions{}); gerr == nil &&
 			grant.Origin != "" && grant.Token != "" {
 			isAgy := isAntigravityProvider(provider)
-			out := make([]adapters.MCPServerSpec, 0, len(enabled))
-			for _, m := range enabled {
+			buildHeaders := func() map[string]string {
 				headers := map[string]string{
 					"Authorization": "Bearer " + grant.Token,
 				}
@@ -135,34 +141,52 @@ func (d *Daemon) resolveEnabledBotPluginMCPServers(
 				if sid := strings.TrimSpace(sessionID); sid != "" {
 					headers[botplugins.HeaderSessionID] = sid
 				}
+				return headers
+			}
+			for _, m := range enabled {
 				out = append(out, adapters.MCPServerSpec{
 					Name:    m.MCP.Name,
 					URL:     relay.RelayProcessURL(grant.Origin, botplugins.ProcessIDForPlugin(m.ID), isAgy),
-					Headers: headers,
+					Headers: buildHeaders(),
+				})
+			}
+			if hasFactoryMCP {
+				out = append(out, adapters.MCPServerSpec{
+					Name:    factorySpec.Name,
+					URL:     relay.RelayProcessURL(grant.Origin, factoryhost.BotMCPProcessID, isAgy),
+					Headers: buildHeaders(),
 				})
 			}
 			return out
 		}
 	}
 
-	return h.ResolveMCPServers(cfgs, botplugins.CallerContext{
-		BotID:     botID,
-		BotName:   botName,
-		SessionID: sessionID,
-	})
+	if h != nil && len(enabled) > 0 {
+		out = append(out, h.ResolveMCPServers(cfgs, botplugins.CallerContext{
+			BotID:     botID,
+			BotName:   botName,
+			SessionID: sessionID,
+		})...)
+	}
+	if hasFactoryMCP {
+		out = append(out, factorySpec)
+	}
+	return out
 }
 
 func (d *Daemon) resolveEnabledBotPluginSkillDirs(ctx context.Context) []string {
 	if d == nil || d.botsSuspended.Load() {
 		return nil
 	}
+	var out []string
 	cfgs := d.loadBotPluginConfigs(ctx)
-	if len(cfgs) == 0 {
-		return nil
+	if len(cfgs) > 0 {
+		h := d.ensureBotPluginsHost()
+		_, _ = h.Reload()
+		out = append(out, h.ResolveSkillDirs(cfgs)...)
 	}
-	h := d.ensureBotPluginsHost()
-	_, _ = h.Reload()
-	return h.ResolveSkillDirs(cfgs)
+	out = append(out, d.resolveFactoryBotSkillDirs(ctx)...)
+	return out
 }
 
 func (d *Daemon) hasPersistedBots(ctx context.Context) bool {
@@ -236,11 +260,23 @@ func (d *Daemon) reconcileBotPluginsOnStartup(ctx context.Context) {
 			}
 		}
 	}
+	factoryOpts := d.factoryBotSupervisorOptions(ctx)
+	if factoryOpts.FactoryEnabled {
+		if len(d.resolveFactoryBotSkillDirs(ctx)) > 0 {
+			hasSkillPlugin = true
+		}
+		if _, ok := d.resolveFactoryBotMCPSpec(ctx, "startup-probe", "", ""); ok {
+			hasMCPPlugin = true
+		}
+	}
 	if hasSkillPlugin && !d.draining.Load() {
 		d.syncAllBotSkills(ctx)
 	}
 	if (hasMCPPlugin || hasRelayGrants) && !d.draining.Load() && !d.botsSuspended.Load() {
 		if svc, err := d.ensureBotsService(ctx); err == nil && svc != nil {
+			if factoryOpts.FactoryEnabled {
+				svc.Relay().SetProcessHandler(d.serveBotOrFactoryProcessHTTP)
+			}
 			if hasMCPPlugin || svc.Relay().HasActiveGrants() {
 				if localOrigin, lerr := svc.Relay().EnsureListening(); lerr == nil && localOrigin != "" {
 					_ = d.resolveBotToolsRelayOrigin(ctx, localOrigin)
