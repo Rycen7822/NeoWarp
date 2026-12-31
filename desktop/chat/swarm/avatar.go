@@ -90,6 +90,20 @@ func PaintAvatar(
 	)
 }
 
+func avatarTileColors(pal theme.DerivedPalette, name string, group swarmcore.MemberGroup) (tileBG, tileBorder theme.RGBA) {
+	canvas := pal.UIChatCanvas().Solid()
+	surf := pal.UIChatSurface().Solid()
+	accent := memberAccentRGBA(pal, name, group)
+	switch group {
+	case swarmcore.GroupCoordinator:
+		return surf, theme.Blend(pal.Outline.Solid(), theme.WithOpacity(pal.Raw.Foreground.Solid(), 10))
+	case swarmcore.GroupRetired:
+		return surf, pal.Outline.Solid()
+	default:
+		return theme.Blend(canvas, theme.WithOpacity(accent, 34)), theme.Blend(canvas, theme.WithOpacity(accent, 52))
+	}
+}
+
 func paintAvatarWithState(
 	p *ui.Painter,
 	cx, cy, size float32,
@@ -97,6 +111,17 @@ func paintAvatarWithState(
 	name string,
 	group swarmcore.MemberGroup,
 	showBadge, active, sleeping bool,
+) {
+	paintAvatarLayer(p, cx, cy, size, pal, name, group, showBadge, active, sleeping, true)
+}
+
+func paintAvatarLayer(
+	p *ui.Painter,
+	cx, cy, size float32,
+	pal theme.DerivedPalette,
+	name string,
+	group swarmcore.MemberGroup,
+	showBadge, active, sleeping, drawTile bool,
 ) {
 	if size <= 0 {
 		return
@@ -107,22 +132,13 @@ func paintAvatarWithState(
 	surf := pal.UIChatSurface().Solid()
 	accent := memberAccentRGBA(pal, name, group)
 
-	var tileBG, tileBorder theme.RGBA
-	switch group {
-	case swarmcore.GroupCoordinator:
-		tileBG = surf
-		tileBorder = theme.Blend(pal.Outline.Solid(), theme.WithOpacity(pal.Raw.Foreground.Solid(), 10))
-	case swarmcore.GroupRetired:
-		tileBG = surf
-		tileBorder = pal.Outline.Solid()
-	default:
-		tileBG = theme.Blend(canvas, theme.WithOpacity(accent, 34))
-		tileBorder = theme.Blend(canvas, theme.WithOpacity(accent, 52))
+	if drawTile {
+		tileBG, tileBorder := avatarTileColors(pal, name, group)
+		rad := max(float32(5), size*0.24)
+		rect := ui.Rect{X: x0, Y: y0, W: size, H: size}
+		p.Fill(rect, kit.Color(tileBG), rad)
+		strokeRoundedRect(p, rect, rad, 1, kit.Color(tileBorder))
 	}
-	rad := max(float32(5), size*0.24)
-	rect := ui.Rect{X: x0, Y: y0, W: size, H: size}
-	p.Fill(rect, kit.Color(tileBG), rad)
-	strokeRoundedRect(p, rect, rad, 1, kit.Color(tileBorder))
 
 	flap := float32(0)
 	if active {
@@ -223,13 +239,66 @@ func renderAvatarBoxWithState(
 	showBadge bool,
 ) {
 	pal := t.Palette
+	tileBG, tileBorder := avatarTileColors(pal, name, group)
+	rad := max(float32(5), size*0.24)
 	box := ui.Box().Style(
 		s.Width(size),
 		s.Height(size),
+		s.Radius(rad),
+		s.Background(kit.Color(tileBG)),
+		s.BorderWidth(1),
+		s.BorderColor(kit.Color(tileBorder)),
 		s.NoShrink(true),
 	)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
-		paintAvatarWithState(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, group, showBadge, active, sleeping)
+		paintAvatarLayer(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, group, showBadge, active, sleeping, false)
+	})
+}
+
+type memberAvatarState struct {
+	group    swarmcore.MemberGroup
+	active   bool
+	sleeping bool
+}
+
+func renderReactiveAvatarBox(
+	t kit.Tokens,
+	st *PanelState,
+	name string,
+	size float32,
+	showBadge bool,
+) {
+	pal := t.Palette
+	rad := max(float32(5), size*0.24)
+	stateMemo := ui.NewMemo(func() memberAvatarState {
+		snap := st.Snapshot.Get()
+		if m, ok := findMember(snap, name); ok {
+			return memberAvatarState{
+				group:    m.Group,
+				active:   isMemberActive(m),
+				sleeping: isMemberSleeping(m),
+			}
+		}
+		return memberAvatarState{}
+	})
+	box := ui.Box().Style(
+		s.Width(size),
+		s.Height(size),
+		s.Radius(rad),
+		s.BorderWidth(1),
+		s.NoShrink(true),
+		s.Dynamic(func() s.Attr {
+			av := stateMemo.Get()
+			tileBG, tileBorder := avatarTileColors(pal, name, av.group)
+			return s.Of(
+				s.Background(kit.Color(tileBG)),
+				s.BorderColor(kit.Color(tileBorder)),
+			)
+		}),
+	)
+	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		av := stateMemo.Peek()
+		paintAvatarLayer(p, r.X+r.W/2, r.Y+r.H/2, min(r.W, r.H), pal, name, av.group, showBadge, av.active, av.sleeping, false)
 	})
 }
 

@@ -808,3 +808,84 @@ func TestBoardPostFadeTriggerAndExpandCollapse(t *testing.T) {
 		t.Errorf("owned reactive writes: %v", got)
 	}
 }
+
+func TestSwarmBoardScrollPerformanceAndGranularUpdates(t *testing.T) {
+	multiLine := "L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8"
+	if got := truncateBoardPreview(multiLine); strings.Contains(got, "L7") || !strings.HasSuffix(got, "…") {
+		t.Fatalf("truncateBoardPreview multi-line = %q, want <=6 lines with ellipsis", got)
+	}
+	openFence := "head\n```go\nfmt.Println(1)\nfmt.Println(2)\nfmt.Println(3)\nfmt.Println(4)\nfmt.Println(5)\n```"
+	if got := truncateBoardPreview(openFence); strings.Count(got, "```")%2 != 0 {
+		t.Fatalf("truncateBoardPreview must close truncated code fence, got %q", got)
+	}
+
+	baseSnap := sampleSwarmSnapshot()
+	posts := make([]swarmcore.Post, 0, 60)
+	for i := 1; i <= 60; i++ {
+		posts = append(posts, swarmcore.Post{
+			Seq:   i,
+			Agent: "coordinator",
+			Text: fmt.Sprintf(
+				"Post #%d header\n- detail A for item %d\n- detail B\n- detail C\n- detail D\n- detail E\n- tail-%d",
+				i, i, i,
+			),
+			Time: "2026-12-25 18:00:00",
+		})
+	}
+	baseSnap.Posts = posts
+	baseSnap.TotalPosts = len(posts)
+
+	st := NewPanelState("sess-board-perf")
+	st.ApplySnapshot(baseSnap)
+	st.ActiveTab.Set(TabBoard)
+
+	sig2 := st.PostExpandedSignal(2)
+	sig5 := st.PostExpandedSignal(5)
+	st.TogglePostExpanded(2)
+	if !sig2.Peek() || sig5.Peek() || !st.ExpandedPosts.Peek()[2] {
+		t.Fatalf("granular post expansion mismatch: sig2=%v sig5=%v map=%v", sig2.Peek(), sig5.Peek(), st.ExpandedPosts.Peek())
+	}
+	exported := st.ExportSnapshot()
+	restored := NewPanelState("sess-board-perf-restored")
+	restored.ImportSnapshot(exported)
+	if !restored.PostExpandedSignal(2).Peek() || restored.PostExpandedSignal(5).Peek() {
+		t.Fatalf("ImportSnapshot did not sync per-post expansion signals")
+	}
+
+	postOnlySnap := baseSnap
+	postOnlySnap.Revision++
+	postOnlySnap.TotalPosts++
+	postOnlySnap.Posts = append(append([]swarmcore.Post(nil), baseSnap.Posts...), swarmcore.Post{
+		Seq: 61, Agent: "coordinator", Text: "extra post", Time: "2026-12-25 19:10:00",
+	})
+	if !sameOverviewSnapshot(baseSnap, postOnlySnap) {
+		t.Fatal("adding a board post alone must not invalidate overview snapshot memo")
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPanel(PanelProps{Tokens: kit.ResolveTokensOrDefault(kit.Tokens{}), State: st})
+	}, 420, 600)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	for step := 0; step < 8; step++ {
+		tt.Scroll(ui.Point{X: 200, Y: 300}, 0, -180)
+		tt.Frame()
+	}
+	if st.BoardFollow.Peek() {
+		t.Fatal("expected upward scroll on board to pause BoardFollow")
+	}
+	if img := tt.Image(); img == nil || img.Bounds().Empty() {
+		t.Fatal("expected non-empty rendered board image after scrolling")
+	}
+	tt.MoveTo(ui.Point{X: 200, Y: 240})
+	tt.Frame()
+
+	if got := tt.Untracked(); len(got) > 0 {
+		t.Errorf("untracked reactive reads during board scroll: %v", got)
+	}
+	if got := tt.OwnedWrites(); len(got) > 0 {
+		t.Errorf("owned reactive writes during board scroll: %v", got)
+	}
+}

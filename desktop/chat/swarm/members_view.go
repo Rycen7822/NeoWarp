@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
@@ -12,8 +13,71 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type membersViewData struct {
+	coord    *swarmcore.Member
+	active   []swarmcore.Member
+	standing []swarmcore.Member
+	retired  []swarmcore.Member
+}
+
+func sameMemberCard(a, b swarmcore.Member) bool {
+	return a.Name == b.Name &&
+		a.Group == b.Group &&
+		a.WakeMode == b.WakeMode &&
+		a.Internal == b.Internal &&
+		a.TaskTitle == b.TaskTitle &&
+		a.CurrentAction == b.CurrentAction &&
+		a.LastPostPreview == b.LastPostPreview &&
+		a.LastPostSeq == b.LastPostSeq &&
+		a.Model == b.Model &&
+		a.WorkspaceMode == b.WorkspaceMode &&
+		a.WorkspacePath == b.WorkspacePath
+}
+
+func sameMembersViewData(a, b membersViewData) bool {
+	if (a.coord == nil) != (b.coord == nil) {
+		return false
+	}
+	if a.coord != nil && !sameMemberCard(*a.coord, *b.coord) {
+		return false
+	}
+	return slices.EqualFunc(a.active, b.active, sameMemberCard) &&
+		slices.EqualFunc(a.standing, b.standing, sameMemberCard) &&
+		slices.EqualFunc(a.retired, b.retired, sameMemberCard)
+}
+
 func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 	p := t.Palette
+	viewMemo := ui.NewMemoFunc(func() membersViewData {
+		snap := st.Snapshot.Get()
+		q := strings.ToLower(strings.TrimSpace(st.MembersQuery.Get()))
+		var out membersViewData
+		for i := range snap.Members {
+			m := snap.Members[i]
+			if m.Internal && q == "" {
+				continue
+			}
+			if q != "" &&
+				!strings.Contains(strings.ToLower(m.Name), q) &&
+				!strings.Contains(strings.ToLower(m.TaskTitle), q) &&
+				!strings.Contains(strings.ToLower(m.Model), q) {
+				continue
+			}
+			switch m.Group {
+			case swarmcore.GroupCoordinator:
+				cp := m
+				out.coord = &cp
+			case swarmcore.GroupActive:
+				out.active = append(out.active, m)
+			case swarmcore.GroupStandingBy:
+				out.standing = append(out.standing, m)
+			default:
+				out.retired = append(out.retired, m)
+			}
+		}
+		return out
+	}, sameMembersViewData)
+
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 		ui.Box().Style(
 			s.Width(s.Fill),
@@ -33,36 +97,8 @@ func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 		)
 		scroll.Children(func() {
 			ui.Dynamic(func() {
-				snap := st.Snapshot.Get()
-				q := strings.ToLower(strings.TrimSpace(st.MembersQuery.Get()))
-
-				var coord *swarmcore.Member
-				var active, standing, retired []swarmcore.Member
-				for i := range snap.Members {
-					m := snap.Members[i]
-					if m.Internal && q == "" {
-						continue
-					}
-					if q != "" &&
-						!strings.Contains(strings.ToLower(m.Name), q) &&
-						!strings.Contains(strings.ToLower(m.TaskTitle), q) &&
-						!strings.Contains(strings.ToLower(m.Model), q) {
-						continue
-					}
-					switch m.Group {
-					case swarmcore.GroupCoordinator:
-						cp := m
-						coord = &cp
-					case swarmcore.GroupActive:
-						active = append(active, m)
-					case swarmcore.GroupStandingBy:
-						standing = append(standing, m)
-					default:
-						retired = append(retired, m)
-					}
-				}
-
-				if coord == nil && len(active) == 0 && len(standing) == 0 && len(retired) == 0 {
+				v := viewMemo.Get()
+				if v.coord == nil && len(v.active) == 0 && len(v.standing) == 0 && len(v.retired) == 0 {
 					ui.Box().Style(s.Width(s.Fill), s.Padding(24, 12), s.Align(s.Center)).Children(func() {
 						ui.Text(t.T(i18n.KeyChatSwarmNoMatchingMembers)).Style(
 							kit.ApplyUIFont(t.UIFont),
@@ -73,23 +109,23 @@ func renderMembersTab(t kit.Tokens, st *PanelState, actions Actions) {
 					return
 				}
 
-				if coord != nil {
-					renderMemberRow(t, st, *coord, actions)
+				if v.coord != nil {
+					renderMemberRow(t, st, *v.coord, actions)
 				}
-				if len(active) > 0 {
-					renderMemberSectionHeading(t, t.T(i18n.KeyChatSwarmGroupActive), len(active))
-					for _, m := range active {
+				if len(v.active) > 0 {
+					renderMemberSectionHeading(t, t.T(i18n.KeyChatSwarmGroupActive), len(v.active))
+					for _, m := range v.active {
 						renderMemberRow(t, st, m, actions)
 					}
 				}
-				if len(standing) > 0 {
-					renderMemberSectionHeading(t, t.T(i18n.KeyChatSwarmGroupStandingBy), len(standing))
-					for _, m := range standing {
+				if len(v.standing) > 0 {
+					renderMemberSectionHeading(t, t.T(i18n.KeyChatSwarmGroupStandingBy), len(v.standing))
+					for _, m := range v.standing {
 						renderMemberRow(t, st, m, actions)
 					}
 				}
-				if len(retired) > 0 {
-					renderRetiredSection(t, st, retired, actions)
+				if len(v.retired) > 0 {
+					renderRetiredSection(t, st, v.retired, actions)
 				}
 			})
 		})

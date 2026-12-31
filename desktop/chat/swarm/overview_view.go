@@ -3,6 +3,7 @@ package swarm
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
@@ -13,9 +14,56 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func sameOverviewTask(a, b swarmcore.TaskItem) bool {
+	return a.Member == b.Member &&
+		a.Title == b.Title &&
+		a.Status == b.Status &&
+		a.InReview == b.InReview &&
+		a.CurrentAction == b.CurrentAction &&
+		a.Model == b.Model
+}
+
+func sameOverviewThread(a, b swarmcore.Thread) bool {
+	return a.ID == b.ID &&
+		a.Title == b.Title &&
+		a.Goal == b.Goal &&
+		a.Status == b.Status &&
+		a.Done == b.Done &&
+		a.Total == b.Total &&
+		a.NowAction == b.NowAction &&
+		a.IsOther == b.IsOther &&
+		slices.EqualFunc(a.Tasks, b.Tasks, sameOverviewTask)
+}
+
+func sameOverviewMember(a, b swarmcore.Member) bool {
+	return a.Name == b.Name &&
+		a.Group == b.Group &&
+		a.WakeMode == b.WakeMode &&
+		a.Internal == b.Internal &&
+		a.InReview == b.InReview &&
+		a.TaskTitle == b.TaskTitle &&
+		a.CurrentAction == b.CurrentAction &&
+		a.LastPostPreview == b.LastPostPreview &&
+		a.Model == b.Model
+}
+
+func sameOverviewSnapshot(a, b swarmcore.Snapshot) bool {
+	return a.Title == b.Title &&
+		a.Goal == b.Goal &&
+		a.TasksDone == b.TasksDone &&
+		a.TasksTotal == b.TasksTotal &&
+		a.InReviewCount == b.InReviewCount &&
+		a.OpenThreads == b.OpenThreads &&
+		slices.EqualFunc(a.Threads, b.Threads, sameOverviewThread) &&
+		slices.EqualFunc(a.Members, b.Members, sameOverviewMember)
+}
+
 func renderOverviewTab(t kit.Tokens, st *PanelState, actions Actions) {
 	p := t.Palette
 	sep := max(float32(1), float32(t.Ruler.PanelSeparatorWidth))
+	overviewMemo := ui.NewMemoFunc(func() swarmcore.Snapshot {
+		return st.Snapshot.Get()
+	}, sameOverviewSnapshot)
 	scroll := ui.Column().TrackScroll(st.OverviewScroll).Style(
 		s.Width(s.Fill),
 		s.Height(s.Fill),
@@ -26,7 +74,7 @@ func renderOverviewTab(t kit.Tokens, st *PanelState, actions Actions) {
 	)
 	scroll.Children(func() {
 		ui.Dynamic(func() {
-			snap := st.Snapshot.Get()
+			snap := overviewMemo.Get()
 			renderGoalCard(t, snap, sep)
 			renderRunningCard(t, st, snap, actions, sep)
 			renderProgressSummaryBar(t, st, snap, sep)

@@ -16,20 +16,13 @@ import (
 )
 
 const (
-	boardPostPreviewRunes  = 420
-	boardPostFadeRunes     = 220
-	boardPostFadeNewlines  = 4
-	boardPostFadeMaxHeight = float32(96)
+	boardPostPreviewRunes    = 420
+	boardPostPreviewMaxLines = 6
+	boardPostFadeRunes       = 220
+	boardPostFadeNewlines    = 4
+	boardPostFadeMaxHeight   = float32(96)
+	boardPostFadeHeight      = float32(36)
 )
-
-var boardPostFadeMask = ui.LinearGradient{
-	Angle: 180,
-	Stops: []ui.GradientStop{
-		{Color: s.RGB(0, 0, 0), At: 0},
-		{Color: s.RGB(0, 0, 0), At: 0.58},
-		{Color: s.Transparent, At: 1},
-	},
-}
 
 func boardPostNeedsFade(text string) bool {
 	if strings.Count(text, "\n") >= boardPostFadeNewlines {
@@ -38,12 +31,32 @@ func boardPostNeedsFade(text string) bool {
 	return len([]rune(text)) > boardPostFadeRunes
 }
 
+func truncateBoardPreview(text string) string {
+	trimmed := text
+	cut := false
+	if lines := strings.Split(trimmed, "\n"); len(lines) > boardPostPreviewMaxLines {
+		trimmed = strings.Join(lines[:boardPostPreviewMaxLines], "\n")
+		cut = true
+	}
+	if runes := []rune(trimmed); len(runes) > boardPostPreviewRunes {
+		trimmed = string(runes[:boardPostPreviewRunes])
+		cut = true
+	}
+	if !cut {
+		return text
+	}
+	if strings.Count(trimmed, "```")%2 == 1 {
+		trimmed += "\n```"
+	} else {
+		trimmed += "…"
+	}
+	return trimmed
+}
+
 type boardListEntry struct {
 	key          string
 	isNewDivider bool
 	post         swarmcore.Post
-	group        swarmcore.MemberGroup
-	active       bool
 }
 
 func boardListEntriesEqual(a, b []boardListEntry) bool {
@@ -53,8 +66,6 @@ func boardListEntriesEqual(a, b []boardListEntry) bool {
 	for i := range a {
 		if a[i].key != b[i].key ||
 			a[i].isNewDivider != b[i].isNewDivider ||
-			a[i].group != b[i].group ||
-			a[i].active != b[i].active ||
 			a[i].post.Seq != b[i].post.Seq ||
 			a[i].post.Agent != b[i].post.Agent ||
 			a[i].post.Text != b[i].post.Text ||
@@ -80,12 +91,6 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 		if len(posts) == 0 {
 			return nil
 		}
-		memberGroups := make(map[string]swarmcore.MemberGroup, len(snap.Members))
-		memberActive := make(map[string]bool, len(snap.Members))
-		for _, m := range snap.Members {
-			memberGroups[m.Name] = m.Group
-			memberActive[m.Name] = isMemberActive(m)
-		}
 		lastRead := coordinatorLastReadSeq(snap)
 		newShown := false
 		out := make([]boardListEntry, 0, len(posts)+1)
@@ -98,10 +103,8 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 				})
 			}
 			out = append(out, boardListEntry{
-				key:    fmt.Sprintf("post:%d", post.Seq),
-				post:   post,
-				group:  memberGroups[post.Agent],
-				active: memberActive[post.Agent],
+				key:  fmt.Sprintf("post:%d", post.Seq),
+				post: post,
 			})
 		}
 		return out
@@ -147,14 +150,14 @@ func renderBoardTab(t kit.Tokens, st *PanelState, actions Actions) {
 					renderBoardNewDivider(t)
 					return
 				}
-				renderBoardPostRow(t, st, e.post, e.group, e.active, mdOpts, actions, func() {
+				renderBoardPostRow(t, st, e.post, mdOpts, actions, func() {
 					if boardList != nil {
 						boardList.HoldPlace()
 					}
 				})
 			}).
 				EstimatedRowHeight(104).
-				Overscan(4).
+				Overscan(2).
 				Style(
 					s.Width(s.Fill),
 					s.Grow(1),
@@ -404,14 +407,13 @@ func renderBoardPostRow(
 	t kit.Tokens,
 	st *PanelState,
 	post swarmcore.Post,
-	group swarmcore.MemberGroup,
-	active bool,
 	mdOpts *markdown.Options,
 	actions Actions,
 	beforeToggle func(),
 ) {
 	p := t.Palette
-	ui.Row().Style(
+	rowHovered := ui.NewSignal(false)
+	row := ui.Row().Style(
 		s.Width(s.Fill),
 		s.Align(s.Start),
 		s.Gap(10),
@@ -419,8 +421,9 @@ func renderBoardPostRow(
 		s.Radius(kit.RadiusLG),
 		s.Background(s.Transparent),
 		s.Hover(s.Background(kit.ChatSurfaceHover(p))),
-		kit.HoverColorMotion(),
-	).Children(func() {
+	)
+	row.OnHover(func(in bool) { rowHovered.Set(in) })
+	row.Children(func() {
 		av := ui.Box().Role(ui.RoleButton).Label("Inspect @"+post.Agent).Focusable().Style(
 			s.Margin(1, 0, 0, 0),
 			s.Cursor(s.CursorPointer),
@@ -428,7 +431,7 @@ func renderBoardPostRow(
 		)
 		av.OnClick(func() { selectWorkerAction(st, actions, post.Agent) })
 		av.Children(func() {
-			renderAvatarBoxWithState(t, post.Agent, group, active, false, 24, false)
+			renderReactiveAvatarBox(t, st, post.Agent, 24, false)
 		})
 
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
@@ -483,33 +486,15 @@ func renderBoardPostRow(
 			} else {
 				postSeq := post.Seq
 				postText := post.Text
-				previewText := postText
-				if runes := []rune(postText); len(runes) > boardPostPreviewRunes {
-					previewText = string(runes[:boardPostPreviewRunes]) + "…"
-				}
+				previewText := truncateBoardPreview(postText)
+				expandedSig := st.PostExpandedSignal(postSeq)
 				togglePost := func() {
 					if beforeToggle != nil {
 						beforeToggle()
 					}
 					st.TogglePostExpanded(postSeq)
 				}
-				ui.Dynamic(func() {
-					expanded := st.IsPostExpanded(postSeq)
-					if !expanded {
-						faded := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
-							s.Width(s.Fill),
-							s.MaxHeight(boardPostFadeMaxHeight),
-							s.Overflow(s.Clip),
-							s.Cursor(s.CursorPointer),
-						).Mask(ui.Mask{Image: boardPostFadeMask})
-						faded.OnClick(togglePost)
-						faded.Children(func() {
-							ui.Box().IgnoreInput(true).Style(s.Width(s.Fill)).Children(func() {
-								markdown.View(previewText, mdOpts).Style(s.Width(s.Fill))
-							})
-						})
-						return
-					}
+				ui.Show(expandedSig, func() {
 					markdown.View(postText, mdOpts).Style(s.Width(s.Fill))
 					toggle := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
 						s.AlignSelf(s.Start),
@@ -524,6 +509,39 @@ func renderBoardPostRow(
 							s.FontWeight(s.Medium),
 							s.TextColor(kit.Color(p.TextSub)),
 						)
+					})
+				}, func() {
+					faded := ui.Box().Role(ui.RoleButton).Label(fmt.Sprintf("Toggle post #%d", postSeq)).Focusable().Style(
+						s.Width(s.Fill),
+						s.MaxHeight(boardPostFadeMaxHeight),
+						s.Overflow(s.Clip),
+						s.Cursor(s.CursorPointer),
+						s.Dynamic(func() s.Attr {
+							_ = rowHovered.Get()
+							return s.Of()
+						}),
+					)
+					faded.DrawOver(func(pa *ui.Painter, r ui.Rect) {
+						fadeH := min(boardPostFadeHeight, r.H)
+						if fadeH <= 0 {
+							return
+						}
+						fadeBG := kit.ChatCanvas(p)
+						if rowHovered.Peek() {
+							fadeBG = kit.ChatSurfaceHover(p)
+						}
+						fadeRect := ui.Rect{X: r.X, Y: r.Y + r.H - fadeH, W: r.W, H: fadeH}
+						pa.FillGradient(fadeRect, ui.LinearGradient{
+							From:  fadeBG.Alpha(0),
+							To:    fadeBG,
+							Angle: 180,
+						}, 0)
+					})
+					faded.OnClick(togglePost)
+					faded.Children(func() {
+						ui.Box().IgnoreInput(true).Style(s.Width(s.Fill)).Children(func() {
+							markdown.View(previewText, mdOpts).Style(s.Width(s.Fill))
+						})
 					})
 				})
 			}

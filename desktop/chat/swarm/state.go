@@ -52,6 +52,7 @@ type PanelState struct {
 	BoardFollow      *ui.Signal[bool]
 	BoardFilterOpen  *ui.Signal[bool]
 	ExpandedPosts    *ui.Signal[map[int]bool]
+	postExpandedSigs map[int]*ui.Signal[bool]
 
 	MembersQuery    *ui.Signal[string]
 	RetiredExpanded *ui.Signal[bool]
@@ -92,6 +93,7 @@ func NewPanelState(sessionID string) *PanelState {
 		BoardFollow:       ui.NewSignal(true),
 		BoardFilterOpen:   ui.NewSignal(false),
 		ExpandedPosts:     ui.NewSignalFunc(map[int]bool{}, nil),
+		postExpandedSigs:  make(map[int]*ui.Signal[bool]),
 		MembersQuery:      ui.NewSignal(""),
 		RetiredExpanded:   ui.NewSignal(false),
 		ProgressExpanded:  ui.NewSignal(false),
@@ -276,24 +278,49 @@ func (st *PanelState) CloseWorker() {
 	st.SelectedWorker.Set("")
 }
 
+func (st *PanelState) PostExpandedSignal(seq int) *ui.Signal[bool] {
+	if st == nil {
+		return ui.NewSignal(false)
+	}
+	if st.postExpandedSigs == nil {
+		st.postExpandedSigs = make(map[int]*ui.Signal[bool])
+	}
+	if sig, ok := st.postExpandedSigs[seq]; ok {
+		return sig
+	}
+	initVal := false
+	if st.ExpandedPosts != nil {
+		initVal = st.ExpandedPosts.Peek()[seq]
+	}
+	sig := ui.NewSignal(initVal)
+	st.postExpandedSigs[seq] = sig
+	return sig
+}
+
 func (st *PanelState) TogglePostExpanded(seq int) {
 	if st == nil || st.ExpandedPosts == nil {
 		return
 	}
 	cur := st.ExpandedPosts.Peek()
+	nextVal := !cur[seq]
 	next := make(map[int]bool, len(cur)+1)
 	for k, v := range cur {
 		next[k] = v
 	}
-	next[seq] = !next[seq]
+	if nextVal {
+		next[seq] = true
+	} else {
+		delete(next, seq)
+	}
 	st.ExpandedPosts.Set(next)
+	st.PostExpandedSignal(seq).Set(nextVal)
 }
 
 func (st *PanelState) IsPostExpanded(seq int) bool {
-	if st == nil || st.ExpandedPosts == nil {
+	if st == nil {
 		return false
 	}
-	return st.ExpandedPosts.Get()[seq]
+	return st.PostExpandedSignal(seq).Get()
 }
 
 // PanelSnapshot captures JSON-serializable Swarm sidebar UI state across hot swaps.
@@ -433,7 +460,16 @@ func (st *PanelState) ImportSnapshot(snap PanelSnapshot) {
 		st.BoardFollow.Set(snap.BoardFollow)
 	}
 	if st.ExpandedPosts != nil && len(snap.ExpandedPosts) > 0 {
-		st.ExpandedPosts.Set(maps.Clone(snap.ExpandedPosts))
+		cloned := maps.Clone(snap.ExpandedPosts)
+		st.ExpandedPosts.Set(cloned)
+		for seq, sig := range st.postExpandedSigs {
+			sig.Set(cloned[seq])
+		}
+		for seq, open := range cloned {
+			if open {
+				st.PostExpandedSignal(seq).Set(true)
+			}
+		}
 	}
 	if st.MembersQuery != nil {
 		st.MembersQuery.Set(snap.MembersQuery)
