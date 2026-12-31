@@ -113,3 +113,40 @@ func TestUnixSecureSocketDirRejectsSymlinkAndLooseMode(t *testing.T) {
 		t.Fatalf("expected loose-mode (0755) socket dir %q to be rejected by verify", looseDir)
 	}
 }
+
+func TestUnixListenerClosePreservesSuccessorSocket(t *testing.T) {
+	ep, err := NamedEndpoint(t.TempDir(), "handoff-inode-guard")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln1, err := Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen 1: %v", err)
+	}
+	uln1 := ln1.(*unixListener)
+	_ = uln1.Listener.Close()
+
+	ln2, err := Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen 2: %v", err)
+	}
+	defer func() { _ = ln2.Close() }()
+	srv2 := NewServer(ServerConfig{ServerName: "srv2"})
+	srv2Ctx, srv2Cancel := context.WithCancel(context.Background())
+	defer srv2Cancel()
+	go func() { _ = srv2.Serve(srv2Ctx, ln2) }()
+
+	_ = uln1.Close()
+
+	dialCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cli, err := Dial(dialCtx, ep, ClientConfig{})
+	if err != nil {
+		t.Fatalf("Dial successor after stale Close: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+	hello, err := cli.Hello(dialCtx, "unix-handoff-test", "1.0")
+	if err != nil || hello.Server != "srv2" {
+		t.Fatalf("Hello successor = (%+v, %v), want srv2", hello, err)
+	}
+}

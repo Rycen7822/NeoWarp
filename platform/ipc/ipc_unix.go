@@ -140,6 +140,7 @@ type unixListener struct {
 	net.Listener
 	path       string
 	cleanupDir string
+	sockInfo   os.FileInfo
 	closed     sync.Once
 }
 
@@ -150,11 +151,15 @@ func (l *unixListener) Endpoint() Endpoint {
 func (l *unixListener) Close() error {
 	var err error
 	l.closed.Do(func() {
-		err = l.Listener.Close()
-		_ = os.Remove(l.path)
+		if l.sockInfo == nil {
+			_ = os.Remove(l.path)
+		} else if cur, serr := os.Lstat(l.path); serr == nil && os.SameFile(cur, l.sockInfo) {
+			_ = os.Remove(l.path)
+		}
 		if l.cleanupDir != "" {
 			_ = os.Remove(l.cleanupDir)
 		}
+		err = l.Listener.Close()
 	})
 	return err
 }
@@ -197,6 +202,7 @@ func ListenUnix(socketPath string) (Listener, error) {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("ipc: chmod socket 0600: %w", err)
 	}
+	sockInfo, _ := os.Lstat(tmpPath)
 	if err := os.Rename(tmpPath, abs); err != nil {
 		_ = ln.Close()
 		_ = os.Remove(tmpPath)
@@ -209,7 +215,7 @@ func ListenUnix(socketPath string) (Listener, error) {
 	if isShortTmpSocketDir(dir) {
 		cleanupDir = dir
 	}
-	return &unixListener{Listener: ln, path: abs, cleanupDir: cleanupDir}, nil
+	return &unixListener{Listener: ln, path: abs, cleanupDir: cleanupDir, sockInfo: sockInfo}, nil
 }
 
 func Dial(ctx context.Context, ep Endpoint, cfg ClientConfig) (*Client, error) {
