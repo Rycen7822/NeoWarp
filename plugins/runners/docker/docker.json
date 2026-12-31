@@ -1,0 +1,58 @@
+{
+  "protocol_version": 1,
+  "id": "docker",
+  "display_name": "Docker Container Runner",
+  "sandbox_tier": 3,
+  "command": "./factory-runners/neowarp-runner-docker.exe",
+  "capabilities": {
+    "pause_resume": false,
+    "network_policy": true,
+    "secret_lookup": true,
+    "snapshot": false
+  },
+  "config_schema": [
+    {
+      "key": "default_image",
+      "type": "string",
+      "default": "debian:bookworm-slim",
+      "label_key": "Default Container Image"
+    },
+    {
+      "key": "docker_binary",
+      "type": "string",
+      "default": "docker",
+      "label_key": "Docker CLI Binary"
+    },
+    {
+      "key": "docker_host",
+      "type": "string",
+      "default": "",
+      "label_key": "Docker Engine Host"
+    },
+    {
+      "key": "memory_limit",
+      "type": "string",
+      "default": "2g",
+      "label_key": "Container Memory Limit"
+    },
+    {
+      "key": "cpu_limit",
+      "type": "number",
+      "default": 2,
+      "label_key": "Container CPU Limit"
+    },
+    {
+      "key": "network_mode",
+      "type": "enum",
+      "enum": ["none", "bridge"],
+      "default": "none",
+      "label_key": "Network Mode"
+    },
+    {
+      "key": "hook_binary_path",
+      "type": "string",
+      "default": "",
+      "label_key": "Linux Hook Binary Path"
+    }
+  ]
+}

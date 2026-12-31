@@ -1,0 +1,46 @@
+{
+  "protocol_version": 1,
+  "id": "openhands",
+  "display_name": "OpenHands Sandbox Runner",
+  "sandbox_tier": 4,
+  "command": "./factory-runners/neowarp-runner-openhands.exe",
+  "capabilities": {
+    "pause_resume": true,
+    "network_policy": true,
+    "secret_lookup": true,
+    "snapshot": true
+  },
+  "config_schema": [
+    {
+      "key": "server_url",
+      "type": "string",
+      "required": true,
+      "default": "http://127.0.0.1:18000",
+      "label_key": "OpenHands Server URL"
+    },
+    {
+      "key": "api_key_env",
+      "type": "string",
+      "default": "OPENHANDS_API_KEY",
+      "label_key": "API Key Env Var"
+    },
+    {
+      "key": "api_key_secret_ref",
+      "type": "secret",
+      "label_key": "API Key Secret Ref"
+    },
+    {
+      "key": "deployment_mode",
+      "type": "enum",
+      "enum": ["local_docker", "cloud", "mars_microvm"],
+      "default": "cloud",
+      "label_key": "Deployment Mode"
+    },
+    {
+      "key": "min_server_version",
+      "type": "string",
+      "default": "1.71.1",
+      "label_key": "Minimum OpenHands Server Version"
+    }
+  ]
+}

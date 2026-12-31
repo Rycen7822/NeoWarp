@@ -11,3 +11,4 @@ This directory records non-obvious architectural decisions that previously lived
 | [0005](0005-desktop-workspace-reactive-ui-boundaries.md) | Desktop workspace reactive update partitioning and frame-coalesced UI marshaling |
 | [0006](0006-native-chat-engine-invariants.md) | Native chat engine invariants, zero-WebView guards, OpenUI sandbox, and desktop UI boundaries |
 | [0007](0007-runtime-isolation-and-coexistence-boundaries.md) | Windows coexistence, drain handoff, WSL isolation, triggers, and session splits |
+| [0008](0008-factory-plugin-architecture.md) | Out-of-process Software Factory plugin, SQLite WAL isolation, Token+Turn quotas, safety tiers, and L3 human redline |
