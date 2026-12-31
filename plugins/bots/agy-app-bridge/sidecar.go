@@ -62,7 +62,11 @@ func runSidecar(ctx context.Context, configPath string) error {
 	_ = os.MkdirAll(qp.receipts, 0o700)
 	defer func() { _ = os.Remove(qp.heartbeat) }()
 
-	var lastHB time.Time
+	var (
+		lastHB  time.Time
+		baseCmd []string
+		cmdPath string
+	)
 	ticker := time.NewTicker(sidecarPollInterval)
 	defer ticker.Stop()
 
@@ -70,8 +74,8 @@ func runSidecar(ctx context.Context, configPath string) error {
 		if shouldStopSidecar(ctx, qp.uninstallSig, managedMarker) {
 			return nil
 		}
-		baseCmd, cmdPath := resolveAgentAPICommand()
 		if lastHB.IsZero() || time.Since(lastHB) >= hbInterval {
+			baseCmd, cmdPath = resolveAgentAPICommand()
 			writeSidecarHeartbeat(qp.heartbeat, cfg, cmdPath)
 			lastHB = time.Now()
 		}
@@ -86,6 +90,9 @@ func runSidecar(ctx context.Context, configPath string) error {
 				if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && !strings.HasSuffix(e.Name(), ".tmp") {
 					files = append(files, filepath.Join(qp.outbox, e.Name()))
 				}
+			}
+			if len(files) > 0 && len(baseCmd) == 0 {
+				baseCmd, cmdPath = resolveAgentAPICommand()
 			}
 			sort.Strings(files)
 			for _, msgPath := range files {

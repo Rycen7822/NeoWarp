@@ -190,6 +190,9 @@ func ParseTime(raw string) time.Time {
 	if raw == "" {
 		return time.Time{}
 	}
+	if t, ok := parseFixedTimestampLayout(raw); ok {
+		return t
+	}
 	if t, err := time.Parse(TimestampLayout, raw); err == nil {
 		return t
 	}
@@ -197,6 +200,43 @@ func ParseTime(raw string) time.Time {
 		return t.UTC()
 	}
 	return time.Time{}
+}
+
+func parseFixedTimestampLayout(s string) (time.Time, bool) {
+	if len(s) != len(TimestampLayout) ||
+		s[4] != '-' || s[7] != '-' || s[10] != 'T' ||
+		s[13] != ':' || s[16] != ':' || s[19] != '.' || s[29] != 'Z' {
+		return time.Time{}, false
+	}
+	year, ok1 := parseDigits(s, 0, 4)
+	month, ok2 := parseDigits(s, 5, 2)
+	day, ok3 := parseDigits(s, 8, 2)
+	hour, ok4 := parseDigits(s, 11, 2)
+	minute, ok5 := parseDigits(s, 14, 2)
+	sec, ok6 := parseDigits(s, 17, 2)
+	nsec, ok7 := parseDigits(s, 20, 9)
+	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) ||
+		month < 1 || month > 12 || day < 1 || day > 31 ||
+		hour > 23 || minute > 59 || sec > 59 {
+		return time.Time{}, false
+	}
+	t := time.Date(year, time.Month(month), day, hour, minute, sec, nsec, time.UTC)
+	if t.Month() != time.Month(month) || t.Day() != day {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func parseDigits(s string, off, n int) (int, bool) {
+	v := 0
+	for i := 0; i < n; i++ {
+		c := s[off+i] - '0'
+		if c > 9 {
+			return 0, false
+		}
+		v = v*10 + int(c)
+	}
+	return v, true
 }
 
 func NullableText(v string) any {

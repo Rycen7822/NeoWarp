@@ -674,7 +674,13 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 		burstStartAt  time.Time
 		burstBytes    int
 		lastDeltaSize int
+		paceTimer     *time.Timer
 	)
+	defer func() {
+		if paceTimer != nil {
+			paceTimer.Stop()
+		}
+	}()
 	exitSent := false
 	emitQueued := func() bool {
 		am.mirror.Enqueue()
@@ -727,15 +733,17 @@ func (s *Server) pumpMirrorFrames(sessionID string, am *attachedMirror) {
 			flooding := lastDeltaSize > mirrorFloodDeltaBytes || burstBytes >= mirrorFloodBurstBytes
 			if flooding && !lastDeltaAt.IsZero() {
 				if wait := mirrorFloodPaceWindow - time.Since(lastDeltaAt); wait > 0 {
-					timer := time.NewTimer(wait)
+					if paceTimer == nil {
+						paceTimer = time.NewTimer(wait)
+					} else {
+						paceTimer.Reset(wait)
+					}
 					select {
 					case <-am.stopCh:
-						timer.Stop()
 						return
 					case <-am.conn.Done():
-						timer.Stop()
 						return
-					case <-timer.C:
+					case <-paceTimer.C:
 					}
 				}
 			}
@@ -750,21 +758,21 @@ func (s *Server) emitChunkedFrame(am *attachedMirror, sessionID string, f core.M
 	payload := f.Payload
 	if am.binaryV2 {
 		if len(payload) <= MaxFrameChunkBytes {
-			raw := encodeBinaryFrameV2(
+			raw, release := encodeBinaryFrameV2Pooled(
 				sessionID, f.Epoch, f.Sequence, uint8(f.Kind),
 				f.Dimensions.Cols, f.Dimensions.Rows, 0, 1, payload,
 			)
-			return s.rpc.NotifyConnRaw(am.conn, raw) == nil
+			return s.rpc.NotifyConnPooled(am.conn, raw, release) == nil
 		}
 		total := (len(payload) + MaxFrameChunkBytes - 1) / MaxFrameChunkBytes
 		for i := 0; i < total; i++ {
 			start := i * MaxFrameChunkBytes
 			end := min(start+MaxFrameChunkBytes, len(payload))
-			raw := encodeBinaryFrameV2(
+			raw, release := encodeBinaryFrameV2Pooled(
 				sessionID, f.Epoch, f.Sequence, uint8(f.Kind),
 				f.Dimensions.Cols, f.Dimensions.Rows, i, total, payload[start:end],
 			)
-			if s.rpc.NotifyConnRaw(am.conn, raw) != nil {
+			if s.rpc.NotifyConnPooled(am.conn, raw, release) != nil {
 				return false
 			}
 		}

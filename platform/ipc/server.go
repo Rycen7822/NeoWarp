@@ -143,8 +143,9 @@ type desktopBinding struct {
 }
 
 type notifyItem struct {
-	raw    []byte
-	pooled *rpcv1.EncodedFrame
+	raw      []byte
+	pooled   *rpcv1.EncodedFrame
+	releaser interface{ Release() }
 }
 
 func (it notifyItem) bytes() []byte {
@@ -157,6 +158,9 @@ func (it notifyItem) bytes() []byte {
 func (it notifyItem) release() {
 	if it.pooled != nil {
 		it.pooled.Release()
+	}
+	if it.releaser != nil {
+		it.releaser.Release()
 	}
 }
 
@@ -977,15 +981,26 @@ func (s *Server) NotifyConnRaw(sc *Conn, frame []byte) error {
 	return nil
 }
 
+func (s *Server) NotifyConnPooled(sc *Conn, frame []byte, releaser interface{ Release() }) error {
+	if sc == nil || sc.isClosed() {
+		if releaser != nil {
+			releaser.Release()
+		}
+		return ErrClientClosed
+	}
+	s.enqueueNotificationItem(sc, notifyItem{raw: frame, releaser: releaser})
+	return nil
+}
+
 func (s *Server) NotifyConn(sc *Conn, method string, params any) error {
 	if sc == nil || sc.isClosed() {
 		return ErrClientClosed
 	}
-	frame, err := s.encodeNotification(method, params)
+	frame, err := rpcv1.EncodeNotificationFrame(method, params, s.cfg.MaxMessageBytes)
 	if err != nil {
 		return err
 	}
-	s.enqueueNotification(sc, frame)
+	s.enqueueNotificationItem(sc, notifyItem{pooled: frame})
 	return nil
 }
 

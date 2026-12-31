@@ -39,6 +39,11 @@ func chatSubscriberTopic(sessionID string, conn *ipc.Conn) string {
 	return fmt.Sprintf("chatsub:%s:%p", strings.TrimSpace(sessionID), conn)
 }
 
+type chatWireEventNotify struct {
+	SessionID string                `json:"session_id"`
+	Event     chatjournal.WireEvent `json:"event"`
+}
+
 func (d *Daemon) ensureChatService(ctx context.Context) (*chat.Service, error) {
 	d.svcMu.Lock()
 	defer d.svcMu.Unlock()
@@ -567,9 +572,9 @@ func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (
 				if d.server == nil || d.server.TopicSubscribers(subTopic) == 0 {
 					return
 				}
-				_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, map[string]any{
-					"session_id": sessionID,
-					"event":      event,
+				_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, chatWireEventNotify{
+					SessionID: sessionID,
+					Event:     event,
 				})
 			})
 			d.trackChatSubForConn(conn, subTopic, unsub)
@@ -579,9 +584,9 @@ func (d *Daemon) handleChatSubscribe(ctx context.Context, raw json.RawMessage) (
 				if d.server == nil || d.server.TopicSubscribers(subTopic) == 0 {
 					return false
 				}
-				_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, map[string]any{
-					"session_id": sessionID,
-					"event":      event,
+				_ = d.server.NotifyTopic(subTopic, rpcv1.MethodChatEvent, chatWireEventNotify{
+					SessionID: sessionID,
+					Event:     event,
 				})
 				return true
 			})

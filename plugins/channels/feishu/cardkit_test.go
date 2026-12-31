@@ -967,3 +967,72 @@ func extractConfirmButtonValue(t *testing.T, card map[string]any, elementID stri
 	t.Fatalf("button %s not found in confirmation card", elementID)
 	return nil
 }
+
+func TestCardKitBoundedEvictionAndConcurrentLockSafety(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	svc, err := NewCardKitService(CardKitConfig{
+		BaseURL:   "https://example.invalid",
+		AppID:     "app",
+		AppSecret: "sec",
+		Now: func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			now = now.Add(time.Millisecond)
+			return now
+		},
+		Sleep:      func(context.Context, time.Duration) error { return nil },
+		PerCardQPS: 1e6,
+		GlobalQPS:  1e6,
+	})
+	if err != nil {
+		t.Fatalf("NewCardKitService: %v", err)
+	}
+
+	var (
+		wg          sync.WaitGroup
+		activeHot   int
+		maxObserved int
+		checkMu     sync.Mutex
+	)
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				rel := svc.acquireCardLock("hot-card")
+				checkMu.Lock()
+				activeHot++
+				if activeHot > maxObserved {
+					maxObserved = activeHot
+				}
+				checkMu.Unlock()
+				time.Sleep(50 * time.Microsecond)
+				checkMu.Lock()
+				activeHot--
+				checkMu.Unlock()
+				rel()
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < maxTrackedCards+160; i++ {
+			svc.recordHighWater(fmt.Sprintf("evict-card-%04d", i), 1)
+		}
+	}()
+	wg.Wait()
+
+	if maxObserved != 1 {
+		t.Fatalf("hot-card concurrent critical section overlap: maxObserved=%d, want 1", maxObserved)
+	}
+	svc.mu.Lock()
+	gotCards := len(svc.cardLastUsed)
+	gotLocks := len(svc.cardLocks)
+	gotSeqs := len(svc.seqHighWater)
+	svc.mu.Unlock()
+	if gotCards > maxTrackedCards || gotLocks > maxTrackedCards || gotSeqs > maxTrackedCards {
+		t.Fatalf("card maps exceeded cap %d: lastUsed=%d locks=%d seqs=%d", maxTrackedCards, gotCards, gotLocks, gotSeqs)
+	}
+}

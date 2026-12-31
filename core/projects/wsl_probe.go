@@ -32,8 +32,9 @@ type DistroInfo = wslprobe.DistroInfo
 // WSLProbe queries `wsl.exe --list` without ever starting a stopped
 // distribution or invoking `--shutdown` / `--terminate`.
 type WSLProbe struct {
-	wslExe string
-	cmd    CommandRunner
+	wslExe    string
+	cmd       CommandRunner
+	customCmd bool
 }
 
 var _ WSLDistroLister = (*WSLProbe)(nil)
@@ -43,15 +44,19 @@ func NewWSLProbe(wslExe string, cmd CommandRunner) *WSLProbe {
 	if wslExe == "" {
 		wslExe = "wsl.exe"
 	}
+	customCmd := cmd != nil
 	if cmd == nil {
 		cmd = execCommandRunner{}
 	}
-	return &WSLProbe{wslExe: wslExe, cmd: cmd}
+	return &WSLProbe{wslExe: wslExe, cmd: cmd, customCmd: customCmd}
 }
 
 // ListDistros returns all distributions reported by `wsl.exe --list --verbose`
 // without ever starting stopped distributions.
 func (p *WSLProbe) ListDistros(ctx context.Context) ([]DistroInfo, error) {
+	if !p.customCmd {
+		return wslprobe.ListDistrosCached(ctx, p.wslExe, wslprobe.DefaultCacheTTL)
+	}
 	raw, err := p.cmd.Run(ctx, p.wslExe, "--list", "--verbose")
 	if err != nil {
 		return nil, err

@@ -7,12 +7,187 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
+
+const DefaultCacheTTL = 2 * time.Second
+
+type distrosCacheEntry struct {
+	at      time.Time
+	distros []DistroInfo
+}
+
+type distrosFlight struct {
+	done    chan struct{}
+	distros []DistroInfo
+	err     error
+}
+
+type runningCacheEntry struct {
+	at    time.Time
+	names []string
+}
+
+type runningFlight struct {
+	done  chan struct{}
+	names []string
+	err   error
+}
+
+var (
+	probeCacheMu   sync.Mutex
+	distrosCache   = make(map[string]distrosCacheEntry)
+	distrosFlights = make(map[string]*distrosFlight)
+	runningCache   = make(map[string]runningCacheEntry)
+	runningFlights = make(map[string]*runningFlight)
+)
+
+func normalizeWSLExeKey(wslExe string) string {
+	exe := strings.TrimSpace(wslExe)
+	if exe == "" {
+		return "wsl.exe"
+	}
+	return exe
+}
+
+func ListDistrosCached(ctx context.Context, wslExe string, ttl time.Duration) ([]DistroInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if ttl <= 0 {
+		ttl = DefaultCacheTTL
+	}
+	exe := normalizeWSLExeKey(wslExe)
+	key := strings.ToLower(exe)
+	now := time.Now()
+
+	probeCacheMu.Lock()
+	if ent, ok := distrosCache[key]; ok && now.Sub(ent.at) < ttl {
+		out := slices.Clone(ent.distros)
+		probeCacheMu.Unlock()
+		return out, nil
+	}
+	if fl, ok := distrosFlights[key]; ok {
+		probeCacheMu.Unlock()
+		select {
+		case <-fl.done:
+			if fl.err != nil {
+				return nil, fl.err
+			}
+			return slices.Clone(fl.distros), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	fl := &distrosFlight{done: make(chan struct{})}
+	distrosFlights[key] = fl
+	probeCacheMu.Unlock()
+
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		raw, err := RunHidden(probeCtx, exe, "--list", "--verbose")
+		cancel()
+		var parsed []DistroInfo
+		if err == nil {
+			parsed = ParseListVerbose(raw)
+		}
+		probeCacheMu.Lock()
+		fl.distros = parsed
+		fl.err = err
+		if err == nil {
+			distrosCache[key] = distrosCacheEntry{at: time.Now(), distros: parsed}
+		}
+		delete(distrosFlights, key)
+		probeCacheMu.Unlock()
+		close(fl.done)
+	}()
+
+	select {
+	case <-fl.done:
+		if fl.err != nil {
+			return nil, fl.err
+		}
+		return slices.Clone(fl.distros), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func ListRunningQuietCached(ctx context.Context, wslExe string, ttl time.Duration) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if ttl <= 0 {
+		ttl = DefaultCacheTTL
+	}
+	exe := normalizeWSLExeKey(wslExe)
+	key := strings.ToLower(exe)
+	now := time.Now()
+
+	probeCacheMu.Lock()
+	if ent, ok := runningCache[key]; ok && now.Sub(ent.at) < ttl {
+		out := slices.Clone(ent.names)
+		probeCacheMu.Unlock()
+		return out, nil
+	}
+	if fl, ok := runningFlights[key]; ok {
+		probeCacheMu.Unlock()
+		select {
+		case <-fl.done:
+			if fl.err != nil {
+				return nil, fl.err
+			}
+			return slices.Clone(fl.names), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	fl := &runningFlight{done: make(chan struct{})}
+	runningFlights[key] = fl
+	probeCacheMu.Unlock()
+
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		raw, err := RunHidden(probeCtx, exe, "--list", "--running", "--quiet")
+		cancel()
+		var parsed []string
+		if err == nil {
+			parsed = ParseListQuiet(raw)
+		}
+		probeCacheMu.Lock()
+		fl.names = parsed
+		fl.err = err
+		if err == nil {
+			runningCache[key] = runningCacheEntry{at: time.Now(), names: parsed}
+		}
+		delete(runningFlights, key)
+		probeCacheMu.Unlock()
+		close(fl.done)
+	}()
+
+	select {
+	case <-fl.done:
+		if fl.err != nil {
+			return nil, fl.err
+		}
+		return slices.Clone(fl.names), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 type DistroState string
 

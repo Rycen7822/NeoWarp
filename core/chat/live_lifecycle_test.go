@@ -6568,3 +6568,85 @@ func TestExternalTranscriptUpdatesContextUsageOnGetSessionAndLivePoll(t *testing
 		}
 	}
 }
+
+func TestStreamEvictionCleansCommittedMetaAndPreservesConcurrentDelta(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "evict.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;"} {
+		if _, err := db.Exec(p); err != nil {
+			t.Fatalf("exec %q: %v", p, err)
+		}
+	}
+	if _, err := migrations.Apply(db); err != nil {
+		t.Fatalf("migrations.Apply: %v", err)
+	}
+	svc, err := NewService(ServiceOptions{
+		DB:             db,
+		AttachmentsDir: filepath.Join(t.TempDir(), "att"),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+	if _, err := svc.CreateSession(ctx, CreateSessionRequest{
+		ID:           "s-evict",
+		WorkspaceDir: "/repo",
+		ProviderKind: "codex",
+		Epoch:        "ep-1",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	var (
+		mu             sync.Mutex
+		injected       bool
+		sawSecondChunk bool
+	)
+	svc.SubscribeWire("s-evict", "sub-1", func(ev chatjournal.WireEvent) bool {
+		for _, it := range ev.Items {
+			if it.ItemID == "item-0" {
+				mu.Lock()
+				doInject := !injected
+				if doInject {
+					injected = true
+				}
+				if strings.Contains(it.Text, "second") || (it.TextAppend != nil && strings.Contains(it.TextAppend.Text, "second")) {
+					sawSecondChunk = true
+				}
+				mu.Unlock()
+				if doInject {
+					_ = svc.PublishDelta(ctx, "s-evict", "ep-1", "item-0", chatjournal.ItemKindMessage, "assistant", "t-1", " second")
+				}
+			}
+		}
+		return true
+	})
+
+	for i := 0; i <= chatjournal.MaxCoalescedStreams+4; i++ {
+		id := fmt.Sprintf("item-%d", i)
+		if err := svc.PublishDelta(ctx, "s-evict", "ep-1", id, chatjournal.ItemKindMessage, "assistant", "t-1", "first"); err != nil {
+			t.Fatalf("PublishDelta(%s): %v", id, err)
+		}
+	}
+	svc.FlushStream("s-evict")
+
+	mu.Lock()
+	gotSecond := sawSecondChunk
+	mu.Unlock()
+	if !gotSecond {
+		t.Fatal("aborted eviction dropped meta for concurrently appended item-0")
+	}
+
+	st := svc.getOrCreateStream("s-evict", "ep-1")
+	st.mu.Lock()
+	_, hasEvicted := st.meta["item-1"]
+	st.mu.Unlock()
+	if hasEvicted {
+		t.Fatal("expected committed eviction to delete st.meta for item-1")
+	}
+}

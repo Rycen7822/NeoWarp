@@ -25,6 +25,7 @@ type DeltaSnapshot struct {
 type DeltaCoalescerOptions struct {
 	Emit               func(key string, snap DeltaSnapshot) bool
 	OnEvict            func(key string, snap DeltaSnapshot) bool
+	AfterEvict         func(key string)
 	Window             time.Duration
 	MaxRetainedBytes   int
 	MaxTotalBytes      int
@@ -57,6 +58,7 @@ type DeltaCoalescer struct {
 	mu          sync.Mutex
 	emit        func(key string, snap DeltaSnapshot) bool
 	onEvict     func(key string, snap DeltaSnapshot) bool
+	afterEvict  func(key string)
 	window      time.Duration
 	maxBytes    int
 	maxTotal    int
@@ -113,6 +115,7 @@ func NewDeltaCoalescer(opts DeltaCoalescerOptions) *DeltaCoalescer {
 	return &DeltaCoalescer{
 		emit:        emit,
 		onEvict:     onEvict,
+		afterEvict:  opts.AfterEvict,
 		window:      window,
 		maxBytes:    maxBytes,
 		maxTotal:    maxTotal,
@@ -257,13 +260,19 @@ func (c *DeltaCoalescer) Flush(key string) bool {
 // FlushAll cancels any pending coalescing timer and synchronously flushes every
 // dirty stream in FIFO key order.
 func (c *DeltaCoalescer) FlushAll() bool {
+	var keyBuf [8]string
+	keys := keyBuf[:0]
 	c.mu.Lock()
 	if c.cancelTimer != nil {
 		c.cancelTimer()
 		c.cancelTimer = nil
 	}
 	c.timerGen++
-	keys := append([]string(nil), c.order...)
+	for _, key := range c.order {
+		if st := c.streams[key]; st != nil && st.dirty {
+			keys = append(keys, key)
+		}
+	}
 	c.mu.Unlock()
 
 	if len(keys) == 0 {
@@ -392,6 +401,9 @@ func (c *DeltaCoalescer) evictIfFullLocked(incomingKey string) bool {
 			}
 		}
 		c.deleteLocked(oldest)
+		if c.afterEvict != nil {
+			c.afterEvict(oldest)
+		}
 	}
 	return true
 }

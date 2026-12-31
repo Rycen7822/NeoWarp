@@ -30,9 +30,20 @@ const (
 var (
 	kernel32DLL      = windows.NewLazySystemDLL("kernel32.dll")
 	procWaitNamedPip = kernel32DLL.NewProc("WaitNamedPipeW")
+
+	userSIDMu     sync.Mutex
+	cachedUserSID string
 )
 
 func CurrentUserSID() (string, error) {
+	userSIDMu.Lock()
+	if cachedUserSID != "" {
+		sid := cachedUserSID
+		userSIDMu.Unlock()
+		return sid, nil
+	}
+	userSIDMu.Unlock()
+
 	token, err := windows.OpenCurrentProcessToken()
 	if err != nil {
 		return "", fmt.Errorf("ipc: open current process token: %w", err)
@@ -46,7 +57,13 @@ func CurrentUserSID() (string, error) {
 	if tu == nil || tu.User.Sid == nil {
 		return "", errors.New("ipc: empty token user sid")
 	}
-	return tu.User.Sid.String(), nil
+	sid := tu.User.Sid.String()
+	userSIDMu.Lock()
+	if cachedUserSID == "" {
+		cachedUserSID = sid
+	}
+	userSIDMu.Unlock()
+	return sid, nil
 }
 
 // BuildOwnerOnlySDDL returns a protected DACL granting Generic All only to SYSTEM (SY) and userSID.

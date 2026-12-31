@@ -555,10 +555,9 @@ func (m *MirrorConn) pushFrame(fn FrameNotification) {
 			}
 		}
 		if m.asm.chunks[fn.ChunkIdx] == nil {
-			cp := append([]byte(nil), fn.Payload...)
-			m.asm.chunks[fn.ChunkIdx] = cp
+			m.asm.chunks[fn.ChunkIdx] = fn.Payload
 			m.asm.got++
-			m.asm.bytes += len(cp)
+			m.asm.bytes += len(fn.Payload)
 		}
 		if m.asm.got < m.asm.total {
 			m.frameMu.Unlock()

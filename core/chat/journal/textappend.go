@@ -125,9 +125,24 @@ func (s *textAppendState) remove(itemID string) {
 }
 
 func (s *textAppendState) note(item WireItem) {
-	s.remove(item.ItemID)
 	text, ok := growingWireText(item, s.caps)
 	if !ok || wireItemFinished(item) {
+		s.remove(item.ItemID)
+		return
+	}
+	if entry, exists := s.bases[item.ItemID]; exists {
+		entry.text = text
+		entry.turnID = item.TurnItemID
+		entry.released = false
+		if n := len(s.order); n > 0 && s.order[n-1] != item.ItemID {
+			for i := n - 2; i >= 0; i-- {
+				if s.order[i] == item.ItemID {
+					copy(s.order[i:], s.order[i+1:])
+					s.order[n-1] = item.ItemID
+					break
+				}
+			}
+		}
 		return
 	}
 	s.bases[item.ItemID] = &baseEntry{
@@ -137,7 +152,9 @@ func (s *textAppendState) note(item WireItem) {
 	s.order = append(s.order, item.ItemID)
 	for len(s.order) > s.limit() {
 		oldest := s.order[0]
-		s.order = s.order[1:]
+		copy(s.order, s.order[1:])
+		s.order[len(s.order)-1] = ""
+		s.order = s.order[:len(s.order)-1]
 		delete(s.bases, oldest)
 	}
 }
@@ -245,7 +262,7 @@ func (e *TextAppendEncoder) Encode(ev WireEvent) WireEvent {
 	e.state.syncBatchFrame(ev)
 	out := ev
 	out.Items = make([]WireItem, len(ev.Items))
-	endedTurns := make(map[string]struct{})
+	var endedTurns map[string]struct{}
 	for i, item := range ev.Items {
 		wire := item
 		if base, ok := e.state.baseFor(item.ItemID); ok {
@@ -261,6 +278,9 @@ func (e *TextAppendEncoder) Encode(ev WireEvent) WireEvent {
 		out.Items[i] = wire
 		e.state.note(item)
 		if item.Kind == ItemKindTurn && item.LifecycleState != "running" {
+			if endedTurns == nil {
+				endedTurns = make(map[string]struct{}, 1)
+			}
 			endedTurns[item.ItemID] = struct{}{}
 		}
 	}

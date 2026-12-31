@@ -35,6 +35,8 @@ const (
 	GlobalRateLimitQPS = 30.0
 
 	defaultChatElementID = "chat_body"
+	maxTrackedCards      = 512
+	evictTrackedCardsTo  = 384
 )
 
 // ExternalRef is persisted opaquely by the host in channel_surfaces.external_ref_json.
@@ -87,6 +89,11 @@ type CardKitConfig struct {
 	GlobalQPS  float64
 }
 
+type cardLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // CardKitService manages CardKit v1 card lifecycle, monotonic sequence state, and rate limiting.
 type CardKitService struct {
 	cfg    CardKitConfig
@@ -97,8 +104,9 @@ type CardKitService struct {
 	globalLimiter *tokenBucket
 	mu            sync.Mutex
 	cardLimiters  map[string]*tokenBucket
-	cardLocks     map[string]*sync.Mutex
+	cardLocks     map[string]*cardLockEntry
 	seqHighWater  map[string]int32
+	cardLastUsed  map[string]time.Time
 }
 
 // NewCardKitService initializes a CardKitService backed by oapi-sdk-go/v3.
@@ -147,8 +155,9 @@ func NewCardKitService(cfg CardKitConfig) (*CardKitService, error) {
 		sleep:         sleepFn,
 		globalLimiter: newTokenBucket(globalQPS, globalQPS, nowFn, sleepFn),
 		cardLimiters:  make(map[string]*tokenBucket),
-		cardLocks:     make(map[string]*sync.Mutex),
+		cardLocks:     make(map[string]*cardLockEntry),
 		seqHighWater:  make(map[string]int32),
+		cardLastUsed:  make(map[string]time.Time),
 	}, nil
 }
 
@@ -317,9 +326,8 @@ func (s *CardKitService) UpdateSurfaceCard(
 		return rolled, true, err
 	}
 
-	cardMu := s.lockForCard(ref.CardID)
-	cardMu.Lock()
-	defer cardMu.Unlock()
+	releaseCardLock := s.acquireCardLock(ref.CardID)
+	defer releaseCardLock()
 
 	if err := s.waitRate(ctx, ref.CardID); err != nil {
 		return ref, false, err
@@ -595,9 +603,8 @@ func (s *CardKitService) withCardSequence(
 	op string,
 	fn func(seq int) (bool, int, string, error),
 ) (ExternalRef, error) {
-	cardMu := s.lockForCard(ref.CardID)
-	cardMu.Lock()
-	defer cardMu.Unlock()
+	releaseCardLock := s.acquireCardLock(ref.CardID)
+	defer releaseCardLock()
 
 	if err := s.waitRate(ctx, ref.CardID); err != nil {
 		return ref, err
@@ -690,6 +697,47 @@ func (s *CardKitService) shouldDowngradeStreaming(ref ExternalRef) bool {
 	return ok && elapsed >= ChatStreamingDowngradeAge
 }
 
+func (s *CardKitService) touchCardLocked(cardID string) {
+	if cardID == "" {
+		return
+	}
+	s.cardLastUsed[cardID] = s.now()
+	if len(s.cardLastUsed) <= maxTrackedCards {
+		return
+	}
+	type cardAge struct {
+		id string
+		at time.Time
+	}
+	ages := make([]cardAge, 0, len(s.cardLastUsed))
+	for id, at := range s.cardLastUsed {
+		if id == cardID {
+			continue
+		}
+		ages = append(ages, cardAge{id: id, at: at})
+	}
+	for len(s.cardLastUsed) > evictTrackedCardsTo && len(ages) > 0 {
+		oldestIdx := 0
+		for i := 1; i < len(ages); i++ {
+			if ages[i].at.Before(ages[oldestIdx].at) {
+				oldestIdx = i
+			}
+		}
+		cand := ages[oldestIdx].id
+		ages[oldestIdx] = ages[len(ages)-1]
+		ages = ages[:len(ages)-1]
+		if e, hasLock := s.cardLocks[cand]; hasLock {
+			if e.refs > 0 {
+				continue
+			}
+			delete(s.cardLocks, cand)
+		}
+		delete(s.cardLimiters, cand)
+		delete(s.seqHighWater, cand)
+		delete(s.cardLastUsed, cand)
+	}
+}
+
 func (s *CardKitService) nextSequence(ref *ExternalRef) (int32, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -703,24 +751,35 @@ func (s *CardKitService) nextSequence(ref *ExternalRef) (int32, error) {
 	next := cur + 1
 	ref.Sequence = next
 	s.seqHighWater[ref.CardID] = next
+	s.touchCardLocked(ref.CardID)
 	return next, nil
 }
 
 func (s *CardKitService) recordHighWater(cardID string, seq int32) {
 	s.mu.Lock()
 	s.seqHighWater[cardID] = seq
+	s.touchCardLocked(cardID)
 	s.mu.Unlock()
 }
 
-func (s *CardKitService) lockForCard(cardID string) *sync.Mutex {
+func (s *CardKitService) acquireCardLock(cardID string) func() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	m, ok := s.cardLocks[cardID]
+	e, ok := s.cardLocks[cardID]
 	if !ok {
-		m = &sync.Mutex{}
-		s.cardLocks[cardID] = m
+		e = &cardLockEntry{}
+		s.cardLocks[cardID] = e
 	}
-	return m
+	e.refs++
+	s.touchCardLocked(cardID)
+	s.mu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		s.mu.Lock()
+		e.refs--
+		s.mu.Unlock()
+	}
 }
 
 func (s *CardKitService) waitRate(ctx context.Context, cardID string) error {
@@ -736,6 +795,7 @@ func (s *CardKitService) waitRate(ctx context.Context, cardID string) error {
 		lim = newTokenBucket(s.cfg.PerCardQPS, s.cfg.PerCardQPS, s.now, s.sleep)
 		s.cardLimiters[cardID] = lim
 	}
+	s.touchCardLocked(cardID)
 	s.mu.Unlock()
 	return lim.Wait(ctx)
 }

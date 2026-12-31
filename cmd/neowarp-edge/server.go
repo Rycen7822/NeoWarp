@@ -1579,11 +1579,11 @@ func edgeIsWSLDistroRunning(ctx context.Context, distro string) bool {
 	if runtime.GOOS != "windows" || strings.TrimSpace(distro) == "" {
 		return false
 	}
-	raw, err := wslprobe.RunHidden(ctx, "wsl.exe", "--list", "--verbose")
+	rows, err := wslprobe.ListDistrosCached(ctx, "wsl.exe", wslprobe.DefaultCacheTTL)
 	if err != nil {
 		return false
 	}
-	for _, row := range wslprobe.ParseListVerbose(raw) {
+	for _, row := range rows {
 		if strings.EqualFold(row.Name, distro) {
 			return row.State == wslprobe.DistroRunning
 		}
@@ -1592,12 +1592,12 @@ func edgeIsWSLDistroRunning(ctx context.Context, distro string) bool {
 }
 
 func edgeListWSLEnvironments(ctx context.Context, now string) ([]rpcv1.Environment, error) {
-	raw, err := wslprobe.RunHidden(ctx, "wsl.exe", "--list", "--verbose")
+	rows, err := wslprobe.ListDistrosCached(ctx, "wsl.exe", wslprobe.DefaultCacheTTL)
 	if err != nil {
 		return nil, err
 	}
 	var out []rpcv1.Environment
-	for _, row := range wslprobe.ParseListVerbose(raw) {
+	for _, row := range rows {
 		lower := strings.ToLower(row.Name)
 		if row.Version != "2" || lower == "docker-desktop" || strings.HasPrefix(lower, "docker-desktop-") {
 			continue

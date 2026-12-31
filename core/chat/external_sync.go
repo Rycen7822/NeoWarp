@@ -218,9 +218,9 @@ func (s *Service) hasWireSubscribers(sessionID string) bool {
 	if s == nil {
 		return false
 	}
-	s.streamMu.Lock()
+	s.streamMu.RLock()
 	st := s.streams[sessionID]
-	s.streamMu.Unlock()
+	s.streamMu.RUnlock()
 	if st == nil {
 		return false
 	}

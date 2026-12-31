@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,12 @@ const (
 var peerWriteBufPool = sync.Pool{
 	New: func() any {
 		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
+}
+
+var callResultChanPool = sync.Pool{
+	New: func() any {
+		return make(chan callResult, 1)
 	},
 }
 
@@ -149,15 +156,16 @@ type Peer struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	cond    *sync.Cond
-	started bool
-	paused  bool
-	closed  bool
-	pending map[string]chan callResult
-	readErr error
-	done    chan struct{}
-	reqWG   sync.WaitGroup
+	mu         sync.Mutex
+	cond       *sync.Cond
+	started    bool
+	paused     bool
+	closed     bool
+	pendingInt map[int64]chan callResult
+	pending    map[string]chan callResult
+	readErr    error
+	done       chan struct{}
+	reqWG      sync.WaitGroup
 }
 
 // NewPeerPaused constructs a Peer without launching its read loop until Start
@@ -171,14 +179,15 @@ func NewPeerPaused(r io.Reader, w io.Writer, closer io.Closer, cfg Config) *Peer
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Peer{
-		cfg:     cfg,
-		r:       r,
-		w:       w,
-		closer:  closer,
-		ctx:     ctx,
-		cancel:  cancel,
-		pending: make(map[string]chan callResult),
-		done:    make(chan struct{}),
+		cfg:        cfg,
+		r:          r,
+		w:          w,
+		closer:     closer,
+		ctx:        ctx,
+		cancel:     cancel,
+		pendingInt: make(map[int64]chan callResult),
+		pending:    make(map[string]chan callResult),
+		done:       make(chan struct{}),
 	}
 	p.cond = sync.NewCond(&p.mu)
 	return p
@@ -309,15 +318,15 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		return err
 	}
 	id := p.nextID.Add(1)
-	idKey := strconv.FormatInt(id, 10)
-	ch := make(chan callResult, 1)
+	ch := callResultChanPool.Get().(chan callResult)
 
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		callResultChanPool.Put(ch)
 		return ErrPeerClosed
 	}
-	p.pending[idKey] = ch
+	p.pendingInt[id] = ch
 	p.mu.Unlock()
 
 	ver := p.jsonrpcVersion()
@@ -328,7 +337,7 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		msg = rpcCallWithParams{JSONRPC: ver, ID: id, Method: method, Params: params}
 	}
 	if err := p.SendRaw(msg); err != nil {
-		p.removePending(idKey)
+		p.removePendingInt(id)
 		return err
 	}
 
@@ -337,9 +346,10 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		if !ok {
 			return p.closedError()
 		}
+		callResultChanPool.Put(ch)
 		return decodeCallResult(method, res, out)
 	case <-ctx.Done():
-		p.removePending(idKey)
+		p.removePendingInt(id)
 		if p.cfg.OnCallTimeout != nil {
 			p.cfg.OnCallTimeout(id, method)
 		}
@@ -348,6 +358,7 @@ func (p *Peer) Call(ctx context.Context, method string, params any, out any) err
 		select {
 		case res, ok := <-ch:
 			if ok {
+				callResultChanPool.Put(ch)
 				return decodeCallResult(method, res, out)
 			}
 		default:
@@ -376,6 +387,10 @@ func (p *Peer) Close() error {
 	notStarted := !p.started
 	if notStarted {
 		p.started = true
+		for k, ch := range p.pendingInt {
+			close(ch)
+			delete(p.pendingInt, k)
+		}
 		for k, ch := range p.pending {
 			close(ch)
 			delete(p.pending, k)
@@ -398,9 +413,9 @@ func (p *Peer) Close() error {
 	return closeErr
 }
 
-func (p *Peer) removePending(idKey string) {
+func (p *Peer) removePendingInt(id int64) {
 	p.mu.Lock()
-	delete(p.pending, idKey)
+	delete(p.pendingInt, id)
 	p.mu.Unlock()
 }
 
@@ -433,6 +448,10 @@ func (p *Peer) readLoop() {
 		p.paused = false
 		if termErr != nil && !errors.Is(termErr, io.EOF) {
 			p.readErr = termErr
+		}
+		for k, ch := range p.pendingInt {
+			close(ch)
+			delete(p.pendingInt, k)
 		}
 		for k, ch := range p.pending {
 			close(ch)
@@ -498,14 +517,47 @@ func (p *Peer) dispatchLine(line []byte) {
 	if !hasID {
 		return
 	}
-	idKey := normalizeIDKey(env.ID)
-	p.mu.Lock()
-	ch := p.pending[idKey]
-	delete(p.pending, idKey)
-	p.mu.Unlock()
+	var ch chan callResult
+	if intID, ok := parseRawIntID(env.ID); ok {
+		p.mu.Lock()
+		ch = p.pendingInt[intID]
+		if ch != nil {
+			delete(p.pendingInt, intID)
+		}
+		p.mu.Unlock()
+	}
+	if ch == nil {
+		idKey := normalizeIDKey(env.ID)
+		p.mu.Lock()
+		ch = p.pending[idKey]
+		delete(p.pending, idKey)
+		p.mu.Unlock()
+	}
 	if ch != nil {
 		ch <- callResult{result: env.Result, err: env.Error}
 	}
+}
+
+func parseRawIntID(raw json.RawMessage) (int64, bool) {
+	b := bytes.TrimSpace(raw)
+	if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' {
+		b = b[1 : len(b)-1]
+	}
+	if len(b) == 0 || (len(b) > 1 && b[0] == '0') {
+		return 0, false
+	}
+	var v int64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := int64(c - '0')
+		if v > (math.MaxInt64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
 }
 
 func (p *Peer) dispatchInboundRequest(rawID json.RawMessage, method string, params json.RawMessage) {

@@ -30,6 +30,8 @@ type streamItemMeta struct {
 	payloadJSON       string
 	createdAt         string
 	metaDirty         bool
+	protected         bool
+	metaSeq           uint64
 }
 
 type wireSubscriber struct {
@@ -45,6 +47,8 @@ type sessionStream struct {
 	epoch           string
 	meta            map[string]streamItemMeta
 	lastEmittedText map[string]string
+	lastEmittedSeq  map[string]uint64
+	metaSeq         uint64
 	encoder         *chatjournal.TextAppendEncoder
 	subscribers     map[string]*wireSubscriber
 	coalescer       *chatjournal.DeltaCoalescer
@@ -67,6 +71,21 @@ func (s *Service) getOrCreateStream(sessionID, epoch string) *sessionStream {
 func (s *Service) getOrCreateStreamChecked(
 	sessionID, epoch string, checkOpen, checkClearGen bool, expectedClearGen uint64,
 ) *sessionStream {
+	if !checkOpen && !checkClearGen {
+		s.streamMu.RLock()
+		st, ok := s.streams[sessionID]
+		s.streamMu.RUnlock()
+		if ok {
+			if epoch != "" {
+				st.mu.Lock()
+				if st.epoch != epoch {
+					st.epoch = epoch
+				}
+				st.mu.Unlock()
+			}
+			return st
+		}
+	}
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
 	if checkOpen && s.isSessionClosed(sessionID) {
@@ -78,7 +97,9 @@ func (s *Service) getOrCreateStreamChecked(
 	if st, ok := s.streams[sessionID]; ok {
 		if epoch != "" {
 			st.mu.Lock()
-			st.epoch = epoch
+			if st.epoch != epoch {
+				st.epoch = epoch
+			}
 			st.mu.Unlock()
 		}
 		return st
@@ -88,9 +109,76 @@ func (s *Service) getOrCreateStreamChecked(
 		epoch:           epoch,
 		meta:            make(map[string]streamItemMeta),
 		lastEmittedText: make(map[string]string),
+		lastEmittedSeq:  make(map[string]uint64),
 		encoder:         newDefaultTextAppendEncoder(),
 		subscribers:     make(map[string]*wireSubscriber),
 		protected:       make(map[string]struct{}),
+	}
+	emitFn := func(itemID string, snap chatjournal.DeltaSnapshot) bool {
+		st.emitMu.Lock()
+		defer st.emitMu.Unlock()
+		st.mu.Lock()
+		meta, ok := st.meta[itemID]
+		curEpoch := st.epoch
+		if !ok || meta.kind == "" {
+			st.mu.Unlock()
+			return true
+		}
+		st.lastEmittedSeq[itemID] = meta.metaSeq
+		if meta.kind != chatjournal.ItemKindToolCall && strings.TrimSpace(snap.Text) == "" {
+			st.mu.Unlock()
+			return true
+		}
+		if prev, emittedBefore := st.lastEmittedText[itemID]; emittedBefore && prev == snap.Text && !meta.metaDirty {
+			st.mu.Unlock()
+			return true
+		}
+		st.lastEmittedText[itemID] = snap.Text
+		if meta.metaDirty {
+			meta.metaDirty = false
+			st.meta[itemID] = meta
+		}
+		st.mu.Unlock()
+
+		wire := chatjournal.WireItem{
+			ItemID:            itemID,
+			Kind:              meta.kind,
+			Role:              meta.role,
+			ProducerAgentID:   meta.producerAgentID,
+			ProducerParentRef: meta.producerParentRef,
+			TurnItemID:        meta.turnItemID,
+			LifecycleState:    "running",
+		}
+		if wire.Kind == chatjournal.ItemKindToolCall {
+			if meta.lifecycle != "" {
+				wire.LifecycleState = meta.lifecycle
+			}
+			wire.Text = meta.toolName
+			wire.OutputHead = snap.Text
+			wire.ToolName = meta.toolName
+			wire.RawInput = bytes.Clone(meta.rawInput)
+			wire.FilePath = meta.filePath
+			wire.DiffPatch = meta.diffPatch
+			wire.Added = meta.added
+			wire.Removed = meta.removed
+			if meta.exitCode != nil {
+				code := *meta.exitCode
+				wire.ExitCode = &code
+			}
+			wire.IsError = meta.isError
+			wire.PayloadJSON = meta.payloadJSON
+			wire.CreatedAt = meta.createdAt
+		} else {
+			wire.Text = snap.Text
+		}
+		s.emitStreamEventLocked(st, chatjournal.WireEvent{
+			Type:           chatjournal.WireEventBatch,
+			Epoch:          curEpoch,
+			Items:          []chatjournal.WireItem{wire},
+			TurnRunning:    true,
+			PendingPrompts: s.pendingPromptCount(st.sessionID),
+		})
+		return true
 	}
 	st.coalescer = chatjournal.NewDeltaCoalescer(chatjournal.DeltaCoalescerOptions{
 		Window: chatjournal.DefaultCoalesceWindow,
@@ -100,70 +188,15 @@ func (s *Service) getOrCreateStreamChecked(
 			st.protectedMu.Unlock()
 			return ok
 		},
-		Emit: func(itemID string, snap chatjournal.DeltaSnapshot) bool {
-			st.emitMu.Lock()
-			defer st.emitMu.Unlock()
+		Emit: emitFn,
+		AfterEvict: func(itemID string) {
 			st.mu.Lock()
-			meta, ok := st.meta[itemID]
-			curEpoch := st.epoch
-			if !ok || meta.kind == "" {
-				st.mu.Unlock()
-				return true
-			}
-			if meta.kind != chatjournal.ItemKindToolCall && strings.TrimSpace(snap.Text) == "" {
-				st.mu.Unlock()
-				return true
-			}
-			if prev, emittedBefore := st.lastEmittedText[itemID]; emittedBefore && prev == snap.Text && !meta.metaDirty {
-				st.mu.Unlock()
-				return true
-			}
-			st.lastEmittedText[itemID] = snap.Text
-			if meta.metaDirty {
-				meta.metaDirty = false
-				st.meta[itemID] = meta
+			if meta, ok := st.meta[itemID]; ok && meta.metaSeq == st.lastEmittedSeq[itemID] {
+				delete(st.meta, itemID)
+				delete(st.lastEmittedText, itemID)
+				delete(st.lastEmittedSeq, itemID)
 			}
 			st.mu.Unlock()
-
-			wire := chatjournal.WireItem{
-				ItemID:            itemID,
-				Kind:              meta.kind,
-				Role:              meta.role,
-				ProducerAgentID:   meta.producerAgentID,
-				ProducerParentRef: meta.producerParentRef,
-				TurnItemID:        meta.turnItemID,
-				LifecycleState:    "running",
-			}
-			if wire.Kind == chatjournal.ItemKindToolCall {
-				if meta.lifecycle != "" {
-					wire.LifecycleState = meta.lifecycle
-				}
-				wire.Text = meta.toolName
-				wire.OutputHead = snap.Text
-				wire.ToolName = meta.toolName
-				wire.RawInput = bytes.Clone(meta.rawInput)
-				wire.FilePath = meta.filePath
-				wire.DiffPatch = meta.diffPatch
-				wire.Added = meta.added
-				wire.Removed = meta.removed
-				if meta.exitCode != nil {
-					code := *meta.exitCode
-					wire.ExitCode = &code
-				}
-				wire.IsError = meta.isError
-				wire.PayloadJSON = meta.payloadJSON
-				wire.CreatedAt = meta.createdAt
-			} else {
-				wire.Text = snap.Text
-			}
-			s.emitStreamEventLocked(st, chatjournal.WireEvent{
-				Type:           chatjournal.WireEventBatch,
-				Epoch:          curEpoch,
-				Items:          []chatjournal.WireItem{wire},
-				TurnRunning:    true,
-				PendingPrompts: s.pendingPromptCount(st.sessionID),
-			})
-			return true
 		},
 	})
 	s.streams[sessionID] = st
@@ -282,9 +315,9 @@ func (s *Service) UnsubscribeWire(sessionID, subscriberID string) {
 	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(subscriberID) == "" {
 		return
 	}
-	s.streamMu.Lock()
+	s.streamMu.RLock()
 	st := s.streams[sessionID]
-	s.streamMu.Unlock()
+	s.streamMu.RUnlock()
 	if st == nil {
 		return
 	}
@@ -305,35 +338,7 @@ func (s *Service) PublishDelta(
 	kind chatjournal.ItemKind,
 	role, turnItemID, delta string,
 ) error {
-	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
-		return fmt.Errorf("%w: session_id and item_id are required", ErrInvalidArgument)
-	}
-	var err error
-	if epoch, err = s.resolveEpoch(ctx, sessionID, epoch); err != nil {
-		return err
-	}
-	if kind == "" {
-		kind = chatjournal.ItemKindMessage
-	}
-	if kind == chatjournal.ItemKindMessage && role == "" {
-		role = "assistant"
-	}
-	stream := s.getOrCreateStream(sessionID, epoch)
-	stream.mu.Lock()
-	stream.epoch = epoch
-	prev := stream.meta[itemID]
-	prev.kind = kind
-	prev.role = role
-	prev.turnItemID = turnItemID
-	stream.meta[itemID] = prev
-	stream.mu.Unlock()
-	if !stream.coalescer.Append(itemID, delta) {
-		return ErrStreamBackpressure
-	}
-	return nil
+	return s.publishStreamText(ctx, sessionID, epoch, itemID, kind, role, turnItemID, delta, false, false)
 }
 
 // PublishReplace replaces buffered streaming text for a chat item (e.g. rolling-tail
@@ -343,6 +348,16 @@ func (s *Service) PublishReplace(
 	sessionID, epoch, itemID string,
 	kind chatjournal.ItemKind,
 	role, turnItemID, text string,
+) error {
+	return s.publishStreamText(ctx, sessionID, epoch, itemID, kind, role, turnItemID, text, false, true)
+}
+
+func (s *Service) publishStreamText(
+	ctx context.Context,
+	sessionID, epoch, itemID string,
+	kind chatjournal.ItemKind,
+	role, turnItemID, text string,
+	protect, replace bool,
 ) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
@@ -360,16 +375,38 @@ func (s *Service) PublishReplace(
 	if kind == chatjournal.ItemKindMessage && role == "" {
 		role = "assistant"
 	}
-	stream := s.getOrCreateStream(sessionID, epoch)
+	stream := s.getOrCreateStream(sessionID, "")
+	needProtect := false
 	stream.mu.Lock()
-	stream.epoch = epoch
-	prev := stream.meta[itemID]
-	prev.kind = kind
-	prev.role = role
-	prev.turnItemID = turnItemID
+	if stream.epoch != epoch {
+		stream.epoch = epoch
+	}
+	prev, exists := stream.meta[itemID]
+	stream.metaSeq++
+	if !exists || prev.kind != kind || prev.role != role || prev.turnItemID != turnItemID || (protect && !prev.protected) {
+		prev.kind = kind
+		prev.role = role
+		prev.turnItemID = turnItemID
+		if protect && !prev.protected {
+			prev.protected = true
+			needProtect = true
+		}
+	}
+	prev.metaSeq = stream.metaSeq
 	stream.meta[itemID] = prev
 	stream.mu.Unlock()
-	if !stream.coalescer.Replace(itemID, text) {
+	if needProtect {
+		stream.protectedMu.Lock()
+		stream.protected[itemID] = struct{}{}
+		stream.protectedMu.Unlock()
+	}
+	if replace {
+		if !stream.coalescer.Replace(itemID, text) {
+			return ErrStreamBackpressure
+		}
+		return nil
+	}
+	if !stream.coalescer.Append(itemID, text) {
 		return ErrStreamBackpressure
 	}
 	return nil
@@ -442,6 +479,8 @@ func (s *Service) setStreamToolMeta(sessionID, epoch, itemID string, next stream
 	if next.metaDirty {
 		meta.metaDirty = true
 	}
+	stream.metaSeq++
+	meta.metaSeq = stream.metaSeq
 	stream.meta[itemID] = meta
 	stream.mu.Unlock()
 }
@@ -450,9 +489,9 @@ func (s *Service) updateStreamTurnID(sessionID, turnItemID string, itemIDs ...st
 	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnItemID) == "" || len(itemIDs) == 0 {
 		return
 	}
-	s.streamMu.Lock()
+	s.streamMu.RLock()
 	st := s.streams[sessionID]
-	s.streamMu.Unlock()
+	s.streamMu.RUnlock()
 	if st == nil {
 		return
 	}
@@ -471,9 +510,9 @@ func (s *Service) FlushStream(sessionID string) {
 	if s == nil {
 		return
 	}
-	s.streamMu.Lock()
+	s.streamMu.RLock()
 	st := s.streams[sessionID]
-	s.streamMu.Unlock()
+	s.streamMu.RUnlock()
 	if st != nil {
 		st.coalescer.FlushAll()
 	}
@@ -482,9 +521,9 @@ func (s *Service) FlushStream(sessionID string) {
 // ResetStreamEncoder resets incremental text-append state for sessionID so
 // newly attached subscribers receive a full baseline snapshot before suffixes.
 func (s *Service) ResetStreamEncoder(sessionID string) {
-	s.streamMu.Lock()
+	s.streamMu.RLock()
 	st := s.streams[sessionID]
-	s.streamMu.Unlock()
+	s.streamMu.RUnlock()
 	if st == nil {
 		return
 	}
@@ -500,9 +539,9 @@ func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
 	if s == nil || len(itemIDs) == 0 {
 		return
 	}
-	s.streamMu.Lock()
+	s.streamMu.RLock()
 	st := s.streams[sessionID]
-	s.streamMu.Unlock()
+	s.streamMu.RUnlock()
 	if st == nil {
 		return
 	}
@@ -518,6 +557,7 @@ func (s *Service) forgetStreamItems(sessionID string, itemIDs ...string) {
 		st.mu.Lock()
 		delete(st.meta, id)
 		delete(st.lastEmittedText, id)
+		delete(st.lastEmittedSeq, id)
 		st.mu.Unlock()
 		st.emitMu.Unlock()
 	}

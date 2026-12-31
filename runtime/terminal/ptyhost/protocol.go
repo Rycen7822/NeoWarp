@@ -2,6 +2,7 @@ package ptyhost
 
 import (
 	"encoding/binary"
+	"sync"
 
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
@@ -269,16 +270,72 @@ func clampUint16(v int) uint16 {
 	return uint16(v)
 }
 
-func encodeBinaryFrameV2(
+const maxPooledBinaryFrameCap = 64 << 10
+
+type pooledBinaryFrame struct {
+	buf []byte
+}
+
+func (f *pooledBinaryFrame) Release() {
+	if f == nil {
+		return
+	}
+	if cap(f.buf) <= maxPooledBinaryFrameCap {
+		f.buf = f.buf[:0]
+		binaryFrameV2Pool.Put(f)
+	}
+}
+
+var binaryFrameV2Pool sync.Pool
+
+func encodeBinaryFrameV2Pooled(
 	sessionID string,
 	epoch, seq uint64,
 	kind uint8,
 	cols, rows, chunkIdx, chunkCnt int,
 	payload []byte,
-) []byte {
+) ([]byte, interface{ Release() }) {
 	sidLen := len(sessionID)
 	bodyLen := binaryFrameV2FixedLen + sidLen + len(payload)
-	buf := make([]byte, ipc.BinaryFrameHeaderSize+bodyLen)
+	totalLen := ipc.BinaryFrameHeaderSize + bodyLen
+	var (
+		pf  *pooledBinaryFrame
+		buf []byte
+	)
+	if totalLen <= maxPooledBinaryFrameCap {
+		if v := binaryFrameV2Pool.Get(); v != nil {
+			pf = v.(*pooledBinaryFrame)
+			if cap(pf.buf) >= totalLen {
+				buf = pf.buf[:totalLen]
+			}
+		}
+		if buf == nil {
+			buf = make([]byte, totalLen)
+			if pf == nil {
+				pf = &pooledBinaryFrame{}
+			}
+		}
+		pf.buf = buf
+	} else {
+		buf = make([]byte, totalLen)
+	}
+	fillBinaryFrameV2(buf, sessionID, epoch, seq, kind, cols, rows, chunkIdx, chunkCnt, payload)
+	if pf == nil {
+		return buf, nil
+	}
+	return buf, pf
+}
+
+func fillBinaryFrameV2(
+	buf []byte,
+	sessionID string,
+	epoch, seq uint64,
+	kind uint8,
+	cols, rows, chunkIdx, chunkCnt int,
+	payload []byte,
+) {
+	sidLen := len(sessionID)
+	bodyLen := binaryFrameV2FixedLen + sidLen + len(payload)
 	ipc.WriteBinaryFrameHeader(buf[:ipc.BinaryFrameHeaderSize], bodyLen)
 	b := buf[ipc.BinaryFrameHeaderSize:]
 	b[0] = binaryFrameV2Tag
@@ -292,6 +349,19 @@ func encodeBinaryFrameV2(
 	binary.BigEndian.PutUint16(b[26:28], clampUint16(sidLen))
 	copy(b[binaryFrameV2FixedLen:binaryFrameV2FixedLen+sidLen], sessionID)
 	copy(b[binaryFrameV2FixedLen+sidLen:], payload)
+}
+
+func encodeBinaryFrameV2(
+	sessionID string,
+	epoch, seq uint64,
+	kind uint8,
+	cols, rows, chunkIdx, chunkCnt int,
+	payload []byte,
+) []byte {
+	sidLen := len(sessionID)
+	bodyLen := binaryFrameV2FixedLen + sidLen + len(payload)
+	buf := make([]byte, ipc.BinaryFrameHeaderSize+bodyLen)
+	fillBinaryFrameV2(buf, sessionID, epoch, seq, kind, cols, rows, chunkIdx, chunkCnt, payload)
 	return buf
 }
 

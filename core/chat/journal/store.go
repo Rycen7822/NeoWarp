@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -585,21 +586,60 @@ func CompressOutputBlob(text string) []byte {
 	return buf.Bytes()
 }
 
+type pooledGunzip struct {
+	br bytes.Reader
+	gr *gzip.Reader
+}
+
+var outputBlobGunzipPool sync.Pool
+
+const maxDecompressPreallocHint = 16 << 20
+
 // DecompressOutputBlob transparently gunzips gzip-encoded output_blob payloads, returning raw bytes otherwise.
 func DecompressOutputBlob(blob []byte) ([]byte, bool) {
 	if len(blob) < 2 || blob[0] != 0x1f || blob[1] != 0x8b {
 		return blob, false
 	}
-	gr, err := gzip.NewReader(bytes.NewReader(blob))
+	var pg *pooledGunzip
+	if v := outputBlobGunzipPool.Get(); v != nil {
+		pg = v.(*pooledGunzip)
+	} else {
+		pg = &pooledGunzip{}
+	}
+	pg.br.Reset(blob)
+	var err error
+	if pg.gr == nil {
+		pg.gr, err = gzip.NewReader(&pg.br)
+	} else {
+		err = pg.gr.Reset(&pg.br)
+	}
 	if err != nil {
+		pg.br.Reset(nil)
+		outputBlobGunzipPool.Put(pg)
 		return blob, false
 	}
-	defer gr.Close()
-	decoded, err := io.ReadAll(gr)
-	if err != nil {
+	hint := len(blob) * 3
+	if len(blob) >= 18 {
+		isize := int(binary.LittleEndian.Uint32(blob[len(blob)-4:]))
+		if isize > hint && isize <= maxDecompressPreallocHint {
+			hint = isize
+		}
+	}
+	if hint < 512 {
+		hint = 512
+	}
+	if hint > maxDecompressPreallocHint {
+		hint = maxDecompressPreallocHint
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, hint))
+	_, copyErr := io.Copy(buf, pg.gr)
+	closeErr := pg.gr.Close()
+	pg.br.Reset(nil)
+	outputBlobGunzipPool.Put(pg)
+	if copyErr != nil || closeErr != nil {
 		return blob, false
 	}
-	return decoded, true
+	return buf.Bytes(), true
 }
 
 // ReadItemOutputBlob reads an item's output_blob and transparently gunzips compressed payloads.
@@ -1159,24 +1199,6 @@ func querySubagentRoster(
 	return roster, firstSeqByGroup, nil
 }
 
-func sortItemsAsc(items []Item) {
-	slices.SortFunc(items, func(a, b Item) int {
-		if a.Sequence != b.Sequence {
-			if a.Sequence < b.Sequence {
-				return -1
-			}
-			return 1
-		}
-		if a.Ordinal != b.Ordinal {
-			if a.Ordinal < b.Ordinal {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.ItemID, b.ItemID)
-	})
-}
-
 func queryPaginatedWindow(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -1251,7 +1273,7 @@ func queryPaginatedWindow(
 		commitGroup()
 	}
 
-	sortItemsAsc(keptRev)
+	slices.Reverse(keptRev)
 	return keptRev, totalBytes, hasMore, nil
 }
 
@@ -1349,7 +1371,6 @@ func querySequenceRange(
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sortItemsAsc(out)
 	return out, nil
 }
 

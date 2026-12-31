@@ -409,6 +409,9 @@ func ensurePerfIndexes(ctx context.Context, writer *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_chat_items_user_outline
 			ON chat_items (session_id, epoch, sequence, ordinal, item_id)
 			WHERE kind = 'message' AND role = 'user';`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_items_turn_latest
+			ON chat_items (session_id, epoch, sequence DESC, ordinal DESC, item_id DESC)
+			WHERE kind = 'turn';`,
 		`CREATE INDEX IF NOT EXISTS idx_chat_sessions_open_updated
 			ON chat_sessions (closed_at, updated_at DESC, id);`,
 	}

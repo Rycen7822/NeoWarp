@@ -111,6 +111,7 @@ type WatchManager struct {
 	lastPurgeAt time.Time
 	stopLoop    context.CancelFunc
 	loopDone    chan struct{}
+	wakeCh      chan struct{}
 }
 
 // NewWatchManager creates a WatchManager with platform-agnostic evaluation and delivery hooks.
@@ -134,7 +135,61 @@ func NewWatchManager(opts WatchOptions) *WatchManager {
 		tickInterval:      tick,
 		now:               defaultClock(opts.Clock),
 		entries:           make(map[string]*watchedEntry),
+		wakeCh:            make(chan struct{}, 1),
 	}
+}
+
+func (m *WatchManager) notifyWake() {
+	if m == nil || m.wakeCh == nil {
+		return
+	}
+	select {
+	case m.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *WatchManager) nextWakeDelay() (time.Duration, bool) {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var minWait time.Duration
+	hasWait := false
+	for _, e := range m.entries {
+		if e.rec.Paused || e.syncing {
+			continue
+		}
+		var rem time.Duration
+		if e.lastEvalAt.IsZero() {
+			rem = m.tickInterval
+		} else {
+			rem = m.effectiveInterval(e, now) - now.Sub(e.lastEvalAt)
+			if rem < m.tickInterval {
+				rem = m.tickInterval
+			}
+		}
+		if !hasWait || rem < minWait {
+			minWait = rem
+			hasWait = true
+		}
+	}
+	if m.store != nil {
+		var purgeRem time.Duration
+		if m.lastPurgeAt.IsZero() {
+			purgeRem = defaultDedupPurgeEvery
+		} else {
+			purgeRem = defaultDedupPurgeEvery - now.Sub(m.lastPurgeAt)
+			if purgeRem < time.Second {
+				purgeRem = time.Second
+			}
+		}
+		if !hasWait || purgeRem < minWait {
+			minWait = purgeRem
+			hasWait = true
+		}
+	}
+	return minWait, hasWait
 }
 
 // LoadFromStore restores persisted channel_surfaces records (including external_ref_json) into memory.
@@ -160,6 +215,9 @@ func (m *WatchManager) LoadFromStore(ctx context.Context) (int, error) {
 		}
 	}
 	m.mu.Unlock()
+	if len(list) > 0 {
+		m.notifyWake()
+	}
 	return len(list), nil
 }
 
@@ -182,13 +240,39 @@ func (m *WatchManager) Start(ctx context.Context) error {
 
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(m.tickInterval)
-		defer ticker.Stop()
+		var timer *time.Timer
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
 		for {
+			wait, hasWait := m.nextWakeDelay()
+			if !hasWait {
+				select {
+				case <-loopCtx.Done():
+					return
+				case <-m.wakeCh:
+					continue
+				}
+			}
+			if timer == nil {
+				timer = time.NewTimer(wait)
+			} else {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(wait)
+			}
 			select {
 			case <-loopCtx.Done():
 				return
-			case <-ticker.C:
+			case <-m.wakeCh:
+				continue
+			case <-timer.C:
 				_ = m.TickOnce(loopCtx)
 			}
 		}
@@ -261,6 +345,7 @@ func (m *WatchManager) Watch(ctx context.Context, req WatchRequest) (SurfaceReco
 		lastStatus:    rec.Status,
 	}
 	m.mu.Unlock()
+	m.notifyWake()
 
 	if _, err := m.SyncSurface(ctx, sid, false); err != nil {
 		return m.getRecordOr(sid, rec), err
@@ -277,6 +362,7 @@ func (m *WatchManager) Unwatch(ctx context.Context, surfaceID string) error {
 	m.mu.Lock()
 	delete(m.entries, sid)
 	m.mu.Unlock()
+	m.notifyWake()
 	if m.store != nil {
 		return m.store.DeleteSurface(ctx, sid)
 	}
@@ -299,6 +385,7 @@ func (m *WatchManager) SetPaused(ctx context.Context, surfaceID string, paused b
 	if !ok {
 		return ErrNotFound
 	}
+	m.notifyWake()
 	if m.store != nil {
 		return m.store.UpdateSurfacePaused(ctx, sid, paused)
 	}
@@ -398,6 +485,7 @@ func (m *WatchManager) SyncSurface(ctx context.Context, surfaceID string, force 
 			cur.syncing = false
 		}
 		m.mu.Unlock()
+		m.notifyWake()
 	}()
 
 	now := m.now()

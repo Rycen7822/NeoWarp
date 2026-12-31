@@ -98,7 +98,7 @@ type Service struct {
 	ownerPID             int
 	ownerStartedAt       int64
 	ownerFences          map[string]int64
-	streamMu             sync.Mutex
+	streamMu             sync.RWMutex
 	streams              map[string]*sessionStream
 	liveMu               sync.Mutex
 	liveOpenLocks        map[string]*sync.Mutex

@@ -2222,8 +2222,7 @@ func (s *Service) handleLiveTextDelta(
 			createdAt:         chatjournal.FormatTime(now),
 		})
 	}
-	s.protectStreamItem(sessionID, epoch, itemID)
-	_ = s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindMessage, role, tid, delta)
+	_ = s.publishStreamText(ctx, sessionID, epoch, itemID, chatjournal.ItemKindMessage, role, tid, delta, true, false)
 	if prodID != "" && turnFinished {
 		s.flushAndSealTextSegment(
 			ctx, sessionID, epoch, tid, itemID, role, prodID, parentRef,
@@ -3383,13 +3382,12 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 			createdAt:         chatjournal.FormatTime(startedAt),
 			metaDirty:         hasStructuredUpdate || ev.IsError,
 		})
-		s.protectStreamItem(sessionID, epoch, itemID)
 		if (ev.ReplaceOutput || ev.Delta != "") && (ev.Kind == adapters.EventToolUpdate || ev.Kind == adapters.EventToolStart) {
 			var pubErr error
 			if ev.ReplaceOutput {
-				pubErr = s.PublishReplace(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, outText)
+				pubErr = s.publishStreamText(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, outText, true, true)
 			} else {
-				pubErr = s.PublishDelta(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta)
+				pubErr = s.publishStreamText(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta, true, false)
 			}
 			if ctx.Err() != nil || s.isSessionClosed(sessionID) {
 				return
@@ -3401,6 +3399,8 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 				s.FlushStream(sessionID)
 				return
 			}
+		} else {
+			s.protectStreamItem(sessionID, epoch, itemID)
 		}
 		if hasStructuredUpdate || ev.Delta != "" || ev.ReplaceOutput || ev.IsError {
 			s.FlushStream(sessionID)

@@ -215,11 +215,11 @@ func (p ExecDistroStateProbe) DistroState(ctx context.Context, distro string) (D
 	if strings.TrimSpace(distro) == "" {
 		return DistroStateUnknown, errors.New("wslbridge: empty distro name")
 	}
-	raw, err := wslprobe.RunHidden(ctx, p.WSLExe, "--list", "--running", "--quiet")
+	names, err := wslprobe.ListRunningQuietCached(ctx, p.WSLExe, wslprobe.DefaultCacheTTL)
 	if err != nil {
 		return DistroStateUnknown, fmt.Errorf("wslbridge: probe running distros: %w", err)
 	}
-	for _, name := range wslprobe.ParseListQuiet(raw) {
+	for _, name := range names {
 		if strings.EqualFold(name, strings.TrimSpace(distro)) {
 			return DistroStateRunning, nil
 		}
