@@ -29,10 +29,9 @@ import (
 const maxPendingChatUIUpdates = 512
 
 type pendingChatUIStore struct {
-	mu          sync.Mutex
-	bySess      map[*chatui.SessionState][]func()
-	closed      map[weak.Pointer[chatui.SessionState]]struct{}
-	closeNotify map[*chatui.SessionState]chan struct{}
+	mu     sync.Mutex
+	bySess map[*chatui.SessionState][]func()
+	closed map[weak.Pointer[chatui.SessionState]]struct{}
 }
 
 var pendingChatUI pendingChatUIStore
@@ -48,31 +47,6 @@ func (p *pendingChatUIStore) isClosed(sess *chatui.SessionState) bool {
 	return closed
 }
 
-func (p *pendingChatUIStore) closedChan(sess *chatui.SessionState) <-chan struct{} {
-	if sess == nil {
-		ch := make(chan struct{})
-		close(ch)
-		return ch
-	}
-	wp := weak.Make(sess)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if _, closed := p.closed[wp]; closed {
-		ch := make(chan struct{})
-		close(ch)
-		return ch
-	}
-	if p.closeNotify == nil {
-		p.closeNotify = make(map[*chatui.SessionState]chan struct{})
-	}
-	ch := p.closeNotify[sess]
-	if ch == nil {
-		ch = make(chan struct{})
-		p.closeNotify[sess] = ch
-	}
-	return ch
-}
-
 func (p *pendingChatUIStore) close(sess *chatui.SessionState) {
 	if sess == nil {
 		return
@@ -80,10 +54,6 @@ func (p *pendingChatUIStore) close(sess *chatui.SessionState) {
 	wp := weak.Make(sess)
 	p.mu.Lock()
 	delete(p.bySess, sess)
-	if ch := p.closeNotify[sess]; ch != nil {
-		delete(p.closeNotify, sess)
-		close(ch)
-	}
 	if p.closed == nil {
 		p.closed = make(map[weak.Pointer[chatui.SessionState]]struct{})
 	}

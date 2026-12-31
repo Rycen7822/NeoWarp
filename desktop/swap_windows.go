@@ -21,10 +21,8 @@ import (
 
 const (
 	winSWHide          = 0
-	winSWShowNormal    = 1
 	winSWShowMinimized = 2
 	winSWShowMaximized = 3
-	winSWShowNoAct     = 4
 	winSWShowMinNoAct  = 7
 
 	winSWPNoSize        = 0x0001
@@ -468,8 +466,4 @@ func waitSwapVisualSettle() {
 
 func shimExecutableName() string {
 	return "neowarp.exe"
-}
-
-func daemonExecutableName() string {
-	return "neowarpd.exe"
 }

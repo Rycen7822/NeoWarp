@@ -425,26 +425,11 @@ func RenderWorkerDockRoster(t kit.Tokens, state *SessionState, actions ChatActio
 						s.TextColor(panelCT.MutedInk),
 					)
 					ui.Spacer()
-					stopAllBtn := ui.Row().Role(ui.RoleButton).Label("Stop all workers").Focusable().KeepFocus().Style(
-						s.Height(24),
-						s.Align(s.Center),
-						s.Gap(4),
-						s.Padding(0, 8),
-						s.Radius(ChatRadiusSM),
-						s.TextColor(panelCT.MutedInk),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(panelCT.HoverBG), s.TextColor(panelCT.StrongInk)),
-						panelCT.focusRingAttr(),
-					)
-					stopAllBtn.OnClick(func() {
+					renderStopAllWorkersButton(t, panelCT, "Stop all workers", true, func() {
 						open.Set(false)
 						if actions != nil {
 							actions.StopAllWorkers()
 						}
-					})
-					stopAllBtn.Children(func() {
-						icons.Render(icons.Stop, 12)
-						ui.Text(t.T(i18n.KeyChatStopAll)).Style(panelCT.sansStyle(panelCT.CaptionSize, s.Medium), s.NoWrap(true))
 					})
 				})
 			})
@@ -580,6 +565,53 @@ func findWorkerByID(workers []WorkerEntry, id string) (WorkerEntry, bool) {
 		}
 	}
 	return WorkerEntry{}, false
+}
+
+func renderStopAllWorkersButton(t kit.Tokens, ct chatTokens, label string, keepFocus bool, onClick func()) {
+	btn := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
+		s.Height(24),
+		s.Align(s.Center),
+		s.Gap(4),
+		s.Padding(0, 8),
+		s.Radius(ChatRadiusSM),
+		s.TextColor(ct.MutedInk),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
+		ct.focusRingAttr(),
+	)
+	if keepFocus {
+		btn.KeepFocus()
+	}
+	btn.OnClick(onClick)
+	btn.Children(func() {
+		icons.Render(icons.Stop, 12)
+		ui.Text(t.T(i18n.KeyChatStopAll)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
+	})
+}
+
+func renderSubagentStopAction(t kit.Tokens, state *SessionState, actions ChatActions, subID string) {
+	ui.Dynamic(func() {
+		ct := resolveChatTokens(t, state.FontScale.Get())
+		if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && isWorkerStoppable(cur) {
+			renderSheetIconButton(ct, icons.Stop, t.T(i18n.KeyChatStop), "Stop subagent "+subID, func() {
+				if actions != nil {
+					actions.StopWorker(subID)
+				}
+			})
+		}
+	})
+}
+
+func sameWorkerTreeRow(a, b workerTreeRow) bool {
+	return a.depth == b.depth && sameWorkerRowDisplay(a.entry, b.entry)
+}
+
+func workerTreeIDs(rows []workerTreeRow) []string {
+	ids := make([]string, 0, len(rows))
+	for _, item := range rows {
+		ids = append(ids, item.entry.ID)
+	}
+	return ids
 }
 
 func renderSheetIconButton(ct chatTokens, iconName, tooltip, label string, onClick func()) {
@@ -846,12 +878,7 @@ func RenderSubagentSheet(
 								)
 
 								treeIDs := ui.NewMemoFunc(func() []string {
-									rows := buildWorkerTreeRows(state.Workers.Get())
-									ids := make([]string, 0, len(rows))
-									for _, item := range rows {
-										ids = append(ids, item.entry.ID)
-									}
-									return ids
+									return workerTreeIDs(buildWorkerTreeRows(state.Workers.Get()))
 								}, slices.Equal)
 
 								ui.Column().Style(
@@ -861,20 +888,14 @@ func RenderSubagentSheet(
 									s.Gap(2),
 								).Children(func() {
 									ui.For(treeIDs, func(id string) string { return id }, func(wid string) {
-										type switcherRowData struct {
-											entry WorkerEntry
-											depth int
-										}
-										rowMemo := ui.NewMemoFunc(func() switcherRowData {
+										rowMemo := ui.NewMemoFunc(func() workerTreeRow {
 											for _, item := range buildWorkerTreeRows(state.Workers.Get()) {
 												if item.entry.ID == wid {
-													return switcherRowData{entry: item.entry, depth: item.depth}
+													return item
 												}
 											}
-											return switcherRowData{}
-										}, func(a, b switcherRowData) bool {
-											return a.depth == b.depth && sameWorkerRowDisplay(a.entry, b.entry)
-										})
+											return workerTreeRow{}
+										}, sameWorkerTreeRow)
 										active := wid == subID
 										opt := ui.Row().Role(ui.RoleButton).Label(func() string {
 											return rowMemo.Get().entry.Name
@@ -942,16 +963,7 @@ func RenderSubagentSheet(
 							})
 						})
 
-						ui.Dynamic(func() {
-							ct := resolveChatTokens(t, state.FontScale.Get())
-							if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && isWorkerStoppable(cur) {
-								renderSheetIconButton(ct, icons.Stop, t.T(i18n.KeyChatStop), "Stop subagent "+subID, func() {
-									if actions != nil {
-										actions.StopWorker(subID)
-									}
-								})
-							}
-						})
+						renderSubagentStopAction(t, state, actions, subID)
 						renderSheetIconButton(initCT, icons.Close, t.T(i18n.KeyCommonClose), "Close subagent sheet", func() {
 							state.CloseSubagent()
 						})
@@ -1321,25 +1333,10 @@ func renderSubagentPanelList(
 				return false
 			})
 			ui.Show(hasStoppable, func() {
-				stopAllBtn := ui.Row().Role(ui.RoleButton).Label("Stop all subagents").Focusable().Style(
-					s.Height(24),
-					s.Align(s.Center),
-					s.Gap(4),
-					s.Padding(0, 8),
-					s.Radius(ChatRadiusSM),
-					s.TextColor(ct.MutedInk),
-					s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(ct.HoverBG), s.TextColor(ct.StrongInk)),
-					ct.focusRingAttr(),
-				)
-				stopAllBtn.OnClick(func() {
+				renderStopAllWorkersButton(t, ct, "Stop all subagents", false, func() {
 					if actions != nil {
 						actions.StopAllWorkers()
 					}
-				})
-				stopAllBtn.Children(func() {
-					icons.Render(icons.Stop, 12)
-					ui.Text(t.T(i18n.KeyChatStopAll)).Style(ct.sansStyle(ct.CaptionSize, s.Medium), s.NoWrap(true))
 				})
 			})
 		})
@@ -1348,12 +1345,7 @@ func renderSubagentPanelList(
 			return buildWorkerTreeRows(state.Workers.Get())
 		}, nil)
 		treeIDs := ui.NewMemoFunc(func() []string {
-			rows := treeRows.Get()
-			ids := make([]string, 0, len(rows))
-			for _, item := range rows {
-				ids = append(ids, item.entry.ID)
-			}
-			return ids
+			return workerTreeIDs(treeRows.Get())
 		}, slices.Equal)
 
 		ui.Column().Style(
@@ -1365,20 +1357,14 @@ func renderSubagentPanelList(
 			s.Gap(4),
 		).Children(func() {
 			ui.For(treeIDs, func(id string) string { return id }, func(wid string) {
-				type listRowData struct {
-					entry WorkerEntry
-					depth int
-				}
-				rowMemo := ui.NewMemoFunc(func() listRowData {
+				rowMemo := ui.NewMemoFunc(func() workerTreeRow {
 					for _, item := range treeRows.Get() {
 						if item.entry.ID == wid {
-							return listRowData{entry: item.entry, depth: item.depth}
+							return item
 						}
 					}
-					return listRowData{}
-				}, func(a, b listRowData) bool {
-					return a.depth == b.depth && sameWorkerRowDisplay(a.entry, b.entry)
-				})
+					return workerTreeRow{}
+				}, sameWorkerTreeRow)
 				stoppableMemo := ui.NewMemo(func() bool {
 					return isWorkerStoppable(rowMemo.Get().entry)
 				})
@@ -1514,16 +1500,7 @@ func renderSubagentPanelDetail(
 					)
 				})
 			})
-			ui.Dynamic(func() {
-				ct := resolveChatTokens(t, state.FontScale.Get())
-				if cur, ok := findWorkerByID(state.Workers.Get(), subID); ok && isWorkerStoppable(cur) {
-					renderSheetIconButton(ct, icons.Stop, t.T(i18n.KeyChatStop), "Stop subagent "+subID, func() {
-						if actions != nil {
-							actions.StopWorker(subID)
-						}
-					})
-				}
-			})
+			renderSubagentStopAction(t, state, actions, subID)
 		})
 
 		renderSubagentCrossAttentionBanner(t, state, subID, func(peerID string) {

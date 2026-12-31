@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -726,55 +727,54 @@ func (sh *Shell) loadFactoryRunDetailWithClientAsync(cli *FactoryRPCClient, runI
 	}()
 }
 
-func (sh *Shell) registerFactoryAsync(name, rootDir, issuePrefix string) {
+func (sh *Shell) runFactoryActionAsync(timeout time.Duration, fn func(context.Context, *FactoryRPCClient, *factoryui.State) error) {
 	st := sh.ensureFactoryState()
 	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
+		ctx, cancel := sh.surfaceRPCCtx(timeout)
 		defer cancel()
 		cli, err := sh.ensureFactoryRPCClient(ctx)
+		if err == nil {
+			err = fn(ctx, cli, st)
+		}
 		if err != nil {
 			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
 		}
+	}()
+}
+
+func (sh *Shell) registerFactoryAsync(name, rootDir, issuePrefix string) {
+	sh.runFactoryActionAsync(8*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		item, err := cli.Register(ctx, FactoryRegisterRequest{
 			Name:        strings.TrimSpace(name),
 			RootDir:     strings.TrimSpace(rootDir),
 			IssuePrefix: strings.TrimSpace(issuePrefix),
 		})
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			s.SelectedFactoryID.Set(item.ID)
 			s.ErrorBanner.Set("")
 		})
 		sh.refreshFactoriesWithClientAsync(cli)
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) compileFactoryAsync(factoryID, rootDir string) {
-	st := sh.ensureFactoryState()
 	root := firstNonEmptyString(rootDir, sh.activeWorkspaceRoot())
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(15 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	sh.runFactoryActionAsync(15*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		res, err := cli.Compile(ctx, factoryID, root)
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			s.ErrorBanner.Set("")
 			s.Notice.Set(firstNonEmptyString(res.BlueprintName, factoryID))
 		})
 		sh.refreshFactoryDetailAsync(factoryID)
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) startFactoryRunAsync(factoryID string) {
@@ -784,40 +784,26 @@ func (sh *Shell) startFactoryRunAsync(factoryID string) {
 	if snap.SelectedFactory != nil && strings.TrimSpace(snap.SelectedFactory.RootDir) != "" {
 		rootDir = strings.TrimSpace(snap.SelectedFactory.RootDir)
 	}
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(15 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	sh.runFactoryActionAsync(15*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		res, err := cli.StartRun(ctx, FactoryRunStartRequest{
 			FactoryID: strings.TrimSpace(factoryID),
 			RootDir:   rootDir,
 		})
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			s.SelectedRunID.Set(res.RunID)
 			s.ErrorBanner.Set("")
 		})
 		sh.refreshFactoryDetailAsync(factoryID)
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) controlFactoryRunAsync(action, factoryID, runID string) {
-	st := sh.ensureFactoryState()
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	sh.runFactoryActionAsync(8*time.Second, func(ctx context.Context, cli *FactoryRPCClient, _ *factoryui.State) error {
+		var err error
 		switch action {
 		case "pause":
 			err = cli.PauseRun(ctx, runID, "paused by operator")
@@ -827,28 +813,19 @@ func (sh *Shell) controlFactoryRunAsync(action, factoryID, runID string) {
 			err = cli.CancelRun(ctx, factoryID, runID, "cancelled by operator")
 		}
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		sh.loadFactoryRunDetailWithClientAsync(cli, runID)
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) triggerFactoryEmergencyStopAsync(factoryID, reason string) {
-	st := sh.ensureFactoryState()
 	fid := strings.TrimSpace(factoryID)
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	sh.runFactoryActionAsync(10*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		res, err := cli.EmergencyStop(ctx, fid, "operator", reason)
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			cur := s.Brake.Peek()
@@ -859,23 +836,15 @@ func (sh *Shell) triggerFactoryEmergencyStopAsync(factoryID, reason string) {
 			s.ErrorBanner.Set("")
 		})
 		sh.refreshFactoriesWithClientAsync(cli)
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) triggerFactoryEmergencyResumeAsync(factoryID string) {
-	st := sh.ensureFactoryState()
 	fid := strings.TrimSpace(factoryID)
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(10 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	sh.runFactoryActionAsync(10*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		if _, err := cli.EmergencyResume(ctx, fid, "operator", "resumed by operator"); err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			cur := s.Brake.Peek()
@@ -886,84 +855,64 @@ func (sh *Shell) triggerFactoryEmergencyResumeAsync(factoryID string) {
 			s.ErrorBanner.Set("")
 		})
 		sh.refreshFactoriesWithClientAsync(cli)
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) resetFactoryBrakeAsync(factoryID string) {
-	st := sh.ensureFactoryState()
 	fid := strings.TrimSpace(factoryID)
-	gen := st.NextFactoryGen()
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	gen := sh.ensureFactoryState().NextFactoryGen()
+	sh.runFactoryActionAsync(8*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		brake, err := cli.ResetBrake(ctx, fid, "operator")
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			s.ApplyBrakeSnapshot(gen, brake)
 			s.ErrorBanner.Set("")
 		})
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) loadFactoryStageLogsAsync(factoryID, stageRunID string) {
-	st := sh.ensureFactoryState()
-	gen := st.NextStageGen()
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	gen := sh.ensureFactoryState().NextStageGen()
+	sh.runFactoryActionAsync(8*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		chunk, err := cli.TailStageLogs(ctx, factoryID, stageRunID, 0, 8192)
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			s.ApplyStageLogs(gen, stageRunID, chunk.Data)
 		})
-	}()
+		return nil
+	})
 }
 
 func (sh *Shell) forkOrRewindFactoryRunAsync(rewind bool, runID, stageRunID string) {
-	st := sh.ensureFactoryState()
-	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(15 * time.Second)
-		defer cancel()
-		cli, err := sh.ensureFactoryRPCClient(ctx)
-		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
-		}
+	sh.runFactoryActionAsync(15*time.Second, func(ctx context.Context, cli *FactoryRPCClient, st *factoryui.State) error {
 		req := FactoryForkRewindRequest{
 			SourceRunID: strings.TrimSpace(runID),
 			StageRunID:  strings.TrimSpace(stageRunID),
 			Actor:       "operator",
 		}
-		var res FactoryForkRewindResult
+		var (
+			res FactoryForkRewindResult
+			err error
+		)
 		if rewind {
 			res, err = cli.RewindRun(ctx, req)
 		} else {
 			res, err = cli.ForkRun(ctx, req)
 		}
 		if err != nil {
-			st.PostUpdate(func(s *factoryui.State) { s.ErrorBanner.Set(err.Error()) })
-			return
+			return err
 		}
 		st.PostUpdate(func(s *factoryui.State) {
 			s.SelectedRunID.Set(res.NewRunID)
 			s.ErrorBanner.Set("")
 		})
 		sh.loadFactoryRunDetailWithClientAsync(cli, res.NewRunID)
-	}()
+		return nil
+	})
 }

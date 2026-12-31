@@ -293,16 +293,12 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 		panX := ui.NewSignal[float32](0)
 		panY := ui.NewSignal[float32](0)
 		dragging := ui.NewSignal(false)
-		copied := ui.NewSignal(false)
-		var cancelCopy func()
+		copied, triggerCopy := kit.NewCopyConfirm(c)
 		alive := true
 		var loadSeq uint64
 		ui.OnCleanup(func() {
 			alive = false
 			loadSeq++
-			if cancelCopy != nil {
-				cancelCopy()
-			}
 			resetSessionLightboxGallery(state)
 		})
 
@@ -781,13 +777,7 @@ func RenderImageLightbox(t kit.Tokens, state *SessionState) {
 						} else {
 							return
 						}
-						copied.Set(true)
-						if cancelCopy != nil {
-							cancelCopy()
-						}
-						if c != nil {
-							cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
-						}
+						triggerCopy()
 					}, func() {
 						ui.Show(copied, func() {
 							ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {

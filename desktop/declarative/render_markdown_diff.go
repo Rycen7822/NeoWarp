@@ -439,6 +439,37 @@ func applyDiffTheme(ds *editor.DiffState, tokens kit.Tokens) {
 	ApplyFlatDiffSeparator(ds, t)
 }
 
+// NewUnifiedDiffState creates a read-only unified DiffState styled with flat Option-C separators.
+func NewUnifiedDiffState(
+	tokens kit.Tokens,
+	et *editor.Theme,
+	fontFamily string,
+	fontSize float32,
+	inline editor.DiffInline,
+) *editor.DiffState {
+	t := kit.ResolveTokens(tokens)
+	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
+	if fontFamily == "" {
+		fontFamily = normTerm.Family
+	}
+	if fontSize <= 0 {
+		fontSize = normTerm.Size
+	}
+	ds := &editor.DiffState{
+		Layout:         editor.DiffUnified,
+		Editable:       false,
+		Inline:         inline,
+		Indicators:     editor.DiffClassic,
+		FitContent:     true,
+		KeepScrollbars: false,
+		Font:           editor.Font{Family: fontFamily, Size: fontSize},
+		LineHeight:     normTerm.LineHeight,
+		Theme:          et,
+	}
+	ApplyFlatDiffSeparator(ds, t)
+	return ds
+}
+
 // ApplyFlatDiffSeparator configures Option-C semantic omitted-lines separators and hides the leading hunk header.
 func ApplyFlatDiffSeparator(ds *editor.DiffState, tokens kit.Tokens) {
 	if ds == nil {

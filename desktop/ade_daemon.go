@@ -2129,16 +2129,9 @@ func (h *ADEHost) callEdgeOrDaemonFeed(
 			return errBotUIClientNil
 		}
 	}
-	if allowSpawn {
-		cli, err := h.ensureFeedDaemonClient(ctx)
-		if err != nil {
-			return err
-		}
-		return cli.Call(ctx, method, payload, out)
-	}
-	cli := h.DaemonClient()
-	if cli == nil {
-		return errBotUIClientNil
+	cli, err := h.daemonClientOrSpawn(ctx, allowSpawn)
+	if err != nil {
+		return err
 	}
 	return cli.Call(ctx, method, payload, out)
 }

@@ -222,10 +222,6 @@ func monoSummaryAttrs(t kit.Tokens, text string) s.Attr {
 	return kit.MonoMicroAttrs(t, strings.ReplaceAll(text, "\u00b7", "."))
 }
 
-func botsInputAttrs(t kit.Tokens, font s.Attr, bg s.Color, padY float32) []s.Attr {
-	return kit.InputAttrs(t, font, s.Background(bg), s.Padding(padY, 10))
-}
-
 func renderShowMoreToggle(t kit.Tokens, text, label string, onClick func()) {
 	p := t.Palette
 	linkFg := theme.ForegroundColorWithMinimumContrast(p.UIAccentFill(), p.Raw.Background, theme.MinContrastText)

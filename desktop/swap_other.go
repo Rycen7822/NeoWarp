@@ -194,7 +194,3 @@ func waitSwapVisualSettle() {
 func shimExecutableName() string {
 	return "neowarp"
 }
-
-func daemonExecutableName() string {
-	return "neowarpd"
-}

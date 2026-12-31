@@ -1377,18 +1377,26 @@ func mapWireItemToChatRowWithSubagent(it journal.WireItem, decodeThumbs bool) (*
 	return row, nil, true
 }
 
-func parseWirePromptRequest(it journal.WireItem) (*chatui.PromptRequest, string) {
+func decodeWirePendingPrompt(raw string) (wirePendingPrompt, bool) {
 	var wp wirePendingPrompt
-	if raw := strings.TrimSpace(it.PayloadJSON); raw != "" {
-		var wrapped struct {
-			Prompt *wirePendingPrompt `json:"prompt"`
-		}
-		if json.Unmarshal([]byte(raw), &wrapped) == nil && wrapped.Prompt != nil {
-			wp = *wrapped.Prompt
-		} else {
-			_ = json.Unmarshal([]byte(raw), &wp)
-		}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return wp, true
 	}
+	var wrapped struct {
+		Prompt *wirePendingPrompt `json:"prompt"`
+	}
+	if json.Unmarshal([]byte(trimmed), &wrapped) == nil && wrapped.Prompt != nil {
+		return *wrapped.Prompt, true
+	}
+	if json.Unmarshal([]byte(trimmed), &wp) != nil {
+		return wp, false
+	}
+	return wp, true
+}
+
+func parseWirePromptRequest(it journal.WireItem) (*chatui.PromptRequest, string) {
+	wp, _ := decodeWirePendingPrompt(it.PayloadJSON)
 	status := strings.ToLower(strings.TrimSpace(firstNonEmptyString(it.LifecycleState, wp.Status)))
 	promptID := firstNonEmptyString(wp.PromptID, wp.RequestID, it.ItemID)
 	if promptID == "" {
@@ -1891,16 +1899,9 @@ func extractWireQuestionPromptQA(it journal.WireItem) (string, chatui.QuestionPr
 	if it.Kind != journal.ItemKindQuestion {
 		return "", chatui.QuestionPromptQA{}, false
 	}
-	var wp wirePendingPrompt
-	if raw := strings.TrimSpace(it.PayloadJSON); raw != "" {
-		var wrapped struct {
-			Prompt *wirePendingPrompt `json:"prompt"`
-		}
-		if json.Unmarshal([]byte(raw), &wrapped) == nil && wrapped.Prompt != nil {
-			wp = *wrapped.Prompt
-		} else if json.Unmarshal([]byte(raw), &wp) != nil {
-			return "", chatui.QuestionPromptQA{}, false
-		}
+	wp, ok := decodeWirePendingPrompt(it.PayloadJSON)
+	if !ok {
+		return "", chatui.QuestionPromptQA{}, false
 	}
 	toolUseID := strings.TrimSpace(wp.ToolUseID)
 	if toolUseID == "" {
@@ -2875,27 +2876,7 @@ func (h *ADEHost) applyChatSessionUpdate(sess *chatui.SessionState, update func(
 }
 
 func (h *ADEHost) wireActivityLabel(ev journal.WireEvent) string {
-	if !ev.TurnRunning {
-		return ""
-	}
-	for i := len(ev.Items) - 1; i >= 0; i-- {
-		it := ev.Items[i]
-		if it.Kind == journal.ItemKindToolCall {
-			if blk, ok := buildWireToolBlock(it); ok && blk.Status == chatui.ToolStatusRunning {
-				if lbl := firstNonEmptyString(blk.Path, blk.Summary, blk.Command, blk.Name); lbl != "" {
-					return lbl
-				}
-			}
-			return h.tokens.T(i18n.KeyChatWorking)
-		}
-		if it.Kind == journal.ItemKindMessage && it.Role == "reasoning" && it.LifecycleState == "running" {
-			return h.tokens.T(i18n.KeyChatThinking)
-		}
-		if it.Kind == journal.ItemKindMessage && it.Role == "assistant" && it.LifecycleState == "running" {
-			return h.tokens.T(i18n.KeyChatWorking)
-		}
-	}
-	return ""
+	return h.wireActivityLabelWithTools(ev, nil)
 }
 
 func parseWireTurnPauseReason(it journal.WireItem) (string, bool) {
@@ -3237,8 +3218,19 @@ func (h *ADEHost) wireActivityLabelWithTools(ev journal.WireEvent, tools map[int
 	for i := len(ev.Items) - 1; i >= 0; i-- {
 		it := ev.Items[i]
 		if it.Kind == journal.ItemKindToolCall {
-			if pt, ok := tools[i]; ok && pt.ok && pt.blk.Status == chatui.ToolStatusRunning {
-				if lbl := firstNonEmptyString(pt.blk.Path, pt.blk.Summary, pt.blk.Command, pt.blk.Name); lbl != "" {
+			var (
+				blk chatui.ToolBlock
+				ok  bool
+			)
+			if tools != nil {
+				if pt, found := tools[i]; found {
+					blk, ok = pt.blk, pt.ok
+				}
+			} else {
+				blk, ok = buildWireToolBlock(it)
+			}
+			if ok && blk.Status == chatui.ToolStatusRunning {
+				if lbl := firstNonEmptyString(blk.Path, blk.Summary, blk.Command, blk.Name); lbl != "" {
 					return lbl
 				}
 			}

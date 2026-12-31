@@ -13,6 +13,27 @@ const (
 	LoadingRevealDelay  = 150 * time.Millisecond
 )
 
+// NewCopyConfirm returns a transient copied-feedback signal and trigger that auto-resets after CopyConfirmDuration.
+func NewCopyConfirm(c *ui.Context) (*ui.Signal[bool], func()) {
+	copied := ui.NewSignal(false)
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	trigger := func() {
+		copied.Set(true)
+		if cancel != nil {
+			cancel()
+		}
+		if c != nil {
+			cancel = c.After(CopyConfirmDuration, func() { copied.Set(false) })
+		}
+	}
+	return copied, trigger
+}
+
 var (
 	EaseOut    = ui.CubicBezier(0.23, 1, 0.32, 1)
 	EaseInOut  = ui.CubicBezier(0.77, 0, 0.175, 1)

@@ -483,10 +483,6 @@ func localizedVerbString(t kit.Tokens, verb string) string {
 	return verb
 }
 
-func localizedToolVerb(t kit.Tokens, name string, status ToolStatus) string {
-	return localizedVerbString(t, ToolVerb(name, status))
-}
-
 func resolveToolStepVerbAndTarget(t kit.Tokens, b ToolBlock, status ToolStatus) (verb, dispVerb, target string, useFileLink bool) {
 	if isSwarmStatusBlock(b) {
 		verb = pickVerb(status == ToolStatusRunning, "Getting swarm status", "Got swarm status")
@@ -731,16 +727,6 @@ func rowStreamingValue(r *MessageRow, reactive bool) bool {
 	return r.Streaming.Peek()
 }
 
-func rowOpenUIValue(r *MessageRow, reactive bool) string {
-	if r == nil || r.OpenUISource == nil {
-		return ""
-	}
-	if reactive {
-		return r.OpenUISource.Get()
-	}
-	return r.OpenUISource.Peek()
-}
-
 func hasNonWhitespace(s string) bool {
 	for i := 0; i < len(s); i++ {
 		b := s[i]
@@ -931,10 +917,6 @@ func hasVisibleAssistantBody(r *MessageRow, reactive bool) bool {
 	return r.DeclarativeHost != nil && r.DeclarativeViewID != ""
 }
 
-func isActivityRow(row *MessageRow) bool {
-	return isActivityRowReactive(row, false)
-}
-
 func isActivityRowReactive(row *MessageRow, reactive bool) bool {
 	if row == nil {
 		return false
@@ -943,20 +925,6 @@ func isActivityRowReactive(row *MessageRow, reactive bool) bool {
 		return true
 	}
 	return row.Role == RoleAssistant && !hasVisibleAssistantBody(row, reactive) && rowToolPresenceReactive(row, reactive) != rowToolsNone
-}
-
-func computeRowTopMargin(rows []*MessageRow, row *MessageRow) float32 {
-	if row == nil || len(rows) == 0 {
-		return 0
-	}
-	idx := -1
-	for i, r := range rows {
-		if r != nil && r.ID == row.ID {
-			idx = i
-			break
-		}
-	}
-	return computeVisibleRowTopMargin(rows, idx, false)
 }
 
 func computeVisibleRowTopMargin(visible []*MessageRow, idx int, reactive bool) float32 {

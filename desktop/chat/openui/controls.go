@@ -21,6 +21,70 @@ type selectOption struct {
 	Description string
 }
 
+func (rc *renderCtx) renderDynamicSelectItems(node *ComponentNode, render func([]selectOption)) {
+	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
+		if deps := rc.depsFor(itemsExpr); !deps.empty() {
+			stmtID, locals := node.StatementID, node.Locals()
+			rc.renderDynamicDeps(deps, func() {
+				render(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
+			})
+			return
+		}
+	}
+	render(extractSelectOptions(node.Props["items"]))
+}
+
+func (rc *renderCtx) bindMultiSelectSignal(
+	formName, name, compType string,
+	valueProp any,
+	multi bool,
+) (*ui.Signal[[]string], string) {
+	bvar := boundVarName(valueProp)
+	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveFormPropVal(rc.rt, formName, name, valueProp)), nil)
+	syncVal := func(v []string) any {
+		if multi {
+			return stringsToAnySlice(v)
+		}
+		if len(v) > 0 {
+			return v[0]
+		}
+		return ""
+	}
+	if bvar != "" {
+		stateSig := rc.rt.Signal(bvar)
+		ui.WatchFunc(
+			func() []string { return extractMultiValues(stateSig.Get()) },
+			func(v, _ []string) {
+				if !slices.Equal(selectedSig.Peek(), v) {
+					selectedSig.Set(v)
+				}
+				rc.rt.syncFormFieldQuiet(formName, name, syncVal(v), compType)
+			},
+			slices.Equal,
+		)
+	}
+	rc.rt.SeedFormField(formName, name, syncVal(selectedSig.Peek()), compType, bvar)
+	return selectedSig, bvar
+}
+
+func (rc *renderCtx) toggleMultiSelectValue(
+	selectedSig *ui.Signal[[]string],
+	val, formName, name, compType, bvar string,
+) {
+	cur := slices.Clone(selectedSig.Peek())
+	if idx := slices.Index(cur, val); idx >= 0 {
+		cur = slices.Delete(cur, idx, idx+1)
+	} else {
+		cur = append(cur, val)
+	}
+	selectedSig.Set(cur)
+	anyVals := stringsToAnySlice(cur)
+	rc.rt.SetFormField(formName, name, anyVals, compType)
+	if bvar != "" {
+		rc.rt.SetState(bvar, anyVals)
+	}
+}
+
 func extractSelectOptions(raw any) []selectOption {
 	arr := asAnySlice(raw)
 	out := make([]selectOption, 0, len(arr))
@@ -601,16 +665,7 @@ func (rc *renderCtx) renderComboboxNode(node *ComponentNode, formName string) {
 			})
 		})
 	}
-	if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
-		if deps := rc.depsFor(itemsExpr); !deps.empty() {
-			stmtID, locals := node.StatementID, node.Locals()
-			rc.renderDynamicDeps(deps, func() {
-				renderWithOpts(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
-			})
-			return
-		}
-	}
-	renderWithOpts(extractSelectOptions(node.Props["items"]))
+	rc.renderDynamicSelectItems(node, renderWithOpts)
 }
 
 func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName string) {
@@ -685,20 +740,12 @@ func (rc *renderCtx) renderSegmentedControlNode(node *ComponentNode, formName st
 			}
 		})
 	}
-	if !itemsDeps.empty() {
-		stmtID, locals := node.StatementID, node.Locals()
-		rc.renderDynamicDeps(itemsDeps, func() {
-			renderSegs(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
-		})
-		return
-	}
-	renderSegs(opts)
+	rc.renderDynamicSelectItems(node, renderSegs)
 }
 
 func (rc *renderCtx) renderRadioGroupNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	name := propString(node, "name")
-	opts := extractSelectOptions(node.Props["items"])
 	allowDeselect := toBool(node.Props["allowDeselect"])
 	bvar := boundVarName(node.Props["value"])
 	curSig, writeCur := bindFormPropSignal(rc.rt, formName, name, node.Props["value"], concatStringJS, func(v string) {
@@ -765,16 +812,7 @@ func (rc *renderCtx) renderRadioGroupNode(node *ComponentNode, formName string) 
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
-		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
-			if deps := rc.depsFor(itemsExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.Locals()
-				rc.renderDynamicDeps(deps, func() {
-					renderOptions(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
-				})
-				return
-			}
-		}
-		renderOptions(opts)
+		rc.renderDynamicSelectItems(node, renderOptions)
 	})
 }
 
@@ -962,25 +1000,14 @@ func stringsToAnySlice(xs []string) []any {
 func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	name := propString(node, "name")
-	opts := extractSelectOptions(node.Props["items"])
 	multi := toBool(node.Props["multi"])
 	bvar := boundVarName(node.Props["value"])
-
-	itemsExpr := rc.propExpr(node, "items")
-	itemsDeps := rc.depsFor(itemsExpr)
-	stmtID, locals := node.StatementID, node.Locals()
 	renderChipsList := func(renderOne func(opt selectOption)) {
-		if itemsExpr != nil && !itemsDeps.empty() {
-			rc.renderDynamicDeps(itemsDeps, func() {
-				for _, opt := range extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)) {
-					renderOne(opt)
-				}
-			})
-			return
-		}
-		for _, opt := range opts {
-			renderOne(opt)
-		}
+		rc.renderDynamicSelectItems(node, func(list []selectOption) {
+			for _, opt := range list {
+				renderOne(opt)
+			}
+		})
 	}
 
 	if !multi {
@@ -1012,21 +1039,7 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 		return
 	}
 
-	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])), nil)
-	if bvar != "" {
-		stateSig := rc.rt.Signal(bvar)
-		ui.WatchFunc(
-			func() []string { return extractMultiValues(stateSig.Get()) },
-			func(v, _ []string) {
-				if !slices.Equal(selectedSig.Peek(), v) {
-					selectedSig.Set(v)
-				}
-				rc.rt.syncFormFieldQuiet(formName, name, stringsToAnySlice(v), "chips")
-			},
-			slices.Equal,
-		)
-	}
-	rc.rt.SeedFormField(formName, name, stringsToAnySlice(selectedSig.Peek()), "chips", bvar)
+	selectedSig, _ := rc.bindMultiSelectSignal(formName, name, "chips", node.Props["value"], true)
 
 	renderMultiChipsRow := func(fill bool) {
 		rowAttrs := []s.Attr{s.Wrap(true), s.Gap(4)}
@@ -1037,18 +1050,7 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 			renderChipsList(func(opt selectOption) {
 				val, optLbl := opt.Value, opt.Label
 				rc.renderChoiceChip(optLbl, optLbl, func() bool { return slices.Contains(selectedSig.Get(), val) }, func() {
-					cur := slices.Clone(selectedSig.Peek())
-					if idx := slices.Index(cur, val); idx >= 0 {
-						cur = slices.Delete(cur, idx, idx+1)
-					} else {
-						cur = append(cur, val)
-					}
-					selectedSig.Set(cur)
-					anyVals := stringsToAnySlice(cur)
-					rc.rt.SetFormField(formName, name, anyVals, "chips")
-					if bvar != "" {
-						rc.rt.SetState(bvar, anyVals)
-					}
+					rc.toggleMultiSelectValue(selectedSig, val, formName, name, "chips", bvar)
 				})
 			})
 		})
@@ -1067,41 +1069,8 @@ func (rc *renderCtx) renderChipsNode(node *ComponentNode, formName string) {
 func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string) {
 	ot := rc.ot
 	name := propString(node, "name")
-	opts := extractSelectOptions(node.Props["items"])
 	multi := toBool(node.Props["multi"])
-	bvar := boundVarName(node.Props["value"])
-
-	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])), nil)
-	if bvar != "" {
-		stateSig := rc.rt.Signal(bvar)
-		ui.WatchFunc(
-			func() []string { return extractMultiValues(stateSig.Get()) },
-			func(v, _ []string) {
-				if !slices.Equal(selectedSig.Peek(), v) {
-					selectedSig.Set(v)
-				}
-				if multi {
-					rc.rt.syncFormFieldQuiet(formName, name, stringsToAnySlice(v), "option_cards")
-				} else {
-					first := ""
-					if len(v) > 0 {
-						first = v[0]
-					}
-					rc.rt.syncFormFieldQuiet(formName, name, first, "option_cards")
-				}
-			},
-			slices.Equal,
-		)
-	}
-	if multi {
-		rc.rt.SeedFormField(formName, name, stringsToAnySlice(selectedSig.Peek()), "option_cards", bvar)
-	} else {
-		first := ""
-		if cur := selectedSig.Peek(); len(cur) > 0 {
-			first = cur[0]
-		}
-		rc.rt.SeedFormField(formName, name, first, "option_cards", bvar)
-	}
+	selectedSig, bvar := rc.bindMultiSelectSignal(formName, name, "option_cards", node.Props["value"], multi)
 
 	renderCards := func(list []selectOption) {
 		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
@@ -1132,20 +1101,8 @@ func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string)
 					}),
 				)
 				card.OnClick(func() {
-					var next []string
 					if multi {
-						next = slices.Clone(selectedSig.Peek())
-						if idx := slices.Index(next, val); idx >= 0 {
-							next = slices.Delete(next, idx, idx+1)
-						} else {
-							next = append(next, val)
-						}
-						selectedSig.Set(next)
-						anyVals := stringsToAnySlice(next)
-						rc.rt.SetFormField(formName, name, anyVals, "option_cards")
-						if bvar != "" {
-							rc.rt.SetState(bvar, anyVals)
-						}
+						rc.toggleMultiSelectValue(selectedSig, val, formName, name, "option_cards", bvar)
 					} else {
 						selectedSig.Set([]string{val})
 						rc.rt.SetFormField(formName, name, val, "option_cards")
@@ -1168,43 +1125,18 @@ func (rc *renderCtx) renderOptionCardsNode(node *ComponentNode, formName string)
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
-		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
-			if deps := rc.depsFor(itemsExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.Locals()
-				rc.renderDynamicDeps(deps, func() {
-					renderCards(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
-				})
-				return
-			}
-		}
-		renderCards(opts)
+		rc.renderDynamicSelectItems(node, renderCards)
 	})
 }
 
 func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName string, asSwitch bool) {
 	ot := rc.ot
 	name := propString(node, "name")
-	opts := extractSelectOptions(node.Props["items"])
-	bvar := boundVarName(node.Props["value"])
 	compType := "checkbox_group"
 	if asSwitch {
 		compType = "switch_group"
 	}
-	selectedSig := ui.NewSignalFunc(extractMultiValues(resolveFormPropVal(rc.rt, formName, name, node.Props["value"])), nil)
-	if bvar != "" {
-		stateSig := rc.rt.Signal(bvar)
-		ui.WatchFunc(
-			func() []string { return extractMultiValues(stateSig.Get()) },
-			func(v, _ []string) {
-				if !slices.Equal(selectedSig.Peek(), v) {
-					selectedSig.Set(v)
-				}
-				rc.rt.syncFormFieldQuiet(formName, name, stringsToAnySlice(v), compType)
-			},
-			slices.Equal,
-		)
-	}
-	rc.rt.SeedFormField(formName, name, stringsToAnySlice(selectedSig.Peek()), compType, bvar)
+	selectedSig, bvar := rc.bindMultiSelectSignal(formName, name, compType, node.Props["value"], true)
 
 	renderItems := func(list []selectOption) {
 		for _, opt := range list {
@@ -1227,18 +1159,7 @@ func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName st
 				ot.focusRingAttr(),
 			)
 			row.OnClick(func() {
-				cur := slices.Clone(selectedSig.Peek())
-				if idx := slices.Index(cur, val); idx >= 0 {
-					cur = slices.Delete(cur, idx, idx+1)
-				} else {
-					cur = append(cur, val)
-				}
-				selectedSig.Set(cur)
-				anyVals := stringsToAnySlice(cur)
-				rc.rt.SetFormField(formName, name, anyVals, compType)
-				if bvar != "" {
-					rc.rt.SetState(bvar, anyVals)
-				}
+				rc.toggleMultiSelectValue(selectedSig, val, formName, name, compType, bvar)
 			})
 			row.Children(func() {
 				if asSwitch {
@@ -1286,16 +1207,7 @@ func (rc *renderCtx) renderMultiToggleGroupNode(node *ComponentNode, formName st
 		if lbl := propString(node, "label"); lbl != "" {
 			ui.Text(lbl).Style(ot.sansAttrs(ot.captionSize, s.Medium, ot.mutedInk)...)
 		}
-		if itemsExpr := rc.propExpr(node, "items"); itemsExpr != nil {
-			if deps := rc.depsFor(itemsExpr); !deps.empty() {
-				stmtID, locals := node.StatementID, node.Locals()
-				rc.renderDynamicDeps(deps, func() {
-					renderItems(extractSelectOptions(rc.evalLive(itemsExpr, stmtID, locals)))
-				})
-				return
-			}
-		}
-		renderItems(opts)
+		rc.renderDynamicSelectItems(node, renderItems)
 	})
 }
 

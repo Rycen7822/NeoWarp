@@ -31,8 +31,10 @@ const (
 )
 
 var (
-	errBotUIClientNil = errors.New("desktop: daemon IPC client is nil")
-	errBotUIHostNil   = errors.New("desktop: ADEHost is nil")
+	errDaemonClientNil = errors.New("desktop: daemon IPC client is nil")
+	errDaemonHostNil   = errors.New("desktop: ADEHost is nil")
+	errBotUIClientNil  = errDaemonClientNil
+	errBotUIHostNil    = errDaemonHostNil
 )
 
 type BotUIPromptCreateRequest struct {
@@ -129,23 +131,16 @@ func NewBotUIRPCClient(client *ipc.Client) *BotUIRPCClient {
 
 func (c *BotUIRPCClient) requireClient() (*ipc.Client, error) {
 	if c == nil || c.client == nil {
-		return nil, errBotUIClientNil
+		return nil, errDaemonClientNil
 	}
 	return c.client, nil
 }
 
 func (c *BotUIRPCClient) ListBotWidgets(ctx context.Context, botID string) ([]home.HomeWidgetRecord, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return nil, err
-	}
-	var res struct {
+	res, err := callBotUIRPC[struct {
 		Widgets []home.HomeWidgetRecord `json:"widgets"`
-	}
-	if err := cli.Call(ctx, MethodBotWidgetList, map[string]any{"bot_id": strings.TrimSpace(botID)}, &res); err != nil {
-		return nil, err
-	}
-	return res.Widgets, nil
+	}](c, ctx, MethodBotWidgetList, map[string]any{"bot_id": strings.TrimSpace(botID)})
+	return res.Widgets, err
 }
 
 func (c *BotUIRPCClient) UpsertBotWidget(
@@ -153,16 +148,10 @@ func (c *BotUIRPCClient) UpsertBotWidget(
 	botID string,
 	rec home.HomeWidgetRecord,
 ) (home.HomeWidgetRecord, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return home.HomeWidgetRecord{}, err
-	}
-	var out home.HomeWidgetRecord
-	err = cli.Call(ctx, MethodBotWidgetUpsert, map[string]any{
+	return callBotUIRPC[home.HomeWidgetRecord](c, ctx, MethodBotWidgetUpsert, map[string]any{
 		"bot_id": strings.TrimSpace(botID),
 		"widget": &rec,
-	}, &out)
-	return out, err
+	})
 }
 
 // EditBotWidget applies an optimistic-concurrency field edit checked against expectedRev.
@@ -172,48 +161,27 @@ func (c *BotUIRPCClient) EditBotWidget(
 	value any,
 	expectedRev int64,
 ) (home.HomeWidgetRecord, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return home.HomeWidgetRecord{}, err
-	}
-	var out home.HomeWidgetRecord
-	err = cli.Call(ctx, MethodBotWidgetEdit, map[string]any{
+	return callBotUIRPC[home.HomeWidgetRecord](c, ctx, MethodBotWidgetEdit, map[string]any{
 		"bot_id":       strings.TrimSpace(botID),
 		"widget_id":    strings.TrimSpace(widgetID),
 		"field_key":    fieldKey,
 		"value":        value,
 		"expected_rev": expectedRev,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *BotUIRPCClient) DeleteBotWidget(ctx context.Context, botID, widgetID string) (bool, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return false, err
-	}
-	var res struct {
-		OK bool `json:"ok"`
-	}
-	err = cli.Call(ctx, MethodBotWidgetDelete, map[string]any{
+	return callBotUIBoolOK(c, ctx, MethodBotWidgetDelete, map[string]any{
 		"bot_id": strings.TrimSpace(botID),
 		"id":     strings.TrimSpace(widgetID),
-	}, &res)
-	return res.OK, err
+	})
 }
 
 func (c *BotUIRPCClient) ListBotTemplates(ctx context.Context, botID string) ([]home.SavedTemplate, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return nil, err
-	}
-	var res struct {
+	res, err := callBotUIRPC[struct {
 		Templates []home.SavedTemplate `json:"templates"`
-	}
-	if err := cli.Call(ctx, MethodBotTemplateList, map[string]any{"bot_id": strings.TrimSpace(botID)}, &res); err != nil {
-		return nil, err
-	}
-	return res.Templates, nil
+	}](c, ctx, MethodBotTemplateList, map[string]any{"bot_id": strings.TrimSpace(botID)})
+	return res.Templates, err
 }
 
 func (c *BotUIRPCClient) SaveBotTemplate(
@@ -221,44 +189,24 @@ func (c *BotUIRPCClient) SaveBotTemplate(
 	botID string,
 	tpl home.SavedTemplate,
 ) (home.SavedTemplate, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return home.SavedTemplate{}, err
-	}
-	var out home.SavedTemplate
-	err = cli.Call(ctx, MethodBotTemplateSave, map[string]any{
+	return callBotUIRPC[home.SavedTemplate](c, ctx, MethodBotTemplateSave, map[string]any{
 		"bot_id":   strings.TrimSpace(botID),
 		"template": &tpl,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *BotUIRPCClient) DeleteBotTemplate(ctx context.Context, botID, templateID string) (bool, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return false, err
-	}
-	var res struct {
-		OK bool `json:"ok"`
-	}
-	err = cli.Call(ctx, MethodBotTemplateDelete, map[string]any{
+	return callBotUIBoolOK(c, ctx, MethodBotTemplateDelete, map[string]any{
 		"bot_id": strings.TrimSpace(botID),
 		"id":     strings.TrimSpace(templateID),
-	}, &res)
-	return res.OK, err
+	})
 }
 
 func (c *BotUIRPCClient) CreateBotUIPrompt(
 	ctx context.Context,
 	req BotUIPromptCreateRequest,
 ) (control.UIPromptOutcome, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return control.UIPromptOutcome{}, err
-	}
-	var out control.UIPromptOutcome
-	err = cli.Call(ctx, MethodBotUIPromptCreate, req, &out)
-	return out, err
+	return callBotUIRPC[control.UIPromptOutcome](c, ctx, MethodBotUIPromptCreate, req)
 }
 
 func (c *BotUIRPCClient) SubmitBotUIPrompt(
@@ -266,32 +214,20 @@ func (c *BotUIRPCClient) SubmitBotUIPrompt(
 	id string,
 	answer control.UIPromptAnswer,
 ) (control.UIPromptRecord, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return control.UIPromptRecord{}, err
-	}
-	var out control.UIPromptRecord
-	err = cli.Call(ctx, MethodBotUIPromptSubmit, map[string]any{
+	return callBotUIRPC[control.UIPromptRecord](c, ctx, MethodBotUIPromptSubmit, map[string]any{
 		"id":     strings.TrimSpace(id),
 		"answer": &answer,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *BotUIRPCClient) DeclineBotUIPrompt(
 	ctx context.Context,
 	id, note string,
 ) (control.UIPromptRecord, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return control.UIPromptRecord{}, err
-	}
-	var out control.UIPromptRecord
-	err = cli.Call(ctx, MethodBotUIPromptDecline, map[string]any{
+	return callBotUIRPC[control.UIPromptRecord](c, ctx, MethodBotUIPromptDecline, map[string]any{
 		"id":   strings.TrimSpace(id),
 		"note": note,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *BotUIRPCClient) ReportBotUIPromptNotDrawn(
@@ -299,37 +235,23 @@ func (c *BotUIRPCClient) ReportBotUIPromptNotDrawn(
 	id string,
 	diagnostics []string,
 ) (control.NotDrawnResult, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return control.NotDrawnResult{}, err
-	}
-	var out control.NotDrawnResult
-	err = cli.Call(ctx, MethodBotUIPromptNotDrawn, map[string]any{
+	return callBotUIRPC[control.NotDrawnResult](c, ctx, MethodBotUIPromptNotDrawn, map[string]any{
 		"id":          strings.TrimSpace(id),
 		"diagnostics": diagnostics,
-	}, &out)
-	return out, err
+	})
 }
 
 func (c *BotUIRPCClient) ListBotUIPrompts(
 	ctx context.Context,
 	botID, sessionID string,
 ) ([]control.UIPromptRecord, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return nil, err
-	}
-	var res struct {
+	res, err := callBotUIRPC[struct {
 		Prompts []control.UIPromptRecord `json:"prompts"`
-	}
-	err = cli.Call(ctx, MethodBotUIPromptList, map[string]any{
+	}](c, ctx, MethodBotUIPromptList, map[string]any{
 		"bot_id":     strings.TrimSpace(botID),
 		"session_id": strings.TrimSpace(sessionID),
-	}, &res)
-	if err != nil {
-		return nil, err
-	}
-	return res.Prompts, nil
+	})
+	return res.Prompts, err
 }
 
 // SubmitBotSecret stores a scoped secret in the daemon vault and returns a redacted receipt.
@@ -337,13 +259,7 @@ func (c *BotUIRPCClient) SubmitBotSecret(
 	ctx context.Context,
 	req control.SecretStoreRequest,
 ) (control.SecretReceipt, error) {
-	cli, err := c.requireClient()
-	if err != nil {
-		return control.SecretReceipt{}, err
-	}
-	var out control.SecretReceipt
-	err = cli.Call(ctx, MethodBotSecretSubmit, req, &out)
-	return out, err
+	return callBotUIRPC[control.SecretReceipt](c, ctx, MethodBotSecretSubmit, req)
 }
 
 func callBotUIRPC[T any](c *BotUIRPCClient, ctx context.Context, method string, params any) (T, error) {
@@ -445,26 +361,12 @@ func (c *BotUIRPCClient) GetCanvas(
 	return res.CanvasRecord, res.StatementNames, err
 }
 
-func (c *BotUIRPCClient) CreateCanvas(
-	ctx context.Context,
-	req CanvasCreateRequest,
-) (home.CanvasRecord, error) {
-	res, err := callBotUIRPC[struct {
-		home.CanvasRecord
-		StatementNames []string `json:"statement_names"`
-	}](c, ctx, rpcv1.MethodCanvasCreate, req)
-	return res.CanvasRecord, err
+func (c *BotUIRPCClient) CreateCanvas(ctx context.Context, req CanvasCreateRequest) (home.CanvasRecord, error) {
+	return callBotUIRPC[home.CanvasRecord](c, ctx, rpcv1.MethodCanvasCreate, req)
 }
 
-func (c *BotUIRPCClient) PatchCanvas(
-	ctx context.Context,
-	req CanvasPatchRequest,
-) (home.CanvasRecord, error) {
-	res, err := callBotUIRPC[struct {
-		home.CanvasRecord
-		StatementNames []string `json:"statement_names"`
-	}](c, ctx, rpcv1.MethodCanvasPatch, req)
-	return res.CanvasRecord, err
+func (c *BotUIRPCClient) PatchCanvas(ctx context.Context, req CanvasPatchRequest) (home.CanvasRecord, error) {
+	return callBotUIRPC[home.CanvasRecord](c, ctx, rpcv1.MethodCanvasPatch, req)
 }
 
 func (c *BotUIRPCClient) UndoCanvas(
@@ -480,11 +382,7 @@ func (c *BotUIRPCClient) UndoCanvas(
 	if open != nil {
 		params["open"] = *open
 	}
-	res, err := callBotUIRPC[struct {
-		home.CanvasRecord
-		StatementNames []string `json:"statement_names"`
-	}](c, ctx, rpcv1.MethodCanvasUndo, params)
-	return res.CanvasRecord, err
+	return callBotUIRPC[home.CanvasRecord](c, ctx, rpcv1.MethodCanvasUndo, params)
 }
 
 func (c *BotUIRPCClient) DeleteCanvas(
@@ -517,19 +415,11 @@ func (c *BotUIRPCClient) GetBoard(ctx context.Context, id string) (home.BoardRec
 }
 
 func (c *BotUIRPCClient) PinBoard(ctx context.Context, req BoardPinRequest) (home.BoardRecord, error) {
-	res, err := callBotUIRPC[struct {
-		home.BoardRecord
-		StatementNames []string `json:"statement_names"`
-	}](c, ctx, rpcv1.MethodBoardPin, req)
-	return res.BoardRecord, err
+	return callBotUIRPC[home.BoardRecord](c, ctx, rpcv1.MethodBoardPin, req)
 }
 
 func (c *BotUIRPCClient) PatchBoard(ctx context.Context, req BoardPatchRequest) (home.BoardRecord, error) {
-	res, err := callBotUIRPC[struct {
-		home.BoardRecord
-		StatementNames []string `json:"statement_names"`
-	}](c, ctx, rpcv1.MethodBoardPatch, req)
-	return res.BoardRecord, err
+	return callBotUIRPC[home.BoardRecord](c, ctx, rpcv1.MethodBoardPatch, req)
 }
 
 func (c *BotUIRPCClient) EditBoard(
@@ -558,13 +448,7 @@ func (c *BotUIRPCClient) UnpinBoard(ctx context.Context, id string) (bool, error
 }
 
 func (h *ADEHost) botUIRPC(ctx context.Context) (*BotUIRPCClient, error) {
-	if h == nil {
-		return nil, errBotUIHostNil
-	}
-	if cli := h.DaemonClient(); cli != nil {
-		return NewBotUIRPCClient(cli), nil
-	}
-	cli, err := h.EnsureDaemonRunning(ctx, nil)
+	cli, err := h.daemonClientOrSpawn(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -572,11 +456,9 @@ func (h *ADEHost) botUIRPC(ctx context.Context) (*BotUIRPCClient, error) {
 }
 
 func (h *ADEHost) ListBotWidgets(ctx context.Context, botID string) ([]home.HomeWidgetRecord, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return cli.ListBotWidgets(ctx, botID)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) ([]home.HomeWidgetRecord, error) {
+		return c.ListBotWidgets(ctx, botID)
+	})
 }
 
 func (h *ADEHost) UpsertBotWidget(
@@ -584,11 +466,9 @@ func (h *ADEHost) UpsertBotWidget(
 	botID string,
 	rec home.HomeWidgetRecord,
 ) (home.HomeWidgetRecord, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return home.HomeWidgetRecord{}, err
-	}
-	return cli.UpsertBotWidget(ctx, botID, rec)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.HomeWidgetRecord, error) {
+		return c.UpsertBotWidget(ctx, botID, rec)
+	})
 }
 
 func (h *ADEHost) EditBotWidget(
@@ -597,27 +477,21 @@ func (h *ADEHost) EditBotWidget(
 	value any,
 	expectedRev int64,
 ) (home.HomeWidgetRecord, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return home.HomeWidgetRecord{}, err
-	}
-	return cli.EditBotWidget(ctx, botID, widgetID, fieldKey, value, expectedRev)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.HomeWidgetRecord, error) {
+		return c.EditBotWidget(ctx, botID, widgetID, fieldKey, value, expectedRev)
+	})
 }
 
 func (h *ADEHost) DeleteBotWidget(ctx context.Context, botID, widgetID string) (bool, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return false, err
-	}
-	return cli.DeleteBotWidget(ctx, botID, widgetID)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) {
+		return c.DeleteBotWidget(ctx, botID, widgetID)
+	})
 }
 
 func (h *ADEHost) ListBotTemplates(ctx context.Context, botID string) ([]home.SavedTemplate, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return cli.ListBotTemplates(ctx, botID)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) ([]home.SavedTemplate, error) {
+		return c.ListBotTemplates(ctx, botID)
+	})
 }
 
 func (h *ADEHost) SaveBotTemplate(
@@ -625,30 +499,24 @@ func (h *ADEHost) SaveBotTemplate(
 	botID string,
 	tpl home.SavedTemplate,
 ) (home.SavedTemplate, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return home.SavedTemplate{}, err
-	}
-	return cli.SaveBotTemplate(ctx, botID, tpl)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (home.SavedTemplate, error) {
+		return c.SaveBotTemplate(ctx, botID, tpl)
+	})
 }
 
 func (h *ADEHost) DeleteBotTemplate(ctx context.Context, botID, templateID string) (bool, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return false, err
-	}
-	return cli.DeleteBotTemplate(ctx, botID, templateID)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (bool, error) {
+		return c.DeleteBotTemplate(ctx, botID, templateID)
+	})
 }
 
 func (h *ADEHost) CreateBotUIPrompt(
 	ctx context.Context,
 	req BotUIPromptCreateRequest,
 ) (control.UIPromptOutcome, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return control.UIPromptOutcome{}, err
-	}
-	return cli.CreateBotUIPrompt(ctx, req)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (control.UIPromptOutcome, error) {
+		return c.CreateBotUIPrompt(ctx, req)
+	})
 }
 
 func (h *ADEHost) SubmitBotUIPrompt(
@@ -656,22 +524,18 @@ func (h *ADEHost) SubmitBotUIPrompt(
 	id string,
 	answer control.UIPromptAnswer,
 ) (control.UIPromptRecord, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return control.UIPromptRecord{}, err
-	}
-	return cli.SubmitBotUIPrompt(ctx, id, answer)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (control.UIPromptRecord, error) {
+		return c.SubmitBotUIPrompt(ctx, id, answer)
+	})
 }
 
 func (h *ADEHost) DeclineBotUIPrompt(
 	ctx context.Context,
 	id, note string,
 ) (control.UIPromptRecord, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return control.UIPromptRecord{}, err
-	}
-	return cli.DeclineBotUIPrompt(ctx, id, note)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (control.UIPromptRecord, error) {
+		return c.DeclineBotUIPrompt(ctx, id, note)
+	})
 }
 
 func (h *ADEHost) ReportBotUIPromptNotDrawn(
@@ -679,33 +543,27 @@ func (h *ADEHost) ReportBotUIPromptNotDrawn(
 	id string,
 	diagnostics []string,
 ) (control.NotDrawnResult, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return control.NotDrawnResult{}, err
-	}
-	return cli.ReportBotUIPromptNotDrawn(ctx, id, diagnostics)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (control.NotDrawnResult, error) {
+		return c.ReportBotUIPromptNotDrawn(ctx, id, diagnostics)
+	})
 }
 
 func (h *ADEHost) ListBotUIPrompts(
 	ctx context.Context,
 	botID, sessionID string,
 ) ([]control.UIPromptRecord, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return cli.ListBotUIPrompts(ctx, botID, sessionID)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) ([]control.UIPromptRecord, error) {
+		return c.ListBotUIPrompts(ctx, botID, sessionID)
+	})
 }
 
 func (h *ADEHost) SubmitBotSecret(
 	ctx context.Context,
 	req control.SecretStoreRequest,
 ) (control.SecretReceipt, error) {
-	cli, err := h.botUIRPC(ctx)
-	if err != nil {
-		return control.SecretReceipt{}, err
-	}
-	return cli.SubmitBotSecret(ctx, req)
+	return adeBotUICall(h, ctx, func(c *BotUIRPCClient) (control.SecretReceipt, error) {
+		return c.SubmitBotSecret(ctx, req)
+	})
 }
 
 func (h *ADEHost) ListWarehouse(ctx context.Context, botID, query, tag string) ([]home.WarehouseSummary, error) {
@@ -810,16 +668,6 @@ func (h *ADEHost) UnpinBoard(ctx context.Context, id string) (bool, error) {
 		h.removeEdgeBoardAsync(id)
 	}
 	return ok, err
-}
-
-func (h *ADEHost) ensureFeedDaemonClient(ctx context.Context) (*ipc.Client, error) {
-	if h == nil {
-		return nil, errBotUIHostNil
-	}
-	if cli := h.DaemonClient(); cli != nil {
-		return cli, nil
-	}
-	return h.EnsureDaemonRunning(ctx, nil)
 }
 
 func (h *ADEHost) FeedRead(ctx context.Context, feedID string, metrics []string) (map[string]any, error) {

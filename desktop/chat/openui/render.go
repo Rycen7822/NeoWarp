@@ -389,14 +389,8 @@ type StreamingSVGCardStyle struct {
 
 // RenderStreamingSVGCard renders a shared streaming SVG source card with copy action.
 func RenderStreamingSVGCard(b *markdown.CodeBlockView, st StreamingSVGCardStyle) {
-	copied := ui.NewSignal(false)
 	c := ui.Current()
-	var cancelCopy func()
-	ui.OnCleanup(func() {
-		if cancelCopy != nil {
-			cancelCopy()
-		}
-	})
+	copied, triggerCopy := kit.NewCopyConfirm(c)
 	ui.Column().Label(st.Labels.Title).Style(
 		s.Width(s.Fill),
 		s.Gap(8),
@@ -423,13 +417,7 @@ func RenderStreamingSVGCard(b *markdown.CodeBlockView, st StreamingSVGCardStyle)
 						if c != nil {
 							c.WriteClipboard(ui.Untrack(b.Code))
 						}
-						copied.Set(true)
-						if cancelCopy != nil {
-							cancelCopy()
-						}
-						if c != nil {
-							cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
-						}
+						triggerCopy()
 					},
 				})
 			})
@@ -484,10 +472,6 @@ func (rc *renderCtx) depsFor(expr Expr) reactiveDeps {
 
 func (rc *renderCtx) runPass(fn func()) {
 	rc.runScopedPassAt(rc.scopePath, rc.surfaceDepth, fn)
-}
-
-func (rc *renderCtx) runScopedPass(scope string, fn func()) {
-	rc.runScopedPassAt(scope, rc.surfaceDepth, fn)
 }
 
 func (rc *renderCtx) runScopedPassAt(scope string, depth int, fn func()) {
@@ -1948,14 +1932,8 @@ func (rc *renderCtx) renderCodeNode(node *ComponentNode) {
 	wrapped := getOrCreateWidgetState(rc.rt, rc.widgetKey(node, lang), func() *ui.Signal[bool] {
 		return ui.NewSignal(false)
 	})
-	copied := ui.NewSignal(false)
 	c := ui.Current()
-	var cancelCopy func()
-	ui.OnCleanup(func() {
-		if cancelCopy != nil {
-			cancelCopy()
-		}
-	})
+	copied, triggerCopy := kit.NewCopyConfirm(c)
 
 	iconBtn := func(label, tooltip string, onClick func(), content func(), extra ...s.Attr) {
 		attrs := append([]s.Attr{
@@ -2004,13 +1982,7 @@ func (rc *renderCtx) renderCodeNode(node *ComponentNode) {
 				if c != nil {
 					c.WriteClipboard(codeText)
 				}
-				copied.Set(true)
-				if cancelCopy != nil {
-					cancelCopy()
-				}
-				if c != nil {
-					cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
-				}
+				triggerCopy()
 			}, func() {
 				ui.Show(copied, func() {
 					icons.Render(icons.Check, 14)
@@ -2101,18 +2073,7 @@ func (rc *renderCtx) renderDiffNode(node *ComponentNode) {
 				et.LineNumber = ot.hintInk
 				et.Added = ot.diffAddSolid
 				et.Deleted = ot.diffDelSolid
-				norm := kit.NormalizeTerminalFont(t.TerminalFont)
-				ds := &editor.DiffState{
-					Layout:         editor.DiffUnified,
-					Editable:       false,
-					Indicators:     editor.DiffClassic,
-					FitContent:     true,
-					KeepScrollbars: false,
-					Font:           editor.Font{Family: norm.Family, Size: ot.codeSize},
-					LineHeight:     norm.LineHeight,
-					Theme:          et,
-				}
-				declarative.ApplyFlatDiffSeparator(ds, t)
+				ds := declarative.NewUnifiedDiffState(t, et, "", ot.codeSize, 0)
 				ds.SetPatch(files[0])
 				editor.DiffView(ds).Style(s.Width(s.Fill))
 				return

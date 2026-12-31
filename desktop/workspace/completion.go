@@ -427,36 +427,6 @@ func firstWordToken(s string) string {
 	return s[start:i]
 }
 
-func findHistoryGhostSuggestion(input string, sessionHist, persistHist []string) string {
-	if input == "" || strings.ContainsAny(input, "\r\n") {
-		return ""
-	}
-	inLen := len(input)
-	for i := len(sessionHist) - 1; i >= 0; i-- {
-		cand := sessionHist[i]
-		if len(cand) > inLen && strings.HasPrefix(cand, input) {
-			return cand
-		}
-	}
-	for _, cand := range persistHist {
-		if len(cand) > inLen && strings.HasPrefix(cand, input) {
-			return cand
-		}
-	}
-	for i := len(sessionHist) - 1; i >= 0; i-- {
-		cand := sessionHist[i]
-		if len(cand) > inLen && hasPrefixFold(cand, input) {
-			return cand
-		}
-	}
-	for _, cand := range persistHist {
-		if len(cand) > inLen && hasPrefixFold(cand, input) {
-			return cand
-		}
-	}
-	return ""
-}
-
 func parseCompletionSegment(input string, caret int) (tokens []string, tokStart int, tokQuote string, trailingSpace bool) {
 	before := input[:caret]
 	segStart := findLastShellSegmentStart(before)
@@ -752,15 +722,6 @@ func completeSubcommandOrTarget(
 		}
 	}
 	return nil
-}
-
-func hasSubcmdSpec(specs []subcmdSpec, low string) bool {
-	for _, sp := range specs {
-		if sp.name == low {
-			return true
-		}
-	}
-	return false
 }
 
 func matchesCompletionQuery(candidate, lowPrefix string) bool {

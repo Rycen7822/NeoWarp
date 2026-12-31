@@ -1275,44 +1275,63 @@ func (a *shellDaemonBotActions) DiscoverRuntimeEnvs(envID, workingDir string) {
 	})
 }
 
+func fetchImportSourcesAndPlan(
+	ctx context.Context,
+	client *ipc.Client,
+	customPath string,
+	wantPlan bool,
+) ([]botsui.ImportSourceOption, *botsui.ImportPlanSummary, error) {
+	var detectRes rpcv1.BotImportDetectResult
+	if err := client.Call(ctx, rpcv1.MethodBotImportDetect, rpcv1.BotImportDetectParams{}, &detectRes); err != nil {
+		return nil, nil, err
+	}
+	sources := make([]botsui.ImportSourceOption, 0, len(detectRes.Sources))
+	for _, src := range detectRes.Sources {
+		sources = append(sources, botsui.ImportSourceOption{
+			App:     src.App,
+			Label:   firstNonEmptyString(src.Label, src.App),
+			RootDir: src.RootDir,
+		})
+	}
+	if !wantPlan {
+		return sources, nil, nil
+	}
+	var planParams rpcv1.BotImportPlanParams
+	if customPath != "" {
+		app, root := parseImportSource(customPath, nil)
+		planParams = rpcv1.BotImportPlanParams{App: app, RootDir: root}
+	} else if len(detectRes.Sources) > 0 {
+		src := detectRes.Sources[0]
+		planParams = rpcv1.BotImportPlanParams{App: src.App, Label: src.Label, RootDir: src.RootDir}
+	}
+	if planParams.RootDir == "" {
+		return sources, nil, nil
+	}
+	var planRes rpcv1.BotImportPlanResult
+	if err := client.Call(ctx, rpcv1.MethodBotImportPlan, planParams, &planRes); err != nil {
+		return sources, nil, nil
+	}
+	proposedFallback := planParams.Label
+	if customPath != "" {
+		proposedFallback = firstNonEmptyString(planParams.Label, filepath.Base(planParams.RootDir))
+	}
+	return sources, &botsui.ImportPlanSummary{
+		SourceKind:     firstNonEmptyString(planRes.SourceKind, planParams.App),
+		SourcePath:     firstNonEmptyString(planRes.RootDir, planParams.RootDir),
+		ProposedName:   firstNonEmptyString(planRes.ProposedName, proposedFallback),
+		SkillsCount:    planRes.SkillsCount,
+		SchedulesCount: planRes.SchedulesCount,
+		RefusedSecrets: append([]string(nil), planRes.RefusedSecrets...),
+	}, nil
+}
+
 func (a *shellDaemonBotActions) RefreshImportSources(customPath string) {
 	if !a.ready() {
 		return
 	}
 	cleanPath := strings.TrimSpace(customPath)
 	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
-		var detectRes rpcv1.BotImportDetectResult
-		_ = client.Call(ctx, rpcv1.MethodBotImportDetect, rpcv1.BotImportDetectParams{}, &detectRes)
-		sources := make([]botsui.ImportSourceOption, 0, len(detectRes.Sources))
-		for _, src := range detectRes.Sources {
-			sources = append(sources, botsui.ImportSourceOption{
-				App:     src.App,
-				Label:   firstNonEmptyString(src.Label, src.App),
-				RootDir: src.RootDir,
-			})
-		}
-		var planParams rpcv1.BotImportPlanParams
-		if cleanPath != "" {
-			app, root := parseImportSource(cleanPath, nil)
-			planParams = rpcv1.BotImportPlanParams{App: app, RootDir: root}
-		} else if len(detectRes.Sources) > 0 {
-			src := detectRes.Sources[0]
-			planParams = rpcv1.BotImportPlanParams{App: src.App, Label: src.Label, RootDir: src.RootDir}
-		}
-		var summary *botsui.ImportPlanSummary
-		if planParams.RootDir != "" {
-			var planRes rpcv1.BotImportPlanResult
-			if err := client.Call(ctx, rpcv1.MethodBotImportPlan, planParams, &planRes); err == nil {
-				summary = &botsui.ImportPlanSummary{
-					SourceKind:     firstNonEmptyString(planRes.SourceKind, planParams.App),
-					SourcePath:     firstNonEmptyString(planRes.RootDir, planParams.RootDir),
-					ProposedName:   firstNonEmptyString(planRes.ProposedName, planParams.Label, filepath.Base(planParams.RootDir)),
-					SkillsCount:    planRes.SkillsCount,
-					SchedulesCount: planRes.SchedulesCount,
-					RefusedSecrets: append([]string(nil), planRes.RefusedSecrets...),
-				}
-			}
-		}
+		sources, summary, _ := fetchImportSourcesAndPlan(ctx, client, cleanPath, true)
 		a.postBotsUI(nil, func(mod *botsui.Module) {
 			mod.State.ImportSources.Set(sources)
 			mod.State.ImportPlan.Set(summary)
@@ -1365,38 +1384,28 @@ func (a *shellDaemonBotActions) CopyText(text, label string) {
 	a.notifyBot(a.sh.Tf(i18n.KeyBotsCopiedLabel, lbl), kit.ToastInfo)
 }
 
-func (a *shellDaemonBotActions) OpenNeed(row botsui.NeedRow) {
-	if !a.ready() {
-		return
-	}
-	if row.BotID != "" {
-		a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
-			a.refreshBotsAndDetails(ctx, client, row.BotID)
-			if row.ItemID != "" {
-				_ = a.fetchAndMergeWorkItemDetail(ctx, client, row.BotID, row.ItemID)
-				a.postBotsUI(nil, func(mod *botsui.Module) {
-					mod.State.ActiveItemID.Set(row.ItemID)
-				})
-			}
-			return nil
-		})
-	}
-}
-
-func (a *shellDaemonBotActions) OpenDigestEntry(entry botsui.DigestEntry) {
-	if !a.ready() || strings.TrimSpace(entry.BotID) == "" {
+func (a *shellDaemonBotActions) openBotWorkItem(botID, itemID string) {
+	if !a.ready() || strings.TrimSpace(botID) == "" {
 		return
 	}
 	a.runDaemonAction("", func(ctx context.Context, client *ipc.Client) error {
-		a.refreshBotsAndDetails(ctx, client, entry.BotID)
-		if entry.ItemID != "" {
-			_ = a.fetchAndMergeWorkItemDetail(ctx, client, entry.BotID, entry.ItemID)
+		a.refreshBotsAndDetails(ctx, client, botID)
+		if itemID != "" {
+			_ = a.fetchAndMergeWorkItemDetail(ctx, client, botID, itemID)
 			a.postBotsUI(nil, func(mod *botsui.Module) {
-				mod.State.ActiveItemID.Set(entry.ItemID)
+				mod.State.ActiveItemID.Set(itemID)
 			})
 		}
 		return nil
 	})
+}
+
+func (a *shellDaemonBotActions) OpenNeed(row botsui.NeedRow) {
+	a.openBotWorkItem(row.BotID, row.ItemID)
+}
+
+func (a *shellDaemonBotActions) OpenDigestEntry(entry botsui.DigestEntry) {
+	a.openBotWorkItem(entry.BotID, entry.ItemID)
 }
 
 func parseSnoozeDuration(raw string) time.Duration {
@@ -1536,36 +1545,9 @@ func (a *shellDaemonBotActions) hydrateImportPlan(
 	if client == nil || mod == nil || mod.State == nil {
 		return
 	}
-	var detectRes rpcv1.BotImportDetectResult
-	if err := client.Call(ctx, rpcv1.MethodBotImportDetect, rpcv1.BotImportDetectParams{}, &detectRes); err != nil {
+	sources, summary, err := fetchImportSourcesAndPlan(ctx, client, "", !hasImportPlan)
+	if err != nil {
 		return
-	}
-	sources := make([]botsui.ImportSourceOption, 0, len(detectRes.Sources))
-	for _, src := range detectRes.Sources {
-		sources = append(sources, botsui.ImportSourceOption{
-			App:     src.App,
-			Label:   firstNonEmptyString(src.Label, src.App),
-			RootDir: src.RootDir,
-		})
-	}
-	var summary *botsui.ImportPlanSummary
-	if len(detectRes.Sources) > 0 && !hasImportPlan {
-		src := detectRes.Sources[0]
-		var planRes rpcv1.BotImportPlanResult
-		if err := client.Call(ctx, rpcv1.MethodBotImportPlan, rpcv1.BotImportPlanParams{
-			App:     src.App,
-			Label:   src.Label,
-			RootDir: src.RootDir,
-		}, &planRes); err == nil {
-			summary = &botsui.ImportPlanSummary{
-				SourceKind:     firstNonEmptyString(planRes.SourceKind, src.App),
-				SourcePath:     firstNonEmptyString(planRes.RootDir, src.RootDir),
-				ProposedName:   firstNonEmptyString(planRes.ProposedName, src.Label),
-				SkillsCount:    planRes.SkillsCount,
-				SchedulesCount: planRes.SchedulesCount,
-				RefusedSecrets: append([]string(nil), planRes.RefusedSecrets...),
-			}
-		}
 	}
 	a.postBotsUI(mod, func(mod *botsui.Module) {
 		mod.State.ImportSources.Set(sources)

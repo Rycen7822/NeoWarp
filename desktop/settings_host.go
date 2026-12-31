@@ -1536,16 +1536,6 @@ func (sh *Shell) setChatToolOutputExpandHeight(mode string) {
 func (sh *Shell) setChatInlineDiffExpandHeight(mode string) {
 	shellSettingsHost{sh}.SetChatInlineDiffExpandHeight(mode)
 }
-func (sh *Shell) setChatExpandHeights(heights chatui.ExpandHeights) {
-	norm := chatui.NormalizeExpandHeights(heights)
-	sh.mutateChatSettings(func(s *config.Settings) {
-		s.ChatExpandHeight = ""
-		s.ChatStepsExpandHeight = string(norm.Steps)
-		s.ChatThinkingExpandHeight = string(norm.Thinking)
-		s.ChatToolOutputExpandHeight = string(norm.ToolOutput)
-		s.ChatInlineDiffExpandHeight = string(norm.InlineDiff)
-	})
-}
 func (sh *Shell) adjustChatFontScale(delta int) { shellSettingsHost{sh}.AdjustChatFontScale(delta) }
 func (sh *Shell) toggleBotsEnabled()            { shellSettingsHost{sh}.ToggleBotsEnabled() }
 func (sh *Shell) toggleBotsKeepDaemonAlive()    { shellSettingsHost{sh}.ToggleBotsKeepDaemonAlive() }

@@ -430,23 +430,13 @@ func renderMarkdownCopyButton(
 	getText func() string,
 ) {
 	c := ui.Current()
-	var cancel func()
-	ui.OnCleanup(func() {
-		if cancel != nil {
-			cancel()
-		}
-	})
+	innerCopied, triggerCopy := kit.NewCopyConfirm(c)
+	ui.Watch(innerCopied.Get, func(v, _ bool) { copied.Set(v) })
 	codeIconButton(ct, label, tooltip, func() {
 		if c != nil {
 			c.WriteClipboard(getText())
 		}
-		copied.Set(true)
-		if cancel != nil {
-			cancel()
-		}
-		if c != nil {
-			cancel = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
-		}
+		triggerCopy()
 	}, func() {
 		ui.Show(copied, func() {
 			ui.Box().Style(s.Align(s.Center), s.Justify(s.Center), kit.IconSwapMotion()).Children(func() {

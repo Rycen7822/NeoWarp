@@ -302,12 +302,6 @@ func waitUntilFrame(tt *ui.Tester, timeout time.Duration, pred func() bool) bool
 	return pred()
 }
 
-func (p *pipeConn) snapshotWritten() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.written.String()
-}
-
 func TestADEWireStructuredToolsActivePromptContextUsageAndResync(t *testing.T) {
 	ctx := context.Background()
 	ade, err := NewADEHost(ADEHostConfig{DataDir: t.TempDir()})

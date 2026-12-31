@@ -30,11 +30,6 @@ const (
 	ChannelEventTopic          = "channel"
 )
 
-var (
-	errChannelClientNil = errors.New("desktop: daemon IPC client is nil")
-	errChannelHostNil   = errors.New("desktop: ADEHost is nil")
-)
-
 type (
 	ChannelCapabilities        = channelv1.Capabilities
 	ChannelLimits              = channelv1.Limits
@@ -76,7 +71,7 @@ func (c *ChannelRPCClient) rawClient() *ipc.Client {
 func callChannelIPC[Res any](cli *ipc.Client, ctx context.Context, method string, params any) (Res, error) {
 	var res Res
 	if cli == nil {
-		return res, errChannelClientNil
+		return res, errDaemonClientNil
 	}
 	err := cli.Call(ctx, method, params, &res)
 	return res, err
@@ -134,13 +129,13 @@ func (c *ChannelRPCClient) ListChannelWatches(
 
 func (h *ADEHost) daemonClientOrSpawn(ctx context.Context, allowSpawn bool) (*ipc.Client, error) {
 	if h == nil {
-		return nil, errChannelHostNil
+		return nil, errDaemonHostNil
 	}
 	if cli := h.DaemonClient(); cli != nil {
 		return cli, nil
 	}
 	if !allowSpawn {
-		return nil, errChannelClientNil
+		return nil, errDaemonClientNil
 	}
 	return h.EnsureDaemonRunning(ctx, nil)
 }
@@ -315,7 +310,7 @@ func newChannelBotOption(id, slug, name, agent string, paused bool) settingsui.C
 
 func fetchChannelBotOptions(ctx context.Context, client *ipc.Client) ([]settingsui.ChannelBotOption, error) {
 	if client == nil {
-		return nil, errChannelClientNil
+		return nil, errDaemonClientNil
 	}
 	var res rpcv1.BotListResult
 	if err := client.Call(ctx, rpcv1.MethodBotList, nil, &res); err != nil {
@@ -393,8 +388,8 @@ func (sh *Shell) refreshChannelsWithClient(
 			channels []ChannelSummary
 			watches  []ChannelWatchSummary
 			botOpts  []settingsui.ChannelBotOption
-			wErr     = errChannelClientNil
-			bErr     = errChannelClientNil
+			wErr     = errDaemonClientNil
+			bErr     = errDaemonClientNil
 		)
 		if err == nil && client != nil {
 			rpcCli := NewChannelRPCClient(client)
@@ -413,7 +408,7 @@ func (sh *Shell) refreshChannelsWithClient(
 			}
 			if err != nil && reportErr {
 				if sh.settingsState != nil && sh.settingsState.ChannelsError != nil {
-					if errors.Is(err, errChannelClientNil) {
+					if errors.Is(err, errDaemonClientNil) {
 						sh.settingsState.ChannelsError.Set(sh.T(i18n.KeySettingsChannelsDaemonOffline))
 					} else {
 						sh.settingsState.ChannelsError.Set(err.Error())

@@ -989,38 +989,6 @@ func findMarkdownImageSpanEnd(line string, start int, defs *markdownFindDefs) (i
 	return 0, false
 }
 
-func renderFindHighlightedText(text, query string, baseStyle s.Attr, highlightBG s.Color) {
-	q := strings.TrimSpace(query)
-	if q == "" || text == "" {
-		ui.Text(text).Style(baseStyle)
-		return
-	}
-	qLow := strings.ToLower(q)
-	qASCII := isASCIIString(qLow)
-	_, ranges := findAllSubstringRangesFoldInto(text, qLow, qASCII, nil)
-	if len(ranges) == 0 {
-		ui.Text(text).Style(baseStyle)
-		return
-	}
-	spans := make([]ui.Span, 0, len(ranges)*2+1)
-	cursor := 0
-	hlStyle := s.Of(s.Background(highlightBG), s.Radius(2))
-	for _, rg := range ranges {
-		if rg[0] < cursor || rg[1] > len(text) {
-			continue
-		}
-		if rg[0] > cursor {
-			spans = append(spans, ui.Span{Text: text[cursor:rg[0]]})
-		}
-		spans = append(spans, ui.Span{Text: text[rg[0]:rg[1]], Style: hlStyle})
-		cursor = rg[1]
-	}
-	if cursor < len(text) {
-		spans = append(spans, ui.Span{Text: text[cursor:]})
-	}
-	ui.Spans(spans).Style(baseStyle)
-}
-
 type taskToggleAction interface {
 	ToggleTask(rowID string, line int, checked bool)
 }
@@ -2160,17 +2128,6 @@ type streamSegmentSlot struct {
 	kind     BodySegmentKind
 	ouiSlot  int
 	targetID string
-}
-
-func renderStaticMarkdownOnly(
-	t kit.Tokens,
-	scale int,
-	opts *markdown.Options,
-	actions ChatActions,
-	raw, findQ string,
-	baseLine int,
-) {
-	renderStaticMarkdownOnlyFor(t, scale, opts, actions, "", raw, findQ, baseLine, false)
 }
 
 func renderStaticMarkdownOnlyFor(

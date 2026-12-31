@@ -122,14 +122,8 @@ func View(props Props) ui.Element {
 	}
 
 	showSource := ui.NewSignal(props.InitialShowSource || !canPreview)
-	copied := ui.NewSignal(false)
 	c := ui.Current()
-	var cancelCopy func()
-	ui.OnCleanup(func() {
-		if cancelCopy != nil {
-			cancelCopy()
-		}
-	})
+	copied, pulseCopy := kit.NewCopyConfirm(c)
 
 	triggerCopy := func() {
 		if props.OnCopy != nil {
@@ -137,13 +131,7 @@ func View(props Props) ui.Element {
 		} else if c != nil {
 			c.WriteClipboard(props.Source)
 		}
-		copied.Set(true)
-		if cancelCopy != nil {
-			cancelCopy()
-		}
-		if c != nil {
-			cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
-		}
+		pulseCopy()
 	}
 
 	triggerLightbox := func() {

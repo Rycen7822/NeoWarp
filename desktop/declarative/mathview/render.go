@@ -180,15 +180,8 @@ func BlockView(props BlockProps) ui.Element {
 	canRender := parseErr == nil && box != nil && box.Width > 0
 
 	showSource := ui.NewSignal(!canRender || props.InitialSource)
-	copied := ui.NewSignal(false)
-
 	c := ui.Current()
-	var cancelCopy func()
-	ui.OnCleanup(func() {
-		if cancelCopy != nil {
-			cancelCopy()
-		}
-	})
+	copied, triggerCopy := kit.NewCopyConfirm(c)
 
 	sep := float32(r.PanelSeparatorWidth)
 	padRight := float32(16)
@@ -290,15 +283,7 @@ func BlockView(props BlockProps) ui.Element {
 						} else if c != nil {
 							c.WriteClipboard(trimmed)
 						}
-						copied.Set(true)
-						if cancelCopy != nil {
-							cancelCopy()
-						}
-						if c != nil {
-							cancelCopy = c.After(kit.CopyConfirmDuration, func() {
-								copied.Set(false)
-							})
-						}
+						triggerCopy()
 					},
 					Content: func() {
 						ui.Show(copied, func() {

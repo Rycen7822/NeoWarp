@@ -236,7 +236,6 @@ type Shell struct {
 	feedLeaseMu              sync.Mutex
 	feedLeaseEntries         map[string]*feedLeaseSyncEntry
 	boardsSyncSeq            atomic.Uint64
-	canvasSyncSeq            atomic.Uint64
 	warehouseSyncSeq         atomic.Uint64
 	livePolicySeq            atomic.Uint64
 	warehouseSig             *ui.Signal[[]bothome.WarehouseSummary]
@@ -1729,20 +1728,6 @@ func (sh *Shell) syncFindActivePane() {
 	sh.SyncFindActivePane()
 }
 
-func collectPaneLeafIDs(n *termcontract.PaneNode, out *[]string) {
-	if n == nil {
-		return
-	}
-	if n.IsLeaf() {
-		if id := strings.TrimSpace(n.ID); id != "" {
-			*out = append(*out, id)
-		}
-		return
-	}
-	collectPaneLeafIDs(n.First, out)
-	collectPaneLeafIDs(n.Second, out)
-}
-
 func (sh *Shell) finishRemovedTerminalTab(tabID string, focusTerminal bool) {
 	sh.deleteTerminalTabBinding(tabID)
 	sh.removeTabFromOrder(tabID)
@@ -1786,7 +1771,7 @@ func (sh *Shell) CloseTab(tabID string) error {
 	var closedPaneIDs []string
 	tab, existedBefore := sh.workspace.Manager().Tab(tabID)
 	if existedBefore {
-		collectPaneLeafIDs(tab.Root, &closedPaneIDs)
+		closedPaneIDs = collectPaneIDs(tab.Root)
 	}
 	closeErr := sh.workspace.CloseTab(tabID)
 	if closeErr != nil {

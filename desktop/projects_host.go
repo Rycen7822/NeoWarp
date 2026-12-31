@@ -452,329 +452,142 @@ func (sh *Shell) lifecycleCtx() context.Context {
 	return context.Background()
 }
 
-func (sh *Shell) projectsActions() projects.Actions {
-	daemonUnavailableErr := func() error {
-		return errors.New(sh.T(i18n.KeyShellNeowarpdUnavailable))
-	}
-	callRPC := func(timeout time.Duration, fn func(context.Context, *ipc.Client) error) {
-		go func() {
-			ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), timeout)
-			defer cancel()
-			client, err := sh.ensureProjectsDaemon(ctx)
-			if err != nil {
-				_ = fn(ctx, nil)
-				return
+func callProjectsRPC[Res any](
+	sh *Shell,
+	timeout time.Duration,
+	method string,
+	params any,
+	onOK func(Res),
+	cb func(Res, error),
+) {
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), timeout)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(ctx)
+		if err != nil || client == nil {
+			sh.postUI(func() {
+				if cb != nil {
+					var zero Res
+					cb(zero, errors.New(sh.T(i18n.KeyShellNeowarpdUnavailable)))
+				}
+			})
+			return
+		}
+		var res Res
+		err = client.Call(ctx, method, params, &res)
+		sh.postUI(func() {
+			if err == nil && onOK != nil {
+				onOK(res)
 			}
-			_ = fn(ctx, client)
-		}()
-	}
+			if cb != nil {
+				cb(res, err)
+			}
+		})
+	}()
+}
 
+func callProjectsVoidRPC(
+	sh *Shell,
+	timeout time.Duration,
+	method string,
+	params any,
+	onOK func(),
+	cb func(error),
+) {
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), timeout)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(ctx)
+		if err != nil || client == nil {
+			sh.postUI(func() {
+				if cb != nil {
+					cb(errors.New(sh.T(i18n.KeyShellNeowarpdUnavailable)))
+				}
+			})
+			return
+		}
+		err = client.Call(ctx, method, params, nil)
+		sh.postUI(func() {
+			if err == nil && onOK != nil {
+				onOK()
+			}
+			if cb != nil {
+				cb(err)
+			}
+		})
+	}()
+}
+
+func (sh *Shell) projectsActions() projects.Actions {
+	refresh := sh.refreshProjectsCatalogCurrent
 	return projects.Actions{
 		RefreshCatalog: func(includeHidden bool) {
 			sh.RefreshProjectsCatalog(includeHidden)
 		},
 		ListEnvironments: func(cb func(rpcv1.EnvListResult, error)) {
-			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.EnvListResult{}, daemonUnavailableErr())
-						}
-					})
-					return nil
+			callProjectsRPC(sh, 15*time.Second, rpcv1.MethodEnvList, nil, func(res rpcv1.EnvListResult) {
+				if sh.wb != nil && sh.wb.projectsState != nil {
+					sh.wb.projectsState.SetSSHCandidates(res.SSHConfigCandidates)
 				}
-				var res rpcv1.EnvListResult
-				err := client.Call(ctx, rpcv1.MethodEnvList, nil, &res)
-				sh.postUI(func() {
-					if err == nil && sh.wb != nil && sh.wb.projectsState != nil {
-						sh.wb.projectsState.SetSSHCandidates(res.SSHConfigCandidates)
-					}
-					if cb != nil {
-						cb(res, err)
-					}
-				})
-				return err
-			})
+			}, cb)
 		},
 		BrowseDir: func(envID, dirPath string, cb func(rpcv1.EnvBrowseDirResult, error)) {
-			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.EnvBrowseDirResult{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var res rpcv1.EnvBrowseDirResult
-				err := client.Call(ctx, rpcv1.MethodEnvBrowseDir, rpcv1.EnvBrowseDirParams{
-					EnvID: envID,
-					Path:  dirPath,
-				}, &res)
-				sh.postUI(func() {
-					if cb != nil {
-						cb(res, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 20*time.Second, rpcv1.MethodEnvBrowseDir, rpcv1.EnvBrowseDirParams{
+				EnvID: envID,
+				Path:  dirPath,
+			}, nil, cb)
 		},
 		PickFolder: func(envID string, cb func(string, error)) {
 			sh.pickProjectFolderAsync(envID, cb)
 		},
 		UpsertSSHHost: func(params rpcv1.EnvSSHUpsertParams, cb func(rpcv1.Environment, error)) {
-			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.Environment{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var env rpcv1.Environment
-				err := client.Call(ctx, rpcv1.MethodEnvSSHUpsert, params, &env)
-				sh.postUI(func() {
-					if err == nil {
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(env, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 15*time.Second, rpcv1.MethodEnvSSHUpsert, params, func(rpcv1.Environment) { refresh() }, cb)
 		},
 		DeleteSSHHost: func(envID string, cb func(error)) {
-			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				err := client.Call(ctx, rpcv1.MethodEnvSSHDelete, rpcv1.EnvSSHDeleteParams{EnvID: envID}, nil)
-				sh.postUI(func() {
-					if err == nil {
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(err)
-					}
-				})
-				return err
-			})
+			callProjectsVoidRPC(sh, 15*time.Second, rpcv1.MethodEnvSSHDelete, rpcv1.EnvSSHDeleteParams{EnvID: envID}, refresh, cb)
 		},
 		ImportSSHConfig: func(params rpcv1.EnvSSHImportConfigParams, cb func(rpcv1.EnvSSHImportConfigResult, error)) {
-			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.EnvSSHImportConfigResult{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var res rpcv1.EnvSSHImportConfigResult
-				err := client.Call(ctx, rpcv1.MethodEnvSSHImportConfig, params, &res)
-				sh.postUI(func() {
-					if err == nil {
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(res, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 15*time.Second, rpcv1.MethodEnvSSHImportConfig, params, func(rpcv1.EnvSSHImportConfigResult) { refresh() }, cb)
 		},
 		InspectProject: func(envID, dirPath string, cb func(rpcv1.ProjectInspectResult, error)) {
-			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.ProjectInspectResult{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var res rpcv1.ProjectInspectResult
-				err := client.Call(ctx, rpcv1.MethodProjectInspect, rpcv1.ProjectInspectParams{
-					EnvID: envID,
-					Path:  dirPath,
-				}, &res)
-				sh.postUI(func() {
-					if cb != nil {
-						cb(res, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 20*time.Second, rpcv1.MethodProjectInspect, rpcv1.ProjectInspectParams{
+				EnvID: envID,
+				Path:  dirPath,
+			}, nil, cb)
 		},
 		AddProject: func(params rpcv1.ProjectAddParams, cb func(rpcv1.ProjectAddResult, error)) {
-			callRPC(2*time.Minute, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.ProjectAddResult{}, daemonUnavailableErr())
-						}
-					})
-					return nil
+			callProjectsRPC(sh, 2*time.Minute, rpcv1.MethodProjectAdd, params, func(res rpcv1.ProjectAddResult) {
+				if sh.wb != nil && sh.wb.projectsState != nil {
+					sh.wb.projectsState.SetActiveWorkspace(res.MainWorkspace.ID)
+					env, _ := sh.wb.projectsState.EnvironmentByID(res.MainWorkspace.EnvID)
+					sh.syncWorkspaceContext(res.MainWorkspace, env)
+					refresh()
 				}
-				var res rpcv1.ProjectAddResult
-				err := client.Call(ctx, rpcv1.MethodProjectAdd, params, &res)
-				sh.postUI(func() {
-					if err == nil && sh.wb != nil && sh.wb.projectsState != nil {
-						sh.wb.projectsState.SetActiveWorkspace(res.MainWorkspace.ID)
-						env, _ := sh.wb.projectsState.EnvironmentByID(res.MainWorkspace.EnvID)
-						sh.syncWorkspaceContext(res.MainWorkspace, env)
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(res, err)
-					}
-				})
-				return err
-			})
+			}, cb)
 		},
 		UpdateProject: func(params rpcv1.ProjectUpdateParams, cb func(rpcv1.Project, error)) {
-			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.Project{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var proj rpcv1.Project
-				err := client.Call(ctx, rpcv1.MethodProjectUpdate, params, &proj)
-				sh.postUI(func() {
-					if err == nil {
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(proj, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 20*time.Second, rpcv1.MethodProjectUpdate, params, func(rpcv1.Project) { refresh() }, cb)
 		},
 		RemoveProject: func(projectID string, cb func(error)) {
-			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				err := client.Call(ctx, rpcv1.MethodProjectRemove, rpcv1.ProjectRemoveParams{ProjectID: projectID}, nil)
-				sh.postUI(func() {
-					if err == nil {
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(err)
-					}
-				})
-				return err
-			})
+			callProjectsVoidRPC(sh, 15*time.Second, rpcv1.MethodProjectRemove, rpcv1.ProjectRemoveParams{ProjectID: projectID}, refresh, cb)
 		},
 		ListBranches: func(projectID, envID string, cb func(rpcv1.WorkspaceBranchesResult, error)) {
-			callRPC(20*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.WorkspaceBranchesResult{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var res rpcv1.WorkspaceBranchesResult
-				err := client.Call(ctx, rpcv1.MethodWorkspaceBranches, rpcv1.WorkspaceBranchesParams{
-					ProjectID: projectID,
-					EnvID:     envID,
-				}, &res)
-				sh.postUI(func() {
-					if cb != nil {
-						cb(res, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 20*time.Second, rpcv1.MethodWorkspaceBranches, rpcv1.WorkspaceBranchesParams{
+				ProjectID: projectID,
+				EnvID:     envID,
+			}, nil, cb)
 		},
 		CreateAndLaunchWorkspace: func(req projects.CreateAndLaunchRequest, cb func(rpcv1.Workspace, error)) {
-			callRPC(60*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.Workspace{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var ws rpcv1.Workspace
-				err := client.Call(ctx, rpcv1.MethodWorkspaceCreate, req.Create, &ws)
-				sh.postUI(func() {
-					if err == nil {
-						sh.launchWorkspaceAfterCreate(ws, req)
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(ws, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 60*time.Second, rpcv1.MethodWorkspaceCreate, req.Create, func(ws rpcv1.Workspace) {
+				sh.launchWorkspaceAfterCreate(ws, req)
+				refresh()
+			}, cb)
 		},
 		UpdateWorkspace: func(params rpcv1.WorkspaceUpdateParams, cb func(rpcv1.Workspace, error)) {
-			callRPC(15*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(rpcv1.Workspace{}, daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				var ws rpcv1.Workspace
-				err := client.Call(ctx, rpcv1.MethodWorkspaceUpdate, params, &ws)
-				sh.postUI(func() {
-					if err == nil {
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(ws, err)
-					}
-				})
-				return err
-			})
+			callProjectsRPC(sh, 15*time.Second, rpcv1.MethodWorkspaceUpdate, params, func(rpcv1.Workspace) { refresh() }, cb)
 		},
 		RemoveWorkspace: func(params rpcv1.WorkspaceRemoveParams, cb func(error)) {
-			callRPC(30*time.Second, func(ctx context.Context, client *ipc.Client) error {
-				if client == nil {
-					sh.postUI(func() {
-						if cb != nil {
-							cb(daemonUnavailableErr())
-						}
-					})
-					return nil
-				}
-				err := client.Call(ctx, rpcv1.MethodWorkspaceRemove, params, nil)
-				sh.postUI(func() {
-					if err == nil {
-						sh.refreshProjectsCatalogCurrent()
-					}
-					if cb != nil {
-						cb(err)
-					}
-				})
-				return err
-			})
+			callProjectsVoidRPC(sh, 30*time.Second, rpcv1.MethodWorkspaceRemove, params, refresh, cb)
 		},
 		ProbeModels: func(envID, agent string, cb func([]chatui.ModelChoice, string, error)) {
 			sh.probeWorkspaceModelsAsync(envID, agent, cb)

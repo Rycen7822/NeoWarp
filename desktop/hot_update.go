@@ -1669,14 +1669,9 @@ func showWindowEnsureVisible(win swapTargetWindow, focused bool) {
 	}
 }
 
-func defaultSpawnTargetChild(target sxs.ResolvedTarget, env []string) (<-chan swapChildExit, error) {
-	exe := strings.TrimSpace(target.TargetExe)
-	if exe == "" {
-		return defaultSpawnSwapChild(target.AppRoot, env)
-	}
-	cmd := buildSwapTargetCommand(exe, env)
+func startSwapChild(cmd *exec.Cmd, errPrefix string) (<-chan swapChildExit, error) {
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("launch target %s: %w", exe, err)
+		return nil, fmt.Errorf("%s: %w", errPrefix, err)
 	}
 	ch := make(chan swapChildExit, 1)
 	go func() {
@@ -1691,25 +1686,20 @@ func defaultSpawnTargetChild(target sxs.ResolvedTarget, env []string) (<-chan sw
 	return ch, nil
 }
 
+func defaultSpawnTargetChild(target sxs.ResolvedTarget, env []string) (<-chan swapChildExit, error) {
+	exe := strings.TrimSpace(target.TargetExe)
+	if exe == "" {
+		return defaultSpawnSwapChild(target.AppRoot, env)
+	}
+	return startSwapChild(buildSwapTargetCommand(exe, env), "launch target "+exe)
+}
+
 func defaultSpawnSwapChild(appRoot string, env []string) (<-chan swapChildExit, error) {
 	shimPath := filepath.Join(appRoot, shimExecutableName())
 	cmd := exec.Command(shimPath, "--shim-detach")
 	cmd.Env = env
 	procutil.HideWindow(cmd)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("launch shim %s: %w", shimPath, err)
-	}
-	ch := make(chan swapChildExit, 1)
-	go func() {
-		err := cmd.Wait()
-		code := 0
-		if cmd.ProcessState != nil {
-			code = cmd.ProcessState.ExitCode()
-		}
-		ch <- swapChildExit{code: code, err: err}
-		close(ch)
-	}()
-	return ch, nil
+	return startSwapChild(cmd, "launch shim "+shimPath)
 }
 
 func defaultShimRollback(appRoot string) error {

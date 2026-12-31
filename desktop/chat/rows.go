@@ -1784,6 +1784,124 @@ func renderStepGroupHeaderContent(
 	renderRotatingChevron(open, baseCT.HintInk)
 }
 
+type workRunShellSpec struct {
+	runKey             string
+	autoExpandLive     *ui.Memo[bool]
+	hasManualChildOpen func() bool
+	headerBlocks       func() ([]ToolBlock, bool)
+	startAt            time.Time
+	historicalDurMs    func() int64
+	triggerLabel       func() string
+	triggerTooltip     func() string
+	badgePillFailed    bool
+	scrollSignature    func() string
+	totalCount         func() int
+	bindFindReveal     func(showAllSteps *ui.Signal[bool])
+	renderItems        func(showAllSteps *ui.Signal[bool])
+}
+
+func renderWorkRunCollapsibleShell(t kit.Tokens, state *SessionState, spec workRunShellSpec) {
+	initOpen := state.ExpandedToolRuns.PeekHas(spec.runKey)
+	if !initOpen && !state.isToolRunManuallySet(spec.runKey) {
+		if spec.hasManualChildOpen != nil && spec.hasManualChildOpen() {
+			initOpen = true
+			if c := ui.Current(); c != nil {
+				c.Post(func() {
+					if !state.isToolRunManuallySet(spec.runKey) && !state.ExpandedToolRuns.PeekHas(spec.runKey) {
+						state.ExpandedToolRuns.Add(spec.runKey)
+					}
+				})
+			}
+		} else if spec.autoExpandLive.Peek() {
+			initOpen = true
+		}
+	}
+	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, spec.runKey, initOpen)
+	watchWorkRunAutoExpand(state, spec.runKey, spec.autoExpandLive, open)
+	isFullExpanded, bounded, autoFollowLive := newWorkRunExpandMemos(state, spec.runKey, spec.autoExpandLive)
+	skipInitialEnter := initOpen
+	baseCT := resolveChatTokens(t, state.FontScale.Peek())
+
+	headerMemo := ui.NewMemo(func() stepGroupHeaderSpec {
+		blocks, ok := spec.headerBlocks()
+		if !ok {
+			return stepGroupHeaderSpec{}
+		}
+		return resolveStepGroupHeader(t, blocks, spec.autoExpandLive.Get())
+	})
+	timerText := bindReasoningLiveTimer(
+		ui.Current(), state, spec.runKey, spec.startAt, true,
+		func() bool { return headerMemo.Get().live },
+		func() bool { return headerMemo.Peek().live },
+		spec.historicalDurMs,
+		nil,
+	)
+	co := ui.CollapsibleBase(open)
+	co.Trigger.Label(spec.triggerLabel).Tooltip(spec.triggerTooltip).Style(
+		stepGroupTriggerAttrs(baseCT)...,
+	).OnClick(func() {
+		skipInitialEnter = false
+		toggleWorkRunDisclosure(state, spec.runKey, open)
+	}).Children(func() {
+		renderStepGroupHeaderContent(t, state, open, headerMemo, timerText, spec.badgePillFailed)
+	})
+	co.Panel(func(panel ui.Element) {
+		panelAttrs := []s.Attr{
+			s.Width(s.Fill),
+			s.Padding(2, 0, 2, 8),
+		}
+		if skipInitialEnter {
+			skipInitialEnter = false
+		} else {
+			panelAttrs = append(panelAttrs, kit.CollapseMotion())
+		}
+		panel.Style(panelAttrs...)
+		workScroll := bindReasoningAutoScroll(
+			state,
+			spec.runKey,
+			open,
+			func() bool { return autoFollowLive.Get() },
+			func() bool { return autoFollowLive.Peek() },
+			spec.scrollSignature,
+		)
+		showAllSteps := state.DisclosureOpenSignal(spec.runKey+":all-steps", false)
+		if spec.bindFindReveal != nil {
+			spec.bindFindReveal(showAllSteps)
+		}
+		hiddenCount := ui.NewMemo(func() int {
+			if showAllSteps.Get() {
+				return 0
+			}
+			total := spec.totalCount()
+			if total <= workRunVisibleStepCap {
+				return 0
+			}
+			return total - workRunVisibleStepCap
+		})
+		ui.Column().TrackScroll(workScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
+			workRunScrollColumnAttrs(baseCT, bounded, state)...,
+		).Children(func() {
+			ui.Show(func() bool { return hiddenCount.Get() > 0 }, func() {
+				ui.Dynamic(func() {
+					n := hiddenCount.Get()
+					if n <= 0 {
+						return
+					}
+					ct := resolveChatTokens(t, state.FontScale.Get())
+					lbl := ct.Tokens.T(i18n.KeyChatShowMore) + " (" +
+						ct.Tokens.Plural(n, i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural) + ")"
+					renderGhostTextButton(ct, lbl, fmt.Sprintf("Show %d earlier steps", n), func() {
+						state.HoldPlace()
+						showAllSteps.Set(true)
+					}, s.AlignSelf(s.Start))
+				})
+			})
+			spec.renderItems(showAllSteps)
+		})
+		renderWorkRunExpandAllFooter(t, state, spec.runKey, bounded, isFullExpanded, workScroll)
+	})
+}
+
 func renderCrossRowWorkRun(
 	t kit.Tokens,
 	state *SessionState,
@@ -1816,94 +1934,59 @@ func renderCrossRowWorkRun(
 		_, _, live, _ := toolRunStats(blocksMemo.Get())
 		return live
 	})
-	initOpen := state.ExpandedToolRuns.PeekHas(runKey)
-	if !initOpen && !state.isToolRunManuallySet(runKey) {
-		if grp := runMemo.Peek(); grp != nil && state.hasManuallyExpandedWorkRun(grp.Rows) {
-			initOpen = true
-			if c := ui.Current(); c != nil {
-				c.Post(func() {
-					if !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.PeekHas(runKey) {
-						state.ExpandedToolRuns.Add(runKey)
-					}
-				})
-			}
-		} else if autoExpandLive.Peek() {
-			initOpen = true
-		}
-	}
-	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
-	watchWorkRunAutoExpand(state, runKey, autoExpandLive, open)
-	isFullExpanded, bounded, autoFollowLive := newWorkRunExpandMemos(state, runKey, autoExpandLive)
-	skipInitialEnter := initOpen
-	baseCT := resolveChatTokens(t, state.FontScale.Peek())
-
-	headerMemo := ui.NewMemo(func() stepGroupHeaderSpec {
-		if runMemo.Get() == nil {
-			return stepGroupHeaderSpec{}
-		}
-		return resolveStepGroupHeader(t, blocksMemo.Get(), autoExpandLive.Get())
-	})
 	var startAt time.Time
 	if grp := runMemo.Peek(); grp != nil {
 		startAt = workRunStartTime(grp.Rows, time.Time{})
 	}
-	timerText := bindReasoningLiveTimer(
-		ui.Current(), state, runKey, startAt, true,
-		func() bool { return headerMemo.Get().live },
-		func() bool { return headerMemo.Peek().live },
-		func() int64 {
+	renderWorkRunCollapsibleShell(t, state, workRunShellSpec{
+		runKey:         runKey,
+		autoExpandLive: autoExpandLive,
+		hasManualChildOpen: func() bool {
+			grp := runMemo.Peek()
+			return grp != nil && state.hasManuallyExpandedWorkRun(grp.Rows)
+		},
+		headerBlocks: func() ([]ToolBlock, bool) {
+			if runMemo.Get() == nil {
+				return nil, false
+			}
+			return blocksMemo.Get(), true
+		},
+		startAt: startAt,
+		historicalDurMs: func() int64 {
 			if r := runMemo.Get(); r != nil {
 				return workRunHistoricalDurationMs(r.Rows, blocksMemo.Get())
 			}
 			return 0
 		},
-		nil,
-	)
-	co := ui.CollapsibleBase(open)
-	co.Trigger.Label(func() string {
-		if runMemo.Get() != nil {
-			return "Work run " + SummarizeToolRun(blocksMemo.Get())
-		}
-		return "Work run"
-	}).Tooltip(func() string {
-		if runMemo.Get() != nil {
-			return t.Plural(len(blocksMemo.Get()), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
-		}
-		return ""
-	}).Style(
-		stepGroupTriggerAttrs(baseCT)...,
-	).OnClick(func() {
-		skipInitialEnter = false
-		toggleWorkRunDisclosure(state, runKey, open)
-	}).Children(func() {
-		renderStepGroupHeaderContent(t, state, open, headerMemo, timerText, true)
-	})
-	co.Panel(func(panel ui.Element) {
-		panelAttrs := []s.Attr{
-			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 8),
-		}
-		if skipInitialEnter {
-			skipInitialEnter = false
-		} else {
-			panelAttrs = append(panelAttrs, kit.CollapseMotion())
-		}
-		panel.Style(panelAttrs...)
-		workScroll := bindReasoningAutoScroll(
-			state,
-			runKey,
-			open,
-			func() bool { return autoFollowLive.Get() },
-			func() bool { return autoFollowLive.Peek() },
-			func() string {
-				if r := runMemo.Get(); r != nil {
-					return fmt.Sprintf("%d:%d", len(r.Rows), len(blocksMemo.Get()))
-				}
-				return ""
-			},
-		)
-		showAllSteps := state.DisclosureOpenSignal(runKey+":all-steps", false)
-		if state != nil && state.Find != nil {
+		triggerLabel: func() string {
+			if runMemo.Get() != nil {
+				return "Work run " + SummarizeToolRun(blocksMemo.Get())
+			}
+			return "Work run"
+		},
+		triggerTooltip: func() string {
+			if runMemo.Get() != nil {
+				return t.Plural(len(blocksMemo.Get()), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+			}
+			return ""
+		},
+		badgePillFailed: true,
+		scrollSignature: func() string {
+			if r := runMemo.Get(); r != nil {
+				return fmt.Sprintf("%d:%d", len(r.Rows), len(blocksMemo.Get()))
+			}
+			return ""
+		},
+		totalCount: func() int {
+			if r := runMemo.Get(); r != nil {
+				return len(r.Rows)
+			}
+			return 0
+		},
+		bindFindReveal: func(showAllSteps *ui.Signal[bool]) {
+			if state == nil || state.Find == nil {
+				return
+			}
 			ui.WatchFunc(func() FindResult {
 				return state.Find.Result.Get()
 			}, func(res, _ FindResult) {
@@ -1925,32 +2008,8 @@ func renderCrossRowWorkRun(
 			}, func(a, b FindResult) bool {
 				return a.Query == b.Query && a.ActiveIndex == b.ActiveIndex && a.Total == b.Total
 			})
-		}
-		hiddenStepCount := ui.NewMemo(func() int {
-			r := runMemo.Get()
-			if r == nil || showAllSteps.Get() || len(r.Rows) <= workRunVisibleStepCap {
-				return 0
-			}
-			return len(r.Rows) - workRunVisibleStepCap
-		})
-		ui.Column().TrackScroll(workScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
-			workRunScrollColumnAttrs(baseCT, bounded, state)...,
-		).Children(func() {
-			ui.Show(func() bool { return hiddenStepCount.Get() > 0 }, func() {
-				ui.Dynamic(func() {
-					n := hiddenStepCount.Get()
-					if n <= 0 {
-						return
-					}
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					lbl := ct.Tokens.T(i18n.KeyChatShowMore) + " (" +
-						ct.Tokens.Plural(n, i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural) + ")"
-					renderGhostTextButton(ct, lbl, fmt.Sprintf("Show %d earlier steps", n), func() {
-						state.HoldPlace()
-						showAllSteps.Set(true)
-					}, s.AlignSelf(s.Start))
-				})
-			})
+		},
+		renderItems: func(showAllSteps *ui.Signal[bool]) {
 			memberRows := ui.NewMemoFunc(func() []*MessageRow {
 				r := runMemo.Get()
 				if r == nil {
@@ -1976,8 +2035,7 @@ func renderCrossRowWorkRun(
 				}
 				renderMemberToolBlocks(t, state, actions, member, runKey)
 			})
-		})
-		renderWorkRunExpandAllFooter(t, state, runKey, bounded, isFullExpanded, workScroll)
+		},
 	})
 }
 
@@ -2044,43 +2102,26 @@ func renderGroupedToolRun(
 		}
 		return isRowLiveUnreplied(state, row, seg.Blocks, true)
 	})
-	initOpen := state.ExpandedToolRuns.PeekHas(runKey)
-	if !initOpen && !state.isToolRunManuallySet(runKey) {
-		if seg := segMemo.Peek(); seg != nil && state.hasManuallyExpandedToolBlock(row, seg.Blocks) {
-			initOpen = true
-			if c := ui.Current(); c != nil {
-				c.Post(func() {
-					if !state.isToolRunManuallySet(runKey) && !state.ExpandedToolRuns.PeekHas(runKey) {
-						state.ExpandedToolRuns.Add(runKey)
-					}
-				})
-			}
-		} else if autoExpandLive.Peek() {
-			initOpen = true
-		}
-	}
-	open := syncedSetOpenSignalWithInit(state.ExpandedToolRuns, runKey, initOpen)
-	watchWorkRunAutoExpand(state, runKey, autoExpandLive, open)
-	isFullExpanded, bounded, autoFollowLive := newWorkRunExpandMemos(state, runKey, autoExpandLive)
-	skipInitialEnter := initOpen
-	baseCT := resolveChatTokens(t, state.FontScale.Peek())
-
-	headerMemo := ui.NewMemo(func() stepGroupHeaderSpec {
-		seg := segMemo.Get()
-		if seg == nil {
-			return stepGroupHeaderSpec{}
-		}
-		return resolveStepGroupHeader(t, seg.Blocks, autoExpandLive.Get())
-	})
 	var startAt time.Time
 	if row != nil {
 		startAt = row.CreatedAt
 	}
-	timerText := bindReasoningLiveTimer(
-		ui.Current(), state, runKey, startAt, true,
-		func() bool { return headerMemo.Get().live },
-		func() bool { return headerMemo.Peek().live },
-		func() int64 {
+	renderWorkRunCollapsibleShell(t, state, workRunShellSpec{
+		runKey:         runKey,
+		autoExpandLive: autoExpandLive,
+		hasManualChildOpen: func() bool {
+			seg := segMemo.Peek()
+			return seg != nil && state.hasManuallyExpandedToolBlock(row, seg.Blocks)
+		},
+		headerBlocks: func() ([]ToolBlock, bool) {
+			seg := segMemo.Get()
+			if seg == nil {
+				return nil, false
+			}
+			return seg.Blocks, true
+		},
+		startAt: startAt,
+		historicalDurMs: func() int64 {
 			if seg := segMemo.Get(); seg != nil {
 				var rows []*MessageRow
 				if row != nil {
@@ -2090,77 +2131,31 @@ func renderGroupedToolRun(
 			}
 			return 0
 		},
-		nil,
-	)
-	co := ui.CollapsibleBase(open)
-	co.Trigger.Label(func() string {
-		if seg := segMemo.Get(); seg != nil {
-			return "Tool run " + seg.Summary
-		}
-		return "Tool run"
-	}).Tooltip(func() string {
-		if seg := segMemo.Get(); seg != nil {
-			return t.Plural(len(seg.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
-		}
-		return ""
-	}).Style(
-		stepGroupTriggerAttrs(baseCT)...,
-	).OnClick(func() {
-		skipInitialEnter = false
-		toggleWorkRunDisclosure(state, runKey, open)
-	}).Children(func() {
-		renderStepGroupHeaderContent(t, state, open, headerMemo, timerText, false)
-	})
-	co.Panel(func(panel ui.Element) {
-		panelAttrs := []s.Attr{
-			s.Width(s.Fill),
-			s.Padding(2, 0, 2, 8),
-		}
-		if skipInitialEnter {
-			skipInitialEnter = false
-		} else {
-			panelAttrs = append(panelAttrs, kit.CollapseMotion())
-		}
-		panel.Style(panelAttrs...)
-		toolScroll := bindReasoningAutoScroll(
-			state,
-			runKey,
-			open,
-			func() bool { return autoFollowLive.Get() },
-			func() bool { return autoFollowLive.Peek() },
-			func() string {
-				if seg := segMemo.Get(); seg != nil {
-					return fmt.Sprintf("%d", len(seg.Blocks))
-				}
-				return ""
-			},
-		)
-		showAllSteps := state.DisclosureOpenSignal(runKey+":all-steps", false)
-		hiddenBlkCount := ui.NewMemo(func() int {
-			seg := segMemo.Get()
-			if seg == nil || showAllSteps.Get() || len(seg.Blocks) <= workRunVisibleStepCap {
-				return 0
+		triggerLabel: func() string {
+			if seg := segMemo.Get(); seg != nil {
+				return "Tool run " + seg.Summary
 			}
-			return len(seg.Blocks) - workRunVisibleStepCap
-		})
-		ui.Column().TrackScroll(toolScroll).ScrollbarStyle(workRunScrollbarStyle()).Style(
-			workRunScrollColumnAttrs(baseCT, bounded, state)...,
-		).Children(func() {
-			ui.Show(func() bool { return hiddenBlkCount.Get() > 0 }, func() {
-				ui.Dynamic(func() {
-					n := hiddenBlkCount.Get()
-					if n <= 0 {
-						return
-					}
-					ct := resolveChatTokens(t, state.FontScale.Get())
-					lbl := ct.Tokens.T(i18n.KeyChatShowMore) + " (" +
-						ct.Tokens.Plural(n, i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural) + ")"
-					renderGhostTextButton(ct, lbl, fmt.Sprintf("Show %d earlier steps", n), func() {
-						state.HoldPlace()
-						showAllSteps.Set(true)
-					}, s.AlignSelf(s.Start))
-				})
-			})
+			return "Tool run"
+		},
+		triggerTooltip: func() string {
+			if seg := segMemo.Get(); seg != nil {
+				return t.Plural(len(seg.Blocks), i18n.KeyChatStepCountSingular, i18n.KeyChatStepCountPlural)
+			}
+			return ""
+		},
+		scrollSignature: func() string {
+			if seg := segMemo.Get(); seg != nil {
+				return fmt.Sprintf("%d", len(seg.Blocks))
+			}
+			return ""
+		},
+		totalCount: func() int {
+			if seg := segMemo.Get(); seg != nil {
+				return len(seg.Blocks)
+			}
+			return 0
+		},
+		renderItems: func(showAllSteps *ui.Signal[bool]) {
 			blkIDs := ui.NewMemoFunc(func() []string {
 				seg := segMemo.Get()
 				if seg == nil {
@@ -2192,8 +2187,7 @@ func renderGroupedToolRun(
 				}, toolBlockPtrEqual)
 				renderReactiveToolBlock(t, state, actions, row, blkMemo, runKey)
 			})
-		})
-		renderWorkRunExpandAllFooter(t, state, runKey, bounded, isFullExpanded, toolScroll)
+		},
 	})
 }
 
@@ -4724,19 +4718,7 @@ func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *edit
 	et.Added = kit.Color(dp.AddedLine.Solid())
 	et.Deleted = kit.Color(dp.RemovedLine.Solid())
 
-	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
-	ds := &editor.DiffState{
-		Layout:         editor.DiffUnified,
-		Editable:       false,
-		Inline:         editor.DiffInlineWordAlt,
-		Indicators:     editor.DiffClassic,
-		FitContent:     true,
-		KeepScrollbars: false,
-		Font:           editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
-		LineHeight:     normTerm.LineHeight,
-		Theme:          et,
-	}
-	declarative.ApplyFlatDiffSeparator(ds, t)
+	ds := declarative.NewUnifiedDiffState(t, et, ct.MonoFontFamily, ct.CodeSize, editor.DiffInlineWordAlt)
 	ds.SetPatch(fp)
 	return ds
 }
@@ -5126,24 +5108,11 @@ func renderHoverIconButton(ct chatTokens, spec hoverIconButtonSpec) ui.Element {
 }
 
 func newCopyConfirm(c *ui.Context) (*ui.Signal[bool], func(text string)) {
-	copied := ui.NewSignal(false)
-	var cancelCopy func()
-	ui.OnCleanup(func() {
-		if cancelCopy != nil {
-			cancelCopy()
-		}
-	})
-	trigger := func(text string) {
+	copied, pulse := kit.NewCopyConfirm(c)
+	return copied, func(text string) {
 		CopyMessageMarkdown(c, text)
-		copied.Set(true)
-		if cancelCopy != nil {
-			cancelCopy()
-		}
-		if c != nil {
-			cancelCopy = c.After(kit.CopyConfirmDuration, func() { copied.Set(false) })
-		}
+		pulse()
 	}
-	return copied, trigger
 }
 
 func renderCopyIconButton(

@@ -1117,11 +1117,3 @@ func findAllSubstringsFoldInto(haystack, needleLower string, needleASCII bool, d
 	}
 	return low, positions
 }
-
-func findAllSubstringsFold(haystack, needleLower string) (string, []int) {
-	low, positions := findAllSubstringsFoldInto(haystack, needleLower, isASCIIString(needleLower), nil)
-	if low == "" && len(positions) > 0 {
-		low = strings.ToLower(haystack)
-	}
-	return low, positions
-}

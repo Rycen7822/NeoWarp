@@ -206,7 +206,6 @@ func (l mentionsLayout) hitTestNode(x, y float32) (string, bool) {
 }
 
 func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
-	zp := kit.NewZoomPan(kit.ZoomPanConfig{})
 	var scaleBits, offXBits, offYBits atomic.Uint32
 	scaleBits.Store(math.Float32bits(1))
 	var lastX, lastY float32
@@ -250,7 +249,7 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		}
 	})
 	canvas.OnClick(func() {
-		if zp.ConsumeClickSuppression() || !hasPtr {
+		if !hasPtr {
 			return
 		}
 		lx, ly := toLayout(lastX, lastY)
@@ -264,18 +263,12 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 		g := buildCurrentGraph()
 		layout := computeMentionsLayout(g)
 		hovered := st.GraphHoveredNode.Peek()
-		v := zp.State.Peek()
-		userSc := v.Scale
-		if userSc <= 0 {
-			userSc = 1
+		sc := min(float32(1.05), min(box.W/max(layout.width, 1), box.H/max(layout.height, 1)))
+		if sc <= 0 {
+			sc = 1
 		}
-		baseSc := min(float32(1.05), min(box.W/max(layout.width, 1), box.H/max(layout.height, 1)))
-		if baseSc <= 0 {
-			baseSc = 1
-		}
-		sc := baseSc * userSc
-		offX := (box.W-layout.width*sc)/2 + v.X
-		offY := (box.H-layout.height*sc)/2 + v.Y
+		offX := (box.W - layout.width*sc) / 2
+		offY := (box.H - layout.height*sc) / 2
 		scaleBits.Store(math.Float32bits(sc))
 		offXBits.Store(math.Float32bits(offX))
 		offYBits.Store(math.Float32bits(offY))
@@ -291,7 +284,6 @@ func renderMentionsCanvas(t kit.Tokens, st *PanelState, actions Actions) {
 	ui.Watch(st.GraphHideInactive.Get, func(_, _ bool) { canvas.Repaint() })
 	ui.Watch(st.GraphExpandAll.Get, func(_, _ bool) { canvas.Repaint() })
 	ui.Watch(st.GraphHoveredNode.Get, func(_, _ string) { canvas.Repaint() })
-	ui.Watch(zp.State.Get, func(_, _ kit.ZoomPanValue) { canvas.Repaint() })
 }
 
 func paintMentionsScene(pa *ui.Painter, t kit.Tokens, layout mentionsLayout, hovered string) {
