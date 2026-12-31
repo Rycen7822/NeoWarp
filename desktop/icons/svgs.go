@@ -68,6 +68,9 @@ const (
 	ShieldAlert         = "shield-alert"
 	ListChecks          = "list-checks"
 	TodoList            = "todo-list"
+	StepMCP             = "step-mcp"
+	StepEdit            = "step-edit"
+	StepRead            = "step-read"
 	Eye                 = "eye"
 	Skill               = "skill"
 	Zap                 = "zap"
@@ -516,6 +519,72 @@ var canonicalSVGs = map[string]string{
 			`<line x1="27" y1="12" x2="37" y2="12"/>` +
 			`<path d="M15 21 V18 H18 M49 21 V18 H46"/>` +
 			`<path d="M43 50 L46 47 L49 50"/>` +
+			`</g>` +
+			`</g>`,
+	),
+
+	StepMCP: linearSVG(
+		`<g transform="scale(0.25)">` +
+			`<g stroke-width="3.2">` +
+			`<path d="M21 12.9 A22 22 0 0 1 51.1 21"/>` +
+			`<path d="M51.1 43 A22 22 0 0 1 21 51.1"/>` +
+			`<path d="M12.9 43 A22 22 0 0 1 12.9 21"/>` +
+			`<circle cx="32" cy="32" r="11.5"/>` +
+			`</g>` +
+			`<g stroke-width="2.2" opacity="0.72">` +
+			`<line x1="32" y1="20.5" x2="32" y2="12.5"/>` +
+			`<line x1="42" y1="37.8" x2="48.8" y2="41.8"/>` +
+			`<line x1="22" y1="37.8" x2="15.2" y2="41.8"/>` +
+			`</g>` +
+			`<polygon points="32,27.2 36.8,32 32,36.8 27.2,32" fill="currentColor" stroke="none"/>` +
+			`<polygon points="5.5,28.2 12.5,32 5.5,35.8" fill="currentColor" stroke="none"/>` +
+			`<g stroke-width="1.3" opacity="0.35">` +
+			`<line x1="32" y1="5.5" x2="32" y2="8"/>` +
+			`<line x1="32" y1="56" x2="32" y2="58.5"/>` +
+			`<line x1="56" y1="32" x2="58.5" y2="32"/>` +
+			`<line x1="13" y1="13" x2="15" y2="15"/>` +
+			`<line x1="51" y1="13" x2="49" y2="15"/>` +
+			`<line x1="51" y1="51" x2="49" y2="49"/>` +
+			`<line x1="13" y1="51" x2="15" y2="49"/>` +
+			`</g>` +
+			`</g>`,
+	),
+
+	StepEdit: linearSVG(
+		`<g transform="scale(0.25)">` +
+			`<g stroke-width="3.3">` +
+			`<path d="M46 39 V54 H10 V10 H36"/>` +
+			`<line x1="16" y1="36" x2="31" y2="36"/>` +
+			`<path d="M35 35 L38.5 24.5 L51.5 11.5 L57.5 17.5 L44.5 30.5 Z"/>` +
+			`</g>` +
+			`<g stroke-width="2.05" opacity="0.62">` +
+			`<line x1="16" y1="27" x2="29" y2="27"/>` +
+			`</g>` +
+			`<polygon points="34,33 37,36 34,39 31,36" fill="currentColor" stroke="none"/>` +
+			`<g stroke-width="1.4" opacity="0.38">` +
+			`<line x1="16" y1="19" x2="34" y2="19"/>` +
+			`<line x1="16" y1="47" x2="42" y2="47"/>` +
+			`<line x1="45.5" y1="16.5" x2="51.5" y2="22.5"/>` +
+			`</g>` +
+			`</g>`,
+	),
+
+	StepRead: linearSVG(
+		`<g transform="scale(0.25)">` +
+			`<g stroke-width="3.8">` +
+			`<line x1="27" y1="32" x2="54" y2="32"/>` +
+			`</g>` +
+			`<g stroke-width="3" opacity="0.72">` +
+			`<line x1="27" y1="20" x2="46" y2="20"/>` +
+			`<line x1="32" y1="44" x2="50" y2="44"/>` +
+			`</g>` +
+			`<polygon points="10,26.5 18.5,32 10,37.5" fill="currentColor" stroke="none"/>` +
+			`<circle cx="13" cy="20" r="2.4" fill="currentColor" stroke="none" opacity="0.72"/>` +
+			`<circle cx="13" cy="44" r="2.4" fill="currentColor" stroke="none" opacity="0.72"/>` +
+			`<g stroke-width="1.8" opacity="0.42">` +
+			`<line x1="8" y1="10" x2="56" y2="10"/>` +
+			`<line x1="8" y1="54" x2="56" y2="54"/>` +
+			`<line x1="20" y1="14" x2="20" y2="50"/>` +
 			`</g>` +
 			`</g>`,
 	),

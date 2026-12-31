@@ -72,6 +72,9 @@ func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 		icons.ProviderAntigravity,
 		icons.Pin,
 		icons.TodoList,
+		icons.StepMCP,
+		icons.StepEdit,
+		icons.StepRead,
 	}
 
 	for _, name := range required {

@@ -1708,13 +1708,13 @@ func TestSkillReadPresentationAndIcon(t *testing.T) {
 	}
 
 	editSkill := ToolBlock{ID: "ed1", Kind: "tool", Name: "edit_file", Path: skillBlk.Path, Status: ToolStatusDone}
-	if got := toolBlockIcon(editSkill); got != icons.FileEdit {
-		t.Fatalf("editing SKILL.md icon = %q, want %q", got, icons.FileEdit)
+	if got := toolBlockIcon(editSkill); got != icons.StepEdit {
+		t.Fatalf("editing SKILL.md icon = %q, want %q", got, icons.StepEdit)
 	}
 
 	normalRead := ToolBlock{ID: "rd1", Kind: "tool", Name: "read_file", Path: "/repo/README.md", Status: ToolStatusDone}
-	if got := toolBlockIcon(normalRead); got != icons.Eye {
-		t.Fatalf("normal read icon = %q, want %q", got, icons.Eye)
+	if got := toolBlockIcon(normalRead); got != icons.StepRead {
+		t.Fatalf("normal read icon = %q, want %q", got, icons.StepRead)
 	}
 
 	var opened string
@@ -3387,7 +3387,7 @@ func TestMCPToolBlockPresentationAndExpandableArgsOutput(t *testing.T) {
 		Status:   ToolStatusDone,
 	}
 	pZH := resolveToolBlockPresentation(zhToks, blk)
-	if pZH.displayVerb != "已运行 MCP" || pZH.target != "agy-app-bridge/agy_bridge" || pZH.targetDetail != argSum || pZH.iconName != icons.Wrench {
+	if pZH.displayVerb != "已运行 MCP" || pZH.target != "agy-app-bridge/agy_bridge" || pZH.targetDetail != argSum || pZH.iconName != icons.StepMCP {
 		t.Fatalf("zh MCP presentation = %+v", pZH)
 	}
 	pEN := resolveToolBlockPresentation(enToks, blk)
@@ -3396,7 +3396,7 @@ func TestMCPToolBlockPresentationAndExpandableArgsOutput(t *testing.T) {
 	}
 	liveBlk := blk
 	liveBlk.Status = ToolStatusRunning
-	if lbl, ic := formatLiveStepStatus(zhToks, liveBlk); !strings.HasPrefix(lbl, "正在运行 MCP agy-app-bridge/agy_bridge") || ic != icons.Wrench {
+	if lbl, ic := formatLiveStepStatus(zhToks, liveBlk); !strings.HasPrefix(lbl, "正在运行 MCP agy-app-bridge/agy_bridge") || ic != icons.StepMCP {
 		t.Fatalf("zh live MCP status = (%q, %q)", lbl, ic)
 	}
 

@@ -223,7 +223,7 @@ func toolBlockIcon(b ToolBlock) string {
 		return icons.SwarmView
 	}
 	if isMCPToolBlock(b) {
-		return icons.Wrench
+		return icons.StepMCP
 	}
 	lower := strings.ToLower(strings.TrimSpace(b.Name + " " + b.Kind))
 	switch {
@@ -236,13 +236,13 @@ func toolBlockIcon(b ToolBlock) string {
 	case strings.Contains(lower, "edit") || strings.Contains(lower, "write") ||
 		strings.Contains(lower, "patch") || strings.Contains(lower, "apply") ||
 		strings.Contains(lower, "create") || strings.Contains(lower, "delete"):
-		return icons.FileEdit
+		return icons.StepEdit
 	case strings.Contains(lower, "read") || strings.Contains(lower, "view") ||
 		strings.Contains(lower, "cat") || strings.Contains(lower, "open"):
 		if _, ok := skillReadInfo(b, ""); ok {
 			return icons.Skill
 		}
-		return icons.Eye
+		return icons.StepRead
 	case lower == "skill" || strings.Contains(lower, "skill"):
 		return icons.Skill
 	case strings.Contains(lower, "search") || strings.Contains(lower, "grep") ||
