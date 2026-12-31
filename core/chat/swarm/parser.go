@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -891,6 +892,83 @@ func threadStatus(done, total int) string {
 	return "moving"
 }
 
+type boardPostsCacheEntry struct {
+	knownSig string
+	head64   [64]byte
+	headLen  int
+	tail32   [32]byte
+	tailLen  int
+	offset   int64
+	modNano  int64
+	posts    []Post
+	usedSeq  uint64
+}
+
+var boardPostsCache = struct {
+	mu      sync.Mutex
+	seq     uint64
+	entries map[string]*boardPostsCacheEntry
+}{
+	entries: make(map[string]*boardPostsCacheEntry),
+}
+
+const maxBoardPostsCacheEntries = 32
+
+func buildKnownMembersSig(knownMembers map[string]bool) string {
+	if len(knownMembers) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(knownMembers))
+	for k, ok := range knownMembers {
+		if ok {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, "\x00")
+}
+
+func cloneBoardPosts(posts []Post) []Post {
+	return slices.Clone(posts)
+}
+
+func saveBoardPostsCache(
+	path, knownSig string,
+	head []byte,
+	tail []byte,
+	offset, modNano int64,
+	posts []Post,
+) {
+	boardPostsCache.mu.Lock()
+	defer boardPostsCache.mu.Unlock()
+	if _, exists := boardPostsCache.entries[path]; !exists && len(boardPostsCache.entries) >= maxBoardPostsCacheEntries {
+		var oldestKey string
+		var oldestSeq uint64
+		for k, v := range boardPostsCache.entries {
+			if oldestKey == "" || v.usedSeq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.usedSeq
+			}
+		}
+		if oldestKey != "" {
+			delete(boardPostsCache.entries, oldestKey)
+		}
+	}
+	ent := &boardPostsCacheEntry{
+		knownSig: knownSig,
+		headLen:  len(head),
+		tailLen:  len(tail),
+		offset:   offset,
+		modNano:  modNano,
+		posts:    cloneBoardPosts(posts),
+	}
+	copy(ent.head64[:], head)
+	copy(ent.tail32[:], tail)
+	boardPostsCache.seq++
+	ent.usedSeq = boardPostsCache.seq
+	boardPostsCache.entries[path] = ent
+}
+
 func readBoardPosts(path string, knownMembers map[string]bool) []Post {
 	f, err := os.Open(path)
 	if err != nil {
@@ -901,39 +979,158 @@ func readBoardPosts(path string, knownMembers map[string]bool) []Post {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
+	fileSize := info.Size()
+	if fileSize == 0 {
+		boardPostsCache.mu.Lock()
+		delete(boardPostsCache.entries, path)
+		boardPostsCache.mu.Unlock()
+		return nil
+	}
+	modNano := info.ModTime().UnixNano()
+	knownSig := buildKnownMembersSig(knownMembers)
 
-	initCap := min(max(int(info.Size()/320), 16), 32768)
-	out := make([]Post, 0, initCap)
+	var headBuf [64]byte
+	headLen, _ := f.ReadAt(headBuf[:], 0)
+
+	var (
+		basePosts []Post
+		startOff  int64
+		candEnt   *boardPostsCacheEntry
+		candOff   int64
+		candTail  [32]byte
+		candTLen  int
+		candPosts []Post
+	)
+	boardPostsCache.mu.Lock()
+	if ent := boardPostsCache.entries[path]; ent != nil &&
+		ent.knownSig == knownSig &&
+		ent.headLen == headLen &&
+		bytes.Equal(ent.head64[:headLen], headBuf[:headLen]) &&
+		ent.offset > 0 &&
+		(fileSize > ent.offset || (fileSize == ent.offset && modNano == ent.modNano)) {
+		boardPostsCache.seq++
+		ent.usedSeq = boardPostsCache.seq
+		candEnt = ent
+		candOff = ent.offset
+		candTail = ent.tail32
+		candTLen = ent.tailLen
+		candPosts = ent.posts
+	}
+	boardPostsCache.mu.Unlock()
+
+	if candEnt != nil {
+		tailMatch := candTLen == 0
+		if candTLen > 0 && candOff >= int64(candTLen) {
+			var tb [32]byte
+			if n, _ := f.ReadAt(tb[:candTLen], candOff-int64(candTLen)); n == candTLen &&
+				bytes.Equal(tb[:candTLen], candTail[:candTLen]) {
+				tailMatch = true
+			}
+		}
+		if tailMatch {
+			if fileSize == candOff {
+				return cloneBoardPosts(candPosts)
+			}
+			basePosts = cloneBoardPosts(candPosts)
+			startOff = candOff
+		}
+	}
+
+	if startOff > 0 {
+		if _, err := f.Seek(startOff, io.SeekStart); err != nil {
+			startOff = 0
+			basePosts = nil
+		}
+	}
+
+	var out []Post
+	if len(basePosts) > 0 {
+		out = basePosts
+	} else {
+		initCap := min(max(int(fileSize/320), 16), 32768)
+		out = make([]Post, 0, initCap)
+	}
 	bp := boardScanBufPool.Get().(*[]byte)
 	defer func() {
 		if cap(*bp) <= 256<<10 {
 			boardScanBufPool.Put(bp)
 		}
 	}()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(*bp, maxBoardLineBytes)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
+	reader := transcriptReaderPool.Get().(*bufio.Reader)
+	reader.Reset(f)
+	defer func() {
+		reader.Reset(nil)
+		transcriptReaderPool.Put(reader)
+	}()
+
+	curOff := startOff
+	completeOff := startOff
+	completeCount := len(out)
+	lineScratch := (*bp)[:0]
+
+	for {
+		frag, rerr := reader.ReadSlice('\n')
+		curOff += int64(len(frag))
+		hasNewline := len(frag) > 0 && frag[len(frag)-1] == '\n'
+		var rawLine []byte
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			lineScratch = append(lineScratch[:0], frag...)
+			for {
+				more, merr := reader.ReadSlice('\n')
+				curOff += int64(len(more))
+				if len(more) > 0 && more[len(more)-1] == '\n' {
+					hasNewline = true
+				}
+				if len(lineScratch)+len(more) <= maxBoardLineBytes {
+					lineScratch = append(lineScratch, more...)
+				}
+				if !errors.Is(merr, bufio.ErrBufferFull) {
+					rerr = merr
+					break
+				}
+			}
+			rawLine = bytes.TrimSpace(lineScratch)
+		} else {
+			rawLine = bytes.TrimSpace(frag)
 		}
-		var raw diskBoardPost
-		if json.Unmarshal(line, &raw) != nil {
-			continue
+		if len(rawLine) > 0 {
+			var raw diskBoardPost
+			if json.Unmarshal(rawLine, &raw) == nil {
+				recips, hasAll := ParseMentions(raw.Text, knownMembers)
+				out = append(out, Post{
+					Seq:           raw.Seq,
+					Agent:         strings.TrimSpace(raw.Agent),
+					Recipients:    recips,
+					Text:          raw.Text,
+					Time:          strings.TrimSpace(raw.Time),
+					UnixSec:       parseBoardTimestamp(raw.Time),
+					Kind:          strings.TrimSpace(raw.Kind),
+					RequestID:     strings.TrimSpace(raw.RequestID),
+					HasAllMention: hasAll,
+					HasNoMention:  len(recips) == 0 && !hasAll,
+				})
+			}
 		}
-		recips, hasAll := ParseMentions(raw.Text, knownMembers)
-		out = append(out, Post{
-			Seq:           raw.Seq,
-			Agent:         strings.TrimSpace(raw.Agent),
-			Recipients:    recips,
-			Text:          raw.Text,
-			Time:          strings.TrimSpace(raw.Time),
-			UnixSec:       parseBoardTimestamp(raw.Time),
-			Kind:          strings.TrimSpace(raw.Kind),
-			RequestID:     strings.TrimSpace(raw.RequestID),
-			HasAllMention: hasAll,
-			HasNoMention:  len(recips) == 0 && !hasAll,
-		})
+		if hasNewline {
+			completeOff = curOff
+			completeCount = len(out)
+		}
+		if rerr != nil {
+			break
+		}
+	}
+
+	if completeOff > 0 {
+		var tailBuf [32]byte
+		tailLen := 0
+		tStart := completeOff - 32
+		if tStart < 0 {
+			tStart = 0
+		}
+		if n, _ := f.ReadAt(tailBuf[:completeOff-tStart], tStart); n > 0 {
+			tailLen = n
+		}
+		saveBoardPostsCache(path, knownSig, headBuf[:headLen], tailBuf[:tailLen], completeOff, modNano, out[:completeCount])
 	}
 	return out
 }
@@ -969,11 +1166,18 @@ func readRegularJSON(path string, dst any) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxSwarmJSONBytes))
-	if err != nil {
+	size := info.Size()
+	if size > maxSwarmJSONBytes {
+		size = maxSwarmJSONBytes
+	}
+	if size <= 0 {
+		return io.EOF
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, int(size)+1))
+	if _, err := io.Copy(buf, io.LimitReader(f, maxSwarmJSONBytes)); err != nil {
 		return err
 	}
-	return json.Unmarshal(data, dst)
+	return json.Unmarshal(buf.Bytes(), dst)
 }
 
 // ReadWorkerTranscript reads and decodes a worker's transcript.jsonl (resolving

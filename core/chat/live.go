@@ -2195,7 +2195,7 @@ func (s *Service) handleLiveTextDelta(
 			seg.producerParentRef = parentRef
 		}
 	}
-	seg.buf.WriteString(delta)
+	appendCappedStreamText(&seg.buf, delta)
 	itemID := seg.itemID
 	tid := turn.turnID
 	epoch := turn.epoch
@@ -2233,6 +2233,26 @@ func (s *Service) handleLiveTextDelta(
 		seg.buf.Reset()
 		turn.mu.Unlock()
 	}
+}
+
+func appendCappedStreamText(b *strings.Builder, delta string) {
+	if delta == "" {
+		return
+	}
+	rem := chatjournal.MaxStreamedTextBytes - b.Len()
+	if rem <= 0 {
+		return
+	}
+	if len(delta) <= rem {
+		b.WriteString(delta)
+		return
+	}
+	if rem >= len(chatjournal.StreamTruncationMarker) {
+		b.WriteString(chatjournal.TruncateUTF8(delta, rem-len(chatjournal.StreamTruncationMarker)))
+		b.WriteString(chatjournal.StreamTruncationMarker)
+		return
+	}
+	b.WriteString(chatjournal.TruncateUTF8(delta, rem))
 }
 
 func (s *Service) turnWireSnapshot(sessionID string, turn *liveTurnState) (epoch, turnID string, running bool, clearGen uint64) {
@@ -3276,17 +3296,28 @@ func (s *Service) handleLiveToolEvent(ctx context.Context, sessionID string, tur
 	}
 	if ev.ReplaceOutput {
 		ts.output.Reset()
-		ts.output.WriteString(ev.Delta)
+		appendCappedStreamText(&ts.output, ev.Delta)
 		ts.outputReplaced = true
 	} else if ev.Delta != "" {
-		ts.output.WriteString(ev.Delta)
+		appendCappedStreamText(&ts.output, ev.Delta)
+	}
+	if ev.Kind == adapters.EventToolUpdate && ok && !hasStructuredUpdate && !ev.IsError && ev.Delta != "" && !ev.ReplaceOutput {
+		tid := turn.turnID
+		epoch := turn.epoch
+		turnClearGen := turn.clearGen
+		turn.mu.Unlock()
+		if ctx.Err() != nil || s.isSessionClosed(sessionID) || s.sessionClearGen(sessionID) != turnClearGen {
+			return
+		}
+		_ = s.publishStreamText(ctx, sessionID, epoch, itemID, chatjournal.ItemKindToolCall, "tool", tid, ev.Delta, true, false)
+		return
 	}
 	if ev.Kind == adapters.EventToolEnd {
 		if finalText := extractRawOutputText(ev.RawOutput); finalText != "" {
 			if ts.output.Len() == 0 || ts.outputReplaced ||
 				strings.Contains(ts.output.String(), chatjournal.StreamTruncationMarker) {
 				ts.output.Reset()
-				ts.output.WriteString(finalText)
+				appendCappedStreamText(&ts.output, finalText)
 			}
 		}
 		ts.completedAt = now

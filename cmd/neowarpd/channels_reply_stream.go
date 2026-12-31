@@ -1099,6 +1099,22 @@ func (rt *channelsRuntime) enqueuePendingReply(channelID string, reply channelv1
 		reply:     reply,
 		enqueued:  time.Now(),
 	}
+	if rt.pendingWakeCh != nil {
+		select {
+		case rt.pendingWakeCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (rt *channelsRuntime) hasPendingReplies() bool {
+	if rt == nil {
+		return false
+	}
+	rt.pendingRepliesMu.Lock()
+	n := len(rt.pendingReplies)
+	rt.pendingRepliesMu.Unlock()
+	return n > 0
 }
 
 func (d *Daemon) flushPendingChannelReplies(rt *channelsRuntime, channelID string) {
@@ -1226,13 +1242,39 @@ func (d *Daemon) runPendingReplyRetryLoop(rt *channelsRuntime) {
 	if rt == nil || rt.lifeCtx == nil {
 		return
 	}
-	ticker := time.NewTicker(channelPendingReplyRetryPeriod)
-	defer ticker.Stop()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
+		if !rt.hasPendingReplies() {
+			if rt.pendingWakeCh == nil {
+				return
+			}
+			select {
+			case <-rt.lifeCtx.Done():
+				return
+			case <-rt.pendingWakeCh:
+				continue
+			}
+		}
+		if timer == nil {
+			timer = time.NewTimer(channelPendingReplyRetryPeriod)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(channelPendingReplyRetryPeriod)
+		}
 		select {
 		case <-rt.lifeCtx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			d.flushPendingChannelReplies(rt, "")
 		}
 	}

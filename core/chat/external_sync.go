@@ -29,6 +29,7 @@ import (
 
 const (
 	defaultExternalSyncPollInterval = 2 * time.Second
+	maxExternalSyncIdlePollInterval = 10 * time.Second
 	maxExternalSyncReadBytes        = 8 << 20
 	externalSyncAnchorUserWindow    = 12
 )
@@ -129,13 +130,14 @@ func (s *Service) syncExternalTranscriptBounded(
 	sessionID string,
 	emitWire, skipWSL bool,
 	timeout time.Duration,
-) {
+) int {
 	if s == nil || strings.TrimSpace(sessionID) == "" || s.IsSessionLiveRunning(sessionID) {
-		return
+		return 0
 	}
 	syncCtx, syncCancel := context.WithTimeout(ctx, timeout)
-	_, _ = s.syncExternalTranscript(syncCtx, sessionID, emitWire, skipWSL)
+	n, _ := s.syncExternalTranscript(syncCtx, sessionID, emitWire, skipWSL)
 	syncCancel()
+	return n
 }
 
 func (s *Service) ensureExternalSyncPoller(sessionID string) {
@@ -166,17 +168,28 @@ func (s *Service) ensureExternalSyncPoller(sessionID string) {
 			}
 			s.extSyncMu.Unlock()
 		}()
-		ticker := time.NewTicker(s.effectiveExternalSyncPollInterval())
-		defer ticker.Stop()
+		baseInterval := s.effectiveExternalSyncPollInterval()
+		adaptive := s.opts.ExternalSyncPollInterval <= 0
+		curInterval := baseInterval
+		timer := time.NewTimer(curInterval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-pctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				if !s.hasWireSubscribers(sid) || s.isSessionClosed(sid) {
 					return
 				}
-				s.syncExternalTranscriptBounded(pctx, sid, true, true, 2*time.Second)
+				synced := s.syncExternalTranscriptBounded(pctx, sid, true, true, 2*time.Second)
+				if adaptive {
+					if synced > 0 {
+						curInterval = baseInterval
+					} else if curInterval < maxExternalSyncIdlePollInterval {
+						curInterval = min(curInterval*2, maxExternalSyncIdlePollInterval)
+					}
+				}
+				timer.Reset(curInterval)
 			}
 		}
 	}()

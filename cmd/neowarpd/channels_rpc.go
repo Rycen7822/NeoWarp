@@ -49,6 +49,7 @@ type channelsRuntime struct {
 	activeStreamers   map[string]*channelReplyStreamer
 	pendingRepliesMu  sync.Mutex
 	pendingReplies    map[string]pendingChannelReply
+	pendingWakeCh     chan struct{}
 	reconcileMu       sync.Mutex
 	reconciling       map[string]bool
 	watchFeedsMu      sync.Mutex
@@ -846,6 +847,7 @@ func (d *Daemon) ensureChannelsRuntime(ctx context.Context) (*channelsRuntime, e
 		pushedApprovals: make(map[string]struct{}),
 		activeStreamers: make(map[string]*channelReplyStreamer),
 		pendingReplies:  make(map[string]pendingChannelReply),
+		pendingWakeCh:   make(chan struct{}, 1),
 		reconciling:     make(map[string]bool),
 		watchFeeds:      make(map[string]bool),
 		onReleaseFeeds:  d.releaseChannelWatchFeeds,

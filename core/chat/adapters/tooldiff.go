@@ -34,18 +34,23 @@ func ExtractToolInputDiff(
 	return ExtractToolInputDiffMap(toolName, fallbackPath, m)
 }
 
+var defaultToolInputFilePathKeys = []string{"file_path", "path", "filepath", "file", "notebook_path"}
+
 // ExtractToolInputFilePath reads the first non-empty string field matching keys from a JSON object.
 func ExtractToolInputFilePath(raw json.RawMessage, keys ...string) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) < 2 || trimmed[0] != '{' {
 		return ""
 	}
+	if len(keys) == 0 {
+		keys = defaultToolInputFilePathKeys
+	}
+	if val, ok := scanTopLevelJSONStringField(trimmed, keys); ok {
+		return val
+	}
 	var m map[string]any
 	if json.Unmarshal(trimmed, &m) != nil || m == nil {
 		return ""
-	}
-	if len(keys) == 0 {
-		keys = []string{"file_path", "path", "filepath", "file", "notebook_path"}
 	}
 	for _, k := range keys {
 		if s, ok := m[k].(string); ok && strings.TrimSpace(s) != "" {
@@ -53,6 +58,194 @@ func ExtractToolInputFilePath(raw json.RawMessage, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func scanTopLevelJSONStringField(raw []byte, keys []string) (string, bool) {
+	n := len(raw)
+	i := 1
+	bestIdx := len(keys)
+	var bestRaw []byte
+	var bestHasEsc bool
+	var seenStack [8]bool
+	var seen []bool
+	if len(keys) <= len(seenStack) {
+		seen = seenStack[:len(keys)]
+	} else {
+		seen = make([]bool, len(keys))
+	}
+
+	skipWS := func() {
+		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+			i++
+		}
+	}
+	scanString := func() (start, end int, hasEsc bool, ok bool) {
+		if i >= n || raw[i] != '"' {
+			return 0, 0, false, false
+		}
+		start = i
+		i++
+		for i < n {
+			c := raw[i]
+			if c == '\\' {
+				hasEsc = true
+				if i+1 >= n {
+					return 0, 0, false, false
+				}
+				i += 2
+				continue
+			}
+			if c == '"' {
+				i++
+				return start, i, hasEsc, true
+			}
+			if c < 0x20 {
+				return 0, 0, false, false
+			}
+			i++
+		}
+		return 0, 0, false, false
+	}
+	skipValue := func() bool {
+		if i >= n {
+			return false
+		}
+		switch raw[i] {
+		case '"':
+			_, _, _, ok := scanString()
+			return ok
+		case '{', '[':
+			depth := 0
+			for i < n {
+				switch raw[i] {
+				case '"':
+					if _, _, _, ok := scanString(); !ok {
+						return false
+					}
+					continue
+				case '{', '[':
+					depth++
+				case '}', ']':
+					depth--
+					if depth == 0 {
+						i++
+						return true
+					}
+				}
+				i++
+			}
+			return false
+		default:
+			start := i
+			for i < n {
+				c := raw[i]
+				if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+					break
+				}
+				i++
+			}
+			if i == start {
+				return false
+			}
+			tok := raw[start:i]
+			switch tok[0] {
+			case 't':
+				return bytes.Equal(tok, []byte("true"))
+			case 'f':
+				return bytes.Equal(tok, []byte("false"))
+			case 'n':
+				return bytes.Equal(tok, []byte("null"))
+			case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+				return true
+			default:
+				return false
+			}
+		}
+	}
+
+	skipWS()
+	if i < n && raw[i] == '}' {
+		i++
+		skipWS()
+		return "", i == n
+	}
+	for i < n {
+		skipWS()
+		kStart, kEnd, kEsc, ok := scanString()
+		if !ok || kEsc {
+			return "", false
+		}
+		keyBytes := raw[kStart+1 : kEnd-1]
+		skipWS()
+		if i >= n || raw[i] != ':' {
+			return "", false
+		}
+		i++
+		skipWS()
+
+		matchIdx := -1
+		for idx, k := range keys {
+			if len(keyBytes) == len(k) && string(keyBytes) == k {
+				matchIdx = idx
+				break
+			}
+		}
+		if matchIdx >= 0 {
+			if seen[matchIdx] {
+				return "", false
+			}
+			seen[matchIdx] = true
+		}
+		if matchIdx >= 0 && matchIdx < bestIdx && i < n && raw[i] == '"' {
+			vStart, vEnd, vEsc, vok := scanString()
+			if !vok {
+				return "", false
+			}
+			var val string
+			if !vEsc {
+				val = strings.TrimSpace(string(raw[vStart+1 : vEnd-1]))
+			} else if json.Unmarshal(raw[vStart:vEnd], &val) == nil {
+				val = strings.TrimSpace(val)
+			} else {
+				return "", false
+			}
+			if val != "" {
+				bestIdx = matchIdx
+				bestRaw = raw[vStart:vEnd]
+				bestHasEsc = vEsc
+			}
+		} else if !skipValue() {
+			return "", false
+		}
+		skipWS()
+		if i >= n {
+			return "", false
+		}
+		if raw[i] == ',' {
+			i++
+			continue
+		}
+		if raw[i] == '}' {
+			i++
+			skipWS()
+			if i != n {
+				return "", false
+			}
+			break
+		}
+		return "", false
+	}
+	if len(bestRaw) == 0 {
+		return "", true
+	}
+	if !bestHasEsc {
+		return strings.TrimSpace(string(bestRaw[1 : len(bestRaw)-1])), true
+	}
+	var s string
+	if json.Unmarshal(bestRaw, &s) == nil {
+		return strings.TrimSpace(s), true
+	}
+	return "", false
 }
 
 func toolInputLikelyHasDiff(toolName string, raw []byte) bool {
@@ -230,16 +423,30 @@ func CapDiffBytes(patch string, maxBytes int) (string, bool) {
 }
 
 func CountPatchDiffLines(patch string) (added, removed int) {
-	for _, line := range strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n") {
-		if line == "" || strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") ||
-			strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "*** ") {
-			continue
+	rem := patch
+	for {
+		var line string
+		nl := strings.IndexByte(rem, '\n')
+		if nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
 		}
-		switch line[0] {
-		case '+':
-			added++
-		case '-':
-			removed++
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
+		if len(line) > 0 && !strings.HasPrefix(line, "+++") && !strings.HasPrefix(line, "---") &&
+			!strings.HasPrefix(line, "@@") && !strings.HasPrefix(line, "*** ") {
+			switch line[0] {
+			case '+':
+				added++
+			case '-':
+				removed++
+			}
+		}
+		if nl < 0 {
+			break
 		}
 	}
 	return added, removed
@@ -248,28 +455,47 @@ func CountPatchDiffLines(patch string) (added, removed int) {
 func StripPiDiffLineNumbers(diff string) string {
 	var b strings.Builder
 	b.Grow(len(diff))
-	norm := strings.TrimSuffix(strings.ReplaceAll(diff, "\r\n", "\n"), "\n")
-	for _, line := range strings.Split(norm, "\n") {
+	rem := diff
+	if strings.HasSuffix(rem, "\r\n") {
+		rem = rem[:len(rem)-2]
+	} else if strings.HasSuffix(rem, "\n") {
+		rem = rem[:len(rem)-1]
+	}
+	for {
+		var line string
+		nl := strings.IndexByte(rem, '\n')
+		if nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+		}
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
 		if len(line) == 0 || (line[0] != ' ' && line[0] != '+' && line[0] != '-') {
 			b.WriteString(line)
 			b.WriteByte('\n')
-			continue
-		}
-		marker := line[0]
-		rest := strings.TrimLeft(line[1:], " ")
-		digits := 0
-		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
-			digits++
-		}
-		if digits > 0 && digits < len(rest) && rest[digits] == ' ' {
-			b.WriteByte(marker)
-			b.WriteString(rest[digits+1:])
-		} else if marker == ' ' && rest == "..." {
-			b.WriteString("@@")
 		} else {
-			b.WriteString(line)
+			marker := line[0]
+			rest := strings.TrimLeft(line[1:], " ")
+			digits := 0
+			for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+				digits++
+			}
+			if digits > 0 && digits < len(rest) && rest[digits] == ' ' {
+				b.WriteByte(marker)
+				b.WriteString(rest[digits+1:])
+			} else if marker == ' ' && rest == "..." {
+				b.WriteString("@@")
+			} else {
+				b.WriteString(line)
+			}
+			b.WriteByte('\n')
 		}
-		b.WriteByte('\n')
+		if nl < 0 {
+			break
+		}
 	}
 	return b.String()
 }
@@ -497,9 +723,34 @@ func splitToolDiffLines(s string) []string {
 	if s == "" {
 		return nil
 	}
-	norm := strings.ReplaceAll(s, "\r\n", "\n")
-	norm = strings.TrimSuffix(norm, "\n")
-	return strings.Split(norm, "\n")
+	if strings.HasSuffix(s, "\r\n") {
+		s = s[:len(s)-2]
+	} else if strings.HasSuffix(s, "\n") {
+		s = s[:len(s)-1]
+	}
+	if strings.IndexByte(s, '\r') < 0 {
+		return strings.Split(s, "\n")
+	}
+	lines := make([]string, 0, strings.Count(s, "\n")+1)
+	rem := s
+	for {
+		nl := strings.IndexByte(rem, '\n')
+		var line string
+		if nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+		}
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
+		lines = append(lines, line)
+		if nl < 0 {
+			break
+		}
+	}
+	return lines
 }
 
 type toolDiffOp struct {
@@ -594,7 +845,7 @@ func formatToolUnifiedHunks(oldLines, newLines []string, prefix, suffix int, mid
 	}
 	groups = append(groups, opRange{start: curStart, end: curEnd})
 
-	var hunks []string
+	var out strings.Builder
 	totalLines := 0
 	for _, g := range groups {
 		slice := fullOps[g.start:g.end]
@@ -604,7 +855,6 @@ func formatToolUnifiedHunks(oldLines, newLines []string, prefix, suffix int, mid
 		if totalLines > 0 && totalLines+len(slice) > toolDiffMaxTotalLines {
 			break
 		}
-		body := make([]string, 0, len(slice))
 		oldCount, newCount := 0, 0
 		firstOld, firstNew := -1, -1
 		for _, op := range slice {
@@ -617,7 +867,6 @@ func formatToolUnifiedHunks(oldLines, newLines []string, prefix, suffix int, mid
 					firstOld = op.oldIdx
 				}
 				newCount++
-				body = append(body, "+"+newLines[op.newIdx])
 			case '-':
 				if firstOld < 0 {
 					firstOld = op.oldIdx
@@ -626,7 +875,6 @@ func formatToolUnifiedHunks(oldLines, newLines []string, prefix, suffix int, mid
 					firstNew = op.newIdx
 				}
 				oldCount++
-				body = append(body, "-"+oldLines[op.oldIdx])
 			default:
 				if firstOld < 0 {
 					firstOld = op.oldIdx
@@ -636,7 +884,6 @@ func formatToolUnifiedHunks(oldLines, newLines []string, prefix, suffix int, mid
 				}
 				oldCount++
 				newCount++
-				body = append(body, " "+oldLines[op.oldIdx])
 			}
 		}
 		oldStart := firstOld + 1
@@ -653,11 +900,27 @@ func formatToolUnifiedHunks(oldLines, newLines []string, prefix, suffix int, mid
 				newStart = 0
 			}
 		}
-		header := fmt.Sprintf("@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
-		hunks = append(hunks, header+"\n"+strings.Join(body, "\n"))
-		totalLines += len(body)
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
+		for _, op := range slice {
+			out.WriteByte('\n')
+			switch op.kind {
+			case '+':
+				out.WriteByte('+')
+				out.WriteString(newLines[op.newIdx])
+			case '-':
+				out.WriteByte('-')
+				out.WriteString(oldLines[op.oldIdx])
+			default:
+				out.WriteByte(' ')
+				out.WriteString(oldLines[op.oldIdx])
+			}
+		}
+		totalLines += len(slice)
 	}
-	return strings.Join(hunks, "\n"), added, removed
+	return out.String(), added, removed
 }
 
 func formatToolFallbackHunk(oldLines, newLines []string, prefix, suffix int) (string, int, int) {
@@ -682,20 +945,6 @@ func formatToolFallbackHunk(oldLines, newLines []string, prefix, suffix int) (st
 		}
 	}
 
-	body := make([]string, 0, ctxBefore+oldCap+newCap+ctxAfter)
-	for i := oldStartIdx; i < prefix; i++ {
-		body = append(body, " "+oldLines[i])
-	}
-	for i := 0; i < oldCap; i++ {
-		body = append(body, "-"+oldMid[i])
-	}
-	for i := 0; i < newCap; i++ {
-		body = append(body, "+"+newMid[i])
-	}
-	afterStart := len(oldLines) - suffix
-	for i := 0; i < ctxAfter; i++ {
-		body = append(body, " "+oldLines[afterStart+i])
-	}
 	oldCount := ctxBefore + oldCap + ctxAfter
 	newCount := ctxBefore + newCap + ctxAfter
 	oldStart := oldStartIdx + 1
@@ -706,8 +955,26 @@ func formatToolFallbackHunk(oldLines, newLines []string, prefix, suffix int) (st
 	if newCount == 0 {
 		newStart = 0
 	}
-	header := fmt.Sprintf("@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
-	return header + "\n" + strings.Join(body, "\n"), added, removed
+	var out strings.Builder
+	fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
+	for i := oldStartIdx; i < prefix; i++ {
+		out.WriteString("\n ")
+		out.WriteString(oldLines[i])
+	}
+	for i := 0; i < oldCap; i++ {
+		out.WriteString("\n-")
+		out.WriteString(oldMid[i])
+	}
+	for i := 0; i < newCap; i++ {
+		out.WriteString("\n+")
+		out.WriteString(newMid[i])
+	}
+	afterStart := len(oldLines) - suffix
+	for i := 0; i < ctxAfter; i++ {
+		out.WriteString("\n ")
+		out.WriteString(oldLines[afterStart+i])
+	}
+	return out.String(), added, removed
 }
 
 func diffToolLinesMyers(a, b []string, maxD int) ([]toolDiffOp, bool) {
