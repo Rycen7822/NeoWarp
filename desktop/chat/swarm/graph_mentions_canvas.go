@@ -330,10 +330,7 @@ func paintMentionsScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, l
 		}
 		strokeRoundedRect(pa, r, rad, 1.3, borderCol)
 
-		mem, ok := findMember(snap, pl.node.Name)
-		if !ok {
-			mem = swarmcore.Member{Name: pl.node.Name, Group: pl.node.Group}
-		}
+		mem := resolveMemberOrDefault(snap, pl.node.Name, pl.node.Group)
 		PaintMemberAvatar(pa, r.X+16, r.Y+r.H/2, 18, p, mem, false)
 		dotCol := kit.Color(p.TextSub)
 		if pl.node.Group == swarmcore.GroupActive {

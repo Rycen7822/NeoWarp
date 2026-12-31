@@ -161,13 +161,12 @@ type gestureRun struct {
 
 // Engine drives smooth Bloub state loops, expression/gaze tweens, and gestures.
 type Engine struct {
-	shapes     tween[*Shape]
+	shape      *Shape
 	gaze       tween[HeadGaze]
 	character  Face
 	view       ViewID
 	exprFade   *expressionFade
 	look       Look
-	lean       *Lean
 	idleOffset float64
 	active     *loopState
 	departure  *departureState
@@ -180,7 +179,7 @@ func NewEngine(shape ShapeID, expr ExpressionID, state StateID, nowSec, idleOffs
 	face := ResolveExpression(expr, ViewAuto)
 	clip := resolveStateClip(state)
 	return &Engine{
-		shapes:     newTween(sh, blendShapes),
+		shape:      sh,
 		gaze:       newTween(face.Gaze, blendGaze),
 		character:  face,
 		view:       ViewAuto,
@@ -262,7 +261,7 @@ func (e *Engine) loopAt(now float64, prev *departureState) Pose {
 	return blendPoses(leaving, arriving, appearanceWeight(now, fade.start, interrupted))
 }
 
-func (e *Engine) visibleAt(now float64, base Pose, silhouette *Shape) Pose {
+func (e *Engine) visibleAt(now float64, base Pose) Pose {
 	action := e.gestureAt(now)
 	if action == nil {
 		return base
@@ -274,7 +273,7 @@ func (e *Engine) visibleAt(now float64, base Pose, silhouette *Shape) Pose {
 		character:  action.character,
 		hasStance:  true,
 		stance:     base.Stance,
-		footOffset: func() float64 { return footOffset(silhouette, base.Stance, e.lean) },
+		footOffset: func() float64 { return footOffset(e.shape, base.Stance) },
 		direction:  action.direction,
 		look:       e.look,
 	})
@@ -297,8 +296,7 @@ func (e *Engine) SetState(next StateID, now float64) {
 	fade := e.fadeAt(now)
 	if playing != nil || prev != nil || (fade != nil && fade.captured != nil) {
 		if clip.morph > 0 {
-			sil := e.shapes.at(now)
-			vis := e.visibleAt(now, e.loopAt(now, prev), sil)
+			vis := e.visibleAt(now, e.loopAt(now, prev))
 			incGaze := incoming.pose(now, e.appearanceAt(now, e.character)).Gaze
 			e.departure = &departureState{
 				snapshot:   &capturedPose{pose: vis, reference: incGaze},
@@ -349,9 +347,8 @@ func (e *Engine) Play(action ActionID, now float64, dir ActionDirection) {
 	var interrupted *capturedPose
 	handoffDur := 0.0
 	if dirSign == 0 || handoff {
-		sil := e.shapes.at(now)
 		base := e.loopAt(now, prev)
-		vis := e.visibleAt(now, base, sil)
+		vis := e.visibleAt(now, base)
 		if dirSign == 0 {
 			facingLeft := vis.Gaze.Yaw < 0
 			turnLeft := facingLeft
@@ -430,19 +427,17 @@ func (e *Engine) SetLook(look Look) {
 
 // Sample evaluates the animated body transform and projected eyes at nowSec.
 func (e *Engine) Sample(nowSec, cssSize float64) Frame {
-	sil := e.shapes.at(nowSec)
 	base := e.loopAt(nowSec, e.outgoingAt(nowSec))
-	pose := e.visibleAt(nowSec, base, sil)
-	tf := bodyMotion(sil, pose.Stance, e.lean)
+	pose := e.visibleAt(nowSec, base)
+	tf := bodyMotion(e.shape, pose.Stance)
 	face := pose.Face
 	if cssSize > 0 {
 		face = opticalFace(face, cssSize*math.Sqrt(tf.ScaleX*tf.ScaleY))
 	}
 	return Frame{
 		Transform: tf,
-		Shape:     sil,
-		Radii:     sil.Radii,
-		Eyes:      fitEyes(face, sil),
+		Shape:     e.shape,
+		Eyes:      fitEyes(face, e.shape),
 	}
 }
 

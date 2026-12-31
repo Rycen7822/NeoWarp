@@ -176,70 +176,58 @@ func buildSDFField(radii []float64, maxR float64) *sdfField {
 	return f
 }
 
-func (f *sdfField) sample(px, py float64) (d, gx, gy float64) {
+func (f *sdfField) bilerpIdx(px, py float64) (idx00, idx01 int, w00, w10, w01, w11 float64, ok bool) {
 	u := (px + f.extent) * f.invStep
 	v := (py + f.extent) * f.invStep
 	maxIdx := float64(f.size - 1)
 	if u <= 0 || u >= maxIdx || v <= 0 || v >= maxIdx {
+		return 0, 0, 0, 0, 0, 0, false
+	}
+	i0 := int(u)
+	j0 := int(v)
+	fx := u - float64(i0)
+	fy := v - float64(j0)
+	if i0 >= f.size-1 {
+		i0 = f.size - 2
+		fx = 1
+	}
+	if j0 >= f.size-1 {
+		j0 = f.size - 2
+		fy = 1
+	}
+	idx00 = j0*f.size + i0
+	idx01 = idx00 + f.size
+	w00 = (1 - fx) * (1 - fy)
+	w10 = fx * (1 - fy)
+	w01 = (1 - fx) * fy
+	w11 = fx * fy
+	return idx00, idx01, w00, w10, w01, w11, true
+}
+
+func bilerpGrid(g []float32, idx00, idx01 int, w00, w10, w01, w11 float64) float64 {
+	return w00*float64(g[idx00]) + w10*float64(g[idx00+1]) + w01*float64(g[idx01]) + w11*float64(g[idx01+1])
+}
+
+func (f *sdfField) sample(px, py float64) (d, gx, gy float64) {
+	idx00, idx01, w00, w10, w01, w11, ok := f.bilerpIdx(px, py)
+	if !ok {
 		r := math.Hypot(px, py)
 		if r < 1e-8 {
 			return -1, 1, 0
 		}
 		return r - (f.extent - sdfExtraExtent), px / r, py / r
 	}
-	i0 := int(u)
-	j0 := int(v)
-	fx := u - float64(i0)
-	fy := v - float64(j0)
-	if i0 >= f.size-1 {
-		i0 = f.size - 2
-		fx = 1
-	}
-	if j0 >= f.size-1 {
-		j0 = f.size - 2
-		fy = 1
-	}
-	idx00 := j0*f.size + i0
-	idx10 := idx00 + 1
-	idx01 := idx00 + f.size
-	idx11 := idx01 + 1
-	w00 := (1 - fx) * (1 - fy)
-	w10 := fx * (1 - fy)
-	w01 := (1 - fx) * fy
-	w11 := fx * fy
-	d = w00*float64(f.dist[idx00]) + w10*float64(f.dist[idx10]) + w01*float64(f.dist[idx01]) + w11*float64(f.dist[idx11])
-	gx = w00*float64(f.gx[idx00]) + w10*float64(f.gx[idx10]) + w01*float64(f.gx[idx01]) + w11*float64(f.gx[idx11])
-	gy = w00*float64(f.gy[idx00]) + w10*float64(f.gy[idx10]) + w01*float64(f.gy[idx01]) + w11*float64(f.gy[idx11])
-	return d, gx, gy
+	return bilerpGrid(f.dist, idx00, idx01, w00, w10, w01, w11),
+		bilerpGrid(f.gx, idx00, idx01, w00, w10, w01, w11),
+		bilerpGrid(f.gy, idx00, idx01, w00, w10, w01, w11)
 }
 
 func (f *sdfField) sampleDist(px, py float64) float64 {
-	u := (px + f.extent) * f.invStep
-	v := (py + f.extent) * f.invStep
-	maxIdx := float64(f.size - 1)
-	if u <= 0 || u >= maxIdx || v <= 0 || v >= maxIdx {
+	idx00, idx01, w00, w10, w01, w11, ok := f.bilerpIdx(px, py)
+	if !ok {
 		return math.Hypot(px, py) - (f.extent - sdfExtraExtent)
 	}
-	i0 := int(u)
-	j0 := int(v)
-	fx := u - float64(i0)
-	fy := v - float64(j0)
-	if i0 >= f.size-1 {
-		i0 = f.size - 2
-		fx = 1
-	}
-	if j0 >= f.size-1 {
-		j0 = f.size - 2
-		fy = 1
-	}
-	idx00 := j0*f.size + i0
-	idx01 := idx00 + f.size
-	w00 := (1 - fx) * (1 - fy)
-	w10 := fx * (1 - fy)
-	w01 := (1 - fx) * fy
-	w11 := fx * fy
-	return w00*float64(f.dist[idx00]) + w10*float64(f.dist[idx00+1]) +
-		w01*float64(f.dist[idx01]) + w11*float64(f.dist[idx01+1])
+	return bilerpGrid(f.dist, idx00, idx01, w00, w10, w01, w11)
 }
 
 type eyeSeg struct {
@@ -352,6 +340,59 @@ func toBytePremul(v float64) uint8 {
 	return uint8(v*255.0 + 0.5)
 }
 
+type preEye struct {
+	segs         []eyeSeg
+	minIX, maxIX int
+	minIY, maxIY int
+	minX, maxX   float64
+	minY, maxY   float64
+}
+
+func prepareMatrixEyes(
+	rawEyes []RenderedEye,
+	tf Transform,
+	sx, sy, cosR, sinR, pixel, localPixel, halfW, halfH float64,
+	minIX, maxIX, minIY, maxIY, minDim int,
+) []preEye {
+	eyeMargin := matrixEyePadding + localPixel
+	eyeStride := 1
+	if minDim <= 96 {
+		eyeStride = 2
+	}
+	eyes := make([]preEye, 0, len(rawEyes))
+	for _, eye := range rawEyes {
+		if len(eye.Points) == 0 {
+			continue
+		}
+		l, r := eye.Points[0].X, eye.Points[0].X
+		t, b := eye.Points[0].Y, eye.Points[0].Y
+		for _, pt := range eye.Points[1:] {
+			l, r = min(l, pt.X), max(r, pt.X)
+			t, b = min(t, pt.Y), max(b, pt.Y)
+		}
+		l, r, t, b = l-eyeMargin, r+eyeMargin, t-eyeMargin, b+eyeMargin
+		cx, cy := (l+r)*0.5, (t+b)*0.5
+		hw, hh := (r-l)*0.5, (b-t)*0.5
+		wcx := cosR*sx*cx - sinR*sy*cy + tf.X
+		wcy := sinR*sx*cx + cosR*sy*cy + tf.Y
+		wex := math.Abs(cosR)*sx*hw + math.Abs(sinR)*sy*hh
+		wey := math.Abs(sinR)*sx*hw + math.Abs(cosR)*sy*hh
+		eMinIX := max(minIX, int(math.Floor((wcx-wex)/pixel+halfW)))
+		eMaxIX := min(maxIX, int(math.Ceil((wcx+wex)/pixel+halfW)))
+		eMinIY := max(minIY, int(math.Floor((wcy-wey)/pixel+halfH)))
+		eMaxIY := min(maxIY, int(math.Ceil((wcy+wey)/pixel+halfH)))
+		if eMinIX > eMaxIX || eMinIY > eMaxIY {
+			continue
+		}
+		eyes = append(eyes, preEye{
+			segs:  buildEyeSegs(eye.Points, eyeStride),
+			minIX: eMinIX, maxIX: eMaxIX, minIY: eMinIY, maxIY: eMaxIY,
+			minX: l, maxX: r, minY: t, maxY: b,
+		})
+	}
+	return eyes
+}
+
 // RenderMatrixOptions configures a single Matrix frame rasterization.
 type RenderMatrixOptions struct {
 	ColorID ColorID
@@ -408,10 +449,7 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	sampling := ease(pitch/localPixel, matrixMinPixels, matrixFullPixels)
 	detail := ease(invPitch, matrixIconGrid, matrixFullGrid) * sampling
 
-	var sdf *sdfField
-	if frame.Shape.ID != "" {
-		sdf = frame.Shape.ensureSDF()
-	}
+	sdf := frame.Shape.ensureSDF()
 
 	halfW := float64(w) * 0.5
 	halfH := float64(h) * 0.5
@@ -431,66 +469,10 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	coverage := func(d float64) float64 {
 		return 1.0 - smoothstep(-aaW, aaW, d)
 	}
-
-	type preEye struct {
-		segs         []eyeSeg
-		minIX, maxIX int
-		minIY, maxIY int
-		minX, maxX   float64
-		minY, maxY   float64
-	}
-	eyeMargin := matrixEyePadding + localPixel
-	eyeStride := 1
-	if min(w, h) <= 96 {
-		eyeStride = 2
-	}
-	eyes := make([]preEye, 0, len(frame.Eyes))
-	for _, eye := range frame.Eyes {
-		if len(eye.Points) == 0 {
-			continue
-		}
-		l, r := eye.Points[0].X, eye.Points[0].X
-		t, b := eye.Points[0].Y, eye.Points[0].Y
-		for _, pt := range eye.Points[1:] {
-			if pt.X < l {
-				l = pt.X
-			}
-			if pt.X > r {
-				r = pt.X
-			}
-			if pt.Y < t {
-				t = pt.Y
-			}
-			if pt.Y > b {
-				b = pt.Y
-			}
-		}
-		l -= eyeMargin
-		r += eyeMargin
-		t -= eyeMargin
-		b += eyeMargin
-		cx := (l + r) * 0.5
-		cy := (t + b) * 0.5
-		hw := (r - l) * 0.5
-		hh := (b - t) * 0.5
-		wcx := cosR*sx*cx - sinR*sy*cy + tf.X
-		wcy := sinR*sx*cx + cosR*sy*cy + tf.Y
-		wex := math.Abs(cosR)*sx*hw + math.Abs(sinR)*sy*hh
-		wey := math.Abs(sinR)*sx*hw + math.Abs(cosR)*sy*hh
-		eMinIX := max(minIX, int(math.Floor((wcx-wex)/pixel+halfW)))
-		eMaxIX := min(maxIX, int(math.Ceil((wcx+wex)/pixel+halfW)))
-		eMinIY := max(minIY, int(math.Floor((wcy-wey)/pixel+halfH)))
-		eMaxIY := min(maxIY, int(math.Ceil((wcy+wey)/pixel+halfH)))
-		if eMinIX > eMaxIX || eMinIY > eMaxIY {
-			continue
-		}
-		eyes = append(eyes, preEye{
-			segs:  buildEyeSegs(eye.Points, eyeStride),
-			minIX: eMinIX, maxIX: eMaxIX,
-			minIY: eMinIY, maxIY: eMaxIY,
-			minX: l, maxX: r, minY: t, maxY: b,
-		})
-	}
+	eyes := prepareMatrixEyes(
+		frame.Eyes, tf, sx, sy, cosR, sinR, pixel, localPixel, halfW, halfH,
+		minIX, maxIX, minIY, maxIY, min(w, h),
+	)
 
 	const (
 		graphR, graphG, graphB = 0.034, 0.037, 0.066
@@ -531,26 +513,12 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 				continue
 			}
 
-			var edge, gx, gy float64
-			if sdf != nil {
-				edge, gx, gy = sdf.sample(px, py)
-			} else {
-				edge = exactEdgeDistance(px, py, frame.Radii)
-				const eps = 1e-3
-				gx = (exactEdgeDistance(px+eps, py, frame.Radii) - exactEdgeDistance(px-eps, py, frame.Radii)) / (2 * eps)
-				gy = (exactEdgeDistance(px, py+eps, frame.Radii) - exactEdgeDistance(px, py-eps, frame.Radii)) / (2 * eps)
-			}
+			edge, gx, gy := sdf.sample(px, py)
 
 			outer := edge - bodyRim
 			side := outer
 			if outer > -localPixel && outer < bodyThickness+bodyShadowWidth {
-				var shifted float64
-				if sdf != nil {
-					shifted = sdf.sampleDist(px, py-bodyThickness) - bodyRim
-				} else {
-					shifted = exactEdgeDistance(px, py-bodyThickness, frame.Radii) - bodyRim
-				}
-				if shifted < side {
+				if shifted := sdf.sampleDist(px, py-bodyThickness) - bodyRim; shifted < side {
 					side = shifted
 				}
 			}

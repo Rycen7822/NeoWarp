@@ -163,45 +163,6 @@ func radiusAt(radii []float64, angle float64) float64 {
 	return lerp(from, to, pos-float64(idx))
 }
 
-func blendRadii(from, to []float64, t float64) []float64 {
-	if t <= 0 {
-		return from
-	}
-	if t >= 1 {
-		return to
-	}
-	out := make([]float64, len(to))
-	for i := range to {
-		out[i] = lerp(from[i], to[i], t)
-	}
-	return out
-}
-
-func blendShapes(from, to *Shape, t float64) *Shape {
-	if from == to || t <= 0 {
-		return from
-	}
-	if t >= 1 {
-		return to
-	}
-	radii := blendRadii(from.Radii, to.Radii, t)
-	maxR := 0.0
-	for _, r := range radii {
-		if r > maxR {
-			maxR = r
-		}
-	}
-	return &Shape{
-		FaceY:     lerp(from.FaceY, to.FaceY, t),
-		Travel:    [2]float64{lerp(from.Travel[0], to.Travel[0], t), lerp(from.Travel[1], to.Travel[1], t)},
-		Zoom:      lerp(from.Zoom, to.Zoom, t),
-		ShiftY:    lerp(from.ShiftY, to.ShiftY, t),
-		Radii:     radii,
-		SafeRadii: blendRadii(from.SafeRadii, to.SafeRadii, t),
-		MaxRadius: maxR,
-	}
-}
-
 func parsePathControls(svgPath string) []Point {
 	repl := strings.NewReplacer("M", " M ", "C", " C ", "L", " L ", "Z", " Z ", ",", " ")
 	tokens := strings.Fields(repl.Replace(svgPath))
@@ -323,12 +284,6 @@ type Stance struct {
 	Ground float64
 }
 
-type Lean struct {
-	X    float64
-	Y    float64
-	Roll float64
-}
-
 type bodyFit struct {
 	left   float64
 	right  float64
@@ -343,21 +298,17 @@ type bodyFit struct {
 	y      float64
 }
 
-func fitBody(shape *Shape, stance Stance, lean *Lean) bodyFit {
+func fitBody(shape *Shape, stance Stance) bodyFit {
 	const (
 		limit    = ViewExtent/2 - 0.065
 		fitSteps = 10
 	)
-	lx, ly, lroll := 0.0, 0.0, 0.0
-	if lean != nil {
-		lx, ly, lroll = lean.X, lean.Y, lean.Roll
-	}
-	x := stance.X + lx
-	roll := radians(stance.Turn) + lroll
+	x := stance.X
+	roll := radians(stance.Turn)
 	cos := math.Cos(roll)
 	sin := math.Sin(roll)
 	bodyScale := stance.Scale * shape.Zoom
-	offset := stance.Y + shape.ShiftY + ly
+	offset := stance.Y + shape.ShiftY
 
 	computeBounds := func(width float64) bodyFit {
 		scaleX := bodyScale * width
@@ -431,17 +382,13 @@ func fitBody(shape *Shape, stance Stance, lean *Lean) bodyFit {
 	return fit
 }
 
-func footOffset(shape *Shape, stance Stance, lean *Lean) float64 {
-	fit := fitBody(shape, stance, lean)
-	ly := 0.0
-	if lean != nil {
-		ly = lean.Y
-	}
-	return fit.y - shape.ShiftY - ly + (fit.high - fit.foot)
+func footOffset(shape *Shape, stance Stance) float64 {
+	fit := fitBody(shape, stance)
+	return fit.y - shape.ShiftY + (fit.high - fit.foot)
 }
 
-func bodyMotion(shape *Shape, stance Stance, lean *Lean) Transform {
-	fit := fitBody(shape, stance, lean)
+func bodyMotion(shape *Shape, stance Stance) Transform {
+	fit := fitBody(shape, stance)
 	return Transform{
 		X:      fit.x,
 		Y:      fit.y,

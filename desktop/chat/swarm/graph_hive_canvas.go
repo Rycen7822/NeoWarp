@@ -371,10 +371,7 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swa
 		}
 
 		if cell.IsCoordinator {
-			coord, ok := findMember(snap, "coordinator")
-			if !ok {
-				coord = swarmcore.Member{Name: "coordinator", Group: swarmcore.GroupCoordinator}
-			}
+			coord := resolveMemberOrDefault(snap, "coordinator", swarmcore.GroupCoordinator)
 			PaintMemberAvatar(pa, h.cx, h.cy-16, 40, p, coord, false)
 			paintCenteredLabel(pa, t, t.T(i18n.KeyChatSwarmCoordinator), h.cx, h.cy+16, h.radius*1.4,
 				kit.CompactFontSize(t.UIFont), s.FontWeight(s.Semibold), kit.Color(p.TextMain))
@@ -394,10 +391,7 @@ func paintHiveScene(pa *ui.Painter, t kit.Tokens, snap swarmcore.Snapshot, g swa
 				break
 			}
 			md := cell.Members[j]
-			mem, ok := findMember(snap, md.Name)
-			if !ok {
-				mem = swarmcore.Member{Name: md.Name, Group: md.Group}
-			}
+			mem := resolveMemberOrDefault(snap, md.Name, md.Group)
 			PaintMemberAvatar(pa, dot.cx, dot.cy, dot.size, p, mem, false)
 			paintCenteredLabel(pa, t, truncateStr(md.Name, 9), dot.cx, dot.cy+dot.size/2+7, 44,
 				9.5, s.FontWeight(s.Regular), kit.Color(p.TextSub))

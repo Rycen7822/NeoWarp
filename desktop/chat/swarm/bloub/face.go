@@ -329,9 +329,6 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 	downY := projectionWeight*cp*cr + frontWeight
 
 	type projEye struct {
-		width  float64
-		height float64
-		matrix [4]float64
 		points []Point
 		inner  float64
 		x      float64
@@ -358,9 +355,6 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 			pts[i] = Point{X: px, Y: py}
 		}
 		return projEye{
-			width:  sh.Width,
-			height: sh.Height,
-			matrix: [4]float64{a, b, c, d},
 			points: pts,
 			inner:  inner,
 			y:      sh.DY + (side*face.Gap*rightY)*0.5,
@@ -406,14 +400,7 @@ func fitEyes(face Face, shape *Shape) []RenderedEye {
 		for j, pt := range e.points {
 			pts[j] = Point{X: cx + size*pt.X, Y: cy + size*pt.Y}
 		}
-		out[i] = RenderedEye{
-			X:      cx,
-			Y:      cy,
-			Width:  e.width,
-			Height: e.height,
-			Matrix: [4]float64{e.matrix[0] * size, e.matrix[1] * size, e.matrix[2] * size, e.matrix[3] * size},
-			Points: pts,
-		}
+		out[i] = RenderedEye{Points: pts}
 	}
 	return out
 }

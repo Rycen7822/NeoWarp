@@ -33,18 +33,12 @@ type Transform struct {
 }
 
 type RenderedEye struct {
-	X      float64
-	Y      float64
-	Width  float64
-	Height float64
-	Matrix [4]float64
 	Points []Point
 }
 
 type Frame struct {
 	Transform Transform
 	Shape     *Shape
-	Radii     []float64
 	Eyes      []RenderedEye
 }
 

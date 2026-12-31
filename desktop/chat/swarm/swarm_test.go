@@ -791,15 +791,17 @@ func TestBloubMatrixAvatarIdentityStatesAndAutoCycling(t *testing.T) {
 	}
 
 	cache := &avatarCache{actors: make(map[string]*avatarActor), sprites: make(map[spriteKey]*spriteSlot)}
-	bmpSleep, fpsSleep := cache.renderSprite(swarmcore.Member{Name: "old-a", Group: swarmcore.GroupRetired}, 40, 80, true, 1000, false)
+	retiredAv := resolveAvatarState(swarmcore.Member{Name: "old-a", Group: swarmcore.GroupRetired})
+	bmpSleep, fpsSleep := cache.renderSprite("old-a", retiredAv, 40, 80, true, 1000, false)
 	if bmpSleep == nil || fpsSleep != 0 {
 		t.Fatalf("retired sleeping avatar should render once at 0 FPS: bmp=%v fps=%v", bmpSleep != nil, fpsSleep)
 	}
-	bmpReduce, fpsReduce := cache.renderSprite(swarmcore.Member{Name: "w3-web", Group: swarmcore.GroupActive}, 40, 80, true, 1000, true)
+	activeAv := resolveAvatarState(swarmcore.Member{Name: "w3-web", Group: swarmcore.GroupActive})
+	bmpReduce, fpsReduce := cache.renderSprite("w3-web", activeAv, 40, 80, true, 1000, true)
 	if bmpReduce == nil || fpsReduce != 0 {
 		t.Fatalf("reduceMotion avatar must freeze at 0 FPS: bmp=%v fps=%v", bmpReduce != nil, fpsReduce)
 	}
-	bmpWork, fpsWork := cache.renderSprite(swarmcore.Member{Name: "w3-web", Group: swarmcore.GroupActive}, 40, 80, true, 2000, false)
+	bmpWork, fpsWork := cache.renderSprite("w3-web", activeAv, 40, 80, true, 2000, false)
 	if bmpWork == nil || fpsWork != avatarActiveFPS {
 		t.Fatalf("active working avatar should animate at %.0f FPS: bmp=%v fps=%v", avatarActiveFPS, bmpWork != nil, fpsWork)
 	}

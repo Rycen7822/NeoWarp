@@ -157,8 +157,6 @@ type appearanceInput struct {
 	stance        Stance
 	footOffset    func() float64
 	direction     float64
-	level         float64
-	inputWeight   float64
 	idleOffset    float64
 	suppressBlink func(onset float64) bool
 	look          Look
@@ -186,8 +184,6 @@ type poseBuilder struct {
 	look          Look
 	expression    ExpressionID
 	direction     float64
-	level         float64
-	inputWeight   float64
 	idleOffset    float64
 	gain          float64
 	progress      float64
@@ -221,8 +217,6 @@ func newPoseBuilder(in appearanceInput, gain, progress, duration, elapsed, takeo
 		look:          in.look,
 		expression:    in.character.ID,
 		direction:     in.direction,
-		level:         in.level,
-		inputWeight:   in.inputWeight,
 		idleOffset:    in.idleOffset,
 		gain:          gain,
 		progress:      progress,
@@ -451,10 +445,9 @@ var stateClips = map[StateID]*clipDef{
 		id: "listen", duration: 4.8, morph: 0.26, handoffLimit: defaultHandoffLimit,
 		poster: 0.55, loop: true, allowActions: true,
 		poseFn: func(_ float64, f *poseBuilder) {
-			preview := 0.74*f.bump(0.04, 0.142, 0.22, 0.38) +
+			vol := 0.74*f.bump(0.04, 0.142, 0.22, 0.38) +
 				f.bump(0.43, 0.48, 0.65, 0.78) +
 				0.61*f.bump(0.79, 0.836, 0.86, 0.98)
-			vol := lerp(preview, f.level, f.inputWeight)
 			breath := f.wave(0, 2)
 			f.aimRoll(-4.5-3.5*vol, 1+0.95*breath, 0.96, 1.5)
 			f.liftEyes(0.42+0.31*vol, 0)
@@ -505,16 +498,14 @@ var stateClips = map[StateID]*clipDef{
 		id: "speak", duration: 5.2, morph: 0.32, handoffLimit: defaultHandoffLimit,
 		poster: 0.18, loop: true, allowActions: true,
 		poseFn: func(_ float64, f *poseBuilder) {
-			opening := lerp(f.bump(0, 0.138, 0.188, 0.417), f.level, f.inputWeight)
-			ending := (1 - f.inputWeight) * f.bump(0.456, 0.612, 0.708, 0.963)
+			opening := f.bump(0, 0.138, 0.188, 0.417)
+			ending := f.bump(0.456, 0.612, 0.708, 0.963)
 			f.aimRoll(2.2*opening-1.5*ending, 2+4*opening-2.6*ending, 0.94, 0)
 			f.liftEyes(0.21*opening+0.09*ending, 0)
-			previewBlink := f.blink(2.28, 0.196, f.duration)
-			liveBlink := (1 - f.level) * f.blink(4.02, 0.18, 6.4)
-			f.shut(lerp(previewBlink, liveBlink, f.inputWeight), -1, closeBlink)
-			presence := lerp(f.bump(0, 0.13, 0.81, 1), f.level, f.inputWeight)
-			first := lerp(f.bump(0.016, 0.166, 0.21, 0.455), f.level, f.inputWeight)
-			second := (1 - f.inputWeight) * f.bump(0.472, 0.648, 0.721, 0.974)
+			f.shut(f.blink(2.28, 0.196, f.duration), -1, closeBlink)
+			presence := f.bump(0, 0.13, 0.81, 1)
+			first := f.bump(0.016, 0.166, 0.21, 0.455)
+			second := f.bump(0.472, 0.648, 0.721, 0.974)
 			f.move(moveSpec{
 				x:      0.032*first + 0.008*second,
 				turn:   0.46*presence + 1.55*first + 0.42*second,
