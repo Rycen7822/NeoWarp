@@ -992,6 +992,10 @@ func Panel(props PanelProps) ui.Element {
 						}
 						pathRow.Children(func() {
 							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+								if raw != "" && mode != ModeError {
+									icons.RenderFileIcon(raw, kit.IconSizeControl)
+									return
+								}
 								icons.Render(iconName, kit.IconSizeControl)
 							})
 							if raw == "" {

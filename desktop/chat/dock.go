@@ -1733,7 +1733,7 @@ func renderFileAttachmentCard(ct chatTokens, state *SessionState, att Attachment
 			s.Overflow(s.Clip),
 		).Children(func() {
 			ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-				icons.Render(icons.File, 16)
+				icons.RenderFileIcon(att.Name, 16)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(att.Name).Style(

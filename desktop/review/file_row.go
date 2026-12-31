@@ -129,7 +129,7 @@ func FileRow(props FileRowProps) ui.Element {
 				s.TextColor(kit.Color(p.TextSub)),
 				s.NoShrink(true),
 			).Children(func() {
-				icons.Render(icons.FileCode, rowGlyphSize)
+				icons.RenderFileIcon(displayPath, rowGlyphSize)
 			})
 
 			ui.Row().Label("Path "+labelKey).Tooltip(displayPath).Style(

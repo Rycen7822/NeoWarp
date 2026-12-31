@@ -605,7 +605,14 @@ func renderAtPickerRow(
 	}
 	row.Children(func() {
 		ui.Box().Style(s.TextColor(ct.MutedInk), s.NoShrink(true)).Children(func() {
-			icons.Render(pickerIconName(item.Kind), 14)
+			switch item.Kind {
+			case "file":
+				icons.RenderFileIcon(name, 14)
+			case "dir":
+				icons.RenderFolderIcon(name, false, 14)
+			default:
+				icons.Render(pickerIconName(item.Kind), 14)
+			}
 		})
 		spans := []ui.Span{
 			{

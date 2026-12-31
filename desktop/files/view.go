@@ -319,7 +319,6 @@ func Panel(props PanelProps) ui.Element {
 					bg = activeBg
 				}
 				chevSVG, _ := icons.Lookup(icons.ChevronDown)
-				folderSVG, _ := icons.Lookup(icons.Folder)
 				ui.Box().Style(
 					s.Width(s.Fill),
 					s.NoShrink(true),
@@ -341,7 +340,7 @@ func Panel(props PanelProps) ui.Element {
 						model.Select("")
 					}).Children(func() {
 						renderRowIcon(chevSVG, chevronSizeDIP, p.TextSub)
-						renderRowIcon(folderSVG, fileIconSizeDIP, CategoryIconColor(p, CategoryFolder, p.Surface1))
+						icons.RenderFolderIcon(rootName, true, fileIconSizeDIP)
 						ui.Text(rootName).Style(
 							kit.ApplyUIFont(t.UIFont),
 							s.FontSize(t.UIFont.Size),
@@ -478,10 +477,8 @@ func renderTreeRow(
 ) {
 	p := t.Palette
 	indent := float32(row.Depth+1) * treeIndentDIP
-	svg, _ := IconSVG(row.Category, row.Expanded)
 	hidden := isHiddenFileName(row.Name)
 	chevCol := p.TextSub
-	iconCol := CategoryIconColor(p, row.Category, p.Surface1)
 	textCol := p.TextMain
 	weight := s.Regular
 	if row.IsDir {
@@ -490,7 +487,6 @@ func renderTreeRow(
 	if hidden {
 		dim := dimmedEntryColor(p)
 		chevCol = dim
-		iconCol = dim
 		textCol = dim
 		weight = s.Regular
 	}
@@ -533,7 +529,15 @@ func renderTreeRow(
 			)
 		}
 
-		renderRowIcon(svg, fileIconSizeDIP, iconCol)
+		var entryIcon ui.Element
+		if row.IsDir {
+			entryIcon = icons.RenderFolderIcon(row.Name, row.Expanded, fileIconSizeDIP)
+		} else {
+			entryIcon = icons.RenderFileIcon(row.Name, fileIconSizeDIP)
+		}
+		if hidden {
+			entryIcon.Style(s.Opacity(0.55))
+		}
 
 		ui.Text(row.Name).Style(
 			kit.ApplyUIFont(t.UIFont),

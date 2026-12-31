@@ -104,6 +104,80 @@ func TestEssentialIconsAndAliasesRegistered(t *testing.T) {
 	}
 }
 
+func TestSymbolsFileAndFolderIconsResolveAndRasterize(t *testing.T) {
+	fileCases := []struct {
+		path   string
+		wantID string
+	}{
+		{"README.md", "markdown"},
+		{"/home/xu/project/check_artifacts.py", "python"},
+		{"manifest.json", "brackets-yellow"},
+		{`D:\dev\NeoWarp\desktop\icons\file_icons.go`, "go"},
+		{"go.mod", "go-mod"},
+		{"Dockerfile", "docker"},
+		{"package.json", "node"},
+		{"app.test.ts", "ts-test"},
+		{"index.tsx", "react-ts"},
+		{"Cargo.toml", "gear"},
+		{"script.ps1", "shell"},
+		{".gitignore", "git"},
+		{"unknown.noextxyz", "document"},
+	}
+	for _, tc := range fileCases {
+		got := icons.ResolveFileIconID(tc.path)
+		if got != tc.wantID {
+			t.Errorf("ResolveFileIconID(%q) = %q, want %q", tc.path, got, tc.wantID)
+		}
+		svg, ok := icons.FileIconSVG(tc.path)
+		if !ok || svg == nil {
+			t.Fatalf("FileIconSVG(%q) failed", tc.path)
+		}
+		img := svg.Image(16, 16, color.NRGBA{R: 0xCC, G: 0xCC, B: 0xCC, A: 0xFF})
+		if countNonZeroAlpha(img) == 0 {
+			t.Errorf("FileIconSVG(%q) rasterized empty", tc.path)
+		}
+	}
+
+	if got := icons.ResolveFolderIconID("src", false); got != "folder-orange-code" {
+		t.Errorf("ResolveFolderIconID(src) = %q, want folder-orange-code", got)
+	}
+	if svg, ok := icons.FolderIconSVG("src", true); !ok || svg == nil {
+		t.Fatal("FolderIconSVG(src, true) failed")
+	}
+
+	mdSVG, _ := icons.FileIconSVG("README.md")
+	mdImg := mdSVG.Image(24, 24, color.NRGBA{R: 0xCC, G: 0xCC, B: 0xCC, A: 0xFF})
+	hasBlue := false
+	for y := 0; y < 24 && !hasBlue; y++ {
+		for x := 0; x < 24; x++ {
+			px := mdImg.RGBAAt(x, y)
+			if px.A > 128 && px.B > px.R+40 {
+				hasBlue = true
+				break
+			}
+		}
+	}
+	if !hasBlue {
+		t.Fatal("expected README.md icon to preserve blue color pixels")
+	}
+
+	ids := icons.SymbolIconIDs()
+	if len(ids) < 250 {
+		t.Fatalf("expected >= 250 symbol icon definitions, got %d", len(ids))
+	}
+	for _, id := range ids {
+		svg, ok := icons.LookupSymbolSVG(id)
+		if !ok || svg == nil {
+			t.Errorf("LookupSymbolSVG(%q) failed", id)
+			continue
+		}
+		img := svg.Image(16, 16, color.NRGBA{R: 0xCC, G: 0xCC, B: 0xCC, A: 0xFF})
+		if countNonZeroAlpha(img) == 0 {
+			t.Errorf("symbol icon %q rasterized empty", id)
+		}
+	}
+}
+
 func TestAllRegisteredSVGsMatchLinearSpecAndRasterize(t *testing.T) {
 	fxPath := filepath.Join("..", "..", "..", "fixtures", "ui-reference", "ui-tokens.json")
 	fxBytes, err := os.ReadFile(fxPath)

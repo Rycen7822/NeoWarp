@@ -505,7 +505,7 @@ func renderUserAttachments(ct chatTokens, state *SessionState, actions ChatActio
 						s.NoShrink(true),
 						s.TextColor(ct.MutedInk),
 					).Children(func() {
-						icons.Render(icons.File, 16)
+						icons.RenderFileIcon(name, 16)
 					})
 					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
 						ui.Text(name).Style(
@@ -4357,7 +4357,7 @@ func renderTurnDiffFileRow(
 
 	renderFileLead := func() {
 		ui.Box().Style(s.TextColor(baseCT.MutedInk), s.NoShrink(true)).Children(func() {
-			icons.Render(icons.FileCode, 14)
+			icons.RenderFileIcon(displayPath, 15)
 		})
 		ui.Text(name).Style(
 			s.Dynamic(func() s.Attr {

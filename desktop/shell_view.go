@@ -1173,7 +1173,15 @@ func (sh *Shell) renderInspectorPane(
 					sh.renderClosableInspector(tokens, sh.inspectorURI, icons.GitDiff, sh.renderDiffPane)
 					return struct{}{}
 				}
-				sh.renderClosableInspector(tokens, sh.inspectorURI, icons.FileCode, sh.renderEditorPane)
+				sh.renderClosableInspectorWithLeading(tokens, sh.inspectorURI, func() {
+					if strings.TrimSpace(sh.inspectorURI) != "" {
+						icons.RenderFileIcon(sh.inspectorURI, kit.IconSizeControl)
+						return
+					}
+					icons.Render(icons.FileCode, kit.IconSizeControl)
+				}, func() {
+					sh.SetMode(ModeTerminal)
+				}, sh.renderEditorPane)
 				return struct{}{}
 			})
 		})
@@ -1196,6 +1204,18 @@ func (sh *Shell) renderClosableInspectorWithClose(
 	onClose func(),
 	body func(),
 ) {
+	sh.renderClosableInspectorWithLeading(tokens, title, func() {
+		icons.Render(iconName, kit.IconSizeControl)
+	}, onClose, body)
+}
+
+func (sh *Shell) renderClosableInspectorWithLeading(
+	tokens kit.Tokens,
+	title string,
+	leading func(),
+	onClose func(),
+	body func(),
+) {
 	iconSize := kit.IconSizeControl
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -1204,11 +1224,9 @@ func (sh *Shell) renderClosableInspectorWithClose(
 		s.MinHeight(0),
 	).Children(func() {
 		kit.PanelHeader(kit.PanelHeaderProps{
-			Tokens: tokens,
-			Title:  title,
-			Leading: func() {
-				icons.Render(iconName, iconSize)
-			},
+			Tokens:  tokens,
+			Title:   title,
+			Leading: leading,
 			Actions: func() {
 				if sh.Mode() == ModeSplit {
 					kit.IconButton(kit.IconButtonProps{
