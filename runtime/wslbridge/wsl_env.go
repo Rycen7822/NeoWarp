@@ -1,17 +1,12 @@
 package wslbridge
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
-	"unicode/utf16"
-	"unicode/utf8"
 
-	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/platform/wslprobe"
 )
 
 type WSLENVEntry struct {
@@ -220,28 +215,12 @@ func (p ExecDistroStateProbe) DistroState(ctx context.Context, distro string) (D
 	if strings.TrimSpace(distro) == "" {
 		return DistroStateUnknown, errors.New("wslbridge: empty distro name")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	exe := strings.TrimSpace(p.WSLExe)
-	if exe == "" {
-		exe = "wsl.exe"
-	}
-	cmd := exec.CommandContext(ctx, exe, "--list", "--running", "--quiet")
-	procutil.HideWindow(cmd)
-	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(decodeWSLText(stderr.Bytes()))
-		if msg != "" {
-			return DistroStateUnknown, fmt.Errorf("wslbridge: probe running distros: %w (%s)", err, msg)
-		}
+	raw, err := wslprobe.RunHidden(ctx, p.WSLExe, "--list", "--running", "--quiet")
+	if err != nil {
 		return DistroStateUnknown, fmt.Errorf("wslbridge: probe running distros: %w", err)
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(decodeWSLText(stdout.Bytes()), "\r\n", "\n"), "\n") {
-		if strings.EqualFold(strings.TrimSpace(line), strings.TrimSpace(distro)) {
+	for _, name := range wslprobe.ParseListQuiet(raw) {
+		if strings.EqualFold(name, strings.TrimSpace(distro)) {
 			return DistroStateRunning, nil
 		}
 	}
@@ -269,30 +248,4 @@ func ShouldSpawnBridge(ctx context.Context, probe DistroStateProbe, distro strin
 		return true, nil
 	}
 	return IsDistroRunning(ctx, probe, distro)
-}
-
-func decodeWSLText(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-		return decodeUTF16LE(raw[2:])
-	}
-	if bytes.IndexByte(raw, 0) >= 0 && len(raw)%2 == 0 {
-		return decodeUTF16LE(raw)
-	}
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	if utf8.Valid(raw) {
-		return string(raw)
-	}
-	return string(bytes.ReplaceAll(raw, []byte{0}, nil))
-}
-
-func decodeUTF16LE(raw []byte) string {
-	n := len(raw) / 2
-	u16 := make([]uint16, n)
-	for i := 0; i < n; i++ {
-		u16[i] = uint16(raw[2*i]) | uint16(raw[2*i+1])<<8
-	}
-	return string(utf16.Decode(u16))
 }

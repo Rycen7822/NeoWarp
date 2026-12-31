@@ -2,21 +2,13 @@ package ptyhost
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
-	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/runtime/terminal"
 )
 
@@ -33,14 +25,11 @@ type ManagerConfig struct {
 }
 
 type Manager struct {
-	cfg        ManagerConfig
-	mu         sync.Mutex
-	spawnMu    sync.Mutex
-	clients    map[string]*Client
-	binaryPath string
-	binaryHash string
-	binaryMod  time.Time
-	binarySize int64
+	cfg      ManagerConfig
+	mu       sync.Mutex
+	spawnMu  sync.Mutex
+	clients  map[string]*Client
+	binCache ipc.BinaryCache
 }
 
 func NewManager(cfg ManagerConfig) *Manager {
@@ -58,39 +47,7 @@ func (m *Manager) DataDir() string {
 }
 
 func ResolveBinaryPath(explicit string) (string, error) {
-	if clean := strings.TrimSpace(explicit); clean != "" {
-		if info, err := os.Stat(clean); err == nil && !info.IsDir() {
-			return clean, nil
-		}
-		return "", fmt.Errorf("%w: %s", ErrHostBinaryNotFound, clean)
-	}
-	name := "neowarp-pty"
-	if runtime.GOOS == "windows" {
-		name = "neowarp-pty.exe"
-	}
-	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), name)
-		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
-			return cand, nil
-		}
-	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p, nil
-	}
-	return "", ErrHostBinaryNotFound
-}
-
-func fileSHA256Hex(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return ipc.ResolveSiblingBinary(explicit, "neowarp-pty", ErrHostBinaryNotFound)
 }
 
 func (m *Manager) Available() bool {
@@ -100,39 +57,13 @@ func (m *Manager) Available() bool {
 	if m.cfg.DefaultEndpoint != nil {
 		return true
 	}
-	_, err := m.resolveBinaryAndHash()
+	_, _, err := m.binCache.Resolve(m.cfg.BinaryPath, "neowarp-pty", ErrHostBinaryNotFound)
 	return err == nil
 }
 
 func (m *Manager) resolveBinaryAndHash() (string, error) {
-	bin, err := ResolveBinaryPath(m.cfg.BinaryPath)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(bin)
-	if err != nil {
-		return "", err
-	}
-	m.mu.Lock()
-	if m.binaryPath == bin && m.binaryHash != "" &&
-		m.binarySize == info.Size() && m.binaryMod.Equal(info.ModTime()) {
-		h := m.binaryHash
-		m.mu.Unlock()
-		return h, nil
-	}
-	m.mu.Unlock()
-
-	hash, err := fileSHA256Hex(bin)
-	if err != nil {
-		return "", err
-	}
-	m.mu.Lock()
-	m.binaryPath = bin
-	m.binaryHash = hash
-	m.binaryMod = info.ModTime()
-	m.binarySize = info.Size()
-	m.mu.Unlock()
-	return hash, nil
+	_, hash, err := m.binCache.Resolve(m.cfg.BinaryPath, "neowarp-pty", ErrHostBinaryNotFound)
+	return hash, err
 }
 
 func (m *Manager) DefaultEndpoint() (ipc.Endpoint, error) {
@@ -195,13 +126,10 @@ func (m *Manager) EnsureDefaultClient(ctx context.Context) (*Client, error) {
 	if cli, dialErr := m.dialEndpoint(ctx, ep); dialErr == nil {
 		return cli, nil
 	}
-	hash, err := m.resolveBinaryAndHash()
+	bin, hash, err := m.binCache.Resolve(m.cfg.BinaryPath, "neowarp-pty", ErrHostBinaryNotFound)
 	if err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	bin := m.binaryPath
-	m.mu.Unlock()
 
 	args := make([]string, 0, 10)
 	if strings.TrimSpace(m.cfg.DataDir) != "" {
@@ -218,38 +146,7 @@ func (m *Manager) EnsureDefaultClient(ctx context.Context) (*Client, error) {
 	if strings.TrimSpace(m.cfg.ConPTYDLL) != "" {
 		args = append(args, "-conpty-dll", m.cfg.ConPTYDLL)
 	}
-	cmd := exec.Command(bin, args...)
-	procutil.PrepareDetached(cmd)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("ptyhost: spawn %s: %w", bin, err)
-	}
-	go func() { _ = cmd.Wait() }()
-
-	deadline := time.Now().Add(5 * time.Second)
-	backoff := 5 * time.Millisecond
-	const maxBackoff = 40 * time.Millisecond
-	var lastErr error
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		cli, derr := m.dialEndpoint(ctx, ep)
-		if derr == nil {
-			return cli, nil
-		}
-		lastErr = derr
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-		if backoff < maxBackoff {
-			backoff = min(backoff*2, maxBackoff)
-		}
-	}
-	return nil, fmt.Errorf("ptyhost: dial spawned host %s: %w", ep.Address, lastErr)
+	return ipc.SpawnAndDial(ctx, "ptyhost", bin, args, ep, 5*time.Second, m.dialEndpoint)
 }
 
 func (m *Manager) AttachExisting(
@@ -318,34 +215,7 @@ func (m *Manager) ListOrphanSessions(ctx context.Context) ([]OrphanSession, erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	seenEP := make(map[string]struct{})
-	var endpoints []ipc.Endpoint
-	addEP := func(ep ipc.Endpoint) {
-		addr := strings.TrimSpace(ep.Address)
-		if addr == "" {
-			return
-		}
-		if _, dup := seenEP[addr]; dup {
-			return
-		}
-		seenEP[addr] = struct{}{}
-		ep.Address = addr
-		endpoints = append(endpoints, ep)
-	}
-	if strings.TrimSpace(m.cfg.DataDir) != "" {
-		for _, lease := range ipc.ListLiveHostLeases(m.cfg.DataDir, "pty") {
-			if lease.ProtocolVersion != 0 && lease.ProtocolVersion != ProtocolVersion {
-				continue
-			}
-			addEP(ipc.Endpoint{
-				Kind:    ipc.TransportKind(lease.EndpointKind),
-				Address: lease.EndpointAddress,
-			})
-		}
-	}
-	if m.cfg.DefaultEndpoint != nil {
-		addEP(*m.cfg.DefaultEndpoint)
-	}
+	endpoints := ipc.DiscoverLiveEndpoints(m.cfg.DataDir, "pty", ProtocolVersion, m.cfg.DefaultEndpoint)
 	var out []OrphanSession
 	for _, ep := range endpoints {
 		dialCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)

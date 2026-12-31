@@ -9,7 +9,6 @@ import (
 const (
 	pointerSchemaVersion = sxs.PointerSchemaVersion
 	pointerFileName      = sxs.PointerFileName
-	updatePokeFileName   = sxs.UpdatePokeFileName
 	versionsDirName      = sxs.VersionsDirName
 	checksumsFileName    = sxs.ChecksumsFileName
 	verifiedStampName    = sxs.VerifiedStampName

@@ -587,15 +587,6 @@ func toItemListFilterForBot(botID string) items.ListFilter {
 	return items.ListFilter{BotID: botID, Limit: 50}
 }
 
-func firstNonEmptyStr(vals ...string) string {
-	for _, v := range vals {
-		if c := strings.TrimSpace(v); c != "" {
-			return c
-		}
-	}
-	return ""
-}
-
 func (s *Service) AddItem(ctx context.Context, req ItemAddRequest) (items.Item, error) {
 	return s.items.Add(ctx, items.AddRequest(req))
 }

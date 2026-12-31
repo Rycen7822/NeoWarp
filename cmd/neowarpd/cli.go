@@ -559,26 +559,6 @@ func dialOnceControlPlane(ctx context.Context, target cliTargetConfig, stderr io
 	return client, nil
 }
 
-func dialAndHelloControlPlane(ctx context.Context, target cliTargetConfig, stderr io.Writer) (*ipc.Client, error) {
-	var lastErr error
-	for attempt := 0; attempt < 4; attempt++ {
-		client, err := dialOnceControlPlane(ctx, target, stderr)
-		if err == nil {
-			return client, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(15 * time.Millisecond):
-		}
-	}
-	return nil, lastErr
-}
-
 func dialOrSpawnControlPlane(
 	ctx context.Context,
 	target cliTargetConfig,

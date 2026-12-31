@@ -1,26 +1,20 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf16"
 
 	"github.com/Rycen7822/NeoWarp/core/bots"
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
@@ -29,7 +23,8 @@ import (
 	wslsp "github.com/Rycen7822/NeoWarp/core/workspace/lsp"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
-	"github.com/Rycen7822/NeoWarp/platform/procutil"
+	"github.com/Rycen7822/NeoWarp/platform/sshutil"
+	"github.com/Rycen7822/NeoWarp/platform/wslprobe"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -1580,53 +1575,40 @@ func localEnvLabel() string {
 	}
 }
 
-func edgeRunWSLList(ctx context.Context) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "wsl.exe", "--list", "--verbose")
-	procutil.HideWindow(cmd)
-	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
-		return nil, err
-	}
-	return stdout.Bytes(), nil
-}
-
 func edgeIsWSLDistroRunning(ctx context.Context, distro string) bool {
 	if runtime.GOOS != "windows" || strings.TrimSpace(distro) == "" {
 		return false
 	}
-	raw, err := edgeRunWSLList(ctx)
+	raw, err := wslprobe.RunHidden(ctx, "wsl.exe", "--list", "--verbose")
 	if err != nil {
 		return false
 	}
-	for _, row := range parseEdgeWSLList(raw) {
-		if strings.EqualFold(row.name, distro) {
-			return strings.EqualFold(row.state, "running")
+	for _, row := range wslprobe.ParseListVerbose(raw) {
+		if strings.EqualFold(row.Name, distro) {
+			return row.State == wslprobe.DistroRunning
 		}
 	}
 	return false
 }
 
 func edgeListWSLEnvironments(ctx context.Context, now string) ([]rpcv1.Environment, error) {
-	raw, err := edgeRunWSLList(ctx)
+	raw, err := wslprobe.RunHidden(ctx, "wsl.exe", "--list", "--verbose")
 	if err != nil {
 		return nil, err
 	}
 	var out []rpcv1.Environment
-	for _, row := range parseEdgeWSLList(raw) {
-		lower := strings.ToLower(row.name)
-		if row.version != "2" || lower == "docker-desktop" || strings.HasPrefix(lower, "docker-desktop-") {
+	for _, row := range wslprobe.ParseListVerbose(raw) {
+		lower := strings.ToLower(row.Name)
+		if row.Version != "2" || lower == "docker-desktop" || strings.HasPrefix(lower, "docker-desktop-") {
 			continue
 		}
 		out = append(out, rpcv1.Environment{
-			ID:             "wsl:" + row.name,
+			ID:             "wsl:" + row.Name,
 			Kind:           "wsl",
-			Label:          row.name,
-			WSLDistro:      row.name,
-			WSLState:       strings.ToLower(row.state),
-			WSLDefault:     row.isDefault,
+			Label:          row.Name,
+			WSLDistro:      row.Name,
+			WSLState:       strings.ToLower(row.Raw),
+			WSLDefault:     row.Default,
 			AutoDiscovered: true,
 			CreatedAt:      now,
 			UpdatedAt:      now,
@@ -1635,189 +1617,25 @@ func edgeListWSLEnvironments(ctx context.Context, now string) ([]rpcv1.Environme
 	return out, nil
 }
 
-type edgeWSLRow struct {
-	name      string
-	state     string
-	version   string
-	isDefault bool
-}
-
-func parseEdgeWSLList(raw []byte) []edgeWSLRow {
-	text := strings.ReplaceAll(decodeEdgeCmdOutput(raw), "\r\n", "\n")
-	var out []edgeWSLRow
-	headerSkipped := false
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if !headerSkipped {
-			headerSkipped = true
-			fields := strings.Fields(trimmed)
-			if len(fields) >= 3 && !isEdgeDigits(fields[len(fields)-1]) {
-				continue
-			}
-		}
-		isDef := false
-		if strings.HasPrefix(trimmed, "*") {
-			isDef = true
-			trimmed = strings.TrimSpace(trimmed[1:])
-		}
-		fields := strings.Fields(trimmed)
-		if len(fields) < 3 {
-			continue
-		}
-		ver := fields[len(fields)-1]
-		if !isEdgeDigits(ver) {
-			continue
-		}
-		st := fields[len(fields)-2]
-		idxVer := strings.LastIndex(trimmed, ver)
-		beforeVer := strings.TrimRight(trimmed[:idxVer], " \t")
-		idxState := strings.LastIndex(beforeVer, st)
-		if idxState <= 0 {
-			continue
-		}
-		name := strings.TrimSpace(beforeVer[:idxState])
-		if name == "" {
-			continue
-		}
-		out = append(out, edgeWSLRow{name: name, state: st, version: ver, isDefault: isDef})
-	}
-	return out
-}
-
-func decodeEdgeCmdOutput(raw []byte) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-		return decodeEdgeUTF16LE(raw[2:])
-	}
-	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-		return string(raw[3:])
-	}
-	if len(raw) >= 2 && len(raw)%2 == 0 {
-		n := min(len(raw), 64)
-		oddZero, evenZero := 0, 0
-		for i := 0; i < n; i += 2 {
-			if raw[i] == 0 {
-				evenZero++
-			}
-			if raw[i+1] == 0 {
-				oddZero++
-			}
-		}
-		if oddZero > (n/2)/2 && evenZero == 0 {
-			return decodeEdgeUTF16LE(raw)
-		}
-	}
-	return string(raw)
-}
-
-func decodeEdgeUTF16LE(raw []byte) string {
-	u16 := make([]uint16, 0, len(raw)/2)
-	for i := 0; i+1 < len(raw); i += 2 {
-		v := binary.LittleEndian.Uint16(raw[i : i+2])
-		if v != 0 {
-			u16 = append(u16, v)
-		}
-	}
-	return string(utf16.Decode(u16))
-}
-
-func isEdgeDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func parseSSHConfigCandidates(configPath string) []rpcv1.SSHConfigCandidate {
-	resolved := strings.TrimSpace(configPath)
-	if resolved == "" {
-		homeDir, err := os.UserHomeDir()
-		if err != nil || homeDir == "" {
-			return nil
-		}
-		resolved = filepath.Join(homeDir, ".ssh", "config")
-	}
-	f, err := os.Open(resolved)
-	if err != nil {
+	cands, err := sshutil.ParseConfigFile(configPath)
+	if err != nil || len(cands) == 0 {
 		return nil
 	}
-	defer func() { _ = f.Close() }()
-
-	type draft struct {
-		alias string
-		cfg   rpcv1.SSHConfig
-	}
-	var drafts []*draft
-	byAlias := make(map[string]*draft)
-	var active []*draft
-	sc := bufio.NewScanner(io.LimitReader(f, 1<<20))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if idx := strings.IndexByte(line, '#'); idx >= 0 {
-			line = strings.TrimSpace(line[:idx])
-		}
-		if line == "" {
-			continue
-		}
-		sep := strings.IndexAny(line, " \t=")
-		if sep <= 0 {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(line[:sep]))
-		val := strings.TrimSpace(strings.TrimLeft(line[sep:], " \t="))
-		switch key {
-		case "host":
-			active = nil
-			for _, pat := range strings.Fields(val) {
-				if pat == "" || strings.HasPrefix(pat, "!") || strings.ContainsAny(pat, "*?") {
-					continue
-				}
-				low := strings.ToLower(pat)
-				d, ok := byAlias[low]
-				if !ok {
-					d = &draft{alias: pat, cfg: rpcv1.SSHConfig{Host: pat}}
-					byAlias[low] = d
-					drafts = append(drafts, d)
-				}
-				active = append(active, d)
-			}
-		case "match":
-			active = nil
-		case "hostname":
-			for _, d := range active {
-				if d.cfg.Host == d.alias && val != "" {
-					d.cfg.Host = strings.Trim(val, `"`)
-				}
-			}
-		case "user":
-			for _, d := range active {
-				if d.cfg.User == "" && val != "" {
-					d.cfg.User = strings.Trim(val, `"`)
-				}
-			}
-		case "port":
-			if p, perr := strconv.Atoi(strings.Trim(val, `"`)); perr == nil && p >= 1 && p <= 65535 {
-				for _, d := range active {
-					if d.cfg.Port == 0 {
-						d.cfg.Port = p
-					}
-				}
-			}
-		}
-	}
-	out := make([]rpcv1.SSHConfigCandidate, 0, len(drafts))
-	for _, d := range drafts {
-		out = append(out, rpcv1.SSHConfigCandidate{Alias: d.alias, Config: d.cfg})
+	out := make([]rpcv1.SSHConfigCandidate, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, rpcv1.SSHConfigCandidate{
+			Alias: c.Alias,
+			Config: rpcv1.SSHConfig{
+				Host:         c.Config.Host,
+				Port:         c.Config.Port,
+				User:         c.Config.User,
+				IdentityFile: c.Config.IdentityFile,
+				ProxyJump:    c.Config.ProxyJump,
+				ConfigFile:   c.Config.ConfigFile,
+				SSHOptions:   c.Config.SSHOptions,
+			},
+		})
 	}
 	return out
 }

@@ -2,14 +2,10 @@ package agenthost
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,7 +14,6 @@ import (
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
-	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
 type ManagerConfig struct {
@@ -97,16 +92,7 @@ func resolveBinaryPathWithRoot(explicit, explicitAppRoot, dataDir string) (strin
 	if p, ok := resolveActiveVersionAgentBinary(name, explicitAppRoot, dataDir); ok {
 		return p, nil
 	}
-	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), name)
-		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
-			return cand, nil
-		}
-	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p, nil
-	}
-	return "", ErrHostBinaryNotFound
+	return ipc.ResolveSiblingBinary("", "neowarp-agent", ErrHostBinaryNotFound)
 }
 
 func isGoTestBinary(exe string) bool {
@@ -172,19 +158,6 @@ func resolveActiveVersionAgentBinary(name, explicitAppRoot, dataDir string) (str
 		}
 	}
 	return "", false
-}
-
-func fileSHA256Hex(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Available reports whether a pre-configured endpoint or sibling neowarp-agent binary exists.
@@ -344,7 +317,7 @@ func (m *Manager) resolveBinaryAndHash() (string, string, error) {
 	}
 	m.mu.Unlock()
 
-	hash, err := fileSHA256Hex(bin)
+	hash, err := ipc.FileSHA256Hex(bin)
 	if err != nil {
 		return "", "", err
 	}
@@ -510,38 +483,7 @@ func (m *Manager) connectOrSpawn(ctx context.Context, ep ipc.Endpoint) (*Client,
 		args = append(args, "-grace-timeout", m.cfg.GraceTimeout.String())
 	}
 
-	cmd := exec.Command(bin, args...)
-	procutil.PrepareDetached(cmd)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("agenthost: spawn %s: %w", bin, err)
-	}
-	go func() { _ = cmd.Wait() }()
-
-	deadline := time.Now().Add(5 * time.Second)
-	backoff := 5 * time.Millisecond
-	const maxBackoff = 40 * time.Millisecond
-	var lastErr error
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		cli, derr := m.dialEndpoint(ctx, ep)
-		if derr == nil {
-			return cli, nil
-		}
-		lastErr = derr
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-		if backoff < maxBackoff {
-			backoff = min(backoff*2, maxBackoff)
-		}
-	}
-	return nil, fmt.Errorf("agenthost: dial spawned host %s: %w", ep.Address, lastErr)
+	return ipc.SpawnAndDial(ctx, "agenthost", bin, args, ep, 5*time.Second, m.dialEndpoint)
 }
 
 // AttachExisting reattaches directly to a known HostRef starting after afterSeq.
@@ -651,39 +593,23 @@ func (m *Manager) OpenOrReattach(
 }
 
 func (m *Manager) discoverLiveEndpoints() []ipc.Endpoint {
-	seen := make(map[string]struct{})
-	var endpoints []ipc.Endpoint
-	addEP := func(ep ipc.Endpoint) {
-		addr := strings.TrimSpace(ep.Address)
-		if addr == "" {
-			return
-		}
-		if _, dup := seen[addr]; dup {
-			return
-		}
-		seen[addr] = struct{}{}
-		ep.Address = addr
-		endpoints = append(endpoints, ep)
-	}
-
-	if strings.TrimSpace(m.cfg.DataDir) != "" {
-		for _, lease := range ipc.ListLiveHostLeases(m.cfg.DataDir, "agent") {
-			if lease.ProtocolVersion != 0 && lease.ProtocolVersion != ProtocolVersion {
-				continue
-			}
-			addEP(ipc.Endpoint{
-				Kind:    ipc.TransportKind(lease.EndpointKind),
-				Address: lease.EndpointAddress,
-			})
-		}
-	}
-	if m.cfg.DefaultEndpoint != nil {
-		addEP(*m.cfg.DefaultEndpoint)
+	endpoints := ipc.DiscoverLiveEndpoints(m.cfg.DataDir, "agent", ProtocolVersion, m.cfg.DefaultEndpoint)
+	seen := make(map[string]struct{}, len(endpoints))
+	for _, ep := range endpoints {
+		seen[ep.Address] = struct{}{}
 	}
 	m.mu.Lock()
 	for _, cli := range m.clients {
 		if cli != nil && !cli.Closed() {
-			addEP(cli.Endpoint())
+			ep := cli.Endpoint()
+			addr := strings.TrimSpace(ep.Address)
+			if addr != "" {
+				if _, dup := seen[addr]; !dup {
+					seen[addr] = struct{}{}
+					ep.Address = addr
+					endpoints = append(endpoints, ep)
+				}
+			}
 		}
 	}
 	m.mu.Unlock()

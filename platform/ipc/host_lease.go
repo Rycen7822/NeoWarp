@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
@@ -100,12 +101,7 @@ func WriteHostLease(dataDir string, lease HostLease) (string, error) {
 		return "", err
 	}
 	target := filepath.Join(dir, fmt.Sprintf("%s-%d.json", role, lease.PID))
-	tmp := fmt.Sprintf("%s.%d.tmp", target, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
+	if err := pathguard.WriteFileAtomic(target, raw, 0o600); err != nil {
 		if werr := os.WriteFile(target, raw, 0o600); werr != nil {
 			return "", werr
 		}

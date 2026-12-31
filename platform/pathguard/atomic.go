@@ -3,6 +3,7 @@ package pathguard
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // WriteFileAtomic writes data to a sibling temp file, applies perm, fsyncs, and atomically renames over targetPath.
@@ -21,8 +22,10 @@ func WriteFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 		}
 	}()
 
-	if perm != 0 {
-		_ = tmp.Chmod(perm)
+	if perm != 0 && runtime.GOOS != "windows" {
+		if err := tmp.Chmod(perm); err != nil {
+			return err
+		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		return err
@@ -35,6 +38,9 @@ func WriteFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
 	}
 	if err := RenameAtomic(tmpPath, targetPath); err != nil {
 		return err
+	}
+	if perm != 0 && runtime.GOOS != "windows" {
+		_ = os.Chmod(targetPath, perm)
 	}
 	committed = true
 	return nil

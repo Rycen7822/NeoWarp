@@ -1,6 +1,6 @@
 //go:build linux
 
-package channels
+package keystore
 
 import (
 	"bytes"
@@ -14,18 +14,19 @@ import (
 	"time"
 )
 
-const (
-	linuxSecretServiceAttr = "neowarp-channels"
-	linuxSecretAccountAttr = "seal-key-v1"
-	linuxSecretTimeout     = 3 * time.Second
-)
+const linuxSecretTimeout = 3 * time.Second
 
-// DefaultSealer returns a Linux Secret Service-backed AES-256-GCM sealer.
-func DefaultSealer() Sealer {
-	return newAESGCMSealer(loadOrCreateLinuxKey)
+// NewOSSealer returns a Linux Secret Service-backed AES-256-GCM sealer.
+func NewOSSealer(cfg Config) Sealer {
+	service := cfg.LinuxService
+	account := cfg.Account
+	label := cfg.LinuxLabel
+	return NewAESGCMSealer(func() ([]byte, error) {
+		return loadOrCreateLinuxKey(service, account, label)
+	}, cfg.unavailableErr(), cfg.unreadableErr())
 }
 
-func loadOrCreateLinuxKey() ([]byte, error) {
+func loadOrCreateLinuxKey(service, account, label string) ([]byte, error) {
 	if strings.TrimSpace(os.Getenv("DBUS_SESSION_BUS_ADDRESS")) == "" {
 		return nil, errors.New("DBUS_SESSION_BUS_ADDRESS not set")
 	}
@@ -33,7 +34,7 @@ func loadOrCreateLinuxKey() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	encoded, stderr, err := runLinuxSecretTool(bin, "", "lookup", "service", linuxSecretServiceAttr, "account", linuxSecretAccountAttr)
+	encoded, stderr, err := runLinuxSecretTool(bin, "", "lookup", "service", service, "account", account)
 	if err == nil && strings.TrimSpace(encoded) != "" {
 		key, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 		if decErr == nil && len(key) == 32 {
@@ -53,9 +54,9 @@ func loadOrCreateLinuxKey() ([]byte, error) {
 		bin,
 		secret,
 		"store",
-		"--label=NeoWarp Channels Key",
-		"service", linuxSecretServiceAttr,
-		"account", linuxSecretAccountAttr,
+		"--label="+label,
+		"service", service,
+		"account", account,
 	)
 	if storeErr != nil {
 		return nil, storeErr

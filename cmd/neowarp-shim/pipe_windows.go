@@ -52,15 +52,6 @@ func resolveDaemonEndpoint(explicitPipe, appRoot, explicitDataDir string) string
 	return resolveDaemonPipeName(explicitPipe, appRoot)
 }
 
-func isProcessAlive(pid int) bool {
-	h, ok := openAliveProcess(pid)
-	if !ok {
-		return false
-	}
-	_ = syscall.CloseHandle(h)
-	return true
-}
-
 func isSameProcess(pid int, exePath string, startedAtUnix int64) bool {
 	h, ok := openAliveProcess(pid)
 	if !ok {

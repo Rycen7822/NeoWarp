@@ -445,29 +445,40 @@ func (s *Store) checkOpen() error {
 	return nil
 }
 
-func buildSQLiteURI(absPath string, readOnly bool, busyTimeoutMs int) string {
+// BuildReadOnlyURI builds a read-only SQLite file URI with query_only and busy/cache pragmas.
+func BuildReadOnlyURI(absPath string, busyTimeoutMs, cacheSizeKB int) string {
 	slashPath := filepath.ToSlash(absPath)
 	if !strings.HasPrefix(slashPath, "/") {
 		slashPath = "/" + slashPath
 	}
 	q := url.Values{}
-	if readOnly {
-		q.Set("mode", "ro")
-		q.Add("_pragma", "query_only(ON)")
-		q.Add("_pragma", "cache_size(-512)")
-	} else {
-		q.Add("_pragma", "synchronous(NORMAL)")
-		q.Add("_pragma", "cache_size(-1024)")
+	q.Set("mode", "ro")
+	q.Add("_pragma", "query_only(ON)")
+	if cacheSizeKB > 0 {
+		q.Add("_pragma", fmt.Sprintf("cache_size(-%d)", cacheSizeKB))
 	}
+	if busyTimeoutMs > 0 {
+		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
+	}
+	q.Add("_pragma", "temp_store(MEMORY)")
+	return (&url.URL{Scheme: "file", Path: slashPath, RawQuery: q.Encode()}).String()
+}
+
+func buildSQLiteURI(absPath string, readOnly bool, busyTimeoutMs int) string {
+	if readOnly {
+		return BuildReadOnlyURI(absPath, busyTimeoutMs, 512) + "&_pragma=foreign_keys%28ON%29"
+	}
+	slashPath := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	q := url.Values{}
+	q.Add("_pragma", "synchronous(NORMAL)")
+	q.Add("_pragma", "cache_size(-1024)")
 	if busyTimeoutMs > 0 {
 		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
 	}
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "temp_store(MEMORY)")
-	u := url.URL{
-		Scheme:   "file",
-		Path:     slashPath,
-		RawQuery: q.Encode(),
-	}
-	return u.String()
+	return (&url.URL{Scheme: "file", Path: slashPath, RawQuery: q.Encode()}).String()
 }

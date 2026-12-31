@@ -679,10 +679,6 @@ func putTokenSlice(sp *[]token) {
 	}
 }
 
-func lexStatement(src string) []token {
-	return lexStatementInto(src, make([]token, 0, len(src)/3+4))
-}
-
 func lexStatementInto(src string, out []token) []token {
 	n := len(src)
 	out = out[:0]

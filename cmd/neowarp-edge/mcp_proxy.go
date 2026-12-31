@@ -670,48 +670,12 @@ func writeEdgeAtomic0600(target string, data []byte) error {
 	if strings.TrimSpace(target) == "" {
 		return nil
 	}
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return err
 	}
 	unlock := pathguard.LockPath(target)
 	defer unlock()
-	tmp, err := os.CreateTemp(dir, ".edge-mcp-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if runtime.GOOS != "windows" {
-		if err := tmp.Chmod(0o600); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := pathguard.RenameAtomic(tmpPath, target); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(target, 0o600)
-	}
-	ok = true
-	return nil
+	return pathguard.WriteFileAtomic(target, data, 0o600)
 }
 
 var _ http.Handler = (*edgeproxy.BotToolsProxy)(nil)

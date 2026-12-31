@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,17 +92,7 @@ var (
 	errDraining = errors.New("neowarpd: daemon is draining")
 )
 
-func effectiveDaemonVersion() string {
-	if envVer := strings.TrimSpace(os.Getenv("NEOWARP_ADE_ACTIVE_VERSION")); envVer != "" {
-		return envVer
-	}
-	if exe, err := os.Executable(); err == nil {
-		if exeVer := ipc.ResolveExecutableVersion(exe); exeVer != "" {
-			return exeVer
-		}
-	}
-	return version
-}
+func effectiveDaemonVersion() string { return ipc.EffectiveVersion(version) }
 
 type Config struct {
 	ShowVersion  bool
@@ -134,30 +122,7 @@ type CheckReport struct {
 
 type DrainReport = rpcv1.DaemonDrainResult
 
-var (
-	exeHashOnce sync.Once
-	exeHashVal  string
-)
-
-func executableSHA256() string {
-	exeHashOnce.Do(func() {
-		exe, err := os.Executable()
-		if err != nil || strings.TrimSpace(exe) == "" {
-			return
-		}
-		f, err := os.Open(exe)
-		if err != nil {
-			return
-		}
-		defer func() { _ = f.Close() }()
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return
-		}
-		exeHashVal = hex.EncodeToString(h.Sum(nil))
-	})
-	return exeHashVal
-}
+func executableSHA256() string { return ipc.ExecutableSHA256() }
 
 type daemonOptions struct {
 	RedactConfig        redact.Config
@@ -279,17 +244,7 @@ func newRedactedLogger(
 }
 
 func resolveDataDir(explicit string) (string, error) {
-	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
-		return filepath.Abs(trimmed)
-	}
-	if envDir := strings.TrimSpace(os.Getenv("NEOWARP_ADE_DATA_DIR")); envDir != "" {
-		return filepath.Abs(envDir)
-	}
-	base, err := os.UserConfigDir()
-	if err != nil || base == "" {
-		base = os.TempDir()
-	}
-	return filepath.Abs(filepath.Join(base, "neowarp-ade"))
+	return ipc.ResolveHostDataDir(explicit)
 }
 
 func resolveEndpoint(cfg Config, dataDir string) (ipc.Endpoint, error) {
@@ -847,7 +802,7 @@ func (d *Daemon) readOnlyDB(ctx context.Context) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	roDB, err := sql.Open("sqlite", buildReadOnlySQLiteURI(path, 2000))
+	roDB, err := sql.Open("sqlite", store.BuildReadOnlyURI(path, 2000, 2048))
 	if err != nil {
 		return nil, err
 	}
@@ -861,22 +816,6 @@ func (d *Daemon) readOnlyDB(ctx context.Context) (*sql.DB, error) {
 	}
 	d.roDB = roDB
 	return roDB, nil
-}
-
-func buildReadOnlySQLiteURI(absPath string, busyTimeoutMs int) string {
-	slashPath := filepath.ToSlash(absPath)
-	if !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "query_only(ON)")
-	q.Add("_pragma", "cache_size(-2048)")
-	if busyTimeoutMs > 0 {
-		q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
-	}
-	q.Add("_pragma", "temp_store(MEMORY)")
-	return (&url.URL{Scheme: "file", Path: slashPath, RawQuery: q.Encode()}).String()
 }
 
 func (d *Daemon) registerMethods() {
@@ -962,12 +901,6 @@ func (d *Daemon) isHandoffSessionLocked(sessionID string) bool {
 	return ok
 }
 
-func (d *Daemon) isHandoffSession(sessionID string) bool {
-	d.handoffMu.Lock()
-	defer d.handoffMu.Unlock()
-	return d.isHandoffSessionLocked(sessionID)
-}
-
 func (d *Daemon) guardHandoffNewWork() error {
 	if d != nil && (d.draining.Load() || d.handoffDraining.Load()) {
 		return &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
@@ -1047,11 +980,6 @@ func (d *Daemon) drainingWorkIDs(ctx context.Context) (sessionIDs []string, appr
 		slices.Sort(approvalIDs)
 	}
 	return sessionIDs, approvalIDs
-}
-
-func (d *Daemon) activeChatSessionIDs() []string {
-	sids, _ := d.drainingWorkIDs(context.Background())
-	return sids
 }
 
 func (d *Daemon) beginHandoffDrain(ctx context.Context, ws daemonWorkStats) (rpcv1.DaemonDrainResult, error) {

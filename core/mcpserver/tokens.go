@@ -83,10 +83,6 @@ type tokenRegistry struct {
 	entries         map[string]*tokenEntry
 }
 
-func newTokenRegistry(pluginEnabled, externalEnabled bool, nowFn func() time.Time) *tokenRegistry {
-	return newTokenRegistryWithStore(pluginEnabled, externalEnabled, nowFn, nil)
-}
-
 func newTokenRegistryWithStore(
 	pluginEnabled, externalEnabled bool,
 	nowFn func() time.Time,

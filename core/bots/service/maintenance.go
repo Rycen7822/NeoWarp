@@ -123,7 +123,7 @@ func (s *Service) executeLookAround(
 			ReadOnly:  true,
 			Kind:      "automation",
 		})
-		s.recordLookRunState(bot.Folder, firstNonEmptyStr(res.SessionID, lookSessionID), false, nowStr)
+		s.recordLookRunState(bot.Folder, firstNonEmpty(res.SessionID, lookSessionID), false, nowStr)
 		if runErr != nil {
 			if params.Scheduled && triggerID != "" {
 				s.recordScheduleOutcome(ctx, triggerID, runErr)
@@ -134,10 +134,10 @@ func (s *Service) executeLookAround(
 				Status:    "failed",
 				Reason:    runErr.Error(),
 				RanAt:     nowStr,
-				SessionID: firstNonEmptyStr(res.SessionID, lookSessionID),
+				SessionID: firstNonEmpty(res.SessionID, lookSessionID),
 			}, nil
 		}
-		sessionID = firstNonEmptyStr(res.SessionID, lookSessionID)
+		sessionID = firstNonEmpty(res.SessionID, lookSessionID)
 		replyText = strings.TrimSpace(res.ReplyText)
 		if replyText == "" {
 			status = "running"

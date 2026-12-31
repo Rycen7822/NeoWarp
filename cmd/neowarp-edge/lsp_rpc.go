@@ -94,17 +94,6 @@ func (h *edgeLSPHost) handleNotification(key wslsp.ServerKey, method string, par
 	}
 }
 
-func (h *edgeLSPHost) recordDiagnostics(key wslsp.ServerKey, uri string, diagnostics json.RawMessage) {
-	h.mu.Lock()
-	byURI := h.diagnostics[key]
-	if byURI == nil {
-		byURI = make(map[string]json.RawMessage)
-		h.diagnostics[key] = byURI
-	}
-	byURI[uri] = append(json.RawMessage(nil), diagnostics...)
-	h.mu.Unlock()
-}
-
 func (h *edgeLSPHost) clearDiagnosticsURI(key wslsp.ServerKey, uri string) {
 	clean := strings.TrimSpace(uri)
 	if clean == "" {

@@ -1,6 +1,6 @@
 //go:build windows
 
-package channels
+package keystore
 
 import (
 	"runtime"
@@ -9,12 +9,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// DefaultSealer returns a pure-Go Windows DPAPI sealer backed by CryptProtectData.
-func DefaultSealer() Sealer {
-	return dpapiSealer{}
+// NewOSSealer returns a pure-Go Windows DPAPI sealer backed by CryptProtectData.
+func NewOSSealer(cfg Config) Sealer {
+	return dpapiSealer{errUnreadable: cfg.unreadableErr()}
 }
 
-type dpapiSealer struct{}
+type dpapiSealer struct {
+	errUnreadable error
+}
 
 func (dpapiSealer) Available() bool {
 	return true
@@ -44,9 +46,9 @@ func (dpapiSealer) Seal(plain []byte) ([]byte, error) {
 	return cp, nil
 }
 
-func (dpapiSealer) Unseal(ciphertext []byte) ([]byte, error) {
+func (d dpapiSealer) Unseal(ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) == 0 {
-		return nil, ErrSecretUnreadable
+		return nil, d.errUnreadable
 	}
 	in := windows.DataBlob{
 		Size: uint32(len(ciphertext)),

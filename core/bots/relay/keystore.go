@@ -3,8 +3,6 @@
 package relay
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/Rycen7822/NeoWarp/core/bots/home"
+	"github.com/Rycen7822/NeoWarp/platform/keystore"
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
 
@@ -34,12 +33,24 @@ var (
 	ErrKeychainNotFound         = errors.New("bots/relay: OS keychain entry not found")
 )
 
-// Sealer encrypts and decrypts opaque credential envelope payloads using the
-// host operating system's secure credential storage.
-type Sealer interface {
-	Available() bool
-	Seal(plain []byte) ([]byte, error)
-	Unseal(ciphertext []byte) ([]byte, error)
+// Sealer encrypts and decrypts opaque credential envelope payloads using OS secure storage.
+type Sealer = keystore.Sealer
+
+// DefaultSealer returns the OS-backed credential sealer for bot tool credentials.
+func DefaultSealer() Sealer {
+	return keystore.NewOSSealer(keystore.Config{
+		DarwinService:  "com.neowarp.bot-tools",
+		LinuxService:   "neowarp-bot-tools",
+		LinuxLabel:     "NeoWarp Bot Tools Key",
+		Account:        "seal-key-v1",
+		ErrUnavailable: ErrKeystoreUnavailable,
+		ErrUnreadable:  ErrCredentialUnreadable,
+	})
+}
+
+// IsKeychainNotFoundError reports whether err represents a macOS Keychain item-not-found error.
+func IsKeychainNotFoundError(err error) bool {
+	return keystore.IsDarwinKeychainNotFound(err)
 }
 
 // CredentialKind identifies the payload type stored inside a v2 sealed envelope.
@@ -690,43 +701,7 @@ func verifyExpectedRaw(path string, expectedRaw []byte) error {
 }
 
 func writeAtomicSecretFile(path string, content []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".cred-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if runtime.GOOS != "windows" {
-		if err := tmp.Chmod(0o600); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-	}
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := pathguard.RenameAtomic(tmpPath, path); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(path, 0o600)
-	}
-	ok = true
-	return nil
+	return pathguard.WriteFileAtomic(path, content, 0o600)
 }
 
 func (s *CredentialStore) withBotLock(absDir string, fn func(path string) ([]string, error)) error {
@@ -839,68 +814,4 @@ func cloneOAuthRecord(r OAuthRecord) OAuthRecord {
 		out.Tokens = &cp
 	}
 	return out
-}
-
-type aesGCMSealer struct {
-	mu      sync.Mutex
-	loadKey func() ([]byte, error)
-	aead    cipher.AEAD
-}
-
-func newAESGCMSealer(loadKey func() ([]byte, error)) *aesGCMSealer {
-	return &aesGCMSealer{loadKey: loadKey}
-}
-
-func (a *aesGCMSealer) ensureAEAD() (cipher.AEAD, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.aead != nil {
-		return a.aead, nil
-	}
-	key, err := a.loadKey()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrKeystoreUnavailable, err)
-	}
-	if len(key) != 32 {
-		return nil, ErrKeystoreUnavailable
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	a.aead = gcm
-	return gcm, nil
-}
-
-func (a *aesGCMSealer) Available() bool {
-	_, err := a.ensureAEAD()
-	return err == nil
-}
-
-func (a *aesGCMSealer) Seal(plain []byte) ([]byte, error) {
-	gcm, err := a.ensureAEAD()
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return gcm.Seal(nonce, nonce, plain, nil), nil
-}
-
-func (a *aesGCMSealer) Unseal(ciphertext []byte) ([]byte, error) {
-	gcm, err := a.ensureAEAD()
-	if err != nil {
-		return nil, err
-	}
-	ns := gcm.NonceSize()
-	if len(ciphertext) < ns {
-		return nil, ErrCredentialUnreadable
-	}
-	return gcm.Open(nil, ciphertext[:ns], ciphertext[ns:], nil)
 }

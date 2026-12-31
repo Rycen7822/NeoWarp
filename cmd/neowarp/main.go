@@ -6,31 +6,18 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
-	"runtime/debug"
 
 	"github.com/Rycen7822/NeoWarp/desktop"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 )
 
 var version = buildinfo.Version
 
 func main() {
-	applyDefaultDesktopMemLimit()
+	procutil.ApplyDefaultRuntimeLimits(4, 50, 256<<20)
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, desktop.Run))
-}
-
-func applyDefaultDesktopMemLimit() {
-	if _, set := os.LookupEnv("GOMAXPROCS"); !set {
-		runtime.GOMAXPROCS(min(runtime.NumCPU(), 4))
-	}
-	if _, set := os.LookupEnv("GOGC"); !set {
-		debug.SetGCPercent(50)
-	}
-	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
-		debug.SetMemoryLimit(256 << 20)
-	}
 }
 
 func run(args []string, stdout, stderr io.Writer, launch func(desktop.ShellConfig) error) int {

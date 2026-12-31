@@ -1,9 +1,6 @@
 package channels
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -11,11 +8,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/Rycen7822/NeoWarp/platform/keystore"
 	"github.com/Rycen7822/NeoWarp/platform/pathguard"
 )
 
@@ -30,10 +27,18 @@ var (
 )
 
 // Sealer encrypts and decrypts secret envelope payloads using OS secure storage.
-type Sealer interface {
-	Available() bool
-	Seal(plain []byte) ([]byte, error)
-	Unseal(ciphertext []byte) ([]byte, error)
+type Sealer = keystore.Sealer
+
+// DefaultSealer returns the OS-backed credential sealer for channel secrets.
+func DefaultSealer() Sealer {
+	return keystore.NewOSSealer(keystore.Config{
+		DarwinService:  "com.neowarp.channels",
+		LinuxService:   "neowarp-channels",
+		LinuxLabel:     "NeoWarp Channels Key",
+		Account:        "seal-key-v1",
+		ErrUnavailable: ErrKeystoreUnavailable,
+		ErrUnreadable:  ErrSecretUnreadable,
+	})
 }
 
 type sealedSecretEnvelope struct {
@@ -394,43 +399,7 @@ func verifyExpectedSecretRaw(path string, expectedRaw []byte) error {
 }
 
 func writeAtomicSecretFile(path string, content []byte) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".chan-secret-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if runtime.GOOS != "windows" {
-		if err := tmp.Chmod(0o600); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-	}
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := pathguard.RenameAtomic(tmpPath, path); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(path, 0o600)
-	}
-	ok = true
-	return nil
+	return pathguard.WriteFileAtomic(path, content, 0o600)
 }
 
 func normalizeChannelKey(channelID string) (string, error) {
@@ -439,68 +408,4 @@ func normalizeChannelKey(channelID string) (string, error) {
 		return "", fmt.Errorf("%w: invalid channel id %q", ErrInvalidManifest, channelID)
 	}
 	return cid, nil
-}
-
-type aesGCMSealer struct {
-	mu      sync.Mutex
-	loadKey func() ([]byte, error)
-	aead    cipher.AEAD
-}
-
-func newAESGCMSealer(loadKey func() ([]byte, error)) *aesGCMSealer {
-	return &aesGCMSealer{loadKey: loadKey}
-}
-
-func (a *aesGCMSealer) ensureAEAD() (cipher.AEAD, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.aead != nil {
-		return a.aead, nil
-	}
-	key, err := a.loadKey()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrKeystoreUnavailable, err)
-	}
-	if len(key) != 32 {
-		return nil, ErrKeystoreUnavailable
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	a.aead = gcm
-	return gcm, nil
-}
-
-func (a *aesGCMSealer) Available() bool {
-	_, err := a.ensureAEAD()
-	return err == nil
-}
-
-func (a *aesGCMSealer) Seal(plain []byte) ([]byte, error) {
-	gcm, err := a.ensureAEAD()
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	return gcm.Seal(nonce, nonce, plain, nil), nil
-}
-
-func (a *aesGCMSealer) Unseal(ciphertext []byte) ([]byte, error) {
-	gcm, err := a.ensureAEAD()
-	if err != nil {
-		return nil, err
-	}
-	ns := gcm.NonceSize()
-	if len(ciphertext) < ns {
-		return nil, ErrSecretUnreadable
-	}
-	return gcm.Open(nil, ciphertext[:ns], ciphertext[ns:], nil)
 }

@@ -20,20 +20,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
+	"github.com/Rycen7822/NeoWarp/platform/keystore"
 )
-
-type fixedKeySealer struct {
-	inner *aesGCMSealer
-}
 
 func newTestSealer() Sealer {
 	key := bytes.Repeat([]byte{0x42}, 32)
-	return fixedKeySealer{inner: newAESGCMSealer(func() ([]byte, error) { return key, nil })}
+	return keystore.NewAESGCMSealer(
+		func() ([]byte, error) { return key, nil },
+		ErrKeystoreUnavailable,
+		ErrCredentialUnreadable,
+	)
 }
-
-func (f fixedKeySealer) Available() bool                 { return f.inner.Available() }
-func (f fixedKeySealer) Seal(p []byte) ([]byte, error)   { return f.inner.Seal(p) }
-func (f fixedKeySealer) Unseal(c []byte) ([]byte, error) { return f.inner.Unseal(c) }
 
 type disabledSealer struct{}
 

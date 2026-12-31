@@ -343,7 +343,7 @@ func (s *Service) runScheduleNow(
 			RanAt:     nowStr,
 		}, runErr
 	}
-	sessID := firstNonEmptyStr(res.SessionID, sess.SessionID)
+	sessID := firstNonEmpty(res.SessionID, sess.SessionID)
 	s.schedMu.Lock()
 	if cur, exists := s.schedules[entry.TriggerID]; exists {
 		cur.LastSessionID = sessID

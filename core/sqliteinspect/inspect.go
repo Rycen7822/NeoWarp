@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
+	"github.com/Rycen7822/NeoWarp/platform/store"
 	_ "modernc.org/sqlite"
 )
 
@@ -90,7 +90,7 @@ func Inspect(ctx context.Context, dbPath, table string, limit int) (*Snapshot, e
 		limit = MaxInspectRowLimit
 	}
 
-	dsn := buildReadOnlyURI(absPath, 3000)
+	dsn := store.BuildReadOnlyURI(absPath, 3000, 512)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("sqliteinspect: open sqlite: %w", err)
@@ -215,7 +215,7 @@ func QueryRO(ctx context.Context, dbPath, query string, maxRows, timeoutMS int) 
 	qCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
 
-	db, err := sql.Open("sqlite", buildReadOnlyURI(absPath, 500))
+	db, err := sql.Open("sqlite", store.BuildReadOnlyURI(absPath, 500, 512))
 	if err != nil {
 		return nil, fmt.Errorf("sqliteinspect: open sqlite ro: %w", err)
 	}
@@ -270,24 +270,6 @@ func QueryRO(ctx context.Context, dbPath, query string, maxRows, timeoutMS int) 
 		Truncated: truncated,
 		Latest:    latest,
 	}, nil
-}
-
-func buildReadOnlyURI(absPath string, busyTimeoutMs int) string {
-	slashPath := filepath.ToSlash(absPath)
-	if !strings.HasPrefix(slashPath, "/") {
-		slashPath = "/" + slashPath
-	}
-	q := url.Values{}
-	q.Set("mode", "ro")
-	q.Add("_pragma", "query_only(ON)")
-	q.Add("_pragma", "cache_size(-512)")
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMs))
-	u := url.URL{
-		Scheme:   "file",
-		Path:     slashPath,
-		RawQuery: q.Encode(),
-	}
-	return u.String()
 }
 
 func quoteIdent(ident string) string {

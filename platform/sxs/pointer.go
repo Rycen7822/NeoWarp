@@ -29,9 +29,8 @@ const (
 	DefaultGhosttyVTDLL = "ghostty-vt.dll"
 	DefaultConPTYDLL    = "conpty.dll"
 
-	maxVersionLength     = 64
-	maxFilenameLength    = 128
-	atomicRenameAttempts = 6
+	maxVersionLength  = 64
+	maxFilenameLength = 128
 )
 
 var windowsReservedNames = map[string]struct{}{
@@ -517,29 +516,7 @@ func writeVerifiedLaunchStamp(resolved ResolvedTarget) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(resolved.VersionDir, ".verified_launch.*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := renameWithRetry(tmpPath, filepath.Join(resolved.VersionDir, VerifiedStampName)); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return writeSXSFileAtomic(filepath.Join(resolved.VersionDir, VerifiedStampName), ".verified_launch.*.tmp", data, false)
 }
 
 func resolveContainedFile(versionDir, filename string) (string, error) {
@@ -667,35 +644,11 @@ func PokeUpdateSignal(appRoot string) {
 }
 
 func writeUpdatePokeAtomic(pokePath string) error {
-	dir := filepath.Dir(pokePath)
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
 	seq := updatePokeSeq.Add(1)
 	payload := fmt.Sprintf("%d-%d-%s\n", time.Now().UTC().UnixNano(), seq, hex.EncodeToString(rnd[:]))
-
-	tmp, err := os.CreateTemp(dir, "current.poke.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.WriteString(payload); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := renameWithRetry(tmpPath, pokePath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return writeSXSFileAtomic(pokePath, "current.poke.tmp-*", []byte(payload), false)
 }
 
 // WriteCurrentPointerAtomic validates ptr and atomically replaces {appRoot}/current.json.
@@ -712,10 +665,17 @@ func WriteCurrentPointerAtomic(appRoot string, ptr CurrentPointer) error {
 		return fmt.Errorf("marshal current.json: %w", err)
 	}
 	data = append(data, '\n')
+	destPath := filepath.Join(absRoot, PointerFileName)
+	if err := writeSXSFileAtomic(destPath, "current.json.tmp-*", data, true); err != nil {
+		return fmt.Errorf("atomic replace %s: %w", destPath, err)
+	}
+	return nil
+}
 
-	tmp, err := os.CreateTemp(absRoot, "current.json.tmp-*")
+func writeSXSFileAtomic(destPath, tmpPattern string, data []byte, fsync bool) error {
+	tmp, err := os.CreateTemp(filepath.Dir(destPath), tmpPattern)
 	if err != nil {
-		return fmt.Errorf("create temp pointer: %w", err)
+		return err
 	}
 	tmpPath := tmp.Name()
 	cleanup := true
@@ -724,38 +684,30 @@ func WriteCurrentPointerAtomic(appRoot string, ptr CurrentPointer) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("write temp pointer: %w", err)
+		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp pointer: %w", err)
+	if fsync {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp pointer: %w", err)
+		return err
 	}
-
-	destPath := filepath.Join(absRoot, PointerFileName)
-	if err := renameWithRetry(tmpPath, destPath); err != nil {
-		return fmt.Errorf("atomic replace %s: %w", destPath, err)
-	}
-	cleanup = false
-	return nil
-}
-
-func renameWithRetry(src, dst string) error {
 	var lastErr error
-	for attempt := 0; attempt < atomicRenameAttempts; attempt++ {
+	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt*15) * time.Millisecond)
 		}
-		err := os.Rename(src, dst)
-		if err == nil {
+		if err := os.Rename(tmpPath, destPath); err == nil {
+			cleanup = false
 			return nil
+		} else {
+			lastErr = err
 		}
-		lastErr = err
 		if runtime.GOOS != "windows" {
 			break
 		}

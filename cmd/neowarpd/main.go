@@ -12,32 +12,19 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"runtime"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 )
 
 func main() {
-	applyDefaultDaemonGCConfig()
+	procutil.ApplyDefaultRuntimeLimits(4, 50, 192<<20)
 	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
-}
-
-func applyDefaultDaemonGCConfig() {
-	if _, set := os.LookupEnv("GOMAXPROCS"); !set {
-		runtime.GOMAXPROCS(min(runtime.NumCPU(), 4))
-	}
-	if _, set := os.LookupEnv("GOGC"); !set {
-		debug.SetGCPercent(50)
-	}
-	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
-		debug.SetMemoryLimit(192 << 20)
-	}
 }
 
 func parseFlags(args []string, stderr io.Writer) (Config, error) {

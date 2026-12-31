@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,9 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +23,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/pi"
 	"github.com/Rycen7822/NeoWarp/platform/buildinfo"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
+	"github.com/Rycen7822/NeoWarp/platform/procutil"
 	"github.com/Rycen7822/NeoWarp/runtime/agenthost"
 )
 
@@ -55,69 +52,12 @@ type checkReport struct {
 	Providers       []string `json:"providers"`
 }
 
-func effectiveVersion() string {
-	if v := strings.TrimSpace(os.Getenv("NEOWARP_ADE_ACTIVE_VERSION")); v != "" {
-		return v
-	}
-	if exe, err := os.Executable(); err == nil {
-		if v := ipc.ResolveExecutableVersion(exe); v != "" {
-			return v
-		}
-	}
-	return buildinfo.Version
-}
-
-func resolveBinaryHash(explicit string) string {
-	trimmed := strings.TrimSpace(explicit)
-	if len(trimmed) == 64 {
-		if _, err := hex.DecodeString(trimmed); err == nil {
-			return strings.ToLower(trimmed)
-		}
-	}
-	return executableSHA256()
-}
-
-func applyDefaultHostRuntimeConfig() {
-	if _, set := os.LookupEnv("GOGC"); !set {
-		debug.SetGCPercent(35)
-	}
-	if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
-		debug.SetMemoryLimit(64 << 20)
-	}
-	if _, set := os.LookupEnv("GOMAXPROCS"); !set {
-		runtime.GOMAXPROCS(min(runtime.NumCPU(), 2))
-	}
-}
-
-func executableSHA256() string {
-	exe, err := os.Executable()
-	if err != nil || strings.TrimSpace(exe) == "" {
-		return ""
-	}
-	f, err := os.Open(exe)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return ""
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
+func effectiveVersion() string                 { return ipc.EffectiveVersion(buildinfo.Version) }
+func executableSHA256() string                 { return ipc.ExecutableSHA256() }
+func resolveBinaryHash(explicit string) string { return ipc.ResolveBinaryHash(explicit) }
+func applyDefaultHostRuntimeConfig()           { procutil.ApplyDefaultRuntimeLimits(2, 35, 64<<20) }
 func resolveDataDir(explicit string) (string, error) {
-	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
-		return filepath.Abs(trimmed)
-	}
-	if envDir := strings.TrimSpace(os.Getenv("NEOWARP_ADE_DATA_DIR")); envDir != "" {
-		return filepath.Abs(envDir)
-	}
-	base, err := os.UserConfigDir()
-	if err != nil || base == "" {
-		base = os.TempDir()
-	}
-	return filepath.Abs(filepath.Join(base, "neowarp-ade"))
+	return ipc.ResolveHostDataDir(explicit)
 }
 
 func resolveHostEndpoint(cfg hostConfig, dataDir, binHash string) (ipc.Endpoint, string, error) {
