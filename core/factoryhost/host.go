@@ -39,6 +39,16 @@ var (
 	ErrForbiddenBotL3   = errors.New("factoryhost: bot caller forbidden on L3 human-redline action")
 )
 
+type activePeerCtxKey struct{}
+
+func peerFromContext(ctx context.Context) *jsonlrpc.Peer {
+	if ctx == nil {
+		return nil
+	}
+	peer, _ := ctx.Value(activePeerCtxKey{}).(*jsonlrpc.Peer)
+	return peer
+}
+
 type statusCodedError interface {
 	StatusCode() int
 }
@@ -865,7 +875,8 @@ func (h *Host) spawnAndInitialize(
 			h.handleNotification(pluginID, mp, method, params)
 		},
 		OnRequest: func(ctx context.Context, _ json.RawMessage, method string, params json.RawMessage) (any, *jsonlrpc.RPCError) {
-			return h.handleRequest(ctx, pluginID, method, params)
+			reqCtx := context.WithValue(ctx, activePeerCtxKey{}, inst.peer)
+			return h.handleRequest(reqCtx, pluginID, method, params)
 		},
 	})
 	inst.peer.Start()

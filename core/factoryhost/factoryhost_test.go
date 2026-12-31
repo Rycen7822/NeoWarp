@@ -6,15 +6,20 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 type mockFactoryPlugin struct {
@@ -523,4 +528,364 @@ func runHelperPluginProcess() {
 	peer.Start()
 	<-peer.Done()
 	os.Exit(0)
+}
+
+type fakeCapabilityAdapter struct {
+	mu      sync.Mutex
+	onEvent func(adapters.SessionEvent)
+	closed  atomic.Int32
+	sends   atomic.Int32
+}
+
+func (a *fakeCapabilityAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "fake", Provider: "fake", ProtocolTier: rpcv1.ProtocolTierOfficialRPC}
+}
+
+func (a *fakeCapabilityAdapter) ProbeModels(context.Context, catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *fakeCapabilityAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	a.mu.Lock()
+	a.onEvent = cfg.OnEvent
+	a.mu.Unlock()
+	return &fakeCapabilitySession{parent: a, id: cfg.SessionID}, nil
+}
+
+type fakeCapabilitySession struct {
+	parent *fakeCapabilityAdapter
+	id     string
+}
+
+func (s *fakeCapabilitySession) SessionID() string { return s.id }
+
+func (s *fakeCapabilitySession) Send(_ context.Context, req adapters.PromptRequest) error {
+	n := s.parent.sends.Add(1)
+	s.parent.mu.Lock()
+	cb := s.parent.onEvent
+	s.parent.mu.Unlock()
+	if cb != nil {
+		cb(adapters.SessionEvent{Kind: adapters.EventTurnStarted, Detail: req.Text})
+		cb(adapters.SessionEvent{Kind: adapters.EventTextDelta, Delta: "reply-" + req.Text})
+		if n > 0 {
+			cb(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, StopReason: "end_turn"})
+		}
+	}
+	return nil
+}
+
+func (s *fakeCapabilitySession) Interrupt(context.Context) error { return nil }
+
+func (s *fakeCapabilitySession) SetModel(context.Context, string, string) error { return nil }
+
+func (s *fakeCapabilitySession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+
+func (s *fakeCapabilitySession) Close(context.Context) error {
+	s.parent.closed.Add(1)
+	return nil
+}
+
+func TestCapabilitiesBridgeAgentReattachWorkspaceAndSecretGuard(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeCapabilityAdapter{}
+	backend := NewAdapterFactoryBackend(func(string) (adapters.Adapter, error) {
+		return fake, nil
+	})
+
+	var receivedMu sync.Mutex
+	var received []factoryv1.HostAgentEventNotification
+	bridge := NewCapabilitiesBridge(nil, CapabilitiesOptions{
+		Agent: backend,
+		SecretLookup: func(_ context.Context, req factoryv1.HostSecretLookupParams) (factoryv1.HostSecretLookupResult, error) {
+			return factoryv1.HostSecretLookupResult{Found: true, Value: "val:" + req.Key}, nil
+		},
+	})
+
+	sess1, reattached, err := backend.OpenOrReattach(ctx, factoryv1.HostAgentOpenParams{
+		SessionID:    "sess-reattach-1",
+		WorkspaceDir: t.TempDir(),
+	}, func(ev factoryv1.HostAgentEventNotification) {
+		receivedMu.Lock()
+		received = append(received, ev)
+		receivedMu.Unlock()
+	})
+	if err != nil || reattached {
+		t.Fatalf("initial OpenOrReattach = (reattached=%v, err=%v)", reattached, err)
+	}
+	if err := sess1.Send(ctx, adapters.PromptRequest{Text: "turn1"}); err != nil {
+		t.Fatalf("Send turn1: %v", err)
+	}
+	if sess1.LastSeq() != 3 {
+		t.Fatalf("LastSeq = %d, want 3", sess1.LastSeq())
+	}
+
+	if err := sess1.Detach(); err != nil {
+		t.Fatalf("Detach: %v", err)
+	}
+	if fake.closed.Load() != 0 {
+		t.Fatalf("Detach must not close underlying session, closed=%d", fake.closed.Load())
+	}
+
+	var replayed []factoryv1.HostAgentEventNotification
+	sess2, reattached2, err := backend.OpenOrReattach(ctx, factoryv1.HostAgentOpenParams{
+		SessionID:    "sess-reattach-1",
+		WorkspaceDir: t.TempDir(),
+		AfterSeq:     1,
+	}, func(ev factoryv1.HostAgentEventNotification) {
+		replayed = append(replayed, ev)
+	})
+	if err != nil || !reattached2 || sess2.SessionID() != "sess-reattach-1" {
+		t.Fatalf("reattach = (reattached=%v, err=%v)", reattached2, err)
+	}
+	if len(replayed) != 2 || replayed[0].Seq != 2 || replayed[1].Seq != 3 {
+		t.Fatalf("expected AfterSeq=1 replay of seqs [2,3], got %+v", replayed)
+	}
+
+	for _, bad := range []factoryv1.HostSecretLookupParams{
+		{Scope: "coding", Key: "GH_TOKEN"},
+		{Scope: "review", Key: "GH_TOKEN"},
+		{Scope: "publish", Key: "GH_TOKEN", Purpose: "coding_stage"},
+		{Scope: "unknown_scope", Key: "GH_TOKEN"},
+		{Scope: "", Key: "GH_TOKEN"},
+	} {
+		if _, err := bridge.SecretLookup(ctx, "factory", bad); StatusCode(err) != 403 || !errors.Is(err, ErrSecretScopeForbidden) {
+			t.Fatalf("SecretLookup(%+v) = %v, want 403 ErrSecretScopeForbidden", bad, err)
+		}
+	}
+	secRes, err := bridge.SecretLookup(ctx, "factory", factoryv1.HostSecretLookupParams{
+		Scope: "publish", Key: "GH_TOKEN", Purpose: "pr_create",
+	})
+	if err != nil || !secRes.Found || secRes.Value != "val:GH_TOKEN" {
+		t.Fatalf("privileged SecretLookup failed: res=%+v err=%v", secRes, err)
+	}
+	failClosedBridge := NewCapabilitiesBridge(nil, CapabilitiesOptions{})
+	if _, err := failClosedBridge.SecretLookup(ctx, "factory", factoryv1.HostSecretLookupParams{
+		Scope: "publish", Key: "GH_TOKEN",
+	}); StatusCode(err) != 403 {
+		t.Fatalf("unwired SecretLookup must fail closed with 403, got %v", err)
+	}
+
+	repoDir := initTempGitRepo(t)
+	wtDir := filepath.Join(t.TempDir(), "wt-stage")
+	prepRes, err := bridge.WorkspacePrepare(ctx, "factory", factoryv1.HostWorkspacePrepareParams{
+		RepoDir:     repoDir,
+		Branch:      "factory/run/r1",
+		WorktreeDir: wtDir,
+	})
+	if err != nil || prepRes.HeadSHA == "" {
+		t.Fatalf("WorkspacePrepare failed: res=%+v err=%v", prepRes, err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(wtDir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "node_modules", "ignored.js"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtDir, "apps", "web", "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "apps", "web", "node_modules", "nested.js"), []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtDir, "sub", "dist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "sub", "dist", "bundle.js"), []byte("z"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "hello.txt"), []byte("world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stRes, err := bridge.WorkspaceGitStatus(ctx, "factory", factoryv1.HostWorkspaceGitStatusParams{Dir: wtDir})
+	if err != nil || stRes.Clean {
+		t.Fatalf("expected dirty status before checkpoint: res=%+v err=%v", stRes, err)
+	}
+	cp1, err := bridge.WorkspaceCheckpoint(ctx, "factory", factoryv1.HostWorkspaceCheckpointParams{
+		Dir:     wtDir,
+		Message: "factory: implement",
+		Trailers: map[string]string{
+			"Factory-Run":       "run-1",
+			"Factory-Stage-Run": "sr-1",
+			"Factory-Attempt":   "1",
+		},
+	})
+	if err != nil || cp1.Reused || cp1.CommitSHA == "" {
+		t.Fatalf("first checkpoint failed: res=%+v err=%v", cp1, err)
+	}
+
+	showOut := runTestGit(t, wtDir, "show", "--stat", "--format=%B", cp1.CommitSHA)
+	if !strings.Contains(showOut, "Factory-Run: run-1") ||
+		strings.Contains(showOut, "node_modules") ||
+		strings.Contains(showOut, "bundle.js") {
+		t.Fatalf("checkpoint commit missing trailer or included excluded build dirs:\n%s", showOut)
+	}
+
+	if err := os.WriteFile(filepath.Join(wtDir, "stray-retry.tmp"), []byte("tmp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp2, err := bridge.WorkspaceCheckpoint(ctx, "factory", factoryv1.HostWorkspaceCheckpointParams{
+		Dir:     wtDir,
+		Message: "factory: implement",
+		Trailers: map[string]string{
+			"Factory-Run":       "run-1",
+			"Factory-Stage-Run": "sr-1",
+			"Factory-Attempt":   "1",
+		},
+	})
+	if err != nil || !cp2.Reused || cp2.CommitSHA != cp1.CommitSHA {
+		t.Fatalf("crash-retry matching HEAD trailers must reuse HEAD even with stray files: cp1=%+v cp2=%+v err=%v", cp1, cp2, err)
+	}
+	_ = os.Remove(filepath.Join(wtDir, "stray-retry.tmp"))
+
+	diffRes, err := bridge.WorkspaceGitDiff(ctx, "factory", factoryv1.HostWorkspaceGitDiffParams{
+		Dir:     wtDir,
+		BaseRef: prepRes.HeadSHA,
+	})
+	if err != nil || !strings.Contains(diffRes.Diff, "hello.txt") {
+		t.Fatalf("WorkspaceGitDiff failed: res=%+v err=%v", diffRes, err)
+	}
+
+	if _, err := bridge.WorkspaceCleanup(ctx, "factory", factoryv1.HostWorkspaceCleanupParams{
+		RepoDir:     repoDir,
+		WorktreeDir: wtDir,
+		Force:       true,
+	}); err != nil {
+		t.Fatalf("WorkspaceCleanup: %v", err)
+	}
+}
+
+func TestReverseRPCReattachDuringConfigureDeliversReplayedEvents(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeCapabilityAdapter{}
+	backend := NewAdapterFactoryBackend(func(string) (adapters.Adapter, error) {
+		return fake, nil
+	})
+	wsDir := t.TempDir()
+	sess, _, err := backend.OpenOrReattach(ctx, factoryv1.HostAgentOpenParams{
+		SessionID:    "hot-sess-1",
+		WorkspaceDir: wsDir,
+	}, nil)
+	if err != nil {
+		t.Fatalf("seed open: %v", err)
+	}
+	if err := sess.Send(ctx, adapters.PromptRequest{Text: "pre-restart"}); err != nil {
+		t.Fatalf("seed send: %v", err)
+	}
+	_ = sess.Detach()
+
+	replayedCh := make(chan factoryv1.HostAgentEventNotification, 8)
+	launcher := func(manifest factoryv1.Manifest) (*PluginTransport, error) {
+		hostR, pluginW := io.Pipe()
+		pluginR, hostW := io.Pipe()
+		var peer *jsonlrpc.Peer
+		peer = jsonlrpc.NewPeerPaused(pluginR, pluginW, jsonlrpc.StreamCloser(pluginR, pluginW), jsonlrpc.Config{
+			OnNotification: func(method string, params json.RawMessage) {
+				if method == factoryv1.NotificationHostAgentEvent {
+					var ev factoryv1.HostAgentEventNotification
+					if json.Unmarshal(params, &ev) == nil {
+						replayedCh <- ev
+					}
+				}
+			},
+			OnRequest: func(rctx context.Context, _ json.RawMessage, method string, _ json.RawMessage) (any, *jsonlrpc.RPCError) {
+				switch method {
+				case factoryv1.MethodFactoryInitialize:
+					return factoryv1.InitializeResult{
+						ProtocolVersion: factoryv1.ProtocolVersion,
+						PluginID:        manifest.ID,
+						BootEpoch:       2,
+					}, nil
+				case factoryv1.MethodFactoryConfigure:
+					var openRes factoryv1.HostAgentOpenResult
+					if err := peer.Call(rctx, factoryv1.MethodHostAgentOpenOrReattach, factoryv1.HostAgentOpenParams{
+						SessionID:    "hot-sess-1",
+						WorkspaceDir: wsDir,
+						AfterSeq:     1,
+					}, &openRes); err != nil {
+						return nil, &jsonlrpc.RPCError{Code: -32000, Message: err.Error()}
+					}
+					if !openRes.Reattached {
+						return nil, &jsonlrpc.RPCError{Code: -32000, Message: "expected reattached=true"}
+					}
+					return factoryv1.ConfigureResult{OK: true, State: factoryv1.StateConnected}, nil
+				case factoryv1.MethodFactoryShutdown:
+					go func() { _ = peer.Close() }()
+					return factoryv1.ShutdownResult{OK: true, Drained: true}, nil
+				default:
+					return nil, &jsonlrpc.RPCError{Code: factoryv1.ErrCodeMethodNotFound, Message: method}
+				}
+			},
+		})
+		peer.Start()
+		return &PluginTransport{
+			Reader: hostR,
+			Writer: hostW,
+			Close: func(_ time.Duration) error {
+				_ = hostW.Close()
+				_ = hostR.Close()
+				_ = peer.Close()
+				<-peer.Done()
+				return nil
+			},
+		}, nil
+	}
+
+	h := NewHost(HostOptions{Launcher: launcher})
+	bridge := NewCapabilitiesBridge(h, CapabilitiesOptions{Agent: backend})
+	h.SetReverseHandlers(bridge.ReverseHandlers())
+	if err := h.RegisterManifest(factoryv1.Manifest{
+		ProtocolVersion: factoryv1.ProtocolVersion,
+		ID:              "factory",
+		Command:         "mock",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Drain(ctx) }()
+
+	if err := h.Configure(ctx, "factory", factoryv1.ConfigureParams{Enabled: true}); err != nil {
+		t.Fatalf("Configure with in-handshake reattach: %v", err)
+	}
+
+	var gotSeqs []int64
+	timeout := time.After(2 * time.Second)
+	for len(gotSeqs) < 2 {
+		select {
+		case ev := <-replayedCh:
+			gotSeqs = append(gotSeqs, ev.Seq)
+		case <-timeout:
+			t.Fatalf("timed out waiting for replayed events during configure, got seqs=%v", gotSeqs)
+		}
+	}
+	if gotSeqs[0] != 2 || gotSeqs[1] != 3 {
+		t.Fatalf("replayed seqs = %v, want [2 3]", gotSeqs)
+	}
+}
+
+func initTempGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runTestGit(t, dir, "init", "-b", "main")
+	runTestGit(t, dir, "config", "user.name", "Test User")
+	runTestGit(t, dir, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("init\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, dir, "add", "README.md")
+	runTestGit(t, dir, "-c", "commit.gpgsign=false", "commit", "-m", "initial")
+	return dir
+}
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return string(out)
 }

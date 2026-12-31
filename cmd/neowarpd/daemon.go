@@ -223,6 +223,7 @@ type Daemon struct {
 	projectsSvc           *projects.Service
 	livestreamReg         *livestream.Registry
 	channelsRT            *channelsRuntime
+	factoryRT             *factoryRuntime
 	feedSup               *feeds.Supervisor
 	feedUnsub             func()
 	feedStateReset        func(string)
@@ -505,6 +506,7 @@ func newDaemonWithOptions(
 	}
 	if d.cfg.Role != RoleTools {
 		d.startEnabledChannels(ctx)
+		d.startEnabledFactory(ctx)
 		go d.reconcileBotPluginsOnStartup(ctx)
 	}
 	d.refreshIdleTimer()
@@ -719,6 +721,7 @@ func (d *Daemon) onIdleTimerFired(gen uint64) {
 func (d *Daemon) closeLazyServices() {
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	d.shutdownChannels(shutCtx)
+	d.drainFactory(shutCtx)
 	shutCancel()
 
 	d.svcMu.Lock()
@@ -904,6 +907,7 @@ func (d *Daemon) registerMethods() {
 		d.registerSQLiteMethods()
 		d.registerControlMethods()
 		d.registerChannelMethods()
+		d.registerFactoryMethods()
 	default:
 		d.server.Register(rpcv1.MethodApprovalList, d.handleApprovalList)
 		d.server.Register(rpcv1.MethodApprovalResolve, d.handleApprovalResolve)
@@ -919,6 +923,7 @@ func (d *Daemon) registerMethods() {
 		d.registerControlMethods()
 		d.registerFeedMethods()
 		d.registerChannelMethods()
+		d.registerFactoryMethods()
 	}
 }
 
@@ -1103,6 +1108,7 @@ func (d *Daemon) beginHandoffDrain(ctx context.Context, ws daemonWorkStats) (rpc
 
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	d.shutdownChannels(shutCtx)
+	d.drainFactory(shutCtx)
 	shutCancel()
 	d.closeFeedSupervisor()
 	d.svcMu.Lock()
@@ -1261,6 +1267,9 @@ func (d *Daemon) initDeclarativeOverlays() {
 	})
 	d.RegisterReloadConfigHook(func(dataDir string) (string, int, error) {
 		return d.reloadBotPluginManifests(dataDir)
+	})
+	d.RegisterReloadConfigHook(func(dataDir string) (string, int, error) {
+		return d.reloadFactoryConfig(dataDir)
 	})
 	d.RegisterReloadConfigHook(func(_ string) (string, int, error) {
 		if d.agentMgr == nil {
@@ -1893,6 +1902,7 @@ func (d *Daemon) handleDaemonDrain(ctx context.Context, raw json.RawMessage) (an
 	dctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	d.shutdownChannels(dctx)
+	d.drainFactory(dctx)
 	d.closeLazyServices()
 
 	rep := rpcv1.DaemonDrainResult{DrainedCleanly: true}

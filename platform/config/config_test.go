@@ -1132,3 +1132,72 @@ func TestBotPluginConfigNormalizeCloneAndRoundTrip(t *testing.T) {
 		t.Fatalf("blank key should be stripped: %+v", got.Settings)
 	}
 }
+
+func TestFactoryPluginConfigDefaultsNormalizeAndRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+
+	def := DefaultSettings()
+	eff := def.EffectiveFactoryPlugin()
+	if eff.Enabled || eff.SafetyPreset != FactorySafetyBalanced ||
+		eff.AllowWorkerApprovals || eff.AllowFeishuL3Approval ||
+		eff.StrictDurability || eff.LitestreamMode ||
+		eff.DefaultMaxConcurrent != DefaultFactoryMaxConcurrent ||
+		eff.DefaultMonthlyWeightedTokens != 0 || eff.DefaultMonthlyTurns != 0 ||
+		eff.PricingTablePath != "" {
+		t.Fatalf("unexpected FactoryPlugin defaults: %+v", eff)
+	}
+
+	rawDef, err := json.Marshal(def)
+	if err != nil {
+		t.Fatalf("marshal defaults: %v", err)
+	}
+	if strings.Contains(string(rawDef), `"factory_plugin"`) {
+		t.Fatalf("default JSON should omit factory_plugin via omitzero, got %s", string(rawDef))
+	}
+
+	st := DefaultSettings()
+	st.FactoryPlugin = FactoryPluginConfig{
+		Enabled:                      true,
+		SafetyPreset:                 " STRICT ",
+		AllowWorkerApprovals:         true,
+		AllowFeishuL3Approval:        false,
+		StrictDurability:             true,
+		LitestreamMode:               true,
+		DefaultMaxConcurrent:         999,
+		DefaultMonthlyWeightedTokens: -50,
+		DefaultMonthlyTurns:          250,
+		PricingTablePath:             "  D:/pricing.json  ",
+	}
+	norm := st.FactoryPlugin.Normalized()
+	if norm.SafetyPreset != FactorySafetyStrict || norm.DefaultMaxConcurrent != MaxFactoryMaxConcurrent ||
+		norm.DefaultMonthlyWeightedTokens != 0 || norm.DefaultMonthlyTurns != 250 ||
+		norm.PricingTablePath != "D:/pricing.json" {
+		t.Fatalf("unexpected Normalized(): %+v", norm)
+	}
+	if !st.FactoryPlugin.Equal(norm) {
+		t.Fatal("expected Equal true between raw and normalized config")
+	}
+
+	st.FactoryPlugin = norm
+	if err := store.Save(ctx, st); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	loaded, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got := loaded.EffectiveFactoryPlugin()
+	if !got.Enabled || got.SafetyPreset != FactorySafetyStrict || !got.AllowWorkerApprovals ||
+		got.AllowFeishuL3Approval || !got.StrictDurability || !got.LitestreamMode ||
+		got.DefaultMaxConcurrent != MaxFactoryMaxConcurrent || got.DefaultMonthlyTurns != 250 ||
+		got.PricingTablePath != "D:/pricing.json" {
+		t.Fatalf("round-trip FactoryPlugin mismatch: %+v", got)
+	}
+	if NormalizeFactorySafetyPreset("invalid") != FactorySafetyBalanced {
+		t.Fatal("invalid safety preset must normalize to balanced")
+	}
+}

@@ -69,6 +69,12 @@ const (
 	DefaultLiveUIIdleSlowdownSec           = 30
 	MinLiveUIIdleSlowdownSec               = 0
 	MaxLiveUIIdleSlowdownSec               = 600
+	FactorySafetyStrict                    = "strict"
+	FactorySafetyBalanced                  = "balanced"
+	FactorySafetyPermissive                = "permissive"
+	DefaultFactoryMaxConcurrent            = 4
+	MinFactoryMaxConcurrent                = 1
+	MaxFactoryMaxConcurrent                = 64
 )
 
 // InputMode selects between Warp's bottom prompt+editor dock and classic inline Shell (PS1).
@@ -369,6 +375,99 @@ func NormalizeBotPlugins(src map[string]BotPluginConfig) map[string]BotPluginCon
 	return normalizeConfigMap(src)
 }
 
+// NormalizeFactorySafetyPreset normalizes a factory safety preset to strict, balanced, or permissive.
+func NormalizeFactorySafetyPreset(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case FactorySafetyStrict:
+		return FactorySafetyStrict
+	case FactorySafetyPermissive:
+		return FactorySafetyPermissive
+	default:
+		return FactorySafetyBalanced
+	}
+}
+
+// FactoryPluginConfig stores non-secret settings for the out-of-process Factory plugin.
+type FactoryPluginConfig struct {
+	Enabled                      bool   `json:"enabled,omitempty"`
+	SafetyPreset                 string `json:"safety_preset,omitempty"`
+	AllowWorkerApprovals         bool   `json:"allow_worker_approvals,omitempty"`
+	AllowFeishuL3Approval        bool   `json:"allow_feishu_l3_approval,omitempty"`
+	StrictDurability             bool   `json:"strict_durability,omitempty"`
+	LitestreamMode               bool   `json:"litestream_mode,omitempty"`
+	DefaultMaxConcurrent         int    `json:"default_max_concurrent,omitempty"`
+	DefaultMonthlyWeightedTokens int64  `json:"default_monthly_weighted_tokens,omitempty"`
+	DefaultMonthlyTurns          int64  `json:"default_monthly_turns,omitempty"`
+	PricingTablePath             string `json:"pricing_table_path,omitempty"`
+}
+
+// EffectiveSafetyPreset returns the normalized safety preset, defaulting to balanced.
+func (c FactoryPluginConfig) EffectiveSafetyPreset() string {
+	return NormalizeFactorySafetyPreset(c.SafetyPreset)
+}
+
+// EffectiveMaxConcurrent returns the clamped default concurrency cap (1..64, default 4).
+func (c FactoryPluginConfig) EffectiveMaxConcurrent() int {
+	if c.DefaultMaxConcurrent <= 0 {
+		return DefaultFactoryMaxConcurrent
+	}
+	return min(max(c.DefaultMaxConcurrent, MinFactoryMaxConcurrent), MaxFactoryMaxConcurrent)
+}
+
+// EffectiveMonthlyWeightedTokens returns the non-negative default monthly weighted token cap.
+func (c FactoryPluginConfig) EffectiveMonthlyWeightedTokens() int64 {
+	return max(c.DefaultMonthlyWeightedTokens, 0)
+}
+
+// EffectiveMonthlyTurns returns the non-negative default monthly turn cap.
+func (c FactoryPluginConfig) EffectiveMonthlyTurns() int64 {
+	return max(c.DefaultMonthlyTurns, 0)
+}
+
+// Clone returns a defensive copy of c.
+func (c FactoryPluginConfig) Clone() FactoryPluginConfig {
+	return c
+}
+
+// Normalized returns c with trimmed strings, canonical non-empty safety preset, and clamped bounds.
+func (c FactoryPluginConfig) Normalized() FactoryPluginConfig {
+	out := c
+	if strings.TrimSpace(out.SafetyPreset) != "" {
+		out.SafetyPreset = NormalizeFactorySafetyPreset(out.SafetyPreset)
+	} else {
+		out.SafetyPreset = ""
+	}
+	if out.DefaultMaxConcurrent < 0 {
+		out.DefaultMaxConcurrent = 0
+	} else if out.DefaultMaxConcurrent > 0 {
+		out.DefaultMaxConcurrent = out.EffectiveMaxConcurrent()
+	}
+	if out.DefaultMonthlyWeightedTokens < 0 {
+		out.DefaultMonthlyWeightedTokens = 0
+	}
+	if out.DefaultMonthlyTurns < 0 {
+		out.DefaultMonthlyTurns = 0
+	}
+	out.PricingTablePath = strings.TrimSpace(out.PricingTablePath)
+	return out
+}
+
+// Equal reports whether c and other have identical effective factory plugin settings.
+func (c FactoryPluginConfig) Equal(other FactoryPluginConfig) bool {
+	nc := c.Normalized()
+	no := other.Normalized()
+	return nc.Enabled == no.Enabled &&
+		nc.EffectiveSafetyPreset() == no.EffectiveSafetyPreset() &&
+		nc.AllowWorkerApprovals == no.AllowWorkerApprovals &&
+		nc.AllowFeishuL3Approval == no.AllowFeishuL3Approval &&
+		nc.StrictDurability == no.StrictDurability &&
+		nc.LitestreamMode == no.LitestreamMode &&
+		nc.EffectiveMaxConcurrent() == no.EffectiveMaxConcurrent() &&
+		nc.EffectiveMonthlyWeightedTokens() == no.EffectiveMonthlyWeightedTokens() &&
+		nc.EffectiveMonthlyTurns() == no.EffectiveMonthlyTurns() &&
+		nc.PricingTablePath == no.PricingTablePath
+}
+
 func cloneConfigMap[T interface{ Clone() T }](src map[string]T) map[string]T {
 	if len(src) == 0 {
 		return nil
@@ -574,6 +673,7 @@ type Settings struct {
 	AgentSelfControlExternalClients bool                       `json:"agent_self_control_external_clients,omitempty"`
 	BotPlugins                      map[string]BotPluginConfig `json:"bot_plugins,omitempty"`
 	Channels                        map[string]ChannelConfig   `json:"channels,omitempty"`
+	FactoryPlugin                   FactoryPluginConfig        `json:"factory_plugin,omitzero"`
 	Keybindings                     []Keybinding               `json:"keybindings,omitempty"`
 	Layout                          WindowLayout               `json:"layout"`
 }
@@ -1074,6 +1174,16 @@ func (s Settings) EffectiveLiveUILoopbackHTTPEnabled() bool {
 	return boolOrDefault(s.LiveUILoopbackHTTPEnabled, true)
 }
 
+// EffectiveFactoryPlugin returns the Factory plugin config with canonical defaults applied.
+func (s Settings) EffectiveFactoryPlugin() FactoryPluginConfig {
+	n := s.FactoryPlugin.Normalized()
+	n.SafetyPreset = n.EffectiveSafetyPreset()
+	n.DefaultMaxConcurrent = n.EffectiveMaxConcurrent()
+	n.DefaultMonthlyWeightedTokens = n.EffectiveMonthlyWeightedTokens()
+	n.DefaultMonthlyTurns = n.EffectiveMonthlyTurns()
+	return n
+}
+
 // ChannelConfig returns a defensive copy of the configured channel entry by ID.
 func (s Settings) ChannelConfig(channelID string) (ChannelConfig, bool) {
 	if len(s.Channels) == 0 {
@@ -1117,6 +1227,7 @@ func (s Settings) Clone() Settings {
 	cp.CustomSecretPatterns = slices.Clone(s.CustomSecretPatterns)
 	cp.BotPlugins = CloneBotPlugins(s.BotPlugins)
 	cp.Channels = CloneChannels(s.Channels)
+	cp.FactoryPlugin = s.FactoryPlugin.Clone()
 	cp.Keybindings = slices.Clone(s.Keybindings)
 	cp.Layout.Tabs = slices.Clone(s.Layout.Tabs)
 	return cp

@@ -723,10 +723,11 @@ type NotificationHandler func(ctx context.Context, method string, params json.Ra
 
 // PeerOptions configures optional Peer limits, lifecycle callbacks, and cleanup hooks.
 type PeerOptions struct {
-	MaxLineBytes   int
-	Closer         io.Closer
-	OnNotification NotificationHandler
-	OnOversizeLine func(totalBytes int)
+	MaxLineBytes         int
+	Closer               io.Closer
+	OnNotification       NotificationHandler
+	OrderedNotifications bool
+	OnOversizeLine       func(totalBytes int)
 }
 
 type rpcEnvelope struct {
@@ -768,6 +769,11 @@ type callResult struct {
 	err    *RPCError
 }
 
+type notifItem struct {
+	method string
+	params json.RawMessage
+}
+
 // Peer implements bidirectional NDJSON JSON-RPC 2.0 framing compatible with jsonlrpc.Peer.
 type Peer struct {
 	r       io.Reader
@@ -787,6 +793,13 @@ type Peer struct {
 	done      chan struct{}
 	closeOnce sync.Once
 	reqWG     sync.WaitGroup
+
+	notifMu      sync.Mutex
+	notifCond    *sync.Cond
+	notifQueue   []notifItem
+	notifStarted bool
+	notifStopped bool
+	notifDone    chan struct{}
 }
 
 // NewPeer constructs a bidirectional NDJSON JSON-RPC 2.0 peer without starting Run.
@@ -799,16 +812,19 @@ func NewPeer(r io.Reader, w io.Writer, handler RequestHandler, opts ...PeerOptio
 		cfg.MaxLineBytes = DefaultMaxLineBytes
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Peer{
-		r:       r,
-		w:       w,
-		handler: handler,
-		opts:    cfg,
-		ctx:     ctx,
-		cancel:  cancel,
-		pending: make(map[string]chan callResult),
-		done:    make(chan struct{}),
+	p := &Peer{
+		r:         r,
+		w:         w,
+		handler:   handler,
+		opts:      cfg,
+		ctx:       ctx,
+		cancel:    cancel,
+		pending:   make(map[string]chan callResult),
+		done:      make(chan struct{}),
+		notifDone: make(chan struct{}),
 	}
+	p.notifCond = sync.NewCond(&p.notifMu)
+	return p
 }
 
 // Run reads NDJSON frames from r until EOF, error, or Close.
@@ -818,6 +834,7 @@ func (p *Peer) Run() error {
 		if termErr != nil && !errors.Is(termErr, io.EOF) {
 			p.cancel()
 		}
+		p.drainNotifications()
 		p.reqWG.Wait()
 		p.cancel()
 		p.mu.Lock()
@@ -1009,11 +1026,11 @@ func (p *Peer) dispatchLine(line []byte) {
 				return
 			}
 			method := env.Method
-			p.reqWG.Add(1)
-			go func() {
-				defer p.reqWG.Done()
+			if p.opts.OrderedNotifications {
 				p.opts.OnNotification(p.ctx, method, paramsCopy)
-			}()
+				return
+			}
+			p.enqueueNotification(method, paramsCopy)
 			return
 		}
 		idCopy := append(json.RawMessage(nil), rawID...)
@@ -1049,6 +1066,55 @@ func (p *Peer) dispatchLine(line []byte) {
 	p.mu.Unlock()
 	if ch != nil {
 		ch <- callResult{result: env.Result, err: env.Error}
+	}
+}
+
+func (p *Peer) enqueueNotification(method string, params json.RawMessage) {
+	p.notifMu.Lock()
+	if p.notifStopped {
+		p.notifMu.Unlock()
+		return
+	}
+	p.notifQueue = append(p.notifQueue, notifItem{method: method, params: params})
+	if !p.notifStarted {
+		p.notifStarted = true
+		go p.runNotifWorker()
+	}
+	p.notifCond.Signal()
+	p.notifMu.Unlock()
+}
+
+func (p *Peer) runNotifWorker() {
+	defer close(p.notifDone)
+	for {
+		p.notifMu.Lock()
+		for len(p.notifQueue) == 0 && !p.notifStopped {
+			p.notifCond.Wait()
+		}
+		if len(p.notifQueue) == 0 && p.notifStopped {
+			p.notifMu.Unlock()
+			return
+		}
+		item := p.notifQueue[0]
+		p.notifQueue[0] = notifItem{}
+		p.notifQueue = p.notifQueue[1:]
+		if len(p.notifQueue) == 0 && cap(p.notifQueue) > 64 {
+			p.notifQueue = nil
+		}
+		p.notifMu.Unlock()
+
+		p.opts.OnNotification(p.ctx, item.method, item.params)
+	}
+}
+
+func (p *Peer) drainNotifications() {
+	p.notifMu.Lock()
+	p.notifStopped = true
+	started := p.notifStarted
+	p.notifCond.Broadcast()
+	p.notifMu.Unlock()
+	if started {
+		<-p.notifDone
 	}
 }
 

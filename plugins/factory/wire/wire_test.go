@@ -308,6 +308,80 @@ func TestPeerOversizeLineAndGracefulShutdown(t *testing.T) {
 	}
 }
 
+func TestPeerOrderedNotificationsBeforeResponse(t *testing.T) {
+	h2pR, h2pW, p2hR, p2hW := newPipePair()
+	defer h2pR.Close()
+	defer h2pW.Close()
+	defer p2hR.Close()
+	defer p2hW.Close()
+
+	var srv *Peer
+	srv = NewPeer(h2pR, p2hW, func(ctx context.Context, method string, params json.RawMessage) (any, *RPCError) {
+		_ = srv.Notify("stream.ev", map[string]int{"seq": 1})
+		return map[string]bool{"done": true}, nil
+	})
+	var seen atomic.Int32
+	cli := NewPeer(p2hR, h2pW, nil, PeerOptions{
+		OrderedNotifications: true,
+		OnNotification: func(_ context.Context, method string, _ json.RawMessage) {
+			if method == "stream.ev" {
+				seen.Add(1)
+			}
+		},
+	})
+	go func() { _ = srv.Run() }()
+	go func() { _ = cli.Run() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var res map[string]bool
+	if err := cli.Call(ctx, "run", nil, &res); err != nil {
+		t.Fatalf("Call failed: %v", err)
+	}
+	if seen.Load() != 1 || !res["done"] {
+		t.Fatalf("expected ordered notification before response: seen=%d res=%+v", seen.Load(), res)
+	}
+	_ = h2pW.Close()
+	_ = p2hW.Close()
+	<-srv.Done()
+	<-cli.Done()
+}
+
+func TestPeerNotificationsStrictFIFO(t *testing.T) {
+	var raw bytes.Buffer
+	for i := 1; i <= 100; i++ {
+		b, _ := json.Marshal(rpcNotifyFrame{
+			JSONRPC: "2.0",
+			Method:  NotificationHostAgentEvent,
+			Params:  HostAgentEventNotification{SessionID: "s1", Seq: int64(i), Kind: "delta"},
+		})
+		raw.Write(b)
+		raw.WriteByte('\n')
+	}
+
+	var got []int64
+	var outBuf bytes.Buffer
+	p := NewPeer(&raw, &outBuf, nil, PeerOptions{
+		OnNotification: func(_ context.Context, _ string, params json.RawMessage) {
+			var ev HostAgentEventNotification
+			if err := json.Unmarshal(params, &ev); err == nil {
+				got = append(got, ev.Seq)
+			}
+		},
+	})
+	if err := p.Run(); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if len(got) != 100 {
+		t.Fatalf("received %d notifications, want 100", len(got))
+	}
+	for i, seq := range got {
+		if seq != int64(i+1) {
+			t.Fatalf("out-of-order notification at %d: got seq=%d, want %d", i, seq, i+1)
+		}
+	}
+}
+
 func TestTightenSafetyPresetAndWireJSONRoundTrip(t *testing.T) {
 	if got := TightenSafetyPreset(); got != SafetyBalanced {
 		t.Fatalf("empty TightenSafetyPreset = %q, want %q", got, SafetyBalanced)
