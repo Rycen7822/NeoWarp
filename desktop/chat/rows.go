@@ -3408,6 +3408,8 @@ func renderSingleToolBlock(
 				openKey+":diff",
 				func() string { return diffSpec.Get()[0] },
 				func() string { return diffSpec.Get()[1] },
+				false,
+				nil,
 			)
 		})
 	}
@@ -4256,7 +4258,7 @@ func renderTurnDiffRollup(
 		})
 
 		ui.Show(func() bool { return singleFile.Get() || rollupOpen.Get() }, func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(2, 0)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0)).Children(func() {
 				ui.For(visiblePaths, func(p string) string { return p }, func(path string) {
 					fileMemo := ui.NewMemoFunc(func() *DiffFileSummary {
 						files := filesMemo.Get()
@@ -4268,7 +4270,14 @@ func renderTurnDiffRollup(
 						}
 						return nil
 					}, diffFileSummaryPtrEqual)
-					renderTurnDiffFileRow(t, state, actions, row, path, fileMemo, singleFile)
+					hasFollowing := func() bool {
+						paths := visiblePaths.Get()
+						if len(paths) > 0 && paths[len(paths)-1] != path {
+							return true
+						}
+						return moreCount.Get() > 0
+					}
+					renderTurnDiffFileRow(t, state, actions, row, path, fileMemo, singleFile, hasFollowing)
 				})
 				ui.Show(func() bool { return moreCount.Get() > 0 }, func() {
 					ui.Dynamic(func() {
@@ -4317,6 +4326,7 @@ func renderTurnDiffFileRow(
 	path string,
 	fileMemo *ui.Memo[*DiffFileSummary],
 	singleFile *ui.Memo[bool],
+	hasFollowing func() bool,
 ) {
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 	displayPath := normalizeChatFilePath(path)
@@ -4485,8 +4495,8 @@ func renderTurnDiffFileRow(
 			tailBox.Children(func() { renderFileTail(true) })
 		})
 		co.Panel(func(panel ui.Element) {
-			panel.Style(s.Width(s.Fill), s.Padding(4, 10, 8, 10), kit.CollapseMotion())
-			renderReactiveInlineDiffCard(t, state, diffKey, func() string { return displayPath }, patchMemo.Get)
+			panel.Style(s.Width(s.Fill), s.Padding(0), kit.CollapseMotion())
+			renderReactiveInlineDiffCard(t, state, diffKey, func() string { return displayPath }, patchMemo.Get, true, hasFollowing)
 		})
 	}, func() {
 		r := ui.Row().Style(
@@ -4535,12 +4545,12 @@ func renderReactiveInlineDiffCard(
 	scrollKey string,
 	pathFn func() string,
 	patchFn func() string,
+	flush bool,
+	hasFollowing func() bool,
 ) {
 	baseCT := resolveChatTokens(t, state.FontScale.Peek())
 	diffScroll := state.toolScrollState(scrollKey)
-	box := ui.Box().TrackScroll(diffScroll).Label(func() string {
-		return "Inline diff " + pathFn()
-	}).Style(
+	boxAttrs := []s.Attr{
 		s.Width(s.Fill),
 		s.Dynamic(func() s.Attr {
 			maxH := stateExpandLimits(state).InlineDiff
@@ -4549,11 +4559,23 @@ func renderReactiveInlineDiffCard(
 			}
 			return boundedScrollHeightAttr(maxH)
 		}),
-		s.Radius(ChatRadiusMD),
 		s.Background(baseCT.CodeBG),
-		s.BorderWidth(baseCT.BorderWidth),
 		s.BorderColor(baseCT.HairlineSubtle),
-	)
+	}
+	if flush {
+		boxAttrs = append(boxAttrs, s.Dynamic(func() s.Attr {
+			bottomW := float32(0)
+			if hasFollowing != nil && hasFollowing() {
+				bottomW = baseCT.BorderWidth
+			}
+			return s.BorderWidth(baseCT.BorderWidth, 0, bottomW, 0)
+		}))
+	} else {
+		boxAttrs = append(boxAttrs, s.Radius(ChatRadiusMD), s.BorderWidth(baseCT.BorderWidth))
+	}
+	box := ui.Box().TrackScroll(diffScroll).Label(func() string {
+		return "Inline diff " + pathFn()
+	}).Style(boxAttrs...)
 	box.Children(func() {
 		ui.Dynamic(func() {
 			patch := patchFn()
@@ -4609,15 +4631,16 @@ func buildInlineDiffState(t kit.Tokens, ct chatTokens, path, patch string) *edit
 
 	normTerm := kit.NormalizeTerminalFont(t.TerminalFont)
 	ds := &editor.DiffState{
-		Layout:         editor.DiffUnified,
-		Editable:       false,
-		Inline:         editor.DiffInlineWordAlt,
-		Indicators:     editor.DiffClassic,
-		FitContent:     true,
-		KeepScrollbars: false,
-		Font:           editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
-		LineHeight:     normTerm.LineHeight,
-		Theme:          et,
+		Layout:          editor.DiffUnified,
+		Editable:        false,
+		Inline:          editor.DiffInlineWordAlt,
+		Indicators:      editor.DiffClassic,
+		FitContent:      true,
+		KeepScrollbars:  false,
+		Font:            editor.Font{Family: ct.MonoFontFamily, Size: ct.CodeSize},
+		LineHeight:      normTerm.LineHeight,
+		Theme:           et,
+		RenderSeparator: declarative.RenderFlatDiffSeparator(t),
 	}
 	ds.SetPatch(fp)
 	return ds

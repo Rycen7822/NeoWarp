@@ -6034,10 +6034,15 @@ func TestTurnSummaryInlineDiffRendersFullWidthAndMergedHunks(t *testing.T) {
 		state.ScrollToEnd()
 		tt.Frame()
 
+		rollupRect, okR := tt.Find("Turn diff rollup")
 		boxRect, okB := tt.Find("Inline diff pkg/demo.go")
-		if !okB || boxRect.W < 200 || boxRect.H < 100 {
+		if !okR || !okB || boxRect.W < 200 || boxRect.H < 100 {
 			tt.Close()
-			t.Fatalf("mode %q: unexpected Inline diff box ok=%v rect=%+v", mode, okB, boxRect)
+			t.Fatalf("mode %q: unexpected Inline diff box okR=%v okB=%v rollup=%+v box=%+v", mode, okR, okB, rollupRect, boxRect)
+		}
+		if boxRect.W < rollupRect.W-4 {
+			tt.Close()
+			t.Fatalf("mode %q: expected flush full-bleed inline diff inside Turn diff rollup (boxW=%.1f rollupW=%.1f)", mode, boxRect.W, rollupRect.W)
 		}
 		wantCap := InlineDiffLargeMaxHeightPX
 		if mode == ExpandHeightCompact {
