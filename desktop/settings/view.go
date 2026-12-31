@@ -4158,10 +4158,7 @@ func renderStyledTextInput(
 	}
 }
 
-type (
-	settingsToggleTrackMatch string
-	settingsToggleThumbMatch string
-)
+type settingsToggleKey string
 
 func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 	renderToggleState(tokens, label, on, false, onClick)
@@ -4169,16 +4166,11 @@ func renderToggle(tokens kit.Tokens, label string, on bool, onClick func()) {
 
 func renderToggleState(tokens kit.Tokens, label string, on, disabled bool, onClick func()) {
 	p := tokens.Palette
-	trackBg := kit.Color(p.Surface3)
 	offBorder := kit.Color(p.TextHint).Alpha(0.75)
-	borderCol := offBorder
-	focusBorder := kit.AccentFill(p)
-	justify := s.Start
+	accent := kit.AccentFill(p)
+	focusBorder := accent
 	if on {
-		trackBg = kit.AccentFill(p)
-		borderCol = trackBg
 		focusBorder = kit.Color(p.TextMain)
-		justify = s.End
 	}
 	btnAttrs := []s.Attr{
 		s.Width(44),
@@ -4205,34 +4197,31 @@ func renderToggleState(tokens kit.Tokens, label string, on, disabled bool, onCli
 	} else if onClick != nil {
 		btn.OnClick(onClick)
 	}
-	trackAttrs := []s.Attr{
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Padding(2),
-		s.Align(s.Center),
-		s.Justify(justify),
-		s.Radius(13),
-		s.Background(trackBg),
-		s.BorderWidth(1),
-		s.BorderColor(borderCol),
-	}
+	var toggleKey any
 	if label != "" {
-		trackAttrs = append(trackAttrs, kit.MatchedSlideNoPose(settingsToggleTrackMatch(label)))
+		toggleKey = settingsToggleKey(label)
 	}
-	thumbAttrs := []s.Attr{
-		s.Size(20),
-		s.Radius(10),
-		s.Background(kit.ControlThumb(p)),
+	offThumbBorder := s.Transparent
+	if p.Raw.IsLight {
+		offThumbBorder = offBorder
 	}
-	if p.Raw.IsLight && !on {
-		thumbAttrs = append(thumbAttrs, s.BorderWidth(1), s.BorderColor(offBorder))
-	}
-	if label != "" {
-		thumbAttrs = append(thumbAttrs, kit.MatchedSlide(settingsToggleThumbMatch(label)))
-	}
+	thumbBg := kit.ControlThumb(p)
 	btn.Children(func() {
-		ui.Row().Style(trackAttrs...).Children(func() {
-			ui.Box().Style(thumbAttrs...)
+		kit.RenderToggleTrack(kit.ToggleTrackSpec{
+			Key:            toggleKey,
+			On:             on,
+			Width:          44,
+			Height:         26,
+			ThumbSize:      20,
+			BorderWidth:    1,
+			OffTrackBg:     kit.Color(p.Surface3),
+			OnTrackBg:      accent,
+			OffTrackBorder: offBorder,
+			OnTrackBorder:  accent,
+			OffThumbBg:     thumbBg,
+			OnThumbBg:      thumbBg,
+			OffThumbBorder: offThumbBorder,
+			OnThumbBorder:  s.Transparent,
 		})
 	})
 }

@@ -322,8 +322,7 @@ func updateBotSettings(mod *Module, rollback *settingsRollbackState, mutate func
 	})
 }
 
-func botToggleTrackMatch(label string) string { return "bots-toggle-track:" + label }
-func botToggleThumbMatch(label string) string { return "bots-toggle-thumb:" + label }
+type botToggleKey string
 
 func settingsToggleRow(
 	t kit.Tokens,
@@ -336,20 +335,10 @@ func settingsToggleRow(
 	p := t.Palette
 	r := t.Ruler
 	sep := float32(r.PanelSeparatorWidth)
-	trackBg := kit.Color(p.Surface3)
-	trackBorder := kit.Color(p.TextHint).Alpha(0.75)
-	thumbBg := kit.ControlThumb(p)
-	thumbBorder := s.Transparent
+	offBorder := kit.Color(p.TextHint).Alpha(0.75)
+	offThumbBorder := s.Transparent
 	if p.Raw.IsLight {
-		thumbBorder = kit.Color(p.TextHint).Alpha(0.75)
-	}
-	thumbAlign := s.Start
-	if initial {
-		trackBg = kit.AccentFill(p)
-		trackBorder = s.Transparent
-		thumbBg = kit.AccentOnFill(p)
-		thumbBorder = s.Transparent
-		thumbAlign = s.End
+		offThumbBorder = offBorder
 	}
 	padV, padH := float32(8), float32(8)
 	if grouped {
@@ -378,6 +367,10 @@ func settingsToggleRow(
 			apply(next, nextVal)
 		})
 	})
+	var toggleKey any
+	if a11yLabel != "" {
+		toggleKey = botToggleKey(a11yLabel)
+	}
 	row.Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 			ui.Text(title).Style(
@@ -394,32 +387,21 @@ func settingsToggleRow(
 				)
 			}
 		})
-		trackAttrs := []s.Attr{
-			s.Width(40),
-			s.Height(22),
-			s.NoShrink(true),
-			s.Radius(11),
-			s.Padding(2),
-			s.Align(s.Center),
-			s.Justify(thumbAlign),
-			s.Background(trackBg),
-			s.BorderWidth(sep),
-			s.BorderColor(trackBorder),
-		}
-		thumbAttrs := []s.Attr{
-			s.Width(16),
-			s.Height(16),
-			s.Radius(8),
-			s.Background(thumbBg),
-			s.BorderWidth(sep),
-			s.BorderColor(thumbBorder),
-		}
-		if a11yLabel != "" {
-			trackAttrs = append(trackAttrs, kit.MatchedSlideNoPose(botToggleTrackMatch(a11yLabel)))
-			thumbAttrs = append(thumbAttrs, kit.MatchedSlide(botToggleThumbMatch(a11yLabel)))
-		}
-		ui.Row().Style(trackAttrs...).Children(func() {
-			ui.Box().Style(thumbAttrs...)
+		kit.RenderToggleTrack(kit.ToggleTrackSpec{
+			Key:            toggleKey,
+			On:             initial,
+			Width:          40,
+			Height:         22,
+			ThumbSize:      16,
+			BorderWidth:    sep,
+			OffTrackBg:     kit.Color(p.Surface3),
+			OnTrackBg:      kit.AccentFill(p),
+			OffTrackBorder: offBorder,
+			OnTrackBorder:  s.Transparent,
+			OffThumbBg:     kit.ControlThumb(p),
+			OnThumbBg:      kit.AccentOnFill(p),
+			OffThumbBorder: offThumbBorder,
+			OnThumbBorder:  s.Transparent,
 		})
 	})
 	if grouped && groupedDivider {

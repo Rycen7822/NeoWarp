@@ -1828,11 +1828,15 @@ func TestPopoverAndModalMotionAnimateAndSettleCleanly(t *testing.T) {
 
 func TestSegmentedControlAndDialogMotionSettleCleanly(t *testing.T) {
 	sel := ui.NewSignal("a")
+	spacerH := ui.NewSignal(float32(0))
 	dlgOpen := ui.NewSignal(false)
-	toks := ResolveTokens(Tokens{})
+	toks := ResolveTokens(Tokens{Palette: theme.Campbell().Palette()})
 	tt := ui.NewTester(func() {
-		ui.Column().Style(s.Size(480, 360), s.Padding(16)).Children(func() {
+		ui.Column().Style(s.Size(480, 360), s.Padding(16), s.Background(Color(toks.Palette.Raw.Background))).Children(func() {
 			ui.Dynamic(func() {
+				if h := spacerH.Get(); h > 0 {
+					ui.Box().Style(s.Height(h))
+				}
 				SegmentedControl(SegmentedProps{
 					Tokens:   toks,
 					Label:    "Mode",
@@ -1853,14 +1857,37 @@ func TestSegmentedControlAndDialogMotionSettleCleanly(t *testing.T) {
 	defer tt.Close()
 
 	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("expected SegmentedControl to be at rest after initial paint")
+	}
 	sel.Set("b")
 	tt.Frame()
-	if !tt.Animating() {
-		t.Fatal("expected SegmentedControl matched-geometry pill to animate on selection switch")
+	if !tt.FrameRequested() {
+		t.Fatal("expected SegmentedControl local pill to animate on selection switch")
 	}
 	tt.Advance(240 * time.Millisecond)
-	if tt.Animating() {
+	if tt.FrameRequested() {
 		t.Fatal("expected SegmentedControl pill animation to settle")
+	}
+
+	beforeMode, ok := tt.Find("Mode")
+	if !ok {
+		t.Fatal("missing Mode segmented control")
+	}
+	spacerH.Set(96)
+	tt.Frame()
+	afterMode, ok := tt.Find("Mode")
+	if !ok || afterMode.Y-beforeMode.Y < 90 {
+		t.Fatalf("expected Mode control to shift down by ~96px, before=%+v after=%+v", beforeMode, afterMode)
+	}
+	if tt.FrameRequested() {
+		t.Fatal("expected unchanged SegmentedControl not to animate on vertical layout shift")
+	}
+	img := tt.Image()
+	oldPx := img.RGBAAt(int(beforeMode.X+beforeMode.W-5), int(beforeMode.Y+5))
+	newPx := img.RGBAAt(int(afterMode.X+afterMode.W-5), int(afterMode.Y+5))
+	if oldPx == newPx {
+		t.Fatalf("expected active pill to move immediately with track, oldPx=%v newPx=%v", oldPx, newPx)
 	}
 
 	dlgOpen.Set(true)

@@ -250,14 +250,32 @@ func PopoverMotion(side ui.Side, _ s.Alignment) s.Attr {
 }
 
 type (
-	segmentedActiveMatch string
-	projectsActiveMatch  struct{}
-	botsActiveMatch      struct{}
-	matchedCacheKey      struct {
+	projectsActiveMatch struct{}
+	botsActiveMatch     struct{}
+	matchedCacheKey     struct {
 		key     any
 		pose    bool
 		instant bool
 	}
+	localAnimKey struct {
+		ctx *ui.Context
+		key any
+	}
+	localScalarAnim struct {
+		from, to, shown float32
+		start           time.Time
+		turned          bool
+		stamp           uint64
+	}
+	localRectAnim struct {
+		selected        string
+		hasRect         bool
+		from, to, shown ui.Rect
+		start           time.Time
+		turned          bool
+		stamp           uint64
+	}
+	segmentedPillKey string
 )
 
 var (
@@ -266,7 +284,14 @@ var (
 	projectsActiveInstant = cachedMatchedSlide(projectsActiveMatch{}, true, true)
 	botsActiveSlide       = cachedMatchedSlide(botsActiveMatch{}, true, false)
 	botsActiveInstant     = cachedMatchedSlide(botsActiveMatch{}, true, true)
+
+	localAnimMu      sync.Mutex
+	localAnimStamp   uint64
+	localScalarAnims = map[localAnimKey]*localScalarAnim{}
+	localRectAnims   = map[localAnimKey]*localRectAnim{}
 )
+
+const localAnimMaxEntries = 512
 
 func ProjectsActiveSlide() s.Attr { return projectsActiveSlide }
 
@@ -288,10 +313,153 @@ func BotsActiveSlideIf(byPointer bool) s.Attr {
 
 func MatchedSlide(key any) s.Attr { return cachedMatchedSlide(key, true, false) }
 
-func MatchedSlideNoPose(key any) s.Attr { return cachedMatchedSlide(key, false, false) }
-
 func SlideMotionIf(key any, byPointer bool) s.Attr {
 	return cachedMatchedSlide(key, true, !byPointer)
+}
+
+func easeOutCubic(t float32) float32 {
+	t = max(0, min(t, 1))
+	inv := 1 - t
+	return 1 - inv*inv*inv
+}
+
+func evictLocalAnimsLocked[V interface{ getStamp() uint64 }](m map[localAnimKey]V) {
+	if len(m) < localAnimMaxEntries {
+		return
+	}
+	for k := range m {
+		if k.ctx != nil && !isLiveContext(k.ctx) {
+			delete(m, k)
+		}
+	}
+	for len(m) >= localAnimMaxEntries {
+		var oldestKey localAnimKey
+		var oldestStamp uint64
+		first := true
+		for k, v := range m {
+			st := v.getStamp()
+			if first || st < oldestStamp {
+				oldestKey, oldestStamp, first = k, st, false
+			}
+		}
+		delete(m, oldestKey)
+	}
+}
+
+func (a *localScalarAnim) getStamp() uint64 { return a.stamp }
+func (a *localRectAnim) getStamp() uint64   { return a.stamp }
+
+func prepareLocalScalarAnim(ctx *ui.Context, key any, target float32) {
+	if key == nil {
+		return
+	}
+	lk := localAnimKey{ctx: ctx, key: key}
+	localAnimMu.Lock()
+	defer localAnimMu.Unlock()
+	localAnimStamp++
+	if a, ok := localScalarAnims[lk]; ok {
+		a.stamp = localAnimStamp
+		if target != a.to {
+			a.from, a.to, a.turned = a.shown, target, true
+		}
+		return
+	}
+	evictLocalAnimsLocked(localScalarAnims)
+	localScalarAnims[lk] = &localScalarAnim{
+		from:  target,
+		to:    target,
+		shown: target,
+		stamp: localAnimStamp,
+	}
+}
+
+func sampleLocalScalarAnim(pa *ui.Painter, ctx *ui.Context, key any, fallback float32, dur time.Duration) float32 {
+	if key == nil {
+		return fallback
+	}
+	lk := localAnimKey{ctx: ctx, key: key}
+	localAnimMu.Lock()
+	defer localAnimMu.Unlock()
+	a, ok := localScalarAnims[lk]
+	if !ok {
+		return fallback
+	}
+	localAnimStamp++
+	a.stamp = localAnimStamp
+	if a.turned {
+		a.turned, a.start = false, pa.Now()
+	}
+	el := pa.Now().Sub(a.start)
+	if a.from == a.to || el >= dur || pa.ReduceMotion() {
+		a.from, a.shown = a.to, a.to
+		return a.to
+	}
+	f := easeOutCubic(float32(max(el, 0)) / float32(dur))
+	a.shown = a.from + (a.to-a.from)*f
+	pa.AnimationFrame()
+	return a.shown
+}
+
+func sampleLocalRectAnim(
+	pa *ui.Painter,
+	ctx *ui.Context,
+	key any,
+	selected string,
+	target ui.Rect,
+	dur time.Duration,
+) ui.Rect {
+	if key == nil {
+		return target
+	}
+	lk := localAnimKey{ctx: ctx, key: key}
+	localAnimMu.Lock()
+	defer localAnimMu.Unlock()
+	localAnimStamp++
+	a, ok := localRectAnims[lk]
+	if !ok {
+		evictLocalAnimsLocked(localRectAnims)
+		localRectAnims[lk] = &localRectAnim{
+			selected: selected,
+			hasRect:  true,
+			from:     target,
+			to:       target,
+			shown:    target,
+			stamp:    localAnimStamp,
+		}
+		return target
+	}
+	a.stamp = localAnimStamp
+	if !a.hasRect {
+		a.selected, a.hasRect = selected, true
+		a.from, a.to, a.shown = target, target, target
+		return target
+	}
+	if a.selected != selected {
+		a.selected = selected
+		a.from, a.to, a.turned = a.shown, target, true
+	} else if !a.turned && a.from == a.to {
+		a.from, a.to, a.shown = target, target, target
+		return target
+	} else {
+		a.to = target
+	}
+	if a.turned {
+		a.turned, a.start = false, pa.Now()
+	}
+	el := pa.Now().Sub(a.start)
+	if a.from == a.to || el >= dur || pa.ReduceMotion() {
+		a.from, a.shown = a.to, a.to
+		return a.to
+	}
+	f := easeOutCubic(float32(max(el, 0)) / float32(dur))
+	a.shown = ui.Rect{
+		X: a.from.X + (a.to.X-a.from.X)*f,
+		Y: a.from.Y + (a.to.Y-a.from.Y)*f,
+		W: a.from.W + (a.to.W-a.from.W)*f,
+		H: a.from.H + (a.to.H-a.from.H)*f,
+	}
+	pa.AnimationFrame()
+	return a.shown
 }
 
 // BindDelayedBool flips true after src stays continuously true for delay, resetting immediately on false.

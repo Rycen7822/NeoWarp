@@ -1069,6 +1069,67 @@ func TestSettingsScrolledToggleDoesNotJumpOnRebuild(t *testing.T) {
 		}
 		tt.Advance(40 * time.Millisecond)
 	}
+	tt.Advance(200 * time.Millisecond)
+
+	state.Scroll.ScrollTo(0, 10000)
+	tt.Frame()
+	if err := tt.Click("Enable Factory plugin"); err != nil {
+		t.Fatalf("enable factory plugin: %v", err)
+	}
+	rev.Set(rev.Peek() + 1)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+
+	state.Scroll.ScrollTo(0, 10000)
+	tt.Frame()
+	beforeScrollY := state.Scroll.Y()
+	beforeFactory, ok := tt.Find("Enable Factory plugin")
+	if !ok {
+		t.Fatal("missing Enable Factory plugin toggle before collapse")
+	}
+
+	if err := tt.Click("Enable Factory plugin"); err != nil {
+		t.Fatalf("disable factory plugin: %v", err)
+	}
+	rev.Set(rev.Peek() + 1)
+	tt.Frame()
+
+	afterScrollY := state.Scroll.Y()
+	if beforeScrollY-afterScrollY < 200 {
+		t.Fatalf("expected collapsing Factory card at bottom to clamp scrollY by >=200px: before=%v after=%v",
+			beforeScrollY, afterScrollY)
+	}
+	afterFactory, ok := tt.Find("Enable Factory plugin")
+	if !ok {
+		t.Fatal("missing Enable Factory plugin toggle after collapse")
+	}
+	if afterFactory.Y-beforeFactory.Y < 200 {
+		t.Fatalf("expected Enable Factory plugin row to flush down by >=200px: before=%+v after=%+v",
+			beforeFactory, afterFactory)
+	}
+	selfCtrl, ok := tt.Find("Enable Agent Self-Control plugin")
+	if !ok {
+		t.Fatal("missing Enable Agent Self-Control plugin toggle after collapse")
+	}
+	accent := kit.AccentFill(tokens.Palette)
+	for _, step := range []string{"collapse-frame0", "collapse-mid"} {
+		img := tt.Image()
+		oldPx := img.RGBAAt(int(beforeFactory.X+beforeFactory.W*0.25), int(beforeFactory.Y+beforeFactory.H/2))
+		if oldPx.R == accent.R && oldPx.G == accent.G && oldPx.B == accent.B {
+			t.Fatalf("%s: Factory toggle remained floating at stale pre-collapse Y=%v: pixel=%v",
+				step, beforeFactory.Y, oldPx)
+		}
+		scPx := img.RGBAAt(int(selfCtrl.X+selfCtrl.W*0.25), int(selfCtrl.Y+selfCtrl.H/2))
+		if scPx.R != accent.R || scPx.G != accent.G || scPx.B != accent.B {
+			t.Fatalf("%s: Self-Control toggle detached from its flushed row at %+v: pixel=%v want accent=%v",
+				step, selfCtrl, scPx, accent)
+		}
+		tt.Advance(40 * time.Millisecond)
+	}
+	tt.Advance(200 * time.Millisecond)
+	if tt.FrameRequested() {
+		t.Fatal("expected toggle animations to settle after collapse")
+	}
 }
 
 func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {

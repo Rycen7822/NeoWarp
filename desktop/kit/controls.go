@@ -2,6 +2,7 @@ package kit
 
 import (
 	"strings"
+	"time"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
@@ -380,6 +381,15 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 		iconSz = IconSizeMicro
 	}
 	trackBg := Color(p.TextMain).Alpha(0.06)
+	pillBg := Color(p.Surface3)
+	pillBorder := s.Transparent
+	if p.Raw.IsLight {
+		pillBg = ControlThumb(p)
+		pillBorder = Color(p.Outline).Alpha(0.7)
+	}
+	useSlidePill := props.Label != ""
+	ctx := ui.Current()
+	var activeBtn ui.Element
 
 	track := ui.Row().Role(ui.RoleTabList).Label(props.Label).Style(
 		s.AlignSelf(s.Start),
@@ -405,16 +415,7 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 			border := s.Transparent
 			fg := Color(p.TextSub)
 			weight := s.Regular
-			useSlidePill := active && props.Label != ""
-			var pillBg, pillBorder s.Color
 			if active {
-				if p.Raw.IsLight {
-					pillBg = ControlThumb(p)
-					pillBorder = Color(p.Outline).Alpha(0.7)
-				} else {
-					pillBg = Color(p.Surface3)
-					pillBorder = s.Transparent
-				}
 				if !useSlidePill {
 					bg = pillBg
 					border = pillBorder
@@ -455,6 +456,9 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				attrs = append(attrs, s.Cursor(s.CursorPointer))
 			}
 			btn := ui.Row().Role(ui.RoleTab).Label(a11y).AccessSelected(active).Style(attrs...)
+			if active && useSlidePill {
+				activeBtn = btn
+			}
 			if item.Disabled {
 				btn.Disabled(true)
 			} else if props.KeepFocus {
@@ -466,17 +470,6 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 				btn.OnClick(func() { props.OnSelect(item.ID) })
 			}
 			btn.Children(func() {
-				if useSlidePill {
-					ui.Box().IgnoreInput(true).Style(
-						s.Position(s.Absolute),
-						s.Insets(-sep),
-						s.Radius(RadiusXS),
-						s.Background(pillBg),
-						s.BorderWidth(sep),
-						s.BorderColor(pillBorder),
-						MatchedSlide(segmentedActiveMatch(props.Label)),
-					)
-				}
 				if item.Icon != "" {
 					icons.Render(item.Icon, iconSz)
 				}
@@ -490,7 +483,112 @@ func SegmentedControl(props SegmentedProps) ui.Element {
 			})
 		}
 	})
+	if useSlidePill && activeBtn != (ui.Element{}) {
+		key := segmentedPillKey(props.Label)
+		selected := props.Selected
+		track.Draw(func(pa *ui.Painter, box ui.Rect) {
+			trackBox := track.LayoutBounds()
+			btnBox := activeBtn.LayoutBounds()
+			if btnBox.W <= 0 || btnBox.H <= 0 {
+				return
+			}
+			local := ui.Rect{
+				X: btnBox.X - trackBox.X,
+				Y: btnBox.Y - trackBox.Y,
+				W: btnBox.W,
+				H: btnBox.H,
+			}
+			shown := sampleLocalRectAnim(pa, ctx, key, selected, local, 150*time.Millisecond)
+			pillRect := ui.Rect{
+				X: box.X + shown.X,
+				Y: box.Y + shown.Y,
+				W: shown.W,
+				H: shown.H,
+			}
+			pa.Fill(pillRect, pillBg, RadiusXS)
+			if pillBorder.A > 0 && sep > 0 {
+				pa.Border(pillRect, pillBorder, sep, RadiusXS)
+			}
+		})
+	}
 	return track
+}
+
+type ToggleTrackSpec struct {
+	Key            any
+	On             bool
+	Width          float32
+	Height         float32
+	ThumbSize      float32
+	BorderWidth    float32
+	OffTrackBg     s.Color
+	OnTrackBg      s.Color
+	OffTrackBorder s.Color
+	OnTrackBorder  s.Color
+	OffThumbBg     s.Color
+	OnThumbBg      s.Color
+	OffThumbBorder s.Color
+	OnThumbBorder  s.Color
+}
+
+func mixToggleColor(off, on s.Color, f float32) s.Color {
+	if f <= 0 {
+		return off
+	}
+	if f >= 1 {
+		return on
+	}
+	if off.A == 0 {
+		return on.Alpha(f)
+	}
+	if on.A == 0 {
+		return off.Alpha(1 - f)
+	}
+	return off.Mix(on, f)
+}
+
+func RenderToggleTrack(spec ToggleTrackSpec) ui.Element {
+	target := float32(0)
+	if spec.On {
+		target = 1
+	}
+	ctx := ui.Current()
+	prepareLocalScalarAnim(ctx, spec.Key, target)
+	box := ui.Box().Style(
+		s.Width(spec.Width),
+		s.Height(spec.Height),
+		s.Radius(spec.Height*0.5),
+		s.NoShrink(true),
+	)
+	box.Draw(func(pa *ui.Painter, r ui.Rect) {
+		f := sampleLocalScalarAnim(pa, ctx, spec.Key, target, 140*time.Millisecond)
+		radius := r.H * 0.5
+		trackBg := mixToggleColor(spec.OffTrackBg, spec.OnTrackBg, f)
+		pa.Fill(r, trackBg, radius)
+		if spec.BorderWidth > 0 {
+			trackBorder := mixToggleColor(spec.OffTrackBorder, spec.OnTrackBorder, f)
+			if trackBorder.A > 0 {
+				pa.Border(r, trackBorder, spec.BorderWidth, radius)
+			}
+		}
+		inset := (r.H - spec.ThumbSize) * 0.5
+		travel := max(r.W-2*inset-spec.ThumbSize, 0)
+		thumbRect := ui.Rect{
+			X: r.X + inset + travel*f,
+			Y: r.Y + inset,
+			W: spec.ThumbSize,
+			H: spec.ThumbSize,
+		}
+		thumbBg := mixToggleColor(spec.OffThumbBg, spec.OnThumbBg, f)
+		pa.Fill(thumbRect, thumbBg, spec.ThumbSize*0.5)
+		if spec.BorderWidth > 0 {
+			thumbBorder := mixToggleColor(spec.OffThumbBorder, spec.OnThumbBorder, f)
+			if thumbBorder.A > 0 {
+				pa.Border(thumbRect, thumbBorder, spec.BorderWidth, spec.ThumbSize*0.5)
+			}
+		}
+	})
+	return box
 }
 
 func filterSelectOptions(opts []SelectOption, rawQuery string) []SelectOption {
