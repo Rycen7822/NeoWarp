@@ -2,11 +2,16 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
@@ -150,6 +155,7 @@ func (sh *Shell) OpenBlankTab() string {
 	sh.activateBlankTabView(tabID)
 	sh.recordGroupContextAndScope(ctx)
 	sh.syncActiveContextFromCurrentTab(false)
+	sh.refreshNewTabEnvironmentsAsync()
 	sh.bumpTabs()
 	return tabID
 }
@@ -653,18 +659,262 @@ func (sh *Shell) LaunchChatForScope(scope string, replaceBlankID string) string 
 	return tabID
 }
 
-func (sh *Shell) availableRemoteEnvironments() []rpcv1.Environment {
-	if sh.wb == nil || sh.wb.projectsState == nil || sh.wb.projectsState.Catalog == nil {
-		return nil
+const (
+	localWSLProbeCacheTTL = 12 * time.Second
+	localWSLProbeTimeout  = 8 * time.Second
+)
+
+var (
+	sharedWSLEnvsMu    sync.RWMutex
+	sharedWSLEnvs      []rpcv1.Environment
+	sharedWSLEnvsAt    time.Time
+	sharedWSLEnvsValid bool
+)
+
+func cachedSharedWSLEnvironments(now time.Time) ([]rpcv1.Environment, time.Time, bool, bool) {
+	sharedWSLEnvsMu.RLock()
+	defer sharedWSLEnvsMu.RUnlock()
+	if !sharedWSLEnvsValid {
+		return nil, time.Time{}, false, false
 	}
-	snap := sh.wb.projectsState.Catalog.Peek()
-	out := make([]rpcv1.Environment, 0, len(snap.Environments))
-	for _, env := range snap.Environments {
-		if env.Kind == coreprojects.EnvKindWSL || env.Kind == coreprojects.EnvKindSSH {
-			out = append(out, env)
+	cp := append([]rpcv1.Environment(nil), sharedWSLEnvs...)
+	fresh := now.Sub(sharedWSLEnvsAt) < localWSLProbeCacheTTL
+	return cp, sharedWSLEnvsAt, fresh, true
+}
+
+func storeSharedWSLEnvironments(envs []rpcv1.Environment, at time.Time) {
+	cp := append([]rpcv1.Environment(nil), envs...)
+	sharedWSLEnvsMu.Lock()
+	sharedWSLEnvs = cp
+	sharedWSLEnvsAt = at
+	sharedWSLEnvsValid = true
+	sharedWSLEnvsMu.Unlock()
+}
+
+func wslEnvSlicesEqual(a, b []rpcv1.Environment) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].Kind != b[i].Kind ||
+			a[i].Label != b[i].Label ||
+			a[i].WSLDistro != b[i].WSLDistro ||
+			a[i].WSLState != b[i].WSLState ||
+			a[i].WSLDefault != b[i].WSLDefault {
+			return false
 		}
 	}
+	return true
+}
+
+func (sh *Shell) initLocalWSLProbe() {
+	if sh == nil {
+		return
+	}
+	if sh.cfg.WSLProbe != nil {
+		sh.wslProbe = sh.cfg.WSLProbe
+		sh.wslUseShared = false
+		return
+	}
+	if runtime.GOOS != "windows" || !sh.usesLiveLocalWorkspace() {
+		return
+	}
+	sh.wslProbe = coreprojects.NewWSLProbe("", nil)
+	sh.wslUseShared = true
+	if cached, cachedAt, fresh, ok := cachedSharedWSLEnvironments(time.Now()); ok {
+		if sh.localWSLEnvs != nil {
+			sh.localWSLEnvs.Set(cached)
+		}
+		if fresh {
+			sh.wslProbeMu.Lock()
+			sh.wslProbeAt = cachedAt
+			sh.wslProbeValid = true
+			sh.wslProbeMu.Unlock()
+		}
+	}
+}
+
+func (sh *Shell) refreshLocalWSLEnvironmentsAsync(force bool) {
+	if sh == nil || sh.closed.Load() || sh.wslProbe == nil || sh.localWSLEnvs == nil {
+		return
+	}
+	now := time.Now()
+	sh.wslProbeMu.Lock()
+	if sh.wslProbeInFly {
+		sh.wslProbeMu.Unlock()
+		return
+	}
+	if !force && sh.wslProbeValid && now.Sub(sh.wslProbeAt) < localWSLProbeCacheTTL {
+		sh.wslProbeMu.Unlock()
+		return
+	}
+	if !force && sh.wslUseShared {
+		if cached, cachedAt, fresh, ok := cachedSharedWSLEnvironments(now); ok && fresh {
+			sh.wslProbeAt = cachedAt
+			sh.wslProbeValid = true
+			sh.wslProbeMu.Unlock()
+			sh.postSurfaceUI(func() {
+				if sh.localWSLEnvs != nil {
+					sh.localWSLEnvs.Set(cached)
+				}
+			})
+			return
+		}
+	}
+	sh.wslProbeInFly = true
+	probe := sh.wslProbe
+	useShared := sh.wslUseShared
+	sh.wslProbeMu.Unlock()
+
+	go func() {
+		defer func() {
+			sh.wslProbeMu.Lock()
+			sh.wslProbeInFly = false
+			sh.wslProbeMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), localWSLProbeTimeout)
+		defer cancel()
+		envs, err := coreprojects.DiscoverWSLEnvironments(ctx, probe, time.Now().UTC().Format(time.RFC3339Nano))
+		if err != nil {
+			if errors.Is(err, exec.ErrNotFound) && !sh.closed.Load() {
+				finished := time.Now()
+				sh.wslProbeMu.Lock()
+				sh.wslProbeAt = finished
+				sh.wslProbeValid = true
+				sh.wslProbeMu.Unlock()
+				if useShared {
+					storeSharedWSLEnvironments(nil, finished)
+				}
+			}
+			return
+		}
+		if ctx.Err() != nil || sh.closed.Load() {
+			return
+		}
+		cloned := append([]rpcv1.Environment(nil), envs...)
+		finished := time.Now()
+		sh.wslProbeMu.Lock()
+		sh.wslProbeAt = finished
+		sh.wslProbeValid = true
+		sh.wslProbeMu.Unlock()
+		if useShared {
+			storeSharedWSLEnvironments(cloned, finished)
+		}
+		sh.postSurfaceUI(func() {
+			if sh.localWSLEnvs != nil {
+				sh.localWSLEnvs.Set(cloned)
+			}
+		})
+	}()
+}
+
+func (sh *Shell) refreshNewTabEnvironmentsAsync() {
+	if sh == nil || sh.closed.Load() {
+		return
+	}
+	sh.refreshLocalWSLEnvironmentsAsync(false)
+	if sh.wb != nil && sh.wb.ade != nil && sh.wb.projectsState != nil &&
+		sh.wb.ade.DaemonConnected() && !sh.wb.projectsLoaded.Load() &&
+		sh.wb.projectsCatalogSeq.Load() == 0 &&
+		len(sh.wb.projectsState.Catalog.Peek().Environments) == 0 {
+		sh.refreshProjectsCatalog(sh.wb.projectsState.ShowHidden.Peek(), false)
+	}
+}
+
+func remoteEnvMergeKey(env rpcv1.Environment) string {
+	if env.Kind == coreprojects.EnvKindWSL {
+		distro := strings.TrimSpace(env.WSLDistro)
+		if distro == "" {
+			distro, _ = coreprojects.ParseWSLEnvID(env.ID)
+		}
+		if distro != "" {
+			return "wsl:" + strings.ToLower(distro)
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(env.ID))
+}
+
+func mergeRemoteEnvironments(catalogEnvs, localWSLEnvs []rpcv1.Environment) []rpcv1.Environment {
+	if len(catalogEnvs) == 0 && len(localWSLEnvs) == 0 {
+		return nil
+	}
+	byKey := make(map[string]int, len(catalogEnvs)+len(localWSLEnvs))
+	out := make([]rpcv1.Environment, 0, len(catalogEnvs)+len(localWSLEnvs))
+	for _, env := range catalogEnvs {
+		if env.Kind != coreprojects.EnvKindWSL && env.Kind != coreprojects.EnvKindSSH {
+			continue
+		}
+		key := remoteEnvMergeKey(env)
+		if key == "" {
+			continue
+		}
+		if _, exists := byKey[key]; exists {
+			continue
+		}
+		byKey[key] = len(out)
+		out = append(out, env)
+	}
+	for _, env := range localWSLEnvs {
+		if env.Kind != coreprojects.EnvKindWSL {
+			continue
+		}
+		key := remoteEnvMergeKey(env)
+		if key == "" {
+			continue
+		}
+		if idx, exists := byKey[key]; exists {
+			if out[idx].WSLDistro == "" {
+				out[idx].WSLDistro = env.WSLDistro
+			}
+			if out[idx].Label == "" {
+				out[idx].Label = env.Label
+			}
+			if env.WSLState != "" {
+				out[idx].WSLState = env.WSLState
+			}
+			if env.WSLDefault {
+				out[idx].WSLDefault = true
+			}
+			continue
+		}
+		byKey[key] = len(out)
+		out = append(out, env)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		wi := out[i].Kind == coreprojects.EnvKindWSL
+		wj := out[j].Kind == coreprojects.EnvKindWSL
+		if wi != wj {
+			return wi
+		}
+		if wi && out[i].WSLDefault != out[j].WSLDefault {
+			return out[i].WSLDefault
+		}
+		li := strings.ToLower(firstNonEmptyString(out[i].Label, out[i].ID))
+		lj := strings.ToLower(firstNonEmptyString(out[j].Label, out[j].ID))
+		return li < lj
+	})
 	return out
+}
+
+func (sh *Shell) availableRemoteEnvironments(track bool) []rpcv1.Environment {
+	var catalogEnvs []rpcv1.Environment
+	if sh.wb != nil && sh.wb.projectsState != nil && sh.wb.projectsState.Catalog != nil {
+		if track {
+			catalogEnvs = sh.wb.projectsState.Catalog.Get().Environments
+		} else {
+			catalogEnvs = sh.wb.projectsState.Catalog.Peek().Environments
+		}
+	}
+	var localWSL []rpcv1.Environment
+	if sh.localWSLEnvs != nil {
+		if track {
+			localWSL = sh.localWSLEnvs.Get()
+		} else {
+			localWSL = sh.localWSLEnvs.Peek()
+		}
+	}
+	return mergeRemoteEnvironments(catalogEnvs, localWSL)
 }
 
 func insertInOrderByGroup(order []string, id, gid string, groupOf func(string) string) []string {
@@ -1105,8 +1355,9 @@ func (sh *Shell) renderBlankTabPane(tokens kit.Tokens, tabID string) {
 			ui.Dynamic(func() {
 				scope := sh.newTabScope.Get()
 				_ = sh.tabsRev.Get()
+				remoteEnvs := sh.availableRemoteEnvironments(true)
 				ui.Untrack(func() struct{} {
-					sh.renderBlankTabContent(tokens, tabID, scope, sep)
+					sh.renderBlankTabContent(tokens, tabID, scope, sep, remoteEnvs)
 					return struct{}{}
 				})
 			})
@@ -1199,11 +1450,15 @@ func (sh *Shell) renderBlankScopeTab(
 
 type blankScopeIndicatorMatch struct{}
 
-func (sh *Shell) renderBlankTabContent(tokens kit.Tokens, tabID, scope string, sep float32) {
+func (sh *Shell) renderBlankTabContent(
+	tokens kit.Tokens,
+	tabID, scope string,
+	sep float32,
+	remoteEnvs []rpcv1.Environment,
+) {
 	p := tokens.Palette
 	st := sh.Settings()
 	profiles := DetectLocalShellProfiles(st)
-	remoteEnvs := sh.availableRemoteEnvironments()
 	summary, badges := sh.newTabPreviewSummary(scope)
 
 	sub := summary
@@ -1442,16 +1697,26 @@ func (sh *Shell) renderNewTabMenuContent(tokens kit.Tokens, panel ui.Element) {
 		})
 	}
 
-	if remoteEnvs := sh.availableRemoteEnvironments(); len(remoteEnvs) > 0 {
-		renderMenuSeparator(tokens)
-		renderMenuSectionHeader(tokens, "WSL / SSH")
-		for _, env := range remoteEnvs {
-			item := env
-			sh.renderMenuItem(tokens, remoteEnvIcon(item.Kind), firstNonEmptyString(item.Label, item.ID), blankEnvMeta(item), func() {
-				_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
-			})
+	ui.Dynamic(func() {
+		remoteEnvs := sh.availableRemoteEnvironments(true)
+		if len(remoteEnvs) == 0 {
+			return
 		}
-	}
+		ui.Untrack(func() struct{} {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(2)).Children(func() {
+				renderMenuSeparator(tokens)
+				renderMenuSectionHeader(tokens, "WSL / SSH")
+				for _, env := range remoteEnvs {
+					item := env
+					label := firstNonEmptyString(item.Label, item.ID)
+					sh.renderMenuItem(tokens, remoteEnvIcon(item.Kind), label, blankEnvMeta(item), func() {
+						_, _ = sh.LaunchEnvTab(item, sh.NewTabScope(), sh.ActiveBlankTabID())
+					})
+				}
+			})
+			return struct{}{}
+		})
+	})
 
 	renderMenuSeparator(tokens)
 	renderMenuSectionHeader(tokens, sh.T(i18n.KeyShellAiTabs))

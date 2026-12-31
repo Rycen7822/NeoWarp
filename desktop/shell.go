@@ -21,6 +21,7 @@ import (
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/domain"
 	"github.com/Rycen7822/NeoWarp/core/livestream"
+	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	"github.com/Rycen7822/NeoWarp/desktop/boards"
@@ -109,6 +110,7 @@ type ShellConfig struct {
 	EdgeManager          *edge.Manager
 	EdgeBinaryPath       string
 	EdgeEndpoint         *ipc.Endpoint
+	WSLProbe             coreprojects.WSLDistroLister
 	BotsActions          botsui.BotActions
 	SecondaryWindow      bool
 
@@ -164,6 +166,13 @@ type Shell struct {
 	blankTabs          *ui.Signal[[]blankTabEntry]
 	activeBlankTab     *ui.Signal[string]
 	newTabScope        *ui.Signal[string]
+	wslProbe           coreprojects.WSLDistroLister
+	wslUseShared       bool
+	localWSLEnvs       *ui.Signal[[]rpcv1.Environment]
+	wslProbeMu         sync.Mutex
+	wslProbeInFly      bool
+	wslProbeAt         time.Time
+	wslProbeValid      bool
 	splitChatID        string
 	tabWorkspace       map[string]tabWorkspaceBinding
 	chatBindings       map[string]tabWorkspaceBinding
@@ -463,6 +472,7 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		blankTabs:                ui.NewSignalFunc[[]blankTabEntry](nil, nil),
 		activeBlankTab:           ui.NewSignal(""),
 		newTabScope:              ui.NewSignal(newTabScopeStandalone),
+		localWSLEnvs:             ui.NewSignalFunc([]rpcv1.Environment(nil), wslEnvSlicesEqual),
 		botsEnabledSig:           ui.NewSignal(settings.BotsEnabled),
 		botsRev:                  ui.NewSignal[uint64](0),
 		toasts:                   kit.NewToastHost(kit.ToastHostConfig{DefaultTTL: kit.DefaultToastTTL}),
@@ -616,12 +626,16 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	restored := false
 	if sh.incomingSwap != nil {
 		sh.applyHotSwapManifest(ctx, sh.incomingSwap.manifest)
+		sh.initLocalWSLProbe()
+		sh.refreshLocalWSLEnvironmentsAsync(false)
 		sh.startConfigWatcher()
 		return sh, nil
 	}
 	if cfg.SecondaryWindow {
 		sh.bumpTabs()
 		sh.syncActiveTabMetadata()
+		sh.initLocalWSLProbe()
+		sh.refreshLocalWSLEnvironmentsAsync(false)
 		sh.startConfigWatcher()
 		return sh, nil
 	}
@@ -650,6 +664,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 	}
 	sh.bumpTabs()
 	sh.syncActiveTabMetadata()
+	sh.initLocalWSLProbe()
+	sh.refreshLocalWSLEnvironmentsAsync(false)
 	sh.startConfigWatcher()
 	return sh, nil
 }

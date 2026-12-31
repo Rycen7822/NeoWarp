@@ -171,6 +171,16 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 			b.sh.refreshBoardsAndWarehouseOnConnect(client)
 			b.sh.rewatchOpenChatSwarmsOnConnect()
 			b.sh.refreshChannelsOnConnect(client)
+			if b.sh.hasPersistedProjectsDataOnDisk() {
+				b.sh.postSurfaceUI(func() {
+					if b.sh.wb != nil && b.sh.wb.projectsState != nil &&
+						!b.sh.wb.projectsLoaded.Load() &&
+						b.sh.wb.projectsCatalogSeq.Load() == 0 &&
+						len(b.sh.wb.projectsState.Catalog.Peek().Environments) == 0 {
+						b.sh.maybeLoadProjectsCatalogAsync(false)
+					}
+				})
+			}
 		}
 	}()
 }

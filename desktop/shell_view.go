@@ -364,6 +364,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				next := !sh.newMenuOpen.Peek()
 				if next {
 					sh.syncNewTabScopeDefault()
+					sh.refreshNewTabEnvironmentsAsync()
 				}
 				sh.newMenuOpen.Set(next)
 			}).Style(s.Dynamic(func() s.Attr {

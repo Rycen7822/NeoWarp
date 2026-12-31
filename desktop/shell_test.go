@@ -21,6 +21,7 @@ import (
 
 	swarmcore "github.com/Rycen7822/NeoWarp/core/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/core/domain"
+	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
 	wscontract "github.com/Rycen7822/NeoWarp/core/workspace"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
@@ -3664,4 +3665,160 @@ func TestWindowManagerTearOutAndMergePreservesLiveTabs(t *testing.T) {
 	if len(shNew.Workspace().Tabs()) != 1 || len(wm.Shells()) != 2 {
 		t.Fatalf("OpenNewWindow tabs=%d liveWindows=%d, want 1/2", len(shNew.Workspace().Tabs()), len(wm.Shells()))
 	}
+}
+
+type stubWSLProbe struct {
+	fn func(ctx context.Context) ([]coreprojects.DistroInfo, error)
+}
+
+func (s stubWSLProbe) ListDistros(ctx context.Context) ([]coreprojects.DistroInfo, error) {
+	return s.fn(ctx)
+}
+
+func TestNewTabMenuAndBlankTabDiscoverWSL2WithoutDaemonAndStayReactive(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	var (
+		specMu        sync.Mutex
+		launchedSpecs []termcontract.SessionLaunchSpec
+		probeCalls    atomic.Int32
+	)
+	probeStarted := make(chan struct{}, 4)
+	releaseProbe := make(chan struct{})
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+
+	probe := stubWSLProbe{
+		fn: func(ctx context.Context) ([]coreprojects.DistroInfo, error) {
+			n := probeCalls.Add(1)
+			select {
+			case probeStarted <- struct{}{}:
+			default:
+			}
+			if n == 1 && failFirst.Load() {
+				return nil, errors.New("transient wsl probe error")
+			}
+			select {
+			case <-releaseProbe:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return []coreprojects.DistroInfo{
+				{Name: "Ubuntu-24.04-F", State: coreprojects.DistroRunning, Version: "2", Default: true},
+				{Name: "Debian", State: coreprojects.DistroStopped, Version: "2", Default: false},
+				{Name: "LegacyWSL1", State: coreprojects.DistroStopped, Version: "1", Default: false},
+				{Name: "docker-desktop", State: coreprojects.DistroRunning, Version: "2", Default: false},
+			}, nil
+		},
+	}
+
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		InitialMode: ModeTerminal,
+		WSLProbe:    probe,
+		ConnFactory: func(_ context.Context, spec termcontract.SessionLaunchSpec) (io.ReadWriteCloser, error) {
+			specMu.Lock()
+			launchedSpecs = append(launchedSpecs, spec)
+			specMu.Unlock()
+			return newPipeConn(), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	select {
+	case <-probeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for startup WSL probe")
+	}
+
+	tt := ui.NewTester(sh.View, 1360, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sh.wslProbeMu.Lock()
+		inFly := sh.wslProbeInFly
+		sh.wslProbeMu.Unlock()
+		if !inFly {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := tt.Click("New Tab Menu"); err != nil {
+		t.Fatalf("click New Tab Menu: %v", err)
+	}
+	tt.Frame()
+
+	select {
+	case <-probeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected New Tab Menu open to retry failed WSL probe")
+	}
+
+	close(releaseProbe)
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		return tt.HasText("Ubuntu-24.04-F") && tt.HasText("Debian")
+	}) {
+		t.Fatalf("expected open New Tab Menu to reactively show WSL 2 distros, texts=%v", tt.Texts())
+	}
+	if tt.HasText("LegacyWSL1") || tt.HasText("docker-desktop") {
+		t.Fatalf("expected WSL 1 and docker-desktop excluded from menu, texts=%v", tt.Texts())
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("local WSL 2 discovery must preserve BasicModeClean, got %+v", d)
+	}
+
+	if err := tt.Click("Ubuntu-24.04-F"); err != nil {
+		t.Fatalf("click Ubuntu-24.04-F in New Tab Menu: %v", err)
+	}
+	tt.Frame()
+	specMu.Lock()
+	gotWSLSpec := launchedSpecs[len(launchedSpecs)-1]
+	specMu.Unlock()
+	if gotWSLSpec.Host != termcontract.HostWSL || gotWSLSpec.WSLDistro != "Ubuntu-24.04-F" {
+		t.Fatalf("launched WSL spec = %+v, want HostWSL/Ubuntu-24.04-F", gotWSLSpec)
+	}
+
+	if err := tt.Click(sh.tr.T(i18n.KeyTabsNew)); err != nil {
+		t.Fatalf("click '+' new blank tab: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Ubuntu-24.04-F") || !tt.HasText("Debian") || !tt.HasText("WSL 2") {
+		t.Fatalf("expected blank tab to immediately show locally discovered WSL 2 distros, texts=%v", tt.Texts())
+	}
+	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
+		t.Fatalf("opening blank tab with local WSL 2 distros violated BasicModeClean: %+v", d)
+	}
+
+	sh.ProjectsState().SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{
+			{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local Windows"},
+			{ID: "wsl:Ubuntu-24.04-F", Kind: coreprojects.EnvKindWSL, Label: "Ubuntu-24.04-F", WSLDistro: "Ubuntu-24.04-F"},
+			{
+				ID:        "ssh:prod",
+				Kind:      coreprojects.EnvKindSSH,
+				Label:     "prod-box",
+				SSHConfig: &rpcv1.SSHConfig{Host: "prod.example.com"},
+			},
+		},
+	})
+	tt.Frame()
+
+	merged := sh.availableRemoteEnvironments(false)
+	if len(merged) != 3 {
+		t.Fatalf("merged remote environments = %+v, want 3 deduplicated entries (2 WSL + 1 SSH)", merged)
+	}
+	if merged[0].ID != "wsl:Ubuntu-24.04-F" || merged[1].ID != "wsl:Debian" || merged[2].ID != "ssh:prod" {
+		t.Fatalf("unexpected merged order/dedup: %+v", merged)
+	}
+	if !tt.HasText("prod-box") {
+		t.Fatalf("expected blank tab to reactively show SSH env after SetCatalog, texts=%v", tt.Texts())
+	}
+	assertReactiveClean(t, tt)
 }
