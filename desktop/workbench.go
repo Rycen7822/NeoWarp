@@ -84,6 +84,13 @@ func nextAdaptiveInterval(cur, base, maxInterval time.Duration) time.Duration {
 	return next
 }
 
+func backoffInterval(cur, base, maxInterval time.Duration, adaptive bool) time.Duration {
+	if !adaptive {
+		return base
+	}
+	return nextAdaptiveInterval(cur, base, maxInterval)
+}
+
 func sendNonBlocking(ch chan struct{}) {
 	if ch == nil {
 		return
@@ -91,6 +98,30 @@ func sendNonBlocking(ch chan struct{}) {
 	select {
 	case ch <- struct{}{}:
 	default:
+	}
+}
+
+func runPollLoop(
+	ctx context.Context,
+	nudge <-chan struct{},
+	reset func() time.Duration,
+	tick func() (time.Duration, bool),
+) {
+	timer := time.NewTimer(reset())
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-nudge:
+			timer.Reset(reset())
+		case <-timer.C:
+			nextDelay, keepGoing := tick()
+			if !keepGoing {
+				return
+			}
+			timer.Reset(nextDelay)
+		}
 	}
 }
 
@@ -756,51 +787,36 @@ func (sh *Shell) syncGitReviewAutoRefresh() {
 
 	adaptive := !isCustom
 	go func() {
-		base := interval
-		curInterval := base
-		lastChangeSeq := sh.wb.gitPollChangeSeq.Load()
-		timer := time.NewTimer(curInterval)
-		defer timer.Stop()
-		for {
-			select {
-			case <-pollCtx.Done():
-				return
-			case <-nudgeCh:
-				curInterval = base
-				lastChangeSeq = sh.wb.gitPollChangeSeq.Load()
-				timer.Stop()
-				timer.Reset(curInterval)
-			case <-timer.C:
-				if sh.closed.Load() || sh.wb == nil {
+		var curInterval time.Duration
+		var lastChangeSeq uint64
+		runPollLoop(pollCtx, nudgeCh, func() time.Duration {
+			curInterval = interval
+			lastChangeSeq = sh.wb.gitPollChangeSeq.Load()
+			return curInterval
+		}, func() (time.Duration, bool) {
+			if sh.closed.Load() || sh.wb == nil {
+				return 0, false
+			}
+			if sh.isWindowPollingSuppressed() {
+				curInterval = backoffInterval(curInterval, interval, gitPollMaxInterval, adaptive)
+				return curInterval, true
+			}
+			if curSeq := sh.wb.gitPollChangeSeq.Load(); curSeq != lastChangeSeq {
+				lastChangeSeq = curSeq
+				curInterval = interval
+			} else {
+				curInterval = backoffInterval(curInterval, interval, gitPollMaxInterval, adaptive)
+			}
+			sh.postUI(func() {
+				if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil || sh.isWindowPollingSuppressed() {
 					return
 				}
-				if sh.isWindowPollingSuppressed() {
-					if adaptive {
-						curInterval = nextAdaptiveInterval(curInterval, base, gitPollMaxInterval)
-					} else {
-						curInterval = base
-					}
-					timer.Reset(curInterval)
-					continue
+				if curRoot := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); curRoot != "" {
+					sh.runGitRefresh(curRoot, "", sh.isGitReviewVisible())
 				}
-				curSeq := sh.wb.gitPollChangeSeq.Load()
-				if curSeq != lastChangeSeq {
-					lastChangeSeq = curSeq
-					curInterval = base
-				} else if adaptive {
-					curInterval = nextAdaptiveInterval(curInterval, base, gitPollMaxInterval)
-				}
-				sh.postUI(func() {
-					if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil || sh.isWindowPollingSuppressed() {
-						return
-					}
-					if curRoot := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); curRoot != "" {
-						sh.runGitRefresh(curRoot, "", sh.isGitReviewVisible())
-					}
-				})
-				timer.Reset(curInterval)
-			}
-		}
+			})
+			return curInterval, true
+		})
 	}()
 }
 
@@ -990,54 +1006,39 @@ func (sh *Shell) syncFilesAutoRefresh() {
 	sh.wb.filesPollMu.Unlock()
 
 	go func() {
-		base, adaptive := sh.filesPollBaseInterval(customInterval)
-		curInterval := base
-		lastSeq := sh.wb.filesSyncSeq.Load()
-		timer := time.NewTimer(curInterval)
-		defer timer.Stop()
-		for {
-			select {
-			case <-pollCtx.Done():
-				return
-			case <-nudgeCh:
-				base, adaptive = sh.filesPollBaseInterval(customInterval)
-				curInterval = base
-				lastSeq = sh.wb.filesSyncSeq.Load()
-				timer.Stop()
-				timer.Reset(curInterval)
-			case <-timer.C:
-				if sh.closed.Load() || sh.wb == nil {
-					return
-				}
-				base, adaptive = sh.filesPollBaseInterval(customInterval)
-				if sh.isWindowPollingSuppressed() {
-					if adaptive {
-						curInterval = nextAdaptiveInterval(curInterval, base, filesPollMaxInterval)
-					} else {
-						curInterval = base
-					}
-					timer.Reset(curInterval)
-					continue
-				}
-				if curSeq := sh.wb.filesSyncSeq.Load(); curSeq != lastSeq {
-					lastSeq = curSeq
-					curInterval = base
-				}
-				changed, ran := sh.runFilesRefreshOnce(pollCtx)
-				if pollCtx.Err() != nil {
-					return
-				}
-				if changed || sh.wb.filesSyncSeq.Load() != lastSeq {
-					lastSeq = sh.wb.filesSyncSeq.Load()
-					curInterval = base
-				} else if ran && adaptive {
-					curInterval = nextAdaptiveInterval(curInterval, base, filesPollMaxInterval)
-				} else if !adaptive {
-					curInterval = base
-				}
-				timer.Reset(curInterval)
+		var curInterval time.Duration
+		var lastSeq uint64
+		runPollLoop(pollCtx, nudgeCh, func() time.Duration {
+			curInterval, _ = sh.filesPollBaseInterval(customInterval)
+			lastSeq = sh.wb.filesSyncSeq.Load()
+			return curInterval
+		}, func() (time.Duration, bool) {
+			if sh.closed.Load() || sh.wb == nil {
+				return 0, false
 			}
-		}
+			base, adaptive := sh.filesPollBaseInterval(customInterval)
+			if sh.isWindowPollingSuppressed() {
+				curInterval = backoffInterval(curInterval, base, filesPollMaxInterval, adaptive)
+				return curInterval, true
+			}
+			if curSeq := sh.wb.filesSyncSeq.Load(); curSeq != lastSeq {
+				lastSeq = curSeq
+				curInterval = base
+			}
+			changed, ran := sh.runFilesRefreshOnce(pollCtx)
+			if pollCtx.Err() != nil {
+				return 0, false
+			}
+			if curSeq := sh.wb.filesSyncSeq.Load(); changed || curSeq != lastSeq {
+				lastSeq = curSeq
+				curInterval = base
+			} else if ran {
+				curInterval = backoffInterval(curInterval, base, filesPollMaxInterval, adaptive)
+			} else if !adaptive {
+				curInterval = base
+			}
+			return curInterval, true
+		})
 	}()
 }
 

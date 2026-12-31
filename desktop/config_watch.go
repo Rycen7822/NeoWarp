@@ -324,10 +324,6 @@ func (sh *Shell) runConfigWatchLoop(
 	daemonPluginsHash := dirTreeFingerprint(daemonPluginDirs...)
 	markReady()
 
-	curPeriod := period
-	timer := time.NewTimer(curPeriod)
-	defer timer.Stop()
-
 	waitDebounce := func() bool {
 		if debounce <= 0 {
 			return true
@@ -347,131 +343,123 @@ func (sh *Shell) runConfigWatchLoop(
 		dirCheckEvery = 4
 	}
 	tickCount := 0
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-nudge:
-			curPeriod = period
-			timer.Stop()
-			timer.Reset(curPeriod)
-		case <-timer.C:
-			if sh.closed.Load() {
-				return
-			}
-			if sh.windowPausedAtomic.Load() {
-				if adaptive {
-					curPeriod = nextAdaptiveInterval(curPeriod, period, defaultConfigWatchMaxPeriod)
-				}
-				timer.Reset(curPeriod)
-				continue
-			}
-			tickCount++
-			anyChanged := false
-			if settingsState.path != "" {
-				if info, err := os.Stat(settingsState.path); err == nil && !info.IsDir() {
-					changed := !settingsState.known || !info.ModTime().Equal(settingsState.modTime) || info.Size() != settingsState.size
-					if changed {
-						anyChanged = true
-						if !waitDebounce() {
-							return
-						}
-						if digest, freshInfo, herr := fileSHA256Hex(settingsState.path); herr == nil {
-							settingsState.modTime = freshInfo.ModTime()
-							settingsState.size = freshInfo.Size()
-							prevHash := settingsState.hash
-							wasKnown := settingsState.known
-							settingsState.hash = digest
-							settingsState.known = true
-
-							sh.configWatchMu.Lock()
-							selfHash := sh.lastSettingsHash
-							sh.configWatchMu.Unlock()
-
-							if (!wasKnown || digest != prevHash) && digest != selfHash {
-								sh.reloadSettingsFromDisk(ctx)
-							}
-						}
-					}
-				}
-			}
-
-			syncThemeBaseline()
-			if themeState.path != "" {
-				if info, err := os.Stat(themeState.path); err == nil && !info.IsDir() {
-					changed := !themeState.known || !info.ModTime().Equal(themeState.modTime) || info.Size() != themeState.size
-					if changed {
-						anyChanged = true
-						if !waitDebounce() {
-							return
-						}
-						if digest, freshInfo, herr := fileSHA256Hex(themeState.path); herr == nil {
-							themeState.modTime = freshInfo.ModTime()
-							themeState.size = freshInfo.Size()
-							prevHash := themeState.hash
-							wasKnown := themeState.known
-							themeState.hash = digest
-							themeState.known = true
-
-							if !wasKnown || digest != prevHash {
-								customPath := themeState.path
-								sh.reloadCustomThemeFromDisk(customPath)
-							}
-						}
-					}
-				}
-			}
-
-			if dataDir != "" && tickCount%dirCheckEvery == 0 {
-				if cur := dirTreeFingerprint(localesDir); cur != localesHash {
-					anyChanged = true
-					if !waitDebounce() {
-						return
-					}
-					if fresh := dirTreeFingerprint(localesDir); fresh != localesHash {
-						localesHash = fresh
-						sh.reloadLocaleOverlaysFromDisk(dataDir)
-					}
-				}
-				if cur := dirTreeFingerprint(themesDir); cur != themesHash {
-					anyChanged = true
-					if !waitDebounce() {
-						return
-					}
-					if fresh := dirTreeFingerprint(themesDir); fresh != themesHash {
-						themesHash = fresh
-						sh.reloadThemeDirFromDisk(dataDir)
-					}
-				}
-				if cur := dirTreeFingerprint(bootstrapDir); cur != bootstrapHash {
-					anyChanged = true
-					if !waitDebounce() {
-						return
-					}
-					if fresh := dirTreeFingerprint(bootstrapDir); fresh != bootstrapHash {
-						bootstrapHash = fresh
-						sh.reloadBootstrapOverlaysFromDisk(dataDir)
-					}
-				}
-				if cur := dirTreeFingerprint(daemonPluginDirs...); cur != daemonPluginsHash {
-					anyChanged = true
-					if !waitDebounce() {
-						return
-					}
-					if fresh := dirTreeFingerprint(daemonPluginDirs...); fresh != daemonPluginsHash {
-						daemonPluginsHash = fresh
-						sh.reloadDaemonPluginsFromDisk(ctx)
-					}
-				}
-			}
-			if anyChanged {
-				curPeriod = period
-			} else if adaptive {
-				curPeriod = nextAdaptiveInterval(curPeriod, period, defaultConfigWatchMaxPeriod)
-			}
-			timer.Reset(curPeriod)
+	var curPeriod time.Duration
+	runPollLoop(ctx, nudge, func() time.Duration {
+		curPeriod = period
+		return curPeriod
+	}, func() (time.Duration, bool) {
+		if sh.closed.Load() {
+			return 0, false
 		}
-	}
+		if sh.windowPausedAtomic.Load() {
+			curPeriod = backoffInterval(curPeriod, period, defaultConfigWatchMaxPeriod, adaptive)
+			return curPeriod, true
+		}
+		tickCount++
+		anyChanged := false
+		if settingsState.path != "" {
+			if info, err := os.Stat(settingsState.path); err == nil && !info.IsDir() {
+				changed := !settingsState.known || !info.ModTime().Equal(settingsState.modTime) || info.Size() != settingsState.size
+				if changed {
+					anyChanged = true
+					if !waitDebounce() {
+						return 0, false
+					}
+					if digest, freshInfo, herr := fileSHA256Hex(settingsState.path); herr == nil {
+						settingsState.modTime = freshInfo.ModTime()
+						settingsState.size = freshInfo.Size()
+						prevHash := settingsState.hash
+						wasKnown := settingsState.known
+						settingsState.hash = digest
+						settingsState.known = true
+
+						sh.configWatchMu.Lock()
+						selfHash := sh.lastSettingsHash
+						sh.configWatchMu.Unlock()
+
+						if (!wasKnown || digest != prevHash) && digest != selfHash {
+							sh.reloadSettingsFromDisk(ctx)
+						}
+					}
+				}
+			}
+		}
+
+		syncThemeBaseline()
+		if themeState.path != "" {
+			if info, err := os.Stat(themeState.path); err == nil && !info.IsDir() {
+				changed := !themeState.known || !info.ModTime().Equal(themeState.modTime) || info.Size() != themeState.size
+				if changed {
+					anyChanged = true
+					if !waitDebounce() {
+						return 0, false
+					}
+					if digest, freshInfo, herr := fileSHA256Hex(themeState.path); herr == nil {
+						themeState.modTime = freshInfo.ModTime()
+						themeState.size = freshInfo.Size()
+						prevHash := themeState.hash
+						wasKnown := themeState.known
+						themeState.hash = digest
+						themeState.known = true
+
+						if !wasKnown || digest != prevHash {
+							customPath := themeState.path
+							sh.reloadCustomThemeFromDisk(customPath)
+						}
+					}
+				}
+			}
+		}
+
+		if dataDir != "" && tickCount%dirCheckEvery == 0 {
+			if cur := dirTreeFingerprint(localesDir); cur != localesHash {
+				anyChanged = true
+				if !waitDebounce() {
+					return 0, false
+				}
+				if fresh := dirTreeFingerprint(localesDir); fresh != localesHash {
+					localesHash = fresh
+					sh.reloadLocaleOverlaysFromDisk(dataDir)
+				}
+			}
+			if cur := dirTreeFingerprint(themesDir); cur != themesHash {
+				anyChanged = true
+				if !waitDebounce() {
+					return 0, false
+				}
+				if fresh := dirTreeFingerprint(themesDir); fresh != themesHash {
+					themesHash = fresh
+					sh.reloadThemeDirFromDisk(dataDir)
+				}
+			}
+			if cur := dirTreeFingerprint(bootstrapDir); cur != bootstrapHash {
+				anyChanged = true
+				if !waitDebounce() {
+					return 0, false
+				}
+				if fresh := dirTreeFingerprint(bootstrapDir); fresh != bootstrapHash {
+					bootstrapHash = fresh
+					sh.reloadBootstrapOverlaysFromDisk(dataDir)
+				}
+			}
+			if cur := dirTreeFingerprint(daemonPluginDirs...); cur != daemonPluginsHash {
+				anyChanged = true
+				if !waitDebounce() {
+					return 0, false
+				}
+				if fresh := dirTreeFingerprint(daemonPluginDirs...); fresh != daemonPluginsHash {
+					daemonPluginsHash = fresh
+					sh.reloadDaemonPluginsFromDisk(ctx)
+				}
+			}
+		}
+		if anyChanged {
+			curPeriod = period
+		} else {
+			curPeriod = backoffInterval(curPeriod, period, defaultConfigWatchMaxPeriod, adaptive)
+		}
+		return curPeriod, true
+	})
 }
 
 func (sh *Shell) reloadLocaleOverlaysFromDisk(dataDir string) {

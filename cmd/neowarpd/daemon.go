@@ -548,28 +548,31 @@ func (d *Daemon) scheduleDBShrink(delay time.Duration) {
 			return
 		}
 		if d.db != nil {
-			sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			busy := d.hasActiveBackgroundWork(sctx)
-			if busy {
-				_, _ = d.db.CheckpointPassive(sctx)
-			} else if d.cfg.Role != RoleTools && d.dbMaintDone.CompareAndSwap(false, true) {
-				if wdb, werr := d.db.WriterDB(); werr == nil && wdb != nil {
-					mctx, mcancel := context.WithTimeout(context.Background(), 15*time.Second)
-					if _, merr := chat.RunIdleDBMaintenance(mctx, wdb); merr != nil {
-						d.dbMaintDone.Store(false)
-					}
-					mcancel()
-				} else {
-					d.dbMaintDone.Store(false)
-				}
-			}
-			_ = d.db.Optimize(sctx)
-			_ = d.db.ShrinkMemory(sctx)
-			cancel()
+			d.runIdleDBShrink()
 		}
 		debug.FreeOSMemory()
 	})
 	d.idleMu.Unlock()
+}
+
+func (d *Daemon) runIdleDBShrink() {
+	sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if d.hasActiveBackgroundWork(sctx) {
+		_, _ = d.db.CheckpointPassive(sctx)
+	} else if d.cfg.Role != RoleTools && d.dbMaintDone.CompareAndSwap(false, true) {
+		if wdb, werr := d.db.WriterDB(); werr == nil && wdb != nil {
+			mctx, mcancel := context.WithTimeout(context.Background(), 15*time.Second)
+			if _, merr := chat.RunIdleDBMaintenance(mctx, wdb); merr != nil {
+				d.dbMaintDone.Store(false)
+			}
+			mcancel()
+		} else {
+			d.dbMaintDone.Store(false)
+		}
+	}
+	_ = d.db.Optimize(sctx)
+	_ = d.db.ShrinkMemory(sctx)
 }
 
 func (d *Daemon) stopDBShrinkTimer() {

@@ -141,23 +141,23 @@ func (s *edgeServer) onDisconnect(conn *ipc.Conn) {
 	s.scheduleMemoryShrink()
 }
 
+func stopGenTimerLocked(timer **time.Timer, gen *uint64) {
+	*gen++
+	if *timer != nil {
+		(*timer).Stop()
+		*timer = nil
+	}
+}
+
 func (s *edgeServer) cancelIdleTimer() {
 	s.idleMu.Lock()
-	s.idleGen++
-	if s.idleTimer != nil {
-		s.idleTimer.Stop()
-		s.idleTimer = nil
-	}
+	stopGenTimerLocked(&s.idleTimer, &s.idleGen)
 	s.idleMu.Unlock()
 }
 
 func (s *edgeServer) cancelShrinkTimer() {
 	s.idleMu.Lock()
-	s.shrinkGen++
-	if s.shrinkTimer != nil {
-		s.shrinkTimer.Stop()
-		s.shrinkTimer = nil
-	}
+	stopGenTimerLocked(&s.shrinkTimer, &s.shrinkGen)
 	s.idleMu.Unlock()
 }
 
@@ -171,11 +171,8 @@ func (s *edgeServer) scheduleMemoryShrink() {
 		s.idleMu.Unlock()
 		return
 	}
-	s.shrinkGen++
+	stopGenTimerLocked(&s.shrinkTimer, &s.shrinkGen)
 	gen := s.shrinkGen
-	if s.shrinkTimer != nil {
-		s.shrinkTimer.Stop()
-	}
 	s.shrinkTimer = time.AfterFunc(delay, func() {
 		s.idleMu.Lock()
 		if s.shrinkGen != gen || s.closing.Load() {
@@ -202,23 +199,22 @@ func (s *edgeServer) onWorkloadDrained() {
 	}
 }
 
+func (s *edgeServer) armIdleTimerLocked(timeout time.Duration) {
+	stopGenTimerLocked(&s.idleTimer, &s.idleGen)
+	gen := s.idleGen
+	s.idleTimer = time.AfterFunc(timeout, func() {
+		s.onIdleTimerFired(gen)
+	})
+}
+
 func (s *edgeServer) scheduleIdleCheck() {
 	if s.cfg.IdleTimeout <= 0 || s.cfg.OnIdleExit == nil {
 		return
 	}
 	s.idleMu.Lock()
-	if s.closing.Load() {
-		s.idleMu.Unlock()
-		return
+	if !s.closing.Load() {
+		s.armIdleTimerLocked(s.cfg.IdleTimeout)
 	}
-	s.idleGen++
-	gen := s.idleGen
-	if s.idleTimer != nil {
-		s.idleTimer.Stop()
-	}
-	s.idleTimer = time.AfterFunc(s.cfg.IdleTimeout, func() {
-		s.onIdleTimerFired(gen)
-	})
 	s.idleMu.Unlock()
 }
 
@@ -232,21 +228,17 @@ func (s *edgeServer) onIdleTimerFired(gen uint64) {
 	timeout := s.cfg.IdleTimeout
 	s.idleMu.Unlock()
 
-	if s.hasActiveWorkloads() {
-		s.idleMu.Lock()
-		if !s.closing.Load() && s.idleGen == gen && s.attachedClients.Load() == 0 && timeout > 0 {
-			s.idleGen++
-			nextGen := s.idleGen
-			s.idleTimer = time.AfterFunc(timeout, func() {
-				s.onIdleTimerFired(nextGen)
-			})
-		}
-		s.idleMu.Unlock()
-		return
-	}
+	busy := s.hasActiveWorkloads()
 
 	s.idleMu.Lock()
 	if s.idleGen != gen || s.closing.Load() || s.attachedClients.Load() > 0 {
+		s.idleMu.Unlock()
+		return
+	}
+	if busy {
+		if timeout > 0 {
+			s.armIdleTimerLocked(timeout)
+		}
 		s.idleMu.Unlock()
 		return
 	}

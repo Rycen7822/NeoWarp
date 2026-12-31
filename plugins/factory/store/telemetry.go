@@ -419,23 +419,18 @@ func initTelemetrySchema(ctx context.Context, conn *sql.Conn) error {
 }
 
 func buildTelemetryURI(absPath string, readOnly bool, busyMs int, mmapSize int64) string {
-	pragmas := []string{
+	pragmas := make([]string, 0, 6)
+	if readOnly {
+		pragmas = append(pragmas, "query_only(ON)", fmt.Sprintf("cache_size(%d)", DefaultTelemetryReaderCacheSizeKiB))
+	} else {
+		pragmas = append(pragmas, fmt.Sprintf("cache_size(%d)", DefaultTelemetryWriterCacheSizeKiB), "synchronous(NORMAL)")
+	}
+	pragmas = append(pragmas,
 		fmt.Sprintf("busy_timeout(%d)", busyMs),
 		"temp_store(MEMORY)",
 		"trusted_schema(OFF)",
 		fmt.Sprintf("mmap_size(%d)", mmapSize),
-	}
-	if readOnly {
-		pragmas = append([]string{
-			"query_only(ON)",
-			fmt.Sprintf("cache_size(%d)", DefaultTelemetryReaderCacheSizeKiB),
-		}, pragmas...)
-	} else {
-		pragmas = append([]string{
-			fmt.Sprintf("cache_size(%d)", DefaultTelemetryWriterCacheSizeKiB),
-			"synchronous(NORMAL)",
-		}, pragmas...)
-	}
+	)
 	return buildSQLiteURI(absPath, readOnly, pragmas...)
 }
 

@@ -1013,14 +1013,11 @@ func (st *PanelState) TrimIdleDiffs() {
 	if st == nil {
 		return
 	}
-	for _, c := range st.worktree.cards {
-		if c != nil && c.diffState != nil && (c.expanded == nil || !c.expanded.Peek()) {
-			c.diffState = nil
-		}
-	}
-	for _, c := range st.toolEdits.cards {
-		if c != nil && c.diffState != nil && (c.expanded == nil || !c.expanded.Peek()) {
-			c.diffState = nil
+	for _, cards := range [2][]*reviewCard{st.worktree.cards, st.toolEdits.cards} {
+		for _, c := range cards {
+			if c != nil && c.diffState != nil && (c.expanded == nil || !c.expanded.Peek()) {
+				c.diffState = nil
+			}
 		}
 	}
 }

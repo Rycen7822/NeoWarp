@@ -934,17 +934,88 @@ func (s *Supervisor) scheduleAutoRestartLocked(w *managedWorker) {
 	})
 }
 
-func (s *Supervisor) workerHasLeases(specHash string, w *managedWorker, runGen uint64) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Supervisor) workerHasLeasesLocked(specHash string, w *managedWorker, runGen uint64) bool {
 	return !s.closed && s.workers[specHash] == w && w.runGen == runGen && len(w.leases) > 0
 }
 
-func drainFeedTimer(t *time.Timer) {
-	if !t.Stop() {
+func (s *Supervisor) workerHasLeases(specHash string, w *managedWorker, runGen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workerHasLeasesLocked(specHash, w, runGen)
+}
+
+func (s *Supervisor) handleRPCWorkerDone(specHash string, w *managedWorker, rpc *stdioRPCWorker, runGen uint64) {
+	s.mu.Lock()
+	shouldBroadcast := false
+	errMsg := ""
+	if cur, ok := s.workers[specHash]; ok && cur == w && w.runGen == runGen && w.rpc == rpc {
+		w.runGen++
+		clearGraceTimerLocked(w)
+		w.rpc = nil
+		w.cancelPoll = nil
+		if w.state != StateStopped {
+			w.state = StateError
+			w.lastErr = rpc.ExitReason()
+			errMsg = w.lastErr
+			shouldBroadcast = true
+			s.scheduleAutoRestartLocked(w)
+		}
+		s.pruneWorkerIfOrphanedLocked(specHash)
+	}
+	s.mu.Unlock()
+	if shouldBroadcast {
+		s.broadcastState(specHash, StateError, errMsg, nil)
+	}
+}
+
+func (s *Supervisor) runWorkerPollLoop(
+	ctx context.Context,
+	specHash string,
+	w *managedWorker,
+	runGen uint64,
+	interval time.Duration,
+	rpc *stdioRPCWorker,
+	onWake func(),
+	onTick func() bool,
+) {
+	var rpcDone <-chan struct{}
+	if rpc != nil {
+		rpcDone = rpc.Done()
+	}
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	timerC := timer.C
+	parked := false
+
+	for {
+		if !parked && !s.workerHasLeases(specHash, w, runGen) {
+			timer.Stop()
+			timerC = nil
+			parked = true
+		}
 		select {
-		case <-t.C:
-		default:
+		case <-ctx.Done():
+			if rpc != nil {
+				rpc.Close()
+			}
+			return
+		case <-rpcDone:
+			s.handleRPCWorkerDone(specHash, w, rpc, runGen)
+			return
+		case <-w.wakeCh:
+			if parked && s.workerHasLeases(specHash, w, runGen) {
+				if onWake != nil {
+					onWake()
+				}
+				timer.Reset(interval)
+				timerC = timer.C
+				parked = false
+			}
+		case <-timerC:
+			if !onTick() {
+				return
+			}
+			timer.Reset(interval)
 		}
 	}
 }
@@ -957,33 +1028,17 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 
 	if spec.Mode == bothome.FeedModePull {
 		s.runPullTick(ctx, specHash, spec, w, runGen)
-		timer := time.NewTimer(interval)
-		defer timer.Stop()
-		for {
-			if !s.workerHasLeases(specHash, w, runGen) {
-				drainFeedTimer(timer)
-				select {
-				case <-ctx.Done():
-					return
-				case <-w.wakeCh:
-					if s.workerHasLeases(specHash, w, runGen) {
-						s.runPullTick(ctx, specHash, spec, w, runGen)
-						timer.Reset(interval)
-					}
-				}
-				continue
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-w.wakeCh:
-			case <-timer.C:
+		s.runWorkerPollLoop(
+			ctx, specHash, w, runGen, interval, nil,
+			func() { s.runPullTick(ctx, specHash, spec, w, runGen) },
+			func() bool {
 				if s.workerHasLeases(specHash, w, runGen) {
 					s.runPullTick(ctx, specHash, spec, w, runGen)
 				}
-				timer.Reset(interval)
-			}
-		}
+				return true
+			},
+		)
+		return
 	}
 
 	rpc, err := startStdioRPCWorker(ctx, spec, s.isWSLRunning, func(frame workerFrame) {
@@ -1052,73 +1107,22 @@ func (s *Supervisor) runWorkerLoop(ctx context.Context, specHash string, spec bo
 		}
 	}
 
-	handleRPCDone := func() {
+	s.runWorkerPollLoop(ctx, specHash, w, runGen, interval, rpc, nil, func() bool {
 		s.mu.Lock()
-		shouldBroadcast := false
-		errMsg := ""
-		if cur, ok := s.workers[specHash]; ok && cur == w && w.runGen == runGen && w.rpc == rpc {
-			w.runGen++
-			clearGraceTimerLocked(w)
-			w.rpc = nil
-			w.cancelPoll = nil
-			if w.state != StateStopped {
-				w.state = StateError
-				w.lastErr = rpc.ExitReason()
-				errMsg = w.lastErr
-				shouldBroadcast = true
-				s.scheduleAutoRestartLocked(w)
-			}
-			s.pruneWorkerIfOrphanedLocked(specHash)
-		}
+		hasLeases := s.workerHasLeasesLocked(specHash, w, runGen)
+		seq := w.lastSeq
 		s.mu.Unlock()
-		if shouldBroadcast {
-			s.broadcastState(specHash, StateError, errMsg, nil)
+		if !hasLeases {
+			return true
 		}
-	}
-
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
-	for {
-		if !s.workerHasLeases(specHash, w, runGen) {
-			drainFeedTimer(timer)
-			select {
-			case <-ctx.Done():
-				rpc.Close()
-				return
-			case <-rpc.Done():
-				handleRPCDone()
-				return
-			case <-w.wakeCh:
-				if s.workerHasLeases(specHash, w, runGen) {
-					timer.Reset(interval)
-				}
-			}
-			continue
-		}
-		select {
-		case <-ctx.Done():
+		if frame, perr := rpc.Poll(ctx, seq); perr == nil {
+			s.onWorkerFrameForRun(specHash, runGen, frame)
+		} else if s.recordPollError(ctx, specHash, w, rpc, runGen, perr) {
 			rpc.Close()
-			return
-		case <-rpc.Done():
-			handleRPCDone()
-			return
-		case <-w.wakeCh:
-		case <-timer.C:
-			s.mu.Lock()
-			hasLeases := !s.closed && s.workers[specHash] == w && w.runGen == runGen && len(w.leases) > 0
-			seq := w.lastSeq
-			s.mu.Unlock()
-			if hasLeases {
-				if frame, perr := rpc.Poll(ctx, seq); perr == nil {
-					s.onWorkerFrameForRun(specHash, runGen, frame)
-				} else if s.recordPollError(ctx, specHash, w, rpc, runGen, perr) {
-					rpc.Close()
-					return
-				}
-			}
-			timer.Reset(interval)
+			return false
 		}
-	}
+		return true
+	})
 }
 
 func (s *Supervisor) recordPollError(

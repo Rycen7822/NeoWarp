@@ -99,8 +99,8 @@ func NewWatcher(cfg WatchConfig) (*Watcher, error) {
 		} else {
 			cfg.MaxReconciliationInterval = max(DefaultMaxReconciliationInterval, cfg.ReconciliationInterval)
 		}
-	} else if cfg.MaxReconciliationInterval < cfg.ReconciliationInterval {
-		cfg.MaxReconciliationInterval = cfg.ReconciliationInterval
+	} else {
+		cfg.MaxReconciliationInterval = max(cfg.MaxReconciliationInterval, cfg.ReconciliationInterval)
 	}
 	if cfg.MaxLineBytes <= 0 {
 		cfg.MaxLineBytes = sessions.MaxTranscriptRecordBytes
@@ -390,27 +390,9 @@ func (w *Watcher) runLoop(ctx context.Context) {
 		defer reconcileTimer.Stop()
 	}
 
-	drainTimer := func(t *time.Timer) {
-		if !t.Stop() {
-			select {
-			case <-t.C:
-			default:
-			}
-		}
-	}
-
-	resetReconcile := func(d time.Duration) {
-		if reconcileTimer == nil {
-			return
-		}
-		reconcileDelay = d
-		drainTimer(reconcileTimer)
-		reconcileTimer.Reset(d)
-	}
-
 	stopDebounce := func() {
 		if debounceTimer != nil {
-			drainTimer(debounceTimer)
+			debounceTimer.Stop()
 			debounceTimer = nil
 			debounceC = nil
 		}
@@ -423,20 +405,12 @@ func (w *Watcher) runLoop(ctx context.Context) {
 		if firstEventAt.IsZero() {
 			firstEventAt = now
 		}
-		remainingMax := w.cfg.MaxWait - now.Sub(firstEventAt)
-		if remainingMax < 0 {
-			remainingMax = 0
-		}
-		delay := w.cfg.Debounce
-		if remainingMax < delay {
-			delay = remainingMax
-		}
+		delay := min(w.cfg.Debounce, max(w.cfg.MaxWait-now.Sub(firstEventAt), 0))
 		if debounceTimer == nil {
 			debounceTimer = time.NewTimer(delay)
 			debounceC = debounceTimer.C
 			return
 		}
-		drainTimer(debounceTimer)
 		debounceTimer.Reset(delay)
 	}
 
@@ -456,18 +430,15 @@ func (w *Watcher) runLoop(ctx context.Context) {
 			armDebounce()
 		case <-debounceC:
 			stopDebounce()
-			if changed, _ := w.drainNow(ctx); changed {
-				resetReconcile(w.cfg.ReconciliationInterval)
+			if changed, _ := w.drainNow(ctx); changed && reconcileTimer != nil {
+				reconcileDelay = w.cfg.ReconciliationInterval
+				reconcileTimer.Reset(reconcileDelay)
 			}
 		case <-reconcileC:
 			if changed, _ := w.drainNow(ctx); changed {
 				reconcileDelay = w.cfg.ReconciliationInterval
 			} else {
-				next := reconcileDelay * 2
-				if next > w.cfg.MaxReconciliationInterval {
-					next = w.cfg.MaxReconciliationInterval
-				}
-				reconcileDelay = next
+				reconcileDelay = min(reconcileDelay*2, w.cfg.MaxReconciliationInterval)
 			}
 			reconcileTimer.Reset(reconcileDelay)
 		}

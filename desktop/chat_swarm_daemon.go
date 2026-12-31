@@ -30,17 +30,9 @@ var paneSwarmDiscoverBackoff = [...]time.Duration{
 }
 
 func paneSwarmDiscoverDelay(step int) (time.Duration, int) {
-	if step < 0 {
-		step = 0
-	}
-	if step >= len(paneSwarmDiscoverBackoff) {
-		step = len(paneSwarmDiscoverBackoff) - 1
-	}
-	next := step + 1
-	if next >= len(paneSwarmDiscoverBackoff) {
-		next = len(paneSwarmDiscoverBackoff) - 1
-	}
-	return paneSwarmDiscoverBackoff[step], next
+	last := len(paneSwarmDiscoverBackoff) - 1
+	step = min(max(step, 0), last)
+	return paneSwarmDiscoverBackoff[step], min(step+1, last)
 }
 
 type paneSwarmEntry struct {
@@ -964,30 +956,19 @@ func (sh *Shell) onTerminalCommandSubmitted(paneID, cmd, cwd string) {
 		if sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
 			return
 		}
-		delay, step := paneSwarmDiscoverDelay(0)
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		for {
-			select {
-			case <-dctx.Done():
-				return
-			case <-nudgeCh:
-				delay, step = paneSwarmDiscoverDelay(0)
-				timer.Stop()
-				timer.Reset(delay)
-			case <-timer.C:
-				if sh.isWindowPollingSuppressed() {
-					delay, step = paneSwarmDiscoverDelay(step)
-					timer.Reset(delay)
-					continue
-				}
-				if sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
-					return
-				}
-				delay, step = paneSwarmDiscoverDelay(step)
-				timer.Reset(delay)
+		var step int
+		runPollLoop(dctx, nudgeCh, func() time.Duration {
+			var delay time.Duration
+			delay, step = paneSwarmDiscoverDelay(0)
+			return delay
+		}, func() (time.Duration, bool) {
+			if !sh.isWindowPollingSuppressed() && sh.probeAndAttachPaneSwarm(dctx, pid, cwd, true) {
+				return 0, false
 			}
-		}
+			var delay time.Duration
+			delay, step = paneSwarmDiscoverDelay(step)
+			return delay, true
+		})
 	}()
 }
 

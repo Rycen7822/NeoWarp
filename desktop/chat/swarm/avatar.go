@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"cmp"
 	"image"
 	"math"
 	"runtime"
@@ -145,35 +146,26 @@ const (
 )
 
 var (
-	avatarShapeIndex = func() map[bloub.ShapeID]int {
-		m := make(map[bloub.ShapeID]int, len(bloub.AllShapeIDs))
-		for i, id := range bloub.AllShapeIDs {
-			m[id] = i
-		}
-		return m
-	}()
-	avatarColorIndex = func() map[bloub.ColorID]int {
-		m := make(map[bloub.ColorID]int, len(bloub.AllColors))
-		for i, c := range bloub.AllColors {
-			m[c.ID] = i
-		}
-		return m
-	}()
-	avatarColorFamilyByIdx = func() []int {
-		out := make([]int, len(bloub.AllColors))
-		for i, c := range bloub.AllColors {
-			out[i] = colorPerceptualFamily(c.ID)
-		}
-		return out
-	}()
-	avatarShapeFamilyByIdx = func() []int {
-		out := make([]int, len(bloub.AllShapeIDs))
-		for i, id := range bloub.AllShapeIDs {
-			out[i] = shapePerceptualFamily(id)
-		}
-		return out
-	}()
+	avatarShapeIndex       map[bloub.ShapeID]int
+	avatarColorIndex       map[bloub.ColorID]int
+	avatarShapeFamilyByIdx []int
+	avatarColorFamilyByIdx []int
 )
+
+func init() {
+	avatarShapeIndex = make(map[bloub.ShapeID]int, len(bloub.AllShapeIDs))
+	avatarShapeFamilyByIdx = make([]int, len(bloub.AllShapeIDs))
+	for i, id := range bloub.AllShapeIDs {
+		avatarShapeIndex[id] = i
+		avatarShapeFamilyByIdx[i] = shapePerceptualFamily(id)
+	}
+	avatarColorIndex = make(map[bloub.ColorID]int, len(bloub.AllColors))
+	avatarColorFamilyByIdx = make([]int, len(bloub.AllColors))
+	for i, c := range bloub.AllColors {
+		avatarColorIndex[c.ID] = i
+		avatarColorFamilyByIdx[i] = colorPerceptualFamily(c.ID)
+	}
+}
 
 func colorPerceptualFamily(id bloub.ColorID) int {
 	switch id {
@@ -231,22 +223,8 @@ func newDiversityTracker() diversityTracker {
 	}
 }
 
-func (d diversityTracker) clone() diversityTracker {
-	out := d
-	out.pairCount = slices.Clone(d.pairCount)
-	out.colorCount = slices.Clone(d.colorCount)
-	out.shapeCount = slices.Clone(d.shapeCount)
-	return out
-}
-
-func (d *diversityTracker) record(shape bloub.ShapeID, color bloub.ColorID) {
-	si, okS := avatarShapeIndex[shape]
-	ci, okC := avatarColorIndex[color]
-	if !okS || !okC {
-		return
-	}
-	nColors := len(bloub.AllColors)
-	d.pairCount[si*nColors+ci]++
+func (d *diversityTracker) recordIdx(si, ci int) {
+	d.pairCount[si*len(bloub.AllColors)+ci]++
 	d.colorCount[ci]++
 	cf := avatarColorFamilyByIdx[ci]
 	d.colorFamCount[cf]++
@@ -255,6 +233,14 @@ func (d *diversityTracker) record(shape bloub.ShapeID, color bloub.ColorID) {
 	d.shapeFamCount[sf]++
 	d.prevColorFam = cf
 	d.prevShapeFam = sf
+}
+
+func (d *diversityTracker) record(shape bloub.ShapeID, color bloub.ColorID) {
+	si, okS := avatarShapeIndex[shape]
+	ci, okC := avatarColorIndex[color]
+	if okS && okC {
+		d.recordIdx(si, ci)
+	}
 }
 
 type diversityRank struct {
@@ -268,25 +254,15 @@ type diversityRank struct {
 }
 
 func diversityRankLess(a, b diversityRank) bool {
-	if a.pairCount != b.pairCount {
-		return a.pairCount < b.pairCount
-	}
-	if a.colorCount != b.colorCount {
-		return a.colorCount < b.colorCount
-	}
-	if a.shapeCount != b.shapeCount {
-		return a.shapeCount < b.shapeCount
-	}
-	if a.colorFamCount != b.colorFamCount {
-		return a.colorFamCount < b.colorFamCount
-	}
-	if a.shapeFamCount != b.shapeFamCount {
-		return a.shapeFamCount < b.shapeFamCount
-	}
-	if a.adjacentPen != b.adjacentPen {
-		return a.adjacentPen < b.adjacentPen
-	}
-	return a.tie < b.tie
+	return cmp.Or(
+		cmp.Compare(a.pairCount, b.pairCount),
+		cmp.Compare(a.colorCount, b.colorCount),
+		cmp.Compare(a.shapeCount, b.shapeCount),
+		cmp.Compare(a.colorFamCount, b.colorFamCount),
+		cmp.Compare(a.shapeFamCount, b.shapeFamCount),
+		cmp.Compare(a.adjacentPen, b.adjacentPen),
+		cmp.Compare(a.tie, b.tie),
+	) < 0
 }
 
 func pickDiverseIdentity(d *diversityTracker, batchSeed uint64, key string) (bloub.ShapeID, bloub.ColorID) {
@@ -296,13 +272,13 @@ func pickDiverseIdentity(d *diversityTracker, batchSeed uint64, key string) (blo
 	bestS, bestC := 0, 0
 	hasBest := false
 	var bestRank diversityRank
-	for si := 0; si < nShapes; si++ {
+	for si := range nShapes {
 		sf := avatarShapeFamilyByIdx[si]
 		sAdj := 0
 		if sf == d.prevShapeFam {
 			sAdj = 1
 		}
-		for ci := 0; ci < nColors; ci++ {
+		for ci := range nColors {
 			cf := avatarColorFamilyByIdx[ci]
 			adj := sAdj
 			if cf == d.prevColorFam {
@@ -324,9 +300,8 @@ func pickDiverseIdentity(d *diversityTracker, batchSeed uint64, key string) (blo
 			}
 		}
 	}
-	sh, col := bloub.AllShapeIDs[bestS], bloub.AllColors[bestC].ID
-	d.record(sh, col)
-	return sh, col
+	d.recordIdx(bestS, bestC)
+	return bloub.AllShapeIDs[bestS], bloub.AllColors[bestC].ID
 }
 
 func swarmSeedKey(snap swarmcore.Snapshot) string {
@@ -354,13 +329,7 @@ func compareRosterAssignMember(a, b rosterAssignMember) int {
 		}
 		return 1
 	}
-	if a.spawnIndex != b.spawnIndex {
-		if a.spawnIndex < b.spawnIndex {
-			return -1
-		}
-		return 1
-	}
-	return strings.Compare(a.key, b.key)
+	return cmp.Or(cmp.Compare(a.spawnIndex, b.spawnIndex), strings.Compare(a.key, b.key))
 }
 
 type avatarActor struct {
@@ -575,18 +544,18 @@ func (c *avatarCache) syncRosterIdentities(snap swarmcore.Snapshot) {
 	slices.SortFunc(retired, compareRosterAssignMember)
 
 	batchSeed := hashMemberName64(swarmKey)
-	liveTracker := newDiversityTracker()
-	assignCohort := func(cohort []rosterAssignMember, tr *diversityTracker) {
+	tracker := newDiversityTracker()
+	assignCohort := func(cohort []rosterAssignMember) {
 		unassigned := make([]rosterAssignMember, 0, len(cohort))
 		for _, m := range cohort {
 			if prev, ok := c.identities[m.key]; ok && prev.swarmKey == swarmKey {
-				tr.record(prev.shape, prev.color)
+				tracker.record(prev.shape, prev.color)
 				continue
 			}
 			unassigned = append(unassigned, m)
 		}
 		for _, m := range unassigned {
-			sh, col := pickDiverseIdentity(tr, batchSeed, m.key)
+			sh, col := pickDiverseIdentity(&tracker, batchSeed, m.key)
 			c.identities[m.key] = avatarIdentity{swarmKey: swarmKey, shape: sh, color: col}
 			if act := c.actors[m.key]; act != nil && (act.shape != sh || act.color != col) {
 				c.invalidateMemberLocked(m.key)
@@ -594,9 +563,8 @@ func (c *avatarCache) syncRosterIdentities(snap swarmcore.Snapshot) {
 		}
 	}
 
-	assignCohort(live, &liveTracker)
-	allTracker := liveTracker.clone()
-	assignCohort(retired, &allTracker)
+	assignCohort(live)
+	assignCohort(retired)
 
 	c.lastSwarmKey = swarmKey
 	c.lastRosterRev = snap.Revision
@@ -723,32 +691,20 @@ func frameEyesSignature(eyes []bloub.RenderedEye, cssSize float32) uint64 {
 }
 
 func avatarBodyMatrix(cx, cy, drawSize float32, tf bloub.Transform) (ui.Matrix, bool) {
-	if tf.ScaleX <= 1e-6 || tf.ScaleY <= 1e-6 {
+	if tf.ScaleX <= 1e-6 || tf.ScaleY <= 1e-6 ||
+		(math.Abs(tf.X) < 1e-4 && math.Abs(tf.Y) < 1e-4 &&
+			math.Abs(tf.ScaleX-1) < 1e-4 && math.Abs(tf.ScaleY-1) < 1e-4 &&
+			math.Abs(tf.Roll) < 1e-4) {
 		return ui.Identity, false
 	}
-	if math.Abs(tf.X) < 1e-4 && math.Abs(tf.Y) < 1e-4 &&
-		math.Abs(tf.ScaleX-1) < 1e-4 && math.Abs(tf.ScaleY-1) < 1e-4 &&
-		math.Abs(tf.Roll) < 1e-4 {
-		return ui.Identity, false
-	}
-	cosR := float32(math.Cos(tf.Roll))
-	sinR := float32(math.Sin(tf.Roll))
-	sx := float32(tf.ScaleX)
-	sy := float32(tf.ScaleY)
-	a := cosR * sx
-	b := sinR * sx
-	c := -sinR * sy
-	d := cosR * sy
+	cosR, sinR := float32(math.Cos(tf.Roll)), float32(math.Sin(tf.Roll))
+	sx, sy := float32(tf.ScaleX), float32(tf.ScaleY)
+	a, b, c, d := cosR*sx, sinR*sx, -sinR*sy, cosR*sy
 	unit := drawSize / float32(bloub.ViewExtent)
-	tx := float32(tf.X) * unit
-	ty := float32(tf.Y) * unit
 	return ui.Matrix{
-		A: a,
-		B: b,
-		C: c,
-		D: d,
-		X: cx - a*cx - c*cy + tx,
-		Y: cy - b*cx - d*cy + ty,
+		A: a, B: b, C: c, D: d,
+		X: cx - a*cx - c*cy + float32(tf.X)*unit,
+		Y: cy - b*cx - d*cy + float32(tf.Y)*unit,
 	}, true
 }
 

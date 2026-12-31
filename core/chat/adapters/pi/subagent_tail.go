@@ -102,25 +102,11 @@ func (t *piSubagentTailer) pollBounds() (base, maxDelay time.Duration) {
 	maxDelay = t.maxPollEvery
 	if maxDelay <= 0 {
 		if base < piSubagentPollInterval {
-			maxDelay = base
-		} else {
-			maxDelay = max(piSubagentMaxPollInterval, base)
+			return base, base
 		}
-	} else if maxDelay < base {
-		maxDelay = base
+		return base, max(piSubagentMaxPollInterval, base)
 	}
-	return base, maxDelay
-}
-
-func nextPiPollBackoff(cur, base, maxDelay time.Duration) time.Duration {
-	if cur <= 0 {
-		return base
-	}
-	next := cur * 2
-	if next > maxDelay {
-		return maxDelay
-	}
-	return next
+	return base, max(maxDelay, base)
 }
 
 func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile string) {
@@ -141,18 +127,22 @@ func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile 
 	var lastSize int64 = -1
 	var lastMod time.Time
 
-	step := func(elapsed time.Duration) (keepGoing bool, progressed bool) {
+	curDelay := base
+	advance := func(elapsed time.Duration) bool {
 		if resolvedPath == "" {
 			resolvedPath = t.resolveSessionPath(agentID, rawSessionFile)
 		}
 		if resolvedPath == "" {
 			idleElapsed += elapsed
-			return idleElapsed < missingDuration, false
+			if idleElapsed >= missingDuration {
+				return false
+			}
+			curDelay = min(curDelay*2, maxDelay)
+			return true
 		}
 		info, err := os.Stat(resolvedPath)
-		if err == nil && info.Size() == lastSize && info.ModTime().Equal(lastMod) && info.Size() == state.tailer.Offset {
-			progressed = false
-		} else {
+		var progressed bool
+		if err != nil || info.Size() != lastSize || !info.ModTime().Equal(lastMod) || info.Size() != state.tailer.Offset {
 			progressed = t.readNewLines(resolvedPath, state)
 			if err == nil {
 				lastSize = info.Size()
@@ -161,21 +151,16 @@ func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile 
 		}
 		if progressed {
 			idleElapsed = 0
+			curDelay = base
 		} else {
 			idleElapsed += elapsed
+			curDelay = min(curDelay*2, maxDelay)
 		}
-		return idleElapsed < idleDuration, progressed
+		return idleElapsed < idleDuration
 	}
 
-	curDelay := base
-	keep, prog := step(base)
-	if !keep {
+	if !advance(base) {
 		return
-	}
-	if prog {
-		curDelay = base
-	} else {
-		curDelay = nextPiPollBackoff(curDelay, base, maxDelay)
 	}
 	timer := time.NewTimer(curDelay)
 	defer timer.Stop()
@@ -185,14 +170,8 @@ func (t *piSubagentTailer) runTail(ctx context.Context, agentID, rawSessionFile 
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			keep, prog = step(curDelay)
-			if !keep {
+			if !advance(curDelay) {
 				return
-			}
-			if prog {
-				curDelay = base
-			} else {
-				curDelay = nextPiPollBackoff(curDelay, base, maxDelay)
 			}
 			timer.Reset(curDelay)
 		}

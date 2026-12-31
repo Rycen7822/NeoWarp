@@ -239,19 +239,11 @@ func bilerpGrid(g []float32, idx00, idx01 int, w00, w10, w01, w11 float64) float
 }
 
 func (f *sdfField) sampleDistUV(u, v, px, py float64) float64 {
-	maxIdx := float64(f.size - 1)
-	if u <= 0 || u >= maxIdx || v <= 0 || v >= maxIdx {
+	idx00, idx01, w00, w10, w01, w11, ok := f.bilerpUV(u, v)
+	if !ok {
 		return math.Sqrt(px*px+py*py) - (f.extent - sdfExtraExtent)
 	}
-	i0, j0 := int(u), int(v)
-	fx, fy := u-float64(i0), v-float64(j0)
-	idx00 := j0*f.size + i0
-	idx01 := idx00 + f.size
-	omx, omy := 1.0-fx, 1.0-fy
-	g := f.dist
-	_ = g[idx01+1]
-	return omx*omy*float64(g[idx00]) + fx*omy*float64(g[idx00+1]) +
-		omx*fy*float64(g[idx01]) + fx*fy*float64(g[idx01+1])
+	return bilerpGrid(f.dist, idx00, idx01, w00, w10, w01, w11)
 }
 
 func (f *sdfField) gradUV(u, v, px, py float64) (gx, gy float64) {
@@ -400,17 +392,85 @@ type preEye struct {
 	inMinY, inMaxY float64
 }
 
+type matrixRenderGeom struct {
+	sx, sy       float64
+	invSX, invSY float64
+	cosR, sinR   float64
+	pixel        float64
+	localPixel   float64
+	pitch        float64
+	invPitch     float64
+	sampling     float64
+	diodeW       float64
+	inv2DiodeW   float64
+	halfW, halfH float64
+	reach        float64
+	minIX, maxIX int
+	minIY, maxIY int
+	minDim       int
+	stepPX       float64
+	stepPY       float64
+	stepFX       float64
+	stepFY       float64
+}
+
+func newMatrixRenderGeom(w, h int, shape *Shape, tf Transform, cssSize float64) (matrixRenderGeom, bool) {
+	sx := tf.ScaleX * matrixBodyScale
+	sy := tf.ScaleY * matrixBodyScale
+	if sx <= 1e-6 || sy <= 1e-6 {
+		return matrixRenderGeom{}, false
+	}
+	cosR := math.Cos(tf.Roll)
+	sinR := math.Sin(tf.Roll)
+	invSX := 1.0 / sx
+	invSY := 1.0 / sy
+	minDim := min(w, h)
+	pixel := ViewExtent / float64(minDim)
+	localPixel := pixel / min(sx, sy)
+	pitch := matrixGridPitch(cssSize)
+	invPitch := 1.0 / pitch
+	diodeW := diodeAA * localPixel * invPitch
+	halfW := float64(w) * 0.5
+	halfH := float64(h) * 0.5
+	reach := shape.MaxRadius + outlinePadding + EdgeMarginPixels*localPixel
+	extX := math.Abs(cosR)*sx*reach + math.Abs(sinR)*sy*reach
+	extY := math.Abs(sinR)*sx*reach + math.Abs(cosR)*sy*reach
+	minIX := max(0, int(math.Floor((tf.X-extX)/pixel+halfW)))
+	maxIX := min(w-1, int(math.Ceil((tf.X+extX)/pixel+halfW)))
+	minIY := max(0, int(math.Floor((tf.Y-extY)/pixel+halfH)))
+	maxIY := min(h-1, int(math.Ceil((tf.Y+extY)/pixel+halfH)))
+	if minIX > maxIX || minIY > maxIY {
+		return matrixRenderGeom{}, false
+	}
+	stepPX := cosR * pixel * invSX
+	stepPY := -sinR * pixel * invSY
+	return matrixRenderGeom{
+		sx: sx, sy: sy, invSX: invSX, invSY: invSY,
+		cosR: cosR, sinR: sinR,
+		pixel: pixel, localPixel: localPixel,
+		pitch: pitch, invPitch: invPitch,
+		sampling:   ease(pitch/localPixel, matrixMinPixels, matrixFullPixels),
+		diodeW:     diodeW,
+		inv2DiodeW: 0.5 / diodeW,
+		halfW:      halfW, halfH: halfH,
+		reach: reach,
+		minIX: minIX, maxIX: maxIX, minIY: minIY, maxIY: maxIY,
+		minDim: minDim,
+		stepPX: stepPX, stepPY: stepPY,
+		stepFX: stepPX * invPitch, stepFY: stepPY * invPitch,
+	}, true
+}
+
 func prepareMatrixEyes(
 	rawEyes []RenderedEye,
 	tf Transform,
-	sx, sy, cosR, sinR, pixel, localPixel, halfW, halfH float64,
-	minIX, maxIX, minIY, maxIY, minDim int,
+	g *matrixRenderGeom,
 	eyesBuf []preEye,
 	segBuf []eyeSeg,
 ) ([]preEye, []eyeSeg) {
-	eyeMargin := matrixEyePadding + localPixel
+	eyeMargin := matrixEyePadding + g.localPixel
 	eyeStride := 2
-	if minDim <= 96 {
+	if g.minDim <= 96 {
 		eyeStride = 5
 	}
 	eyes := eyesBuf[:0]
@@ -429,14 +489,14 @@ func prepareMatrixEyes(
 		l, r, t, b = l-eyeMargin, r+eyeMargin, t-eyeMargin, b+eyeMargin
 		cx, cy := (l+r)*0.5, (t+b)*0.5
 		hw, hh := (r-l)*0.5, (b-t)*0.5
-		wcx := cosR*sx*cx - sinR*sy*cy + tf.X
-		wcy := sinR*sx*cx + cosR*sy*cy + tf.Y
-		wex := math.Abs(cosR)*sx*hw + math.Abs(sinR)*sy*hh
-		wey := math.Abs(sinR)*sx*hw + math.Abs(cosR)*sy*hh
-		eMinIX := max(minIX, int(math.Floor((wcx-wex)/pixel+halfW)))
-		eMaxIX := min(maxIX, int(math.Ceil((wcx+wex)/pixel+halfW)))
-		eMinIY := max(minIY, int(math.Floor((wcy-wey)/pixel+halfH)))
-		eMaxIY := min(maxIY, int(math.Ceil((wcy+wey)/pixel+halfH)))
+		wcx := g.cosR*g.sx*cx - g.sinR*g.sy*cy + tf.X
+		wcy := g.sinR*g.sx*cx + g.cosR*g.sy*cy + tf.Y
+		wex := math.Abs(g.cosR)*g.sx*hw + math.Abs(g.sinR)*g.sy*hh
+		wey := math.Abs(g.sinR)*g.sx*hw + math.Abs(g.cosR)*g.sy*hh
+		eMinIX := max(g.minIX, int(math.Floor((wcx-wex)/g.pixel+g.halfW)))
+		eMaxIX := min(g.maxIX, int(math.Ceil((wcx+wex)/g.pixel+g.halfW)))
+		eMinIY := max(g.minIY, int(math.Floor((wcy-wey)/g.pixel+g.halfH)))
+		eMaxIY := min(g.maxIY, int(math.Ceil((wcy+wey)/g.pixel+g.halfH)))
 		if eMinIX > eMaxIX || eMinIY > eMaxIY {
 			continue
 		}
@@ -480,7 +540,6 @@ type matrixChassisKey struct {
 }
 
 type matrixChassis struct {
-	w, h      int
 	pix       []byte
 	lastTouch atomic.Uint64
 }
@@ -500,6 +559,13 @@ func floatBitsNorm(v float64) uint64 {
 
 func isIdentityTransform(tf Transform) bool {
 	return tf.X == 0 && tf.Y == 0 && tf.ScaleX == 1 && tf.ScaleY == 1 && tf.Roll == 0
+}
+
+func chassisPool(ident bool) (map[matrixChassisKey]*matrixChassis, int) {
+	if ident {
+		return identityChassis, maxIdentityChassisEntries
+	}
+	return posedChassis, maxPosedChassisEntries
 }
 
 func makeChassisKey(shapeID ShapeID, w, h int, tf Transform, colorID ColorID, dark bool, cssSize, opacity float64) matrixChassisKey {
@@ -526,33 +592,33 @@ func touchChassis(ch *matrixChassis) {
 	}
 }
 
-func evictOldestChassisLocked(m map[matrixChassisKey]*matrixChassis) []byte {
+func evictOldestChassisLocked(m map[matrixChassisKey]*matrixChassis) {
 	var victim matrixChassisKey
 	var oldest uint64 = math.MaxUint64
 	found := false
 	for k, v := range m {
-		ts := v.lastTouch.Load()
-		if !found || ts < oldest {
+		if ts := v.lastTouch.Load(); !found || ts < oldest {
 			oldest = ts
 			victim = k
 			found = true
 		}
 	}
-	if !found {
-		return nil
+	if found {
+		delete(m, victim)
 	}
-	pix := m[victim].pix
-	delete(m, victim)
-	return pix
+}
+
+func clearPosedChassisLocked() {
+	clear(posedChassis)
+	lastPosedMiss = matrixChassisKey{}
+	hasPosedMiss = false
 }
 
 // ClearChassisCache releases all prebaked Matrix body chassis pixel buffers.
 func ClearChassisCache() {
 	chassisMu.Lock()
 	clear(identityChassis)
-	clear(posedChassis)
-	lastPosedMiss = matrixChassisKey{}
-	hasPosedMiss = false
+	clearPosedChassisLocked()
 	chassisMu.Unlock()
 }
 
@@ -563,9 +629,7 @@ func TrimChassisCache(keep int) {
 		return
 	}
 	chassisMu.Lock()
-	clear(posedChassis)
-	lastPosedMiss = matrixChassisKey{}
-	hasPosedMiss = false
+	clearPosedChassisLocked()
 	for len(identityChassis) > keep {
 		evictOldestChassisLocked(identityChassis)
 	}
@@ -574,25 +638,22 @@ func TrimChassisCache(keep int) {
 
 func lookupOrBakeChassis(
 	frame Frame,
+	g *matrixRenderGeom,
 	w, h int,
 	colorID ColorID,
 	dark bool,
 	cssSize, opacity float64,
+	panelColor [3]float64,
 ) (*matrixChassis, bool) {
 	if frame.Shape == nil || frame.Shape.ID == "" {
 		return nil, false
 	}
 	key := makeChassisKey(frame.Shape.ID, w, h, frame.Transform, colorID, dark, cssSize, opacity)
 	ident := isIdentityTransform(frame.Transform)
+	pool, limit := chassisPool(ident)
 
 	chassisMu.RLock()
-	var hit *matrixChassis
-	if ident {
-		hit = identityChassis[key]
-	} else {
-		hit = posedChassis[key]
-	}
-	if hit != nil {
+	if hit := pool[key]; hit != nil {
 		touchChassis(hit)
 		chassisMu.RUnlock()
 		return hit, true
@@ -616,16 +677,10 @@ func lookupOrBakeChassis(
 	}
 
 	pix := make([]byte, w*h*4)
-	renderMatrixChassis(pix, w*4, w, h, frame.Shape, frame.Transform, colorID, dark, cssSize, opacity)
-	built := &matrixChassis{w: w, h: h, pix: pix}
+	renderMatrixChassis(pix, w*4, g, frame.Shape, frame.Transform, opacity, panelColor)
+	built := &matrixChassis{pix: pix}
 
 	chassisMu.Lock()
-	pool := identityChassis
-	limit := maxIdentityChassisEntries
-	if !ident {
-		pool = posedChassis
-		limit = maxPosedChassisEntries
-	}
 	if existing := pool[key]; existing != nil {
 		touchChassis(existing)
 		chassisMu.Unlock()
@@ -654,53 +709,27 @@ func copyChassisPixels(dst *image.RGBA, ch *matrixChassis, w, h int) {
 
 func renderMatrixChassis(
 	dstPix []byte,
-	stride, w, h int,
+	stride int,
+	g *matrixRenderGeom,
 	shape *Shape,
 	tf Transform,
-	colorID ColorID,
-	dark bool,
-	cssSize, opacity float64,
+	opacity float64,
+	panelColor [3]float64,
 ) {
-	bodyRGB := ResolveColor(colorID, dark)
-	_, panelColor := matrixEmission(bodyRGB)
-
-	sx := tf.ScaleX * matrixBodyScale
-	sy := tf.ScaleY * matrixBodyScale
-	if sx <= 1e-6 || sy <= 1e-6 {
-		return
-	}
-	roll := tf.Roll
-	cosR := math.Cos(roll)
-	sinR := math.Sin(roll)
-	invSX := 1.0 / sx
-	invSY := 1.0 / sy
+	cosR, sinR := g.cosR, g.sinR
+	invSX, invSY := g.invSX, g.invSY
 	gradXX := cosR * invSX
 	gradXY := -sinR * invSY
 	gradYX := sinR * invSX
 	gradYY := cosR * invSY
 
-	pixel := ViewExtent / float64(min(w, h))
-	localPixel := pixel / min(sx, sy)
-	pitch := matrixGridPitch(cssSize)
-	invPitch := 1.0 / pitch
-	gridY := localPixel * invPitch
-	sampling := ease(pitch/localPixel, matrixMinPixels, matrixFullPixels)
+	pixel, localPixel := g.pixel, g.localPixel
+	pitch, invPitch := g.pitch, g.invPitch
+	sampling := g.sampling
+	halfW, halfH, reach := g.halfW, g.halfH, g.reach
+	minIX, maxIX, minIY, maxIY := g.minIX, g.maxIX, g.minIY, g.maxIY
 
 	sdf := shape.ensureSDF()
-
-	halfW := float64(w) * 0.5
-	halfH := float64(h) * 0.5
-	reach := shape.MaxRadius + outlinePadding + EdgeMarginPixels*localPixel
-	extX := math.Abs(cosR)*sx*reach + math.Abs(sinR)*sy*reach
-	extY := math.Abs(sinR)*sx*reach + math.Abs(cosR)*sy*reach
-
-	minIX := max(0, int(math.Floor((tf.X-extX)/pixel+halfW)))
-	maxIX := min(w-1, int(math.Ceil((tf.X+extX)/pixel+halfW)))
-	minIY := max(0, int(math.Floor((tf.Y-extY)/pixel+halfH)))
-	maxIY := min(h-1, int(math.Ceil((tf.Y+extY)/pixel+halfH)))
-	if minIX > maxIX || minIY > maxIY {
-		return
-	}
 
 	aaW := outlineAAWidth * localPixel
 	inv2AAW := 0.5 / aaW
@@ -727,22 +756,20 @@ func renderMatrixChassis(
 	sideG := graphG + bodySide*panelColor[1]
 	sideB := graphB + bodySide*panelColor[2]
 
-	diodeW := diodeAA * gridY
-	diodeLo := diodeRadius - diodeW
+	diodeLo := diodeRadius - g.diodeW
 	diodeLoSq := diodeLo * diodeLo
-	diodeOuter := diodeRadius + diodeW
+	diodeOuter := diodeRadius + g.diodeW
 	diodeOuterSq := diodeOuter * diodeOuter
-	inv2DiodeW := 0.5 / diodeW
+	inv2DiodeW := g.inv2DiodeW
 	inv2ShadowW := 0.5 / bodyShadowWidth
 	invBodyEdge := 1.0 / bodyEdgeFalloff
 	invBodyGlass := 1.0 / (bodyEdgeFalloff - bodyGlassInset)
-	reflBiasRoll := bodyReflBias + roll
+	reflBiasRoll := bodyReflBias + tf.Roll
 	hasSampling := sampling > 1e-4
 
-	stepPX := cosR * pixel * invSX
-	stepPY := -sinR * pixel * invSY
-	wx0 := (float64(minIX) + 0.5 - halfW) * pixel
-	dx0 := wx0 - tf.X
+	stepPX, stepPY := g.stepPX, g.stepPY
+	stepFX, stepFY := g.stepFX, g.stepFY
+	dx0 := (float64(minIX)+0.5-halfW)*pixel - tf.X
 	farOuterLimit := bodyThickness + max(bodyShadowWidth, aaW)
 	sdfDist := sdf.dist
 	sdfSize := sdf.size
@@ -752,14 +779,11 @@ func renderMatrixChassis(
 	shiftVOff := bodyThickness * sdfInvStep
 	stepU := stepPX * sdfInvStep
 	stepV := stepPY * sdfInvStep
-	stepFX := stepPX * invPitch
-	stepFY := stepPY * invPitch
 	stepRefl := reflX*stepPX + reflY*stepPY
 	fullOpacity := opacity >= 1.0-1e-6
 
 	for iy := minIY; iy <= maxIY; iy++ {
-		wy := (float64(iy) + 0.5 - halfH) * pixel
-		dy := wy - tf.Y
+		dy := (float64(iy)+0.5-halfH)*pixel - tf.Y
 		px := (cosR*dx0 + sinR*dy) * invSX
 		py := (-sinR*dx0 + cosR*dy) * invSY
 		u := (px + sdfExtent) * sdfInvStep
@@ -926,14 +950,11 @@ func renderMatrixChassis(
 				bb *= opacity
 			}
 			ba = clamp01(ba)
-			br = clamp(br, 0, ba)
-			bg = clamp(bg, 0, ba)
-			bb = clamp(bb, 0, ba)
 			off := rowOff + ix*4
 			pix := dstPix[off : off+4 : off+4]
-			pix[0] = toBytePremul(br)
-			pix[1] = toBytePremul(bg)
-			pix[2] = toBytePremul(bb)
+			pix[0] = toBytePremul(clamp(br, 0, ba))
+			pix[1] = toBytePremul(clamp(bg, 0, ba))
+			pix[2] = toBytePremul(clamp(bb, 0, ba))
 			pix[3] = toBytePremul(ba)
 		}
 	}
@@ -941,61 +962,30 @@ func renderMatrixChassis(
 
 func compositeMatrixEyes(
 	dst *image.RGBA,
-	w, h int,
+	w int,
+	g *matrixRenderGeom,
 	frame Frame,
-	colorID ColorID,
-	dark bool,
-	cssSize, opacity float64,
+	opacity float64,
+	ledColor [3]float64,
 ) {
 	if len(frame.Eyes) == 0 {
 		return
 	}
 	tf := frame.Transform
-	sx := tf.ScaleX * matrixBodyScale
-	sy := tf.ScaleY * matrixBodyScale
-	if sx <= 1e-6 || sy <= 1e-6 {
-		return
-	}
-	roll := tf.Roll
-	cosR := math.Cos(roll)
-	sinR := math.Sin(roll)
-	invSX := 1.0 / sx
-	invSY := 1.0 / sy
-
-	pixel := ViewExtent / float64(min(w, h))
-	localPixel := pixel / min(sx, sy)
-	pitch := matrixGridPitch(cssSize)
-	invPitch := 1.0 / pitch
-	gridY := localPixel * invPitch
-	sampling := ease(pitch/localPixel, matrixMinPixels, matrixFullPixels)
-	detail := ease(invPitch, matrixIconGrid, matrixFullGrid) * sampling
-
-	halfW := float64(w) * 0.5
-	halfH := float64(h) * 0.5
-	reach := frame.Shape.MaxRadius + outlinePadding + EdgeMarginPixels*localPixel
-	extX := math.Abs(cosR)*sx*reach + math.Abs(sinR)*sy*reach
-	extY := math.Abs(sinR)*sx*reach + math.Abs(cosR)*sy*reach
-
-	minIX := max(0, int(math.Floor((tf.X-extX)/pixel+halfW)))
-	maxIX := min(w-1, int(math.Ceil((tf.X+extX)/pixel+halfW)))
-	minIY := max(0, int(math.Floor((tf.Y-extY)/pixel+halfH)))
-	maxIY := min(h-1, int(math.Ceil((tf.Y+extY)/pixel+halfH)))
-	if minIX > maxIX || minIY > maxIY {
-		return
-	}
-
 	var eyesBuf [2]preEye
 	var segBuf [168]eyeSeg
-	eyes, eyeSegs := prepareMatrixEyes(
-		frame.Eyes, tf, sx, sy, cosR, sinR, pixel, localPixel, halfW, halfH,
-		minIX, maxIX, minIY, maxIY, min(w, h), eyesBuf[:0], segBuf[:0],
-	)
+	eyes, eyeSegs := prepareMatrixEyes(frame.Eyes, tf, g, eyesBuf[:0], segBuf[:0])
 	if len(eyes) == 0 {
 		return
 	}
 
-	bodyRGB := ResolveColor(colorID, dark)
-	ledColor, _ := matrixEmission(bodyRGB)
+	cosR, sinR := g.cosR, g.sinR
+	invSX, invSY := g.invSX, g.invSY
+	pixel, localPixel := g.pixel, g.localPixel
+	pitch, invPitch := g.pitch, g.invPitch
+	halfW, halfH, reach := g.halfW, g.halfH, g.reach
+	detail := ease(invPitch, matrixIconGrid, matrixFullGrid) * g.sampling
+
 	eyePeak := max(ledColor[0], max(ledColor[1], ledColor[2]))
 	eyeIconR := lerp(ledColor[0], eyePeak, eyeIconHighlight)
 	eyeIconG := lerp(ledColor[1], eyePeak, eyeIconHighlight)
@@ -1005,11 +995,10 @@ func compositeMatrixEyes(
 	invEyeNear := 1.0 / eyeNearRadius
 	invEyeBloom := 1.0 / eyeBloomRadius
 	eyeStrokeOff := (1.0 - detail) * eyeMinStrokePX * localPixel
-	diodeW := diodeAA * gridY
-	inv2DiodeW := 0.5 / diodeW
-	eyeLitLo := eyeLitRadius - diodeW
+	inv2DiodeW := g.inv2DiodeW
+	eyeLitLo := eyeLitRadius - g.diodeW
 	eyeLitLoSq := eyeLitLo * eyeLitLo
-	eyeLitHi := eyeLitRadius + diodeW
+	eyeLitHi := eyeLitRadius + g.diodeW
 	eyeLitHiSq := eyeLitHi * eyeLitHi
 	hasDetail := detail > 1e-4
 	pitchDetail := pitch * detail
@@ -1020,10 +1009,8 @@ func compositeMatrixEyes(
 	}
 	haloReachSq := haloReach * haloReach
 
-	stepPX := cosR * pixel * invSX
-	stepPY := -sinR * pixel * invSY
-	stepFX := stepPX * invPitch
-	stepFY := stepPY * invPitch
+	stepPX, stepPY := g.stepPX, g.stepPY
+	stepFX, stepFY := g.stepFX, g.stepFY
 	const inv255 = 1.0 / 255.0
 
 	uMinIY, uMaxIY := eyes[0].minIY, eyes[0].maxIY
@@ -1044,8 +1031,7 @@ func compositeMatrixEyes(
 		if rowMinIX > rowMaxIX {
 			continue
 		}
-		wy := (float64(iy) + 0.5 - halfH) * pixel
-		dy := wy - tf.Y
+		dy := (float64(iy)+0.5-halfH)*pixel - tf.Y
 		dxRow := (float64(rowMinIX)+0.5-halfW)*pixel - tf.X
 		px := (cosR*dxRow + sinR*dy) * invSX
 		py := (-sinR*dxRow + cosR*dy) * invSY
@@ -1106,18 +1092,13 @@ func compositeMatrixEyes(
 					offY := uy * pitchDetail
 					var edx, edy float64
 					eDist, edx, edy = distanceToEyePath(px-offX, py-offY, eyeSegs[ey.segStart:ey.segEnd])
-					enx, eny := 1.0, 0.0
-					if absD := math.Abs(eDist); absD > 1e-6 {
-						invD := 1.0 / absD
-						enx, eny = edx*invD, edy*invD
-					}
-					var sgn float64
-					if eDist < 0 {
-						sgn = -1
+					if math.Abs(eDist) > 1e-6 {
+						shell = max(0.0, eDist+(edx*offX+edy*offY)/eDist)
 					} else if eDist > 0 {
-						sgn = 1
+						shell = max(0.0, eDist+offX)
+					} else if eDist < 0 {
+						shell = max(0.0, eDist-offX)
 					}
-					shell = max(0.0, eDist+sgn*(enx*offX+eny*offY))
 				}
 				power := 1.0 - smooth01((eDist-eyeStrokeOff+eyeW)*inv2EyeW)
 				near := 1.0 - smooth01(shell*invEyeNear)
@@ -1176,13 +1157,10 @@ func compositeMatrixEyes(
 				continue
 			}
 			ba = clamp01(ba)
-			br = clamp(br, 0, ba)
-			bg = clamp(bg, 0, ba)
-			bb = clamp(bb, 0, ba)
 			pix := dst.Pix[off : off+4 : off+4]
-			pix[0] = toBytePremul(br)
-			pix[1] = toBytePremul(bg)
-			pix[2] = toBytePremul(bb)
+			pix[0] = toBytePremul(clamp(br, 0, ba))
+			pix[1] = toBytePremul(clamp(bg, 0, ba))
+			pix[2] = toBytePremul(clamp(bb, 0, ba))
 			pix[3] = toBytePremul(ba)
 		}
 	}
@@ -1206,16 +1184,18 @@ func RenderMatrix(dst *image.RGBA, frame Frame, opts RenderMatrixOptions) {
 	if cssSize <= 0 {
 		cssSize = float64(min(w, h))
 	}
-	if frame.Transform.ScaleX*matrixBodyScale <= 1e-6 || frame.Transform.ScaleY*matrixBodyScale <= 1e-6 {
+	g, ok := newMatrixRenderGeom(w, h, frame.Shape, frame.Transform, cssSize)
+	if !ok {
 		clear(dst.Pix)
 		return
 	}
+	ledColor, panelColor := matrixEmission(ResolveColor(opts.ColorID, opts.Dark))
 
-	if ch, ok := lookupOrBakeChassis(frame, w, h, opts.ColorID, opts.Dark, cssSize, opacity); ok {
+	if ch, hit := lookupOrBakeChassis(frame, &g, w, h, opts.ColorID, opts.Dark, cssSize, opacity, panelColor); hit {
 		copyChassisPixels(dst, ch, w, h)
 	} else {
 		clear(dst.Pix)
-		renderMatrixChassis(dst.Pix, dst.Stride, w, h, frame.Shape, frame.Transform, opts.ColorID, opts.Dark, cssSize, opacity)
+		renderMatrixChassis(dst.Pix, dst.Stride, &g, frame.Shape, frame.Transform, opacity, panelColor)
 	}
-	compositeMatrixEyes(dst, w, h, frame, opts.ColorID, opts.Dark, cssSize, opacity)
+	compositeMatrixEyes(dst, w, &g, frame, opacity, ledColor)
 }

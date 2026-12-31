@@ -120,6 +120,31 @@ func (c *ImageLRU) liveOptionsLocked() []*markdown.Options {
 	return live
 }
 
+func popOldestLRUEntry(lst *list.List, index map[string]*list.Element, total *int64) (string, bool) {
+	if lst == nil {
+		return "", false
+	}
+	back := lst.Back()
+	if back == nil {
+		return "", false
+	}
+	ent := back.Value.(*imageLRUEntry)
+	lst.Remove(back)
+	delete(index, ent.url)
+	*total -= ent.bytes
+	return ent.url, true
+}
+
+func clearImagesFromOpts(opts []*markdown.Options, urls []string, skipURL string) {
+	for _, o := range opts {
+		for _, u := range urls {
+			if u != skipURL {
+				o.SetImage(u, nil)
+			}
+		}
+	}
+}
+
 // SetMaxBytes sets the decoded RGBA byte ceiling (<= 0 disables the byte cap).
 func (c *ImageLRU) SetMaxBytes(limit int64) {
 	if c == nil {
@@ -129,23 +154,15 @@ func (c *ImageLRU) SetMaxBytes(limit int64) {
 	c.maxBytes = limit
 	var evicted []string
 	for c.maxBytes > 0 && c.totalBytes > c.maxBytes {
-		back := c.order.Back()
-		if back == nil {
+		oldURL, ok := popOldestLRUEntry(c.order, c.entries, &c.totalBytes)
+		if !ok {
 			break
 		}
-		ent := back.Value.(*imageLRUEntry)
-		c.order.Remove(back)
-		delete(c.entries, ent.url)
-		c.totalBytes -= ent.bytes
-		evicted = append(evicted, ent.url)
+		evicted = append(evicted, oldURL)
 	}
 	liveOpts := c.liveOptionsLocked()
 	c.mu.Unlock()
-	for _, o := range liveOpts {
-		for _, oldURL := range evicted {
-			o.SetImage(oldURL, nil)
-		}
-	}
+	clearImagesFromOpts(liveOpts, evicted, "")
 }
 
 func imageSourceBytes(src ui.ImageSource) int64 {
@@ -300,80 +317,30 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 			c.oversized = list.New()
 			c.oversizedByURL = make(map[string]*list.Element, maxOversizedImageEntries)
 		}
+		upsertLRUEntry(c.oversized, c.oversizedByURL, &c.oversizedBytes, url, src, sz)
+		for c.oversized.Len() > maxOversizedImageEntries ||
+			(c.oversized.Len() > 1 && c.oversizedBytes > maxOversizedTotalBytes) {
+			oldURL, ok := popOldestLRUEntry(c.oversized, c.oversizedByURL, &c.oversizedBytes)
+			if !ok {
+				break
+			}
+			evicted = append(evicted, oldURL)
+		}
+	} else {
 		if elem, ok := c.oversizedByURL[url]; ok {
 			ent := elem.Value.(*imageLRUEntry)
 			c.oversizedBytes -= ent.bytes
-			ent.src = src
-			ent.bytes = sz
-			c.oversizedBytes += sz
-			c.oversized.MoveToFront(elem)
-		} else {
-			elem := c.oversized.PushFront(&imageLRUEntry{url: url, src: src, bytes: sz})
-			c.oversizedByURL[url] = elem
-			c.oversizedBytes += sz
+			c.oversized.Remove(elem)
+			delete(c.oversizedByURL, url)
 		}
-		for c.oversized.Len() > maxOversizedImageEntries ||
-			(c.oversized.Len() > 1 && c.oversizedBytes > maxOversizedTotalBytes) {
-			back := c.oversized.Back()
-			if back == nil {
+		upsertLRUEntry(c.order, c.entries, &c.totalBytes, url, src, sz)
+		for c.order.Len() > c.cap || (c.maxBytes > 0 && c.totalBytes > c.maxBytes) {
+			oldURL, ok := popOldestLRUEntry(c.order, c.entries, &c.totalBytes)
+			if !ok {
 				break
 			}
-			ent := back.Value.(*imageLRUEntry)
-			c.oversized.Remove(back)
-			delete(c.oversizedByURL, ent.url)
-			c.oversizedBytes -= ent.bytes
-			evicted = append(evicted, ent.url)
+			evicted = append(evicted, oldURL)
 		}
-		liveOpts := c.liveOptionsLocked()
-		var notify []func(ui.ImageSource)
-		if m := c.subs[url]; len(m) > 0 {
-			notify = make([]func(ui.ImageSource), 0, len(m))
-			for _, fn := range m {
-				notify = append(notify, fn)
-			}
-		}
-		c.mu.Unlock()
-		for _, o := range liveOpts {
-			o.SetImage(url, src)
-			for _, oldURL := range evicted {
-				if oldURL != url {
-					o.SetImage(oldURL, nil)
-				}
-			}
-		}
-		for _, fn := range notify {
-			fn(src)
-		}
-		return evicted
-	}
-	if elem, ok := c.oversizedByURL[url]; ok {
-		ent := elem.Value.(*imageLRUEntry)
-		c.oversizedBytes -= ent.bytes
-		c.oversized.Remove(elem)
-		delete(c.oversizedByURL, url)
-	}
-	if elem, ok := c.entries[url]; ok {
-		ent := elem.Value.(*imageLRUEntry)
-		c.totalBytes -= ent.bytes
-		ent.src = src
-		ent.bytes = sz
-		c.totalBytes += sz
-		c.order.MoveToFront(elem)
-	} else {
-		elem := c.order.PushFront(&imageLRUEntry{url: url, src: src, bytes: sz})
-		c.entries[url] = elem
-		c.totalBytes += sz
-	}
-	for c.order.Len() > c.cap || (c.maxBytes > 0 && c.totalBytes > c.maxBytes) {
-		back := c.order.Back()
-		if back == nil {
-			break
-		}
-		ent := back.Value.(*imageLRUEntry)
-		c.order.Remove(back)
-		delete(c.entries, ent.url)
-		c.totalBytes -= ent.bytes
-		evicted = append(evicted, ent.url)
 	}
 	liveOpts := c.liveOptionsLocked()
 	var notify []func(ui.ImageSource)
@@ -387,14 +354,26 @@ func (c *ImageLRU) Put(url string, src ui.ImageSource) []string {
 
 	for _, o := range liveOpts {
 		o.SetImage(url, src)
-		for _, oldURL := range evicted {
-			o.SetImage(oldURL, nil)
-		}
 	}
+	clearImagesFromOpts(liveOpts, evicted, url)
 	for _, fn := range notify {
 		fn(src)
 	}
 	return evicted
+}
+
+func upsertLRUEntry(lst *list.List, index map[string]*list.Element, total *int64, url string, src ui.ImageSource, sz int64) {
+	if elem, ok := index[url]; ok {
+		ent := elem.Value.(*imageLRUEntry)
+		*total -= ent.bytes
+		ent.src = src
+		ent.bytes = sz
+		*total += sz
+		lst.MoveToFront(elem)
+		return
+	}
+	index[url] = lst.PushFront(&imageLRUEntry{url: url, src: src, bytes: sz})
+	*total += sz
 }
 
 func (c *ImageLRU) Len() int {
@@ -413,40 +392,26 @@ func (c *ImageLRU) TrimIdle() {
 	}
 	c.mu.Lock()
 	var evicted []string
-	if c.oversized != nil {
-		for c.oversized.Len() > 0 {
-			back := c.oversized.Back()
-			if back == nil {
-				break
-			}
-			ent := back.Value.(*imageLRUEntry)
-			c.oversized.Remove(back)
-			delete(c.oversizedByURL, ent.url)
-			evicted = append(evicted, ent.url)
+	for {
+		oldURL, ok := popOldestLRUEntry(c.oversized, c.oversizedByURL, &c.oversizedBytes)
+		if !ok {
+			break
 		}
-		c.oversizedBytes = 0
+		evicted = append(evicted, oldURL)
 	}
+	c.oversizedBytes = 0
 	targetCap := max(1, c.cap/2)
 	targetBytes := c.maxBytes / 2
 	for c.order.Len() > targetCap || (targetBytes > 0 && c.totalBytes > targetBytes) {
-		back := c.order.Back()
-		if back == nil {
+		oldURL, ok := popOldestLRUEntry(c.order, c.entries, &c.totalBytes)
+		if !ok {
 			break
 		}
-		ent := back.Value.(*imageLRUEntry)
-		c.order.Remove(back)
-		delete(c.entries, ent.url)
-		c.totalBytes -= ent.bytes
-		evicted = append(evicted, ent.url)
+		evicted = append(evicted, oldURL)
 	}
 	liveOpts := c.liveOptionsLocked()
 	c.mu.Unlock()
-
-	for _, o := range liveOpts {
-		for _, oldURL := range evicted {
-			o.SetImage(oldURL, nil)
-		}
-	}
+	clearImagesFromOpts(liveOpts, evicted, "")
 }
 
 func (c *ImageLRU) Clear() {

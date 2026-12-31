@@ -2212,13 +2212,18 @@ func (r *Renderer) now() time.Time {
 	return time.Now()
 }
 
+func (r *Renderer) backdropStale(now time.Time) bool {
+	return (r.backdrop[0].tex != 0 || r.backdrop[1].tex != 0 || r.grab.tex != 0) &&
+		(r.lastBackdropAt.IsZero() || now.Sub(r.lastBackdropAt) >= idleTrimDelay)
+}
+
+func (r *Renderer) blurStale(now time.Time) bool {
+	return (len(r.blurred) > 0 || r.blurTmp[0].tex != 0 || r.blurTmp[1].tex != 0) &&
+		(r.lastBlurAt.IsZero() || now.Sub(r.lastBlurAt) >= idleTrimDelay)
+}
+
 func (r *Renderer) hasStaleTransients(now time.Time) bool {
-	if (r.backdrop[0].tex != 0 || r.backdrop[1].tex != 0 || r.grab.tex != 0) &&
-		(r.lastBackdropAt.IsZero() || now.Sub(r.lastBackdropAt) >= idleTrimDelay) {
-		return true
-	}
-	if (len(r.blurred) > 0 || r.blurTmp[0].tex != 0 || r.blurTmp[1].tex != 0) &&
-		(r.lastBlurAt.IsZero() || now.Sub(r.lastBlurAt) >= idleTrimDelay) {
+	if r.backdropStale(now) || r.blurStale(now) {
 		return true
 	}
 	for _, t := range r.images {
@@ -2314,7 +2319,7 @@ func (r *Renderer) trimActive(now time.Time) {
 	}
 	r.lastActiveTrimAt = now
 	r.TrimIdleImages()
-	if r.hasStaleTransients(now) && r.dropStaleTransients(now) && r.ctx != 0 {
+	if r.dropStaleTransients(now) && r.ctx != 0 {
 		ctxCall(r.ctx, ctxFlush)
 	}
 }
@@ -2433,6 +2438,24 @@ func (r *Renderer) TrimIdleImages() {
 	}
 }
 
+func freeTargets(targets ...*texture) {
+	for _, t := range targets {
+		free(&t.rtv)
+		free(&t.srv)
+		free(&t.tex)
+		*t = texture{}
+	}
+}
+
+func (r *Renderer) freeBlurred() {
+	for i := range r.blurred {
+		freeTargets(&r.blurred[i].texture)
+	}
+	r.blurred = nil
+	r.used = 0
+	freeTargets(&r.blurTmp[0], &r.blurTmp[1])
+}
+
 func (r *Renderer) trimGPU() {
 	r.TrimIdleImages()
 	for id, t := range r.canvases {
@@ -2441,20 +2464,8 @@ func (r *Renderer) trimGPU() {
 			delete(r.canvases, id)
 		}
 	}
-	for i := range r.blurred {
-		t := &r.blurred[i]
-		free(&t.rtv)
-		free(&t.srv)
-		free(&t.tex)
-	}
-	r.blurred = nil
-	r.used = 0
-	for _, t := range []*texture{&r.blurTmp[0], &r.blurTmp[1], &r.grab, &r.backdrop[0], &r.backdrop[1], &r.stops} {
-		free(&t.rtv)
-		free(&t.srv)
-		free(&t.tex)
-		*t = texture{}
-	}
+	r.freeBlurred()
+	freeTargets(&r.grab, &r.backdrop[0], &r.backdrop[1], &r.stops)
 	r.stopsSRV = 0
 	free(&r.instBuf)
 	r.instCap = 0
@@ -2510,32 +2521,12 @@ func (r *Renderer) SetOccluded(occluded bool) {
 
 func (r *Renderer) dropStaleTransients(now time.Time) bool {
 	freed := false
-	if (r.backdrop[0].tex != 0 || r.backdrop[1].tex != 0 || r.grab.tex != 0) &&
-		(r.lastBackdropAt.IsZero() || now.Sub(r.lastBackdropAt) >= idleTrimDelay) {
-		for _, t := range []*texture{&r.grab, &r.backdrop[0], &r.backdrop[1]} {
-			free(&t.rtv)
-			free(&t.srv)
-			free(&t.tex)
-			*t = texture{}
-		}
+	if r.backdropStale(now) {
+		freeTargets(&r.grab, &r.backdrop[0], &r.backdrop[1])
 		freed = true
 	}
-	if (len(r.blurred) > 0 || r.blurTmp[0].tex != 0 || r.blurTmp[1].tex != 0) &&
-		(r.lastBlurAt.IsZero() || now.Sub(r.lastBlurAt) >= idleTrimDelay) {
-		for i := range r.blurred {
-			t := &r.blurred[i]
-			free(&t.rtv)
-			free(&t.srv)
-			free(&t.tex)
-		}
-		r.blurred = nil
-		r.used = 0
-		for _, t := range []*texture{&r.blurTmp[0], &r.blurTmp[1]} {
-			free(&t.rtv)
-			free(&t.srv)
-			free(&t.tex)
-			*t = texture{}
-		}
+	if r.blurStale(now) {
+		r.freeBlurred()
 		freed = true
 	}
 	return freed

@@ -220,13 +220,10 @@ func pollUntil(ctx context.Context, wait, interval time.Duration, check func() (
 	maxInterval := max(interval*4, 250*time.Millisecond)
 	deadline := time.Now().Add(wait)
 	cur := interval
-	timer := time.NewTimer(cur)
+	var timer *time.Timer
 	defer func() {
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
+		if timer != nil {
+			timer.Stop()
 		}
 	}()
 	for polls := 0; ; polls++ {
@@ -242,13 +239,11 @@ func pollUntil(ctx context.Context, wait, interval time.Duration, check func() (
 			cur = min(cur*2, maxInterval)
 		}
 		sleepFor := min(cur, rem)
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
+		if timer == nil {
+			timer = time.NewTimer(sleepFor)
+		} else {
+			timer.Reset(sleepFor)
 		}
-		timer.Reset(sleepFor)
 		select {
 		case <-ctx.Done():
 			return false, ctx.Err()

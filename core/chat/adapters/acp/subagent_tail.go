@@ -76,35 +76,76 @@ func (t *acpSubagentTailer) pollBounds() (base, maxDelay time.Duration) {
 	maxDelay = t.maxPollEvery
 	if maxDelay <= 0 {
 		if base < acpSubagentPollInterval {
-			maxDelay = base
-		} else {
-			maxDelay = max(acpSubagentMaxPollInterval, base)
+			return base, base
 		}
-	} else if maxDelay < base {
-		maxDelay = base
+		return base, max(acpSubagentMaxPollInterval, base)
 	}
-	return base, maxDelay
+	return base, max(maxDelay, base)
 }
 
 func nextACPPollBackoff(cur, base, maxDelay time.Duration) time.Duration {
 	if cur <= 0 {
 		return base
 	}
-	next := cur * 2
-	if next > maxDelay {
-		return maxDelay
-	}
-	return next
+	return min(cur*2, maxDelay)
 }
 
-func resetACPTimer(timer *time.Timer, d time.Duration) {
-	if !timer.Stop() {
+type acpFileStatCache struct {
+	size int64
+	mod  time.Time
+}
+
+func (c *acpFileStatCache) unchanged(info os.FileInfo, offset int64) bool {
+	return c.size == info.Size() && c.mod.Equal(info.ModTime()) && info.Size() == offset
+}
+
+func (c *acpFileStatCache) update(info os.FileInfo) {
+	c.size = info.Size()
+	c.mod = info.ModTime()
+}
+
+func runAdaptivePoll(
+	ctx context.Context,
+	base, maxDelay time.Duration,
+	wakeCh <-chan struct{},
+	step func(elapsed time.Duration) (keepGoing, progressed bool),
+) {
+	curDelay := base
+	advance := func(elapsed time.Duration) bool {
+		keep, prog := step(elapsed)
+		if !keep {
+			return false
+		}
+		if prog {
+			curDelay = base
+		} else {
+			curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
+		}
+		return true
+	}
+	if !advance(base) {
+		return
+	}
+	timer := time.NewTimer(curDelay)
+	defer timer.Stop()
+
+	for {
 		select {
+		case <-ctx.Done():
+			return
+		case <-wakeCh:
+			if keep, _ := step(0); !keep {
+				return
+			}
+			curDelay = base
+			timer.Reset(curDelay)
 		case <-timer.C:
-		default:
+			if !advance(curDelay) {
+				return
+			}
+			timer.Reset(curDelay)
 		}
 	}
-	timer.Reset(d)
 }
 
 func (t *acpSubagentTailer) configureParentTranscript(pathFn func() string) {
@@ -331,57 +372,25 @@ func (t *acpSubagentTailer) runParentTail(ctx context.Context) {
 	tailer := adapters.JSONLTailer{Offset: initOff, MaxLineBytes: acpSubagentMaxLineBytes}
 	var pendingInvokes []acpParentPendingInvoke
 	var resolvedPath string
-	var lastSize int64 = -1
-	var lastMod time.Time
+	stat := acpFileStatCache{size: -1}
 
-	step := func() bool {
+	runAdaptivePoll(ctx, base, maxDelay, t.parentWakeCh, func(time.Duration) (bool, bool) {
 		if resolvedPath == "" {
 			resolvedPath = strings.TrimSpace(pathFn())
 			if resolvedPath == "" {
-				return false
+				return true, false
 			}
 		}
 		info, err := os.Stat(resolvedPath)
-		if err != nil {
-			return false
-		}
-		if info.Size() == lastSize && info.ModTime().Equal(lastMod) && info.Size() == tailer.Offset {
-			return false
+		if err != nil || stat.unchanged(info, tailer.Offset) {
+			return true, false
 		}
 		progressed, _ := tailer.ReadNewLines(resolvedPath, func(_ int, trimmed []byte) {
 			t.parseParentTranscriptLine(trimmed, &pendingInvokes)
 		})
-		lastSize = info.Size()
-		lastMod = info.ModTime()
-		return progressed
-	}
-
-	curDelay := base
-	if step() {
-		curDelay = base
-	} else {
-		curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
-	}
-	timer := time.NewTimer(curDelay)
-	defer timer.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.parentWakeCh:
-			step()
-			curDelay = base
-			resetACPTimer(timer, curDelay)
-		case <-timer.C:
-			if step() {
-				curDelay = base
-			} else {
-				curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
-			}
-			timer.Reset(curDelay)
-		}
-	}
+		stat.update(info)
+		return true, progressed
+	})
 }
 
 func (t *acpSubagentTailer) parseParentTranscriptLine(line []byte, pendingInvokes *[]acpParentPendingInvoke) {
@@ -530,11 +539,10 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, check
 	tailer := adapters.JSONLTailer{MaxLineBytes: acpSubagentMaxLineBytes}
 	var missingElapsed, idleElapsed, doneElapsed time.Duration
 	var errCount int
-	var lastSize int64 = -1
-	var lastMod time.Time
+	stat := acpFileStatCache{size: -1}
 	var st acpSubagentTailState
 
-	step := func(elapsed time.Duration) (keepGoing bool, progressed bool) {
+	runAdaptivePoll(ctx, base, maxDelay, nil, func(elapsed time.Duration) (bool, bool) {
 		info, lerr := os.Lstat(logPath)
 		if lerr != nil {
 			if os.IsNotExist(lerr) {
@@ -548,7 +556,8 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, check
 			return false, false
 		}
 		errCount = 0
-		if info.Size() != lastSize || !info.ModTime().Equal(lastMod) || info.Size() != tailer.Offset {
+		var progressed bool
+		if !stat.unchanged(info, tailer.Offset) {
 			var err error
 			progressed, err = tailer.ReadNewLines(logPath, func(idx int, trimmed []byte) {
 				t.parseTranscriptLine(agentID, idx, trimmed, &st)
@@ -557,8 +566,7 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, check
 				errCount++
 				return errCount < 20, false
 			}
-			lastSize = info.Size()
-			lastMod = info.ModTime()
+			stat.update(info)
 		}
 		if progressed {
 			idleElapsed = 0
@@ -573,38 +581,7 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, check
 			}
 		}
 		return idleElapsed < idleLimit, progressed
-	}
-
-	curDelay := base
-	keep, prog := step(base)
-	if !keep {
-		return
-	}
-	if prog {
-		curDelay = base
-	} else {
-		curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
-	}
-	timer := time.NewTimer(curDelay)
-	defer timer.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			keep, prog = step(curDelay)
-			if !keep {
-				return
-			}
-			if prog {
-				curDelay = base
-			} else {
-				curDelay = nextACPPollBackoff(curDelay, base, maxDelay)
-			}
-			timer.Reset(curDelay)
-		}
-	}
+	})
 }
 
 type acpPendingSubTool struct {

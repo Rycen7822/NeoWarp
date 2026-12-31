@@ -70,6 +70,7 @@ func shimmerHighlightForTokens(ct chatTokens) (s.Color, float32) {
 type textShimmerEffect struct {
 	pack       *textShimmerShaderPack
 	vals       *shader.Values
+	effect     shader.Effect
 	hidden     ui.Reader[bool]
 	activePeek func() bool
 	highlight  func() (s.Color, float32)
@@ -81,13 +82,30 @@ func newTextShimmerEffect(
 	highlight func() (s.Color, float32),
 ) *textShimmerEffect {
 	pack := compiledTextShimmerShader()
+	vals := pack.sh.NewValues()
 	return &textShimmerEffect{
 		pack:       pack,
-		vals:       pack.sh.NewValues(),
+		vals:       vals,
+		effect:     pack.sh.Effect(shader.Options{Values: vals}),
 		hidden:     hidden,
 		activePeek: activePeek,
 		highlight:  highlight,
 	}
+}
+
+func drawPlainEffectBitmap(p *ui.Painter, box ui.Rect, content *ui.Bitmap, inset ui.Point) {
+	sc := p.Scale()
+	if sc <= 0 {
+		sc = 1
+	}
+	w, h := content.Size()
+	area := ui.Rect{
+		X: box.X - inset.X/sc,
+		Y: box.Y - inset.Y/sc,
+		W: float32(w) / sc,
+		H: float32(h) / sc,
+	}
+	p.Image(content, area, ui.Contain)
 }
 
 func (fx *textShimmerEffect) EffectMargin() ui.Point { return ui.Point{} }
@@ -96,30 +114,10 @@ func (fx *textShimmerEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *ui
 	if content == nil {
 		return
 	}
-	drawPlain := func() {
-		sc := p.Scale()
-		if sc <= 0 {
-			sc = 1
-		}
-		w, h := content.Size()
-		area := ui.Rect{
-			X: box.X - inset.X/sc,
-			Y: box.Y - inset.Y/sc,
-			W: float32(w) / sc,
-			H: float32(h) / sc,
-		}
-		p.Image(content, area, ui.Contain)
-	}
-	if box.W <= 0 || box.H <= 0 || p.ReduceMotion() {
-		drawPlain()
-		return
-	}
-	if fx.activePeek != nil && !fx.activePeek() {
-		drawPlain()
-		return
-	}
-	if !canScheduleAnimFrame(p, box, fx.hidden) {
-		drawPlain()
+	if box.W <= 0 || box.H <= 0 ||
+		(fx.activePeek != nil && !fx.activePeek()) ||
+		!canScheduleAnimFrame(p, box, fx.hidden) {
+		drawPlainEffectBitmap(p, box, content, inset)
 		return
 	}
 	hi, intensity := s.Color{}, float32(0)
@@ -127,7 +125,7 @@ func (fx *textShimmerEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *ui
 		hi, intensity = fx.highlight()
 	}
 	if intensity <= 0.001 {
-		drawPlain()
+		drawPlainEffectBitmap(p, box, content, inset)
 		return
 	}
 	ms := p.Now().UnixMilli() % textShimmerCycleMS
@@ -137,7 +135,7 @@ func (fx *textShimmerEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *ui
 	if ms >= textShimmerSweepMS {
 		dwellMS := max(textShimmerCycleMS-ms, int64(50))
 		p.AnimationFrameRate(1000.0 / float32(dwellMS))
-		drawPlain()
+		drawPlainEffectBitmap(p, box, content, inset)
 		return
 	}
 	p.AnimationFrameRate(textShimmerFPS)
@@ -149,7 +147,7 @@ func (fx *textShimmerEffect) PaintEffect(p *ui.Painter, box ui.Rect, content *ui
 	fx.vals.Float(fx.pack.uBand, band)
 	fx.vals.Float(fx.pack.uIntensity, intensity)
 	fx.vals.Vec4(fx.pack.uHighlight, float32(hi.R)/255, float32(hi.G)/255, float32(hi.B)/255, 1)
-	fx.pack.sh.Effect(shader.Options{Values: fx.vals}).PaintEffect(p, box, content, inset)
+	fx.effect.PaintEffect(p, box, content, inset)
 }
 
 func bindWindowHiddenRepaint(el ui.Element) ui.Reader[bool] {
@@ -200,7 +198,7 @@ func bindTextShimmer(
 ) ui.Element {
 	hidden := bindWindowHiddenRepaint(el)
 	fx := newTextShimmerEffect(hidden, activePeek, highlight)
-	if activePeek != nil && activePeek() {
+	if activePeek == nil || activePeek() {
 		el.Effect(fx)
 	}
 	if active != nil {
@@ -223,12 +221,9 @@ func applyStaticTextShimmer(el ui.Element, active bool, ct chatTokens) ui.Elemen
 		return el
 	}
 	hi, intensity := shimmerHighlightForTokens(ct)
-	hidden := bindWindowHiddenRepaint(el)
-	fx := newTextShimmerEffect(hidden, nil, func() (s.Color, float32) {
+	return bindTextShimmer(el, nil, nil, func() (s.Color, float32) {
 		return hi, intensity
 	})
-	el.Effect(fx)
-	return el
 }
 
 const (

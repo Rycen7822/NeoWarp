@@ -347,33 +347,33 @@ func (sh *Shell) trimIdleCaches() {
 }
 
 func (sh *Shell) trimIdleUICaches() {
-	if sh == nil || sh.closed.Load() {
+	if sh == nil || sh.closed.Load() || sh.wb == nil {
 		return
 	}
-	if sh.wb != nil && sh.wb.previewState != nil && sh.wb.previewState.Mode() != preview.ModeEmpty {
+	wb := sh.wb
+	if wb.previewState != nil && wb.previewState.Mode() != preview.ModeEmpty {
 		previewVisible := sh.mode != nil && sh.inspector != nil &&
 			sh.mode.Peek() == ModeSplit && sh.inspector.Peek() == PanePreview
 		if !previewVisible {
-			sh.wb.previewState.ClearPreview()
+			wb.previewState.ClearPreview()
 		}
 	}
-	if sh.wb != nil && sh.wb.reviewState != nil {
-		sh.wb.reviewState.TrimIdleDiffs()
+	if wb.reviewState != nil {
+		wb.reviewState.TrimIdleDiffs()
 	}
-	if sh.wb != nil && sh.wb.ade != nil && sh.chatTabs != nil {
-		activeChat := ""
-		if !sh.SettingsActive() {
-			activeChat = sh.ActiveChatTabID()
+	if wb.ade == nil || sh.chatTabs == nil {
+		return
+	}
+	activeChat := ""
+	if !sh.SettingsActive() {
+		activeChat = sh.ActiveChatTabID()
+	}
+	splitSess := sh.SplitChatSession()
+	for _, entry := range sh.chatTabs.Peek() {
+		if entry.ID == activeChat {
+			continue
 		}
-		splitSess := sh.SplitChatSession()
-		for _, entry := range sh.chatTabs.Peek() {
-			if entry.ID == activeChat {
-				continue
-			}
-			sess := sh.wb.ade.ChatSession(entry.SessionID)
-			if sess == nil || sess == splitSess {
-				continue
-			}
+		if sess := wb.ade.ChatSession(entry.SessionID); sess != nil && sess != splitSess {
 			sess.ReleaseColdUIState()
 		}
 	}
@@ -2419,12 +2419,17 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 			sh.confirmCloseOpen.Set(true)
 		})
 	})
+	scheduleGitRefresh := func() {
+		sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
+	}
 	setWinPaused := func(paused bool) {
+		sh.setWindowInactive(paused)
 		sh.postWindowPausedUI(paused)
 		if paused {
-			sh.setWindowInactive(true)
 			sh.scheduleBackgroundMemoryReclaim()
+			return
 		}
+		scheduleGitRefresh()
 	}
 	sh.scheduleStartupWorkingSetTrim()
 	if win.IsMinimized() {
@@ -2433,23 +2438,13 @@ func (sh *Shell) AttachWindow(win *mygo.Window) {
 	winLifeUnsubs := []func(){
 		win.OnMinimize(func() { setWinPaused(true) }),
 		win.OnHide(func() { setWinPaused(true) }),
-		win.OnRestore(func() {
-			setWinPaused(false)
-			sh.setWindowInactive(false)
-			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
-		}),
-		win.OnShow(func() {
-			setWinPaused(false)
-			sh.setWindowInactive(false)
-			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
-		}),
+		win.OnRestore(func() { setWinPaused(false) }),
+		win.OnShow(func() { setWinPaused(false) }),
 		win.OnFocus(func() {
 			sh.setWindowInactive(false)
-			sh.postUI(func() { sh.scheduleGitReviewRefresh(100 * time.Millisecond) })
+			scheduleGitRefresh()
 		}),
-		win.OnBlur(func() {
-			sh.setWindowInactive(true)
-		}),
+		win.OnBlur(func() { sh.setWindowInactive(true) }),
 	}
 	unsub := mygo.Theme.OnUpdated(func() {
 		if !sh.Settings().SyncThemeWithOS {

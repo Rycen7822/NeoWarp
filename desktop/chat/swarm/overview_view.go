@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -59,7 +60,6 @@ func sameOverviewSnapshot(a, b swarmcore.Snapshot) bool {
 }
 
 func renderOverviewTab(t kit.Tokens, st *PanelState, actions Actions) {
-	p := t.Palette
 	sep := max(float32(1), float32(t.Ruler.PanelSeparatorWidth))
 	overviewMemo := ui.NewMemoFunc(func() swarmcore.Snapshot {
 		return st.Snapshot.Get()
@@ -75,14 +75,14 @@ func renderOverviewTab(t kit.Tokens, st *PanelState, actions Actions) {
 	scroll.Children(func() {
 		ui.Dynamic(func() {
 			snap := overviewMemo.Get()
+			memberGroup := memberGroupIndex(snap.Members)
 			renderGoalCard(t, snap, sep)
 			renderRunningCard(t, st, snap, actions, sep)
-			renderProgressSummaryBar(t, st, snap, actions, sep)
-			renderThreadsSection(t, st, snap, actions, sep)
+			renderProgressSummaryBar(t, st, snap, memberGroup, actions, sep)
+			renderThreadsSection(t, st, snap, memberGroup, actions, sep)
 			renderTeamSection(t, st, snap, actions, sep)
 		})
 	})
-	_ = p
 }
 
 func renderGoalCard(t kit.Tokens, snap swarmcore.Snapshot, sep float32) {
@@ -356,12 +356,55 @@ func collectOrderedOverviewTasks(threads []swarmcore.Thread) []swarmcore.TaskIte
 		out = append(out, th.Tasks...)
 	}
 	slices.SortStableFunc(out, func(a, b swarmcore.TaskItem) int {
-		return taskStatusSortRank(a.Status) - taskStatusSortRank(b.Status)
+		return cmp.Compare(taskStatusSortRank(a.Status), taskStatusSortRank(b.Status))
 	})
 	return out
 }
 
-func renderProgressSummaryBar(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, actions Actions, sep float32) {
+func renderDisclosureChevron(t kit.Tokens, openSig *ui.Signal[bool]) {
+	ui.Box().Style(s.TextColor(kit.Color(t.Palette.TextSub)), s.NoShrink(true)).Children(func() {
+		ui.Dynamic(func() {
+			icon := icons.ChevronRight
+			if openSig.Get() {
+				icon = icons.ChevronDown
+			}
+			icons.Render(icon, 12)
+		})
+	})
+}
+
+func renderCollapsibleOverviewCard(
+	t kit.Tokens, sep, headerPadV float32, label string, openSig *ui.Signal[bool], header, body func(),
+) {
+	p := t.Palette
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Radius(kit.RadiusMD),
+		s.Background(kit.ChatSurface(p)),
+		s.BorderWidth(sep),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		hdr := ui.Row().Role(ui.RoleButton).Label(label).Focusable().Style(
+			s.Width(s.Fill),
+			s.Align(s.Center),
+			s.Gap(8),
+			s.Padding(headerPadV, 12),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
+		)
+		hdr.OnClick(func() { openSig.Set(!openSig.Peek()) })
+		hdr.Children(header)
+		if body != nil {
+			ui.Show(openSig, body)
+		}
+	})
+}
+
+func renderProgressSummaryBar(
+	t kit.Tokens, st *PanelState, snap swarmcore.Snapshot,
+	memberGroup map[string]swarmcore.MemberGroup, actions Actions, sep float32,
+) {
 	p := t.Palette
 	if snap.TasksTotal == 0 {
 		return
@@ -371,100 +414,77 @@ func renderProgressSummaryBar(t kit.Tokens, st *PanelState, snap swarmcore.Snaps
 		openSig = ui.NewSignal(false)
 	}
 	allTasks := collectOrderedOverviewTasks(snap.Threads)
-	memberGroup := memberGroupIndex(snap.Members)
 	summaryLabel := t.Tf(i18n.KeyChatSwarmTasksDoneFmt, snap.TasksDone, snap.TasksTotal)
 	ratio := float32(snap.TasksDone) / float32(snap.TasksTotal)
 
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Radius(kit.RadiusMD),
-		s.Background(kit.ChatSurface(p)),
-		s.BorderWidth(sep),
-		s.BorderColor(kit.Color(p.Outline)),
-		s.Overflow(s.Clip),
-	).Children(func() {
-		hdr := ui.Row().Role(ui.RoleButton).Label(summaryLabel).Focusable().Style(
-			s.Width(s.Fill),
-			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(9, 12),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(kit.ChatSurfaceHover(p))),
-		)
-		hdr.OnClick(func() { openSig.Set(!openSig.Peek()) })
-		hdr.Children(func() {
-			ring := ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
-			ring.Draw(func(pa *ui.Painter, r ui.Rect) {
-				cx, cy := r.X+r.W/2, r.Y+r.H/2
-				rad := min(r.W, r.H)/2 - 1.5
-				var bg ui.Path
-				addArcPath(&bg, cx, cy, rad, 0, math.Pi*2, 24)
-				pa.StrokePath(&bg, 1.8, kit.Color(p.Outline))
-				if ratio > 0 {
-					var fg ui.Path
-					addArcPath(&fg, cx, cy, rad, -math.Pi/2, -math.Pi/2+float64(ratio)*math.Pi*2, 24)
-					pa.StrokePath(&fg, 2, kit.Color(p.StatusGreen.Solid()))
+	var body func()
+	if len(allTasks) > 0 {
+		body = func() {
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(6, 12, 10, 12),
+				s.Gap(4),
+				s.BorderWidth(sep, 0, 0, 0),
+				s.BorderColor(kit.Color(p.Outline)),
+			).Children(func() {
+				for _, tk := range allTasks {
+					renderTaskRow(t, st, tk, memberGroup[tk.Member], false, actions)
 				}
 			})
-			ui.Text(summaryLabel).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.FontWeight(s.Semibold),
-				s.TextColor(kit.Color(p.TextMain)),
-				s.NoWrap(true),
-			)
-			ui.Spacer()
-			if snap.InReviewCount > 0 {
-				ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
-					ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(kit.Color(p.StatusWarning.Solid())))
-					ui.Text(t.Tf(i18n.KeyChatSwarmInReviewCountFmt, snap.InReviewCount)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.MicroFontMinSize),
-						s.TextColor(kit.Color(p.StatusWarning.Solid())),
-						s.NoWrap(true),
-					)
-				})
-			}
-			if snap.OpenThreads > 0 {
-				ui.Text(t.Tf(i18n.KeyChatSwarmThreadsOpenFmt, snap.OpenThreads)).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.MicroFontMinSize),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
-				)
-			}
-			if len(allTasks) > 0 {
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					ui.Dynamic(func() {
-						if openSig.Get() {
-							icons.Render(icons.ChevronDown, 12)
-						} else {
-							icons.Render(icons.ChevronRight, 12)
-						}
-					})
-				})
+		}
+	}
+
+	renderCollapsibleOverviewCard(t, sep, 9, summaryLabel, openSig, func() {
+		ring := ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true))
+		ring.Draw(func(pa *ui.Painter, r ui.Rect) {
+			cx, cy := r.X+r.W/2, r.Y+r.H/2
+			rad := min(r.W, r.H)/2 - 1.5
+			var bg ui.Path
+			addArcPath(&bg, cx, cy, rad, 0, math.Pi*2, 24)
+			pa.StrokePath(&bg, 1.8, kit.Color(p.Outline))
+			if ratio > 0 {
+				var fg ui.Path
+				addArcPath(&fg, cx, cy, rad, -math.Pi/2, -math.Pi/2+float64(ratio)*math.Pi*2, 24)
+				pa.StrokePath(&fg, 2, kit.Color(p.StatusGreen.Solid()))
 			}
 		})
-
-		if len(allTasks) > 0 {
-			ui.Show(openSig, func() {
-				ui.Column().Style(
-					s.Width(s.Fill),
-					s.Padding(6, 12, 10, 12),
-					s.Gap(4),
-					s.BorderWidth(sep, 0, 0, 0),
-					s.BorderColor(kit.Color(p.Outline)),
-				).Children(func() {
-					for _, tk := range allTasks {
-						renderTaskRow(t, st, tk, memberGroup[tk.Member], false, actions)
-					}
-				})
+		ui.Text(summaryLabel).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.CompactFontSize(t.UIFont)),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.NoWrap(true),
+		)
+		ui.Spacer()
+		if snap.InReviewCount > 0 {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+				ui.Box().Style(s.Width(5), s.Height(5), s.Radius(3), s.Background(kit.Color(p.StatusWarning.Solid())))
+				ui.Text(t.Tf(i18n.KeyChatSwarmInReviewCountFmt, snap.InReviewCount)).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.MicroFontMinSize),
+					s.TextColor(kit.Color(p.StatusWarning.Solid())),
+					s.NoWrap(true),
+				)
 			})
 		}
-	})
+		if snap.OpenThreads > 0 {
+			ui.Text(t.Tf(i18n.KeyChatSwarmThreadsOpenFmt, snap.OpenThreads)).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.MicroFontMinSize),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
+			)
+		}
+		if len(allTasks) > 0 {
+			renderDisclosureChevron(t, openSig)
+		}
+	}, body)
 }
 
-func renderThreadsSection(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, actions Actions, sep float32) {
+func renderThreadsSection(
+	t kit.Tokens, st *PanelState, snap swarmcore.Snapshot,
+	memberGroup map[string]swarmcore.MemberGroup, actions Actions, sep float32,
+) {
 	p := t.Palette
 	if len(snap.Threads) == 0 {
 		return
@@ -477,103 +497,74 @@ func renderThreadsSection(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot,
 		s.Padding(4, 2, 0, 2),
 	)
 
-	memberGroup := memberGroupIndex(snap.Members)
-
 	for _, th := range snap.Threads {
 		thread := th
 		openSig := st.ThreadOpenSignal(thread.ID, !thread.IsOther)
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Radius(kit.RadiusMD),
-			s.Background(kit.ChatSurface(p)),
-			s.BorderWidth(sep),
-			s.BorderColor(kit.Color(p.Outline)),
-		).Children(func() {
-			hdr := ui.Row().Role(ui.RoleButton).Label(thread.Title).Focusable().Style(
-				s.Width(s.Fill),
-				s.Align(s.Center),
-				s.Gap(8),
-				s.Padding(10, 12),
-				s.Cursor(s.CursorPointer),
-				s.Hover(s.Background(kit.ChatSurfaceHover(p))),
+		renderCollapsibleOverviewCard(t, sep, 10, thread.Title, openSig, func() {
+			dotCol := kit.Color(p.StatusWarning.Solid())
+			stTxt := t.T(i18n.KeyChatSwarmThreadMoving)
+			if thread.Status == "done" {
+				dotCol = kit.Color(p.StatusGreen.Solid())
+				stTxt = t.T(i18n.KeyChatSwarmThreadDone)
+			}
+			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol), s.NoShrink(true))
+			ui.Text(thread.Title).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.FontWeight(s.Semibold),
+				s.TextColor(kit.Color(p.TextMain)),
+				s.SingleLine(true),
+				s.Ellipsis("…"),
 			)
-			hdr.OnClick(func() { openSig.Set(!openSig.Peek()) })
-			hdr.Children(func() {
-				dotCol := kit.Color(p.StatusWarning.Solid())
-				stTxt := t.T(i18n.KeyChatSwarmThreadMoving)
-				if thread.Status == "done" {
-					dotCol = kit.Color(p.StatusGreen.Solid())
-					stTxt = t.T(i18n.KeyChatSwarmThreadDone)
+			ui.Text(stTxt).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.MicroFontMinSize),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
+			)
+			ui.Spacer()
+			renderMiniBar(t, thread.Done, thread.Total, thread.Status == "done")
+			ui.Text(fmt.Sprintf("%d/%d", thread.Done, thread.Total)).Style(
+				kit.ApplyTerminalFont(t.TerminalFont),
+				s.FontSize(kit.MicroFontMinSize),
+				s.TextColor(kit.Color(p.TextSub)),
+				s.NoWrap(true),
+			)
+			renderDisclosureChevron(t, openSig)
+		}, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(0, 12, 10, 12), s.Gap(5)).Children(func() {
+				if thread.Goal != "" {
+					ui.Text(thread.Goal).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+					)
 				}
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol), s.NoShrink(true))
-				ui.Text(thread.Title).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.FontWeight(s.Semibold),
-					s.TextColor(kit.Color(p.TextMain)),
-					s.SingleLine(true),
-					s.Ellipsis("…"),
-				)
-				ui.Text(stTxt).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.MicroFontMinSize),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
-				)
-				ui.Spacer()
-				renderMiniBar(t, thread.Done, thread.Total, thread.Status == "done")
-				ui.Text(fmt.Sprintf("%d/%d", thread.Done, thread.Total)).Style(
-					kit.ApplyTerminalFont(t.TerminalFont),
-					s.FontSize(kit.MicroFontMinSize),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.NoWrap(true),
-				)
-				ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-					ui.Dynamic(func() {
-						if openSig.Get() {
-							icons.Render(icons.ChevronDown, 12)
-						} else {
-							icons.Render(icons.ChevronRight, 12)
-						}
-					})
-				})
-			})
-
-			ui.Show(openSig, func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 12, 10, 12), s.Gap(5)).Children(func() {
-					if thread.Goal != "" {
-						ui.Text(thread.Goal).Style(
+				if thread.NowAction != "" {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Text(t.T(i18n.KeyChatSwarmNowPrefix)).Style(
 							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.CompactFontSize(t.UIFont)),
-							s.TextColor(kit.Color(p.TextSub)),
+							s.FontSize(kit.MicroFontMinSize),
+							s.FontWeight(s.Semibold),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.NoWrap(true),
 						)
-					}
-					if thread.NowAction != "" {
-						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Text(t.T(i18n.KeyChatSwarmNowPrefix)).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.MicroFontMinSize),
-								s.FontWeight(s.Semibold),
-								s.TextColor(kit.Color(p.TextMain)),
-								s.NoWrap(true),
-							)
-							ui.Text(thread.NowAction).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.MicroFontMinSize),
-								s.TextColor(kit.Color(p.TextSub)),
-								s.SingleLine(true),
-								s.Ellipsis("…"),
-								s.Grow(1),
-								s.MinWidth(0),
-							)
-						})
-					}
-					limit := min(len(thread.Tasks), 24)
-					for i := 0; i < limit; i++ {
-						tk := thread.Tasks[i]
-						renderTaskRow(t, st, tk, memberGroup[tk.Member], false, actions)
-					}
-				})
+						ui.Text(thread.NowAction).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.MicroFontMinSize),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.SingleLine(true),
+							s.Ellipsis("…"),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+					})
+				}
+				limit := min(len(thread.Tasks), 24)
+				for i := 0; i < limit; i++ {
+					tk := thread.Tasks[i]
+					renderTaskRow(t, st, tk, memberGroup[tk.Member], false, actions)
+				}
 			})
 		})
 	}

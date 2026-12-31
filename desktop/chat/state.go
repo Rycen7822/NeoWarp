@@ -1602,7 +1602,7 @@ func (s *SessionState) ReleaseColdUIState() {
 		return
 	}
 	s.mdCacheMu.Lock()
-	var droppedOpts []*markdown.Options
+	droppedOpts := make([]*markdown.Options, 0, len(s.reasoningMdOpts)+len(s.userMdOpts))
 	for _, opt := range s.reasoningMdOpts {
 		if opt != nil {
 			droppedOpts = append(droppedOpts, opt)
@@ -1646,22 +1646,18 @@ func (s *SessionState) ReleaseColdUIState() {
 		if s.Find.Result != nil {
 			res := s.Find.Result.Peek()
 			if len(res.Matches) > 0 || res.Total > 0 || res.ActiveIndex != -1 {
-				res.Matches = nil
-				res.Total = 0
-				res.ActiveIndex = -1
-				res.Phase = "complete"
+				res.Matches, res.Total, res.ActiveIndex, res.Phase = nil, 0, -1, "complete"
 				s.Find.Result.Set(res)
 			}
 		}
 	}
 	if s.Rows != nil {
 		for _, r := range s.Rows.Peek() {
-			if r == nil {
-				continue
+			if r != nil {
+				r.textMu.Lock()
+				r.outlineCache = rowOutlineCache{}
+				r.textMu.Unlock()
 			}
-			r.textMu.Lock()
-			r.outlineCache = rowOutlineCache{}
-			r.textMu.Unlock()
 		}
 	}
 	if s.Workers != nil {

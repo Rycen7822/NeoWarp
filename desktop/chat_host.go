@@ -1997,15 +1997,7 @@ func (idx *workspaceFileIndex) trimStale(now time.Time) int {
 	defer idx.mu.Unlock()
 	removed := 0
 	for k, e := range idx.entries {
-		if e == nil {
-			delete(idx.entries, k)
-			removed++
-			continue
-		}
-		if e.scanning {
-			continue
-		}
-		if e.updatedAt.IsZero() || now.Sub(e.updatedAt) >= workspaceFileIndexTTL {
+		if e == nil || (!e.scanning && (e.updatedAt.IsZero() || now.Sub(e.updatedAt) >= workspaceFileIndexTTL)) {
 			delete(idx.entries, k)
 			removed++
 		}

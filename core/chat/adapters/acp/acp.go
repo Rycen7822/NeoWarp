@@ -1569,7 +1569,7 @@ func (s *Session) startAgyUsagePoll() {
 			case <-drainCh:
 				s.runAgyCoalescedDrain(false)
 				delay = agyUsagePollInterval
-				resetACPTimer(timer, delay)
+				timer.Reset(delay)
 			case <-timer.C:
 				if s.runAgyCoalescedDrain(false) {
 					delay = agyUsagePollInterval

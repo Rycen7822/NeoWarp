@@ -98,6 +98,9 @@ func (s *mcpServer) scheduleIdleShrink() {
 	s.shrinkTimer = time.AfterFunc(mcpIdleShrinkDelay, func() {
 		s.shrinkMu.Lock()
 		active := s.shrinkGen == gen
+		if active {
+			s.shrinkTimer = nil
+		}
 		s.shrinkMu.Unlock()
 		if active {
 			debug.FreeOSMemory()

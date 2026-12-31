@@ -75,14 +75,7 @@ func runSidecar(ctx context.Context, configPath string) error {
 		pollInterval = sidecarPollInterval
 	)
 	timer := time.NewTimer(pollInterval)
-	defer func() {
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-	}()
+	defer timer.Stop()
 
 	for {
 		if shouldStopSidecar(ctx, qp.uninstallSig, managedMarker) {
@@ -133,12 +126,6 @@ func runSidecar(ctx context.Context, configPath string) error {
 			if needsShrink && idleTicks >= sidecarShrinkAfterIdle {
 				debug.FreeOSMemory()
 				needsShrink = false
-			}
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
 			}
 		}
 		timer.Reset(pollInterval)
