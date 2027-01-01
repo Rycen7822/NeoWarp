@@ -489,3 +489,29 @@ func TestIsSameProcessAndStartTime(t *testing.T) {
 		t.Fatal("IsSameProcess accepted mismatched start time (PID reuse)")
 	}
 }
+
+func TestOpenBoundedStderrLogCreatesAndRotates(t *testing.T) {
+	dir := t.TempDir()
+	f1, err := OpenBoundedStderrLog(dir, "neowarpd.stderr.log", 16)
+	if err != nil || f1 == nil {
+		t.Fatalf("first OpenBoundedStderrLog = (%v, %v)", f1, err)
+	}
+	_, _ = f1.WriteString("0123456789abcdef0123")
+	_ = f1.Close()
+
+	f2, err := OpenBoundedStderrLog(dir, "neowarpd.stderr.log", 16)
+	if err != nil || f2 == nil {
+		t.Fatalf("second OpenBoundedStderrLog = (%v, %v)", f2, err)
+	}
+	_, _ = f2.WriteString("new-entry\n")
+	_ = f2.Close()
+
+	prev, err := os.ReadFile(filepath.Join(dir, "run", "neowarpd.stderr.log.prev"))
+	if err != nil || string(prev) != "0123456789abcdef0123" {
+		t.Fatalf("prev log = (%q, %v)", string(prev), err)
+	}
+	cur, err := os.ReadFile(filepath.Join(dir, "run", "neowarpd.stderr.log"))
+	if err != nil || string(cur) != "new-entry\n" {
+		t.Fatalf("cur log = (%q, %v)", string(cur), err)
+	}
+}

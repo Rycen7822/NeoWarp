@@ -1411,6 +1411,10 @@ func defaultSpawnDaemon(_ context.Context, dataDir string, ep ipc.Endpoint, keep
 	}
 	cmd := exec.Command(bin, args...)
 	procutil.HideWindow(cmd)
+	if logFile, logErr := procutil.OpenBoundedStderrLog(dataDir, "neowarpd.stderr.log", 2<<20); logErr == nil && logFile != nil {
+		cmd.Stderr = logFile
+		defer func() { _ = logFile.Close() }()
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

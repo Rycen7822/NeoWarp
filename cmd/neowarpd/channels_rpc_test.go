@@ -1227,3 +1227,62 @@ func TestDaemonChannelBridgeUploadsInboundImageAttachments(t *testing.T) {
 		t.Fatalf("expected attachment staged under chat-attachments, got %q", part.FilePath)
 	}
 }
+
+func TestDaemonEnabledChannelSuppressesIdleAutoExit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dataDir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	channelsDir := channels.PluginDir(dataDir)
+	if err := os.MkdirAll(channelsDir, 0o755); err != nil {
+		t.Fatalf("mkdir channels.d: %v", err)
+	}
+	manifest := channelv1.Manifest{
+		ProtocolVersion: 1,
+		ID:              "mockidle",
+		DisplayName:     "Mock Idle Channel",
+		Command:         exe,
+		Args:            []string{"-test.run=TestChannelBotBindingAndProactiveApprovalPush"},
+		Env:             map[string]string{"NEOWARP_DAEMON_MOCK_CHANNEL": "1"},
+		Capabilities:    channelv1.Capabilities{StreamingChat: true},
+		Limits:          channelv1.Limits{MinUpdateIntervalMs: 3000},
+	}
+	rawManifest, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(channelsDir, "mockidle.json"), rawManifest, 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	d, err := newDaemonWithOptions(ctx, Config{
+		DataDir:     dataDir,
+		IdleTimeout: 120 * time.Millisecond,
+	}, nil, cancel, daemonOptions{
+		ChannelSecretSealer: testChannelSealer{},
+	})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	t.Cleanup(d.Close)
+
+	enRaw, _ := json.Marshal(rpcv1.ChannelConfigureParams{ChannelID: "mockidle", Enabled: true})
+	if _, err := d.handleChannelConfigure(ctx, enRaw); err != nil {
+		t.Fatalf("enable channel: %v", err)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal("daemon auto-exited while channel plugin was enabled")
+	case <-time.After(280 * time.Millisecond):
+	}
+
+	disRaw, _ := json.Marshal(rpcv1.ChannelConfigureParams{ChannelID: "mockidle", Enabled: false})
+	if _, err := d.handleChannelConfigure(ctx, disRaw); err != nil {
+		t.Fatalf("disable channel: %v", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("daemon did not auto-exit after last channel was disabled")
+	}
+}

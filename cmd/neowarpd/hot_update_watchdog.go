@@ -171,6 +171,10 @@ func runHotSwapWatchdogCLI(args []string, stdout, stderr io.Writer) int {
 		cmd.Stdin = nil
 		cmd.Stdout = nil
 		cmd.Stderr = nil
+		if logFile, logErr := procutil.OpenBoundedStderrLog(plan.DataDir, "hot-swap-watchdog.stderr.log", 1<<20); logErr == nil && logFile != nil {
+			cmd.Stderr = logFile
+			defer func() { _ = logFile.Close() }()
+		}
 		if startErr := cmd.Start(); startErr != nil {
 			_, _ = fmt.Fprintf(stderr, "hot-swap-watchdog: spawn detached: %v\n", startErr)
 			return 1
@@ -209,18 +213,25 @@ func resolveWatchdogEndpoint(plan HotSwapWatchdogPlan) (ipc.Endpoint, error) {
 	return ipc.DefaultEndpoint(plan.DataDir)
 }
 
+const (
+	watchdogRPCTimeout      = 5 * time.Second
+	watchdogDrainRPCTimeout = 10 * time.Second
+)
+
 func newDefaultWatchdogOps(plan HotSwapWatchdogPlan) watchdogOps {
-	callRPC := func(ctx context.Context, method string, params, out any) error {
+	callRPC := func(ctx context.Context, timeout time.Duration, method string, params, out any) error {
 		ep, err := resolveWatchdogEndpoint(plan)
 		if err != nil {
 			return err
 		}
-		cli, err := ipc.Dial(ctx, ep, ipc.ClientConfig{})
+		rctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		cli, err := ipc.Dial(rctx, ep, ipc.ClientConfig{})
 		if err != nil {
 			return err
 		}
 		defer func() { _ = cli.Close() }()
-		return cli.Call(ctx, method, params, out)
+		return cli.Call(rctx, method, params, out)
 	}
 	return watchdogOps{
 		now: time.Now,
@@ -241,12 +252,12 @@ func newDefaultWatchdogOps(plan HotSwapWatchdogPlan) watchdogOps {
 		checkPluginBin: smokeCheckChannelPluginBinary,
 		queryStatus: func(ctx context.Context) (rpcv1.DaemonStatusResult, error) {
 			var res rpcv1.DaemonStatusResult
-			err := callRPC(ctx, rpcv1.MethodDaemonStatus, nil, &res)
+			err := callRPC(ctx, watchdogRPCTimeout, rpcv1.MethodDaemonStatus, nil, &res)
 			return res, err
 		},
 		listChannels: func(ctx context.Context) ([]rpcv1.ChannelSummary, error) {
 			var res rpcv1.ChannelListResult
-			err := callRPC(ctx, rpcv1.MethodChannelList, nil, &res)
+			err := callRPC(ctx, watchdogRPCTimeout, rpcv1.MethodChannelList, nil, &res)
 			return res.Channels, err
 		},
 		drainDaemon: func(ctx context.Context, force bool) (rpcv1.DaemonDrainResult, error) {
@@ -255,7 +266,7 @@ func newDefaultWatchdogOps(plan HotSwapWatchdogPlan) watchdogOps {
 			if force {
 				mode = "force"
 			}
-			err := callRPC(ctx, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
+			err := callRPC(ctx, watchdogDrainRPCTimeout, rpcv1.MethodDaemonDrain, rpcv1.DaemonDrainParams{
 				TimeoutMs: 5000,
 				Mode:      mode,
 				Force:     force,
@@ -275,6 +286,10 @@ func newDefaultWatchdogOps(plan HotSwapWatchdogPlan) watchdogOps {
 			cmd.Stdin = nil
 			cmd.Stdout = nil
 			cmd.Stderr = nil
+			if logFile, logErr := procutil.OpenBoundedStderrLog(plan.DataDir, "neowarpd.stderr.log", 2<<20); logErr == nil && logFile != nil {
+				cmd.Stderr = logFile
+				defer func() { _ = logFile.Close() }()
+			}
 			if err := cmd.Start(); err != nil {
 				return nil, err
 			}
@@ -529,13 +544,22 @@ func runHotSwapWatchdog(
 	ctx context.Context,
 	plan HotSwapWatchdogPlan,
 	ops watchdogOps,
-) (HotSwapWatchdogStatus, error) {
+) (retSt HotSwapWatchdogStatus, retErr error) {
 	st, err := preflightHotSwapWatchdog(ctx, plan, ops)
 	save := func(phase string) {
 		st.Phase = phase
 		st.UpdatedAt = ops.now().UTC().Format(time.RFC3339)
 		_ = writeWatchdogStatus(plan.StatusPath, st)
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			st.Error = fmt.Sprintf("watchdog panic: %v", r)
+			st.CompletedAt = ops.now().UTC().Format(time.RFC3339)
+			save("failed")
+			retSt = st
+			retErr = errors.New(st.Error)
+		}
+	}()
 	if err != nil {
 		st.Error = err.Error()
 		st.CompletedAt = ops.now().UTC().Format(time.RFC3339)

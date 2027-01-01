@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	channelChatStreamTimeout        = 15 * time.Minute
+	channelChatStreamTimeout        = 30 * time.Minute
 	channelChatFlushInterval        = 250 * time.Millisecond
 	defaultChannelHeartbeatInterval = 1 * time.Second
 	defaultChannelMinLiveInterval   = 600 * time.Millisecond

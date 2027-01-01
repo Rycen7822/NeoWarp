@@ -493,11 +493,12 @@ func (d *Daemon) hasEnabledPersistedSchedules(ctx context.Context) bool {
 }
 
 func (d *Daemon) refreshIdleTimer() {
+	hasChannels := d.hasEnabledChannels()
 	d.idleMu.Lock()
 	defer d.idleMu.Unlock()
 
 	if d.closed || d.cfg.IdleTimeout <= 0 || d.cancelFn == nil ||
-		d.keepAlive.Load() || d.attachedClients.Load() > 0 {
+		d.keepAlive.Load() || d.attachedClients.Load() > 0 || hasChannels {
 		d.stopIdleTimerLocked()
 		return
 	}
@@ -639,6 +640,10 @@ func (d *Daemon) hasActiveBackgroundWork(ctx context.Context) bool {
 }
 
 func (d *Daemon) onIdleTimerFired(gen uint64) {
+	if d.hasEnabledChannels() {
+		d.refreshIdleTimer()
+		return
+	}
 	d.idleMu.Lock()
 	if d.closed || d.idleGen != gen || d.keepAlive.Load() || d.attachedClients.Load() > 0 {
 		d.idleMu.Unlock()
@@ -649,7 +654,7 @@ func (d *Daemon) onIdleTimerFired(gen uint64) {
 	d.idleMu.Unlock()
 
 	checkCtx, checkCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	busy := d.hasActiveBackgroundWork(checkCtx)
+	busy := d.hasActiveBackgroundWork(checkCtx) || d.hasEnabledChannels()
 	checkCancel()
 	if busy {
 		d.idleMu.Lock()
@@ -665,6 +670,10 @@ func (d *Daemon) onIdleTimerFired(gen uint64) {
 		return
 	}
 
+	if d.hasEnabledChannels() {
+		d.refreshIdleTimer()
+		return
+	}
 	d.idleMu.Lock()
 	if d.closed || d.idleGen != gen || d.keepAlive.Load() || d.attachedClients.Load() > 0 {
 		d.idleMu.Unlock()

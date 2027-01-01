@@ -1120,10 +1120,24 @@ func (d *Daemon) attachChannelBotTurnPush(
 	return streamers
 }
 
+func (d *Daemon) hasEnabledChannels() bool {
+	rt := d.currentChannelsRuntime()
+	if rt == nil || rt.host == nil {
+		return false
+	}
+	for _, st := range rt.host.AllStatuses() {
+		if st.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Daemon) startEnabledChannels(ctx context.Context) {
 	if d == nil || d.cfg.Role == RoleTools {
 		return
 	}
+	defer d.refreshIdleTimer()
 	st := d.loadSettingsForDaemon(ctx)
 	hasEnabled := false
 	for _, c := range st.Channels {
@@ -1378,6 +1392,7 @@ func (d *Daemon) handleChannelConfigure(ctx context.Context, raw json.RawMessage
 		Settings: cleanSettings,
 		Secrets:  allSecrets,
 	})
+	d.refreshIdleTimer()
 	status, _ := rt.host.Status(cid)
 	if cfgErr != nil {
 		d.publishChannelStatusEvent(cid, channelv1.StateError, cfgErr.Error(), status.LatencyMs)
