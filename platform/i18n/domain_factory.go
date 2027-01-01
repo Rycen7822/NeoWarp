@@ -2,6 +2,7 @@ package i18n
 
 const (
 	KeyFactoryTitle                            Key = "factory.title"
+	KeyFactoryInfoButtonLabel                  Key = "factory.info_button_label"
 	KeyFactorySidebarLabel                     Key = "factory.sidebar_label"
 	KeyFactoryCollapseSidebar                  Key = "factory.collapse_sidebar"
 	KeyFactoryEmptyTitle                       Key = "factory.empty_title"
@@ -296,6 +297,7 @@ const (
 func init() {
 	registerDomain(map[Key]msg{
 		KeyFactoryTitle:           {en: "Factories", zh: "软件工厂"},
+		KeyFactoryInfoButtonLabel: {en: "About Software Factory", zh: "查看说明"},
 		KeyFactorySidebarLabel:    {en: "Factories", zh: "软件工厂"},
 		KeyFactoryCollapseSidebar: {en: "Collapse Factories", zh: "折叠软件工厂栏"},
 		KeyFactoryEmptyTitle:      {en: "No factories registered", zh: "尚未注册软件工厂"},
@@ -582,7 +584,7 @@ func init() {
 		},
 		KeyFactoryQuotaShowDetails:      {en: "Details", zh: "查看详情"},
 		KeyFactoryQuotaHideDetails:      {en: "Hide", zh: "收起"},
-		KeyFactoryStagePromptLabel:      {en: "Stage Prompt (read-only · edit in factory.yaml)", zh: "发送给 AI 的阶段指令（只读预览 · 可在 factory.yaml 中修改）"},
+		KeyFactoryStagePromptLabel:      {en: "Stage Prompt", zh: "阶段指令"},
 		KeyFactoryStageAgentLabel:       {en: "Agent", zh: "执行 Agent"},
 		KeyFactoryStageMaxVisitsLabel:   {en: "Retry Policy", zh: "执行策略"},
 		KeyFactoryStageChecksLabel:      {en: "Auto Checks", zh: "自动校验"},
@@ -632,12 +634,12 @@ func init() {
 			zh: "本地隔离：在独立副本中执行，绝不修改当前分支与未提交文件。",
 		},
 		KeyFactoryRunQuotaLimitFmt: {
-			en: "Quota guard: %s tokens · %s AI steps (auto-pauses at cap; billed to your Agent account).",
-			zh: "配额保护：上限 %s Token · %s 步（超限自动暂停，按所选 Agent 账号计费）。",
+			en: "Quota cap: %s tokens · %s steps",
+			zh: "配额上限：%s Token · %s 步",
 		},
 		KeyFactoryRunQuotaUnlimitedHint: {
-			en: "Quota guard: Unlimited (billed to your Agent account; caps can be set in Settings).",
-			zh: "配额保护：未设上限（按所选 Agent 账号计费，建议在设置中配置上限）。",
+			en: "Quota cap: Unlimited",
+			zh: "配额上限：未设上限",
 		},
 		KeyFactoryFieldBaseRefHint: {
 			en: "Leave blank to branch from current HEAD (still reads uncommitted factory.yaml; never edits local files).",

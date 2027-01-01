@@ -804,12 +804,23 @@ func TestPanePreviewBlueprintStartRunModalAndConfirmations(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if !tt.HasText("Ready to Run") {
-		t.Fatalf("expected static blueprint preview badge with zero runs, texts=%v", tt.Texts())
-	}
 	if tt.HasText("Queued") {
 		t.Fatalf("static preview must not display Queued status, texts=%v", tt.Texts())
 	}
+	if tt.HasText("Plan & Review are read-only") {
+		t.Fatalf("preview explanation should stay hidden behind info button until clicked, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("About Software Factory"); err != nil {
+		t.Fatalf("click pane info button: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Plan & Review are read-only; Implement edits an isolated copy. When done, inspect the Diff and decide whether to merge.") {
+		t.Fatalf("expected preview explanation inside info popover after click, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("About Software Factory"); err != nil {
+		t.Fatalf("close pane info popover: %v", err)
+	}
+	tt.Frame()
 	if tt.HasText("80% Warn") {
 		t.Fatalf("expected idle quota bar collapsed by default, texts=%v", tt.Texts())
 	}
@@ -921,4 +932,34 @@ func TestWriteStarterFactoryFilesTemplatesAndInspection(t *testing.T) {
 	if got := formatCompactInt(1250000); got != "1.2M" && got != "1.3M" {
 		t.Fatalf("formatCompactInt(1250000) = %q, want ~1.2M/1.3M", got)
 	}
+}
+
+func TestSidebarEmptyInfoPopoverRevealsOnClick(t *testing.T) {
+	toks := testFactoryTokens(true, config.LocaleEN)
+	st := NewState()
+	defer st.Close()
+	st.PluginConnected.Set(true)
+
+	tt := ui.NewTester(func() {
+		RenderSidebar(SidebarProps{
+			Tokens:     toks,
+			State:      st,
+			OnCollapse: func() {},
+		})
+	}, 320, 400)
+	defer tt.Close()
+	tt.Frame()
+
+	desc := i18n.T(config.LocaleEN, i18n.KeyFactoryEmptyDesc)
+	if tt.HasText(desc) {
+		t.Fatalf("sidebar empty state must not show explanation text inline before clicking info button, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("About Software Factory"); err != nil {
+		t.Fatalf("click sidebar info button: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText(desc) {
+		t.Fatalf("expected explanation text inside popover after clicking info button, texts=%v", tt.Texts())
+	}
+	assertFactoryReactiveClean(t, tt)
 }

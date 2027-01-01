@@ -77,6 +77,7 @@ func RenderSidebar(props SidebarProps) ui.Element {
 			} else {
 				kit.MicroLabel(t, t.T(i18n.KeyFactoryTitle), s.SingleLine(true))
 			}
+			renderInfoPopoverButton(t, t.T(i18n.KeyFactoryInfoButtonLabel), t.T(i18n.KeyFactoryEmptyDesc))
 			ui.Spacer()
 			ui.Dynamic(func() {
 				if len(st.Factories.Get()) == 0 {
@@ -153,17 +154,10 @@ func openRegisterModal(st *State, actions Actions, edit *FactoryItem) {
 }
 
 func renderSidebarEmptyCTA(t kit.Tokens, st *State, actions Actions) {
-	p := t.Palette
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Padding(4, 8, 6, 8),
-		s.Gap(8),
+		s.Padding(2, 8, 6, 8),
 	).Children(func() {
-		ui.Text(t.T(i18n.KeyFactoryEmptyDesc)).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.MicroFontMinSize),
-			s.TextColor(kit.Color(p.TextSub)),
-		)
 		kit.Button(kit.ButtonProps{
 			Tokens:  t,
 			Text:    t.T(i18n.KeyFactorySidebarEmptyAction),

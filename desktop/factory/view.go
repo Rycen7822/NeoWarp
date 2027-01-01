@@ -174,6 +174,12 @@ func renderPaneHeader(t kit.Tokens, st *State, actions Actions) {
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
 				)
+				renderInfoPopoverButton(
+					t,
+					t.T(i18n.KeyFactoryInfoButtonLabel),
+					t.T(i18n.KeyFactoryDAGPreviewSubtitle),
+					t.T(i18n.KeyFactoryBlueprintPreviewHint),
+				)
 				if selFactory != nil {
 					if activeRun != nil {
 						runPreset := effectiveSafetyPresetForRun(activeRun, selFactory)
@@ -946,17 +952,25 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 		kit.StyleDialog(t, backdrop, panel, dialogTitle, 520)
 		backdrop.Style(s.ZIndex(68))
 
-		kit.DialogHeader(t, headerIcon, dialogTitle, t.T(i18n.KeyCommonClose), closeModal)
-
+		var infoLines []string
 		if !isEdit {
-			ui.Text(t.T(i18n.KeyFactorySetupSubtitle)).Style(
-				kit.ApplyUIFont(t.UIFont),
-				s.FontSize(kit.CompactFontSize(t.UIFont)),
-				s.TextColor(kit.Color(p.TextSub)),
-			)
+			infoLines = []string{
+				t.T(i18n.KeyFactorySetupSubtitle),
+				t.T(i18n.KeyFactorySetupSafeGuarantee),
+				t.T(i18n.KeyFactorySetupSkipStarterHint),
+			}
 		}
+		renderFactoryDialogHeader(
+			t,
+			headerIcon,
+			dialogTitle,
+			t.T(i18n.KeyCommonClose),
+			closeModal,
+			t.T(i18n.KeyFactoryInfoButtonLabel),
+			infoLines...,
+		)
 
-		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Overflow(s.Scroll), s.Gap(6)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
 			if len(modal.Projects) > 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldProject))
@@ -1122,58 +1136,16 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 											s.FontSize(kit.MicroFontMinSize),
 											s.TextColor(kit.Color(p.StatusWarning)),
 										)
-									} else {
-										ui.Text(t.T(i18n.KeyFactoryFieldAgentHint)).Style(
-											kit.ApplyUIFont(t.UIFont),
-											s.FontSize(kit.MicroFontMinSize),
-											s.TextColor(kit.Color(p.TextHint)),
-										)
 									}
 								})
-								ui.Row().Style(
-									s.Width(s.Fill),
-									s.Align(s.Start),
-									s.Gap(6),
-									s.Padding(6, 9),
-									s.Radius(kit.RadiusMD),
-									s.Background(kit.Color(p.Surface2)),
-									s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
-									s.BorderColor(kit.Color(p.Outline)),
-								).Children(func() {
-									ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
-										icons.Render(icons.ShieldCheck, 14)
-									})
-									ui.Text(t.T(i18n.KeyFactorySetupSafeGuarantee)).Style(
-										kit.ApplyUIFont(t.UIFont),
-										s.FontSize(kit.MicroFontMinSize),
-										s.TextColor(kit.Color(p.TextMain)),
-										s.Grow(1),
-										s.MinWidth(0),
-									)
-								})
 							})
-						} else {
-							ui.Text(t.T(i18n.KeyFactorySetupSkipStarterHint)).Style(
-								kit.ApplyUIFont(t.UIFont),
-								s.FontSize(kit.MicroFontMinSize),
-								s.TextColor(kit.Color(p.TextHint)),
-								s.Padding(0, 0, 0, 24),
-							)
 						}
 					}
 				})
 			})
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-					kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldName))
-					ui.Spacer()
-					ui.Text(t.T(i18n.KeyFactoryFieldNameHint)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.MicroFontMinSize),
-						s.TextColor(kit.Color(p.TextHint)),
-					)
-				})
+				kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldName))
 				nameIn := ui.TextInput(nameSig).
 					Placeholder(t.T(i18n.KeyFactoryFieldNamePlaceholder)).
 					OnTextKey(onEnterSubmit)
@@ -1378,12 +1350,17 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 		kit.StyleDialog(t, backdrop, panel, t.T(i18n.KeyFactoryStartRunTitle), 520)
 		backdrop.Style(s.ZIndex(69))
 
-		kit.DialogHeader(t, icons.Play, t.T(i18n.KeyFactoryStartRunTitle), t.T(i18n.KeyCommonClose), closeModal)
-
-		ui.Text(t.T(i18n.KeyFactoryStartRunSubtitle)).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.TextColor(kit.Color(p.TextSub)),
+		renderFactoryDialogHeader(
+			t,
+			icons.Play,
+			t.T(i18n.KeyFactoryStartRunTitle),
+			t.T(i18n.KeyCommonClose),
+			closeModal,
+			t.T(i18n.KeyFactoryInfoButtonLabel),
+			t.T(i18n.KeyFactoryStartRunSubtitle),
+			t.T(i18n.KeyFactoryRunLocalSafetyGuarantee),
+			t.T(i18n.KeyFactoryRunLocalOnlyDesc),
+			t.T(i18n.KeyFactoryFieldBaseRefHint),
 		)
 
 		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Overflow(s.Scroll), s.Gap(10)).Children(func() {
@@ -1417,18 +1394,6 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 							s.TextColor(kit.Color(p.TextMain)),
 						)
 					}
-					ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
-						ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
-							icons.Render(icons.ShieldCheck, 13)
-						})
-						ui.Text(t.T(i18n.KeyFactoryRunLocalSafetyGuarantee)).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.MicroFontMinSize),
-							s.TextColor(kit.Color(p.TextMain)),
-							s.Grow(1),
-							s.MinWidth(0),
-						)
-					})
 					if lockedStrict {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
 							ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
@@ -1453,14 +1418,7 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 									localOnlySig.Set(!localOnlySig.Peek())
 								},
 							)
-							if localOnly {
-								ui.Text(t.T(i18n.KeyFactoryRunLocalOnlyDesc)).Style(
-									kit.ApplyUIFont(t.UIFont),
-									s.FontSize(kit.MicroFontMinSize),
-									s.TextColor(kit.Color(p.TextSub)),
-									s.Padding(0, 0, 0, 30),
-								)
-							} else {
+							if !localOnly {
 								remoteWarn := t.T(i18n.KeyFactoryRunRemoteBalanced)
 								if modal.SafetyPreset == factoryv1.SafetyPermissive {
 									remoteWarn = localizedSafetyPresetHint(t, modal.SafetyPreset)
@@ -1542,11 +1500,6 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 						OnTextKey(onEnterSubmit)
 					refIn.Label(t.T(i18n.KeyFactoryFieldBaseRef) + " input").
 						Style(kit.InputAttrs(t)...)
-					ui.Text(t.T(i18n.KeyFactoryFieldBaseRefHint)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.MicroFontMinSize),
-						s.TextColor(kit.Color(p.TextHint)),
-					)
 				})
 				ui.Dynamic(func() {
 					if msg := errSig.Get(); msg != "" {
@@ -1759,6 +1712,109 @@ func formatApprovalHeadline(rec factoryv1.ApprovalRecord) string {
 		return title + " — " + summary
 	}
 	return firstNonEmpty(title, summary)
+}
+
+func renderInfoPopoverButton(t kit.Tokens, label string, lines ...string) {
+	var cleanLines []string
+	for _, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			cleanLines = append(cleanLines, trimmed)
+		}
+	}
+	if len(cleanLines) == 0 {
+		return
+	}
+	p := t.Palette
+	sep := float32(t.Ruler.PanelSeparatorWidth)
+	openSig := ui.NewSignal(false).OwnedWrite()
+
+	trigger := ui.Row().
+		Role(ui.RoleButton).
+		Label(label).
+		Tooltip(label).
+		Focusable().
+		Style(
+			s.Size(22, 22),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(kit.RadiusSM),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.TextColor(kit.Color(p.TextHint)),
+			s.Cursor(s.CursorPointer),
+			s.NoShrink(true),
+			s.Hover(s.Background(sidebarHoverWash(p)), s.TextColor(kit.Color(p.TextMain))),
+			kit.FocusRingShadow(t),
+		)
+	trigger.OnClick(func() {
+		openSig.Set(!openSig.Peek())
+	})
+	trigger.Children(func() {
+		icons.Render(icons.Info, 13)
+	})
+
+	placement := ui.Placement{
+		Side:   ui.SideBottom,
+		Align:  s.Start,
+		Offset: 6,
+	}
+	ui.PopoverBase(trigger, openSig, func(panel ui.Element) {
+		panel.Role(ui.RoleRegion).Label(label).Style(
+			s.MaxWidth(320),
+			s.Padding(10, 12),
+			s.Gap(6),
+			s.Radius(kit.RadiusMD),
+			s.Background(kit.ElevatedSurface(p)),
+			s.BorderWidth(sep),
+			s.BorderColor(kit.PopoverBorder(p)),
+			kit.PopoverShadow(p),
+			s.ZIndex(90),
+			kit.PopoverMotion(ui.SideBottom, s.Start),
+		)
+		for _, text := range cleanLines {
+			ui.Text(text).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.MicroFontMinSize),
+				s.TextColor(kit.Color(p.TextMain)),
+			)
+		}
+	}, placement)
+}
+
+func renderFactoryDialogHeader(
+	t kit.Tokens,
+	iconName, title, closeLabel string,
+	onClose func(),
+	infoLabel string,
+	infoLines ...string,
+) {
+	p := t.Palette
+	r := t.Ruler
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(8),
+		s.Padding(0, 0, 10, 0),
+		s.BorderWidth(0, 0, float32(r.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline)),
+		s.NoShrink(true),
+	).Children(func() {
+		if iconName != "" {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(iconName, kit.IconSizeChrome)
+			})
+		}
+		ui.Text(title).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(t.UIFont.Size+3),
+			s.FontWeight(s.Semibold),
+			s.TextColor(kit.Color(p.TextMain)),
+			s.SingleLine(true),
+		)
+		renderInfoPopoverButton(t, infoLabel, infoLines...)
+		ui.Spacer()
+		kit.CloseButton(t, closeLabel, kit.IconButtonDialog, onClose)
+	})
 }
 
 func shortRunID(id string) string {

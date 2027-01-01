@@ -69,7 +69,7 @@ func ProjectBlueprintDAG(detail *RunDetail, tokens kit.Tokens) (diagram.DiagramS
 
 	edges := projectBlueprintEdges(t, bp, order, visited, completed, detail.CurrentStageKey)
 	title := t.T(i18n.KeyFactoryDAGTitle)
-	subtitle := t.T(i18n.KeyFactoryDAGPreviewSubtitle)
+	subtitle := ""
 	if strings.TrimSpace(detail.Status) != "" {
 		curKey := firstNonEmpty(detail.CurrentStageKey, order[0])
 		curName := localizedStageDisplayName(t, bp.Stages[curKey], curKey)
@@ -127,9 +127,6 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 	hasRun := ui.NewMemo(func() bool {
 		return runHasStages(effectiveDAGDetail(st.ActiveRun.Get(), st.PreviewBlueprint.Get(), t))
 	})
-	isPreviewOnly := ui.NewMemo(func() bool {
-		return !runHasStages(st.ActiveRun.Get()) && st.PreviewBlueprint.Get() != nil && len(st.PreviewBlueprint.Get().Stages) > 0
-	})
 
 	root := ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyFactoryDAGTitle)).Style(
 		s.Width(s.Fill),
@@ -153,31 +150,6 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 
 	root.Children(func() {
 		ui.Show(hasRun, func() {
-			ui.Show(isPreviewOnly, func() {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.NoShrink(true),
-					s.Align(s.Center),
-					s.Gap(8),
-					s.Padding(6, 10),
-					s.Margin(0, 0, 8, 0),
-					s.Radius(kit.RadiusMD),
-					s.Background(kit.ChatSurface(p)),
-				).Children(func() {
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   t.T(i18n.KeyFactoryBlueprintPreviewBadge),
-						Tone:   kit.BadgeNeutral,
-					})
-					ui.Text(t.T(i18n.KeyFactoryBlueprintPreviewHint)).Style(
-						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.TextSub)),
-						s.Grow(1),
-						s.MinWidth(0),
-					)
-				})
-			})
 			diagram.View(diagram.DiagramViewProps{
 				State:          diagState,
 				Label:          t.T(i18n.KeyFactoryDAGTitle),
