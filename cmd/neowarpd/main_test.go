@@ -2566,8 +2566,9 @@ func TestDaemonHotUpdateTriggerCLIAndReverseRPC(t *testing.T) {
 
 	var outBuf, errBuf bytes.Buffer
 	code := runCLI([]string{"hot-update", "trigger", "--data-dir", dir}, bytes.NewReader(nil), &outBuf, &errBuf)
-	if code == 0 {
-		t.Fatalf("expected non-zero exit without registered desktop, stdout=%s", outBuf.String())
+	if code == 0 || !strings.Contains(errBuf.String(), "desktop") {
+		t.Fatalf("expected desktop-unavailable error without registered desktop, code=%d stderr=%q stdout=%q",
+			code, errBuf.String(), outBuf.String())
 	}
 
 	var gotParams rpcv1.DesktopHotSwapParams

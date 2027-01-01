@@ -2347,3 +2347,68 @@ func TestBinaryFrameAndJSONInterleavedOrder(t *testing.T) {
 	_ = cli.Close()
 	<-done
 }
+
+func TestServeSurvivesRapidClientDisconnectBeforeAccept(t *testing.T) {
+	ep, err := DefaultEndpoint(t.TempDir())
+	if err != nil {
+		t.Fatalf("DefaultEndpoint: %v", err)
+	}
+	ln, err := Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	srv := NewServer(ServerConfig{ServerName: "rapid-disconnect"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- srv.Serve(ctx, ln)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		_ = ln.Close()
+		if err := <-serveErr; err != nil {
+			t.Errorf("Serve exited with error: %v", err)
+		}
+	})
+
+	for i := 0; i < 25; i++ {
+		c, derr := Dial(ctx, ep, ClientConfig{})
+		if derr != nil {
+			t.Fatalf("probe dial %d: %v", i, derr)
+		}
+		_ = c.Close()
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				c, derr := Dial(ctx, ep, ClientConfig{})
+				if derr != nil {
+					errCh <- derr
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for derr := range errCh {
+		t.Fatalf("concurrent rapid disconnect dial failed: %v", derr)
+	}
+
+	cli, err := Dial(ctx, ep, ClientConfig{})
+	if err != nil {
+		t.Fatalf("final dial after rapid disconnects: %v", err)
+	}
+	defer cli.Close()
+	if err := cli.Call(ctx, rpcv1.MethodPing, nil, nil); err != nil {
+		t.Fatalf("final ping failed: %v", err)
+	}
+}

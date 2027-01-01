@@ -88,7 +88,29 @@ func buildPluginViaScript(t *testing.T, repoRoot, dataDir string) (string, strin
 	if err != nil {
 		t.Fatalf("go build plugins/factory failed: %v\n%s", err, string(out))
 	}
-	manifestPath := writeFactoryManifestForBin(t, dataDir, binPath)
+	templatePath := filepath.Join(repoRoot, "plugins", "factory", "factory.json")
+	tplRaw, err := os.ReadFile(templatePath)
+	if err != nil {
+		t.Fatalf("read factory.json template: %v", err)
+	}
+	var manifestDoc map[string]any
+	if err := json.Unmarshal(tplRaw, &manifestDoc); err != nil {
+		t.Fatalf("unmarshal factory.json template: %v", err)
+	}
+	manifestDoc["command"] = binPath
+	manRaw, err := json.MarshalIndent(manifestDoc, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal factory.json: %v", err)
+	}
+	manifestPath := filepath.Join(manDir, "factory.json")
+	if err := os.WriteFile(manifestPath, append(manRaw, '\n'), 0o600); err != nil {
+		t.Fatalf("write factory.json: %v", err)
+	}
+	skillsSrc := filepath.Join(repoRoot, "plugins", "factory", "skills")
+	skillsDst := filepath.Join(binDir, "skills")
+	if err := os.CopyFS(skillsDst, os.DirFS(skillsSrc)); err != nil {
+		t.Fatalf("copy factory skills: %v", err)
+	}
 	return binPath, manifestPath
 }
 

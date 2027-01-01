@@ -6983,7 +6983,7 @@ func TestToolOutputExpandStaysAnchoredAndBottomCollapseFoldsBack(t *testing.T) {
 	}
 	ttFull.Advance(300 * time.Millisecond)
 	btnRect, okBtn := ttFull.Find("Collapse output tb-big")
-	for step := 0; step < 30 && (!okBtn || btnRect.Y > 600 || btnRect.Y < 0); step++ {
+	for step := 0; step < 60 && (!okBtn || btnRect.Y > 450 || btnRect.Y < 40); step++ {
 		fullState.Scroll.ScrollTo(0, fullState.Scroll.Y()+120)
 		ttFull.Frame()
 		btnRect, okBtn = ttFull.Find("Collapse output tb-big")

@@ -311,19 +311,57 @@ func (l *NamedPipeListener) Accept() (net.Conn, error) {
 		return nil, net.ErrClosed
 	}
 	defer l.releaseCloseEvent()
+
+	for {
+		if l.closed.Load() {
+			return nil, net.ErrClosed
+		}
+		h, err := l.takeNextHandle()
+		if err != nil {
+			return nil, err
+		}
+		conn, retry, err := l.acceptHandle(h)
+		if retry {
+			continue
+		}
+		return conn, err
+	}
+}
+
+func isTransientPipeClientDisconnect(err error) bool {
+	return errors.Is(err, windows.ERROR_NO_DATA) || errors.Is(err, windows.ERROR_BROKEN_PIPE)
+}
+
+func (l *NamedPipeListener) replenishPendingHandle() {
 	if l.closed.Load() {
-		return nil, net.ErrClosed
+		return
 	}
-
-	h, err := l.takeNextHandle()
-	if err != nil {
-		return nil, err
+	nextH, _, cerr := createPipeInstance(l.pipeName, false)
+	if cerr != nil {
+		return
 	}
+	l.mu.Lock()
+	if l.closed.Load() {
+		l.mu.Unlock()
+		_ = windows.CloseHandle(nextH)
+		return
+	}
+	if l.pendingHandle != 0 {
+		l.mu.Unlock()
+		_ = windows.CloseHandle(nextH)
+		return
+	}
+	l.pendingHandle = nextH
+	l.inspectHandle = nextH
+	l.mu.Unlock()
+}
 
+func (l *NamedPipeListener) acceptHandle(h windows.Handle) (net.Conn, bool, error) {
 	connectEv, err := windows.CreateEvent(nil, 1, 0, nil)
 	if err != nil {
+		l.replenishPendingHandle()
 		_ = windows.CloseHandle(h)
-		return nil, fmt.Errorf("ipc: connect event: %w", err)
+		return nil, false, fmt.Errorf("ipc: connect event: %w", err)
 	}
 	defer func() { _ = windows.CloseHandle(connectEv) }()
 
@@ -341,39 +379,41 @@ func (l *NamedPipeListener) Accept() (net.Conn, error) {
 		if werr != nil || ev == windows.WAIT_OBJECT_0+1 {
 			_, _ = cancelOverlapped(h, ov)
 			_ = windows.CloseHandle(h)
-			return nil, net.ErrClosed
+			return nil, false, net.ErrClosed
 		}
 		var n uint32
 		if gerr := windows.GetOverlappedResult(h, ov, &n, false); gerr != nil {
-			_ = windows.CloseHandle(h)
 			if l.closed.Load() {
-				return nil, net.ErrClosed
+				_ = windows.CloseHandle(h)
+				return nil, false, net.ErrClosed
 			}
-			return nil, fmt.Errorf("ipc: ConnectNamedPipe result: %w", gerr)
+			if isTransientPipeClientDisconnect(gerr) {
+				l.replenishPendingHandle()
+				_ = windows.CloseHandle(h)
+				return nil, true, nil
+			}
+			l.replenishPendingHandle()
+			_ = windows.CloseHandle(h)
+			return nil, false, fmt.Errorf("ipc: ConnectNamedPipe result: %w", gerr)
 		}
 	default:
-		_ = windows.CloseHandle(h)
 		if l.closed.Load() {
-			return nil, net.ErrClosed
+			_ = windows.CloseHandle(h)
+			return nil, false, net.ErrClosed
 		}
-		return nil, fmt.Errorf("ipc: ConnectNamedPipe: %w", err)
+		if isTransientPipeClientDisconnect(err) {
+			l.replenishPendingHandle()
+			_ = windows.CloseHandle(h)
+			return nil, true, nil
+		}
+		l.replenishPendingHandle()
+		_ = windows.CloseHandle(h)
+		return nil, false, fmt.Errorf("ipc: ConnectNamedPipe: %w", err)
 	}
 
-	if !l.closed.Load() {
-		if nextH, _, cerr := createPipeInstance(l.pipeName, false); cerr == nil {
-			l.mu.Lock()
-			if l.closed.Load() {
-				l.mu.Unlock()
-				_ = windows.CloseHandle(nextH)
-			} else {
-				l.pendingHandle = nextH
-				l.inspectHandle = nextH
-				l.mu.Unlock()
-			}
-		}
-	}
-
-	return newWinPipeConn(h, l.pipeName, true)
+	l.replenishPendingHandle()
+	conn, err := newWinPipeConn(h, l.pipeName, true)
+	return conn, false, err
 }
 
 func (l *NamedPipeListener) takeNextHandle() (windows.Handle, error) {

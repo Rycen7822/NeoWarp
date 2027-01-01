@@ -3014,8 +3014,9 @@ func TestDesktopBridgeHotSwapTriggerAndSchedule(t *testing.T) {
 	stageFakeSxSVersionWithProto(t, appRoot, "1.0.0", ptyhost.ProtocolVersion, 1)
 
 	sh, err := NewShell(ShellConfig{
-		AppVersion: "1.0.0",
-		DataDir:    t.TempDir(),
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
 	})
 	if err != nil {
 		t.Fatalf("NewShell: %v", err)
