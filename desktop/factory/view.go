@@ -790,6 +790,10 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 	rootDirSig := ui.NewSignal("").OwnedWrite()
 	prefixSig := ui.NewSignal("").OwnedWrite()
 	selectedProjSig := ui.NewSignal("").OwnedWrite()
+	setupModeSig := ui.NewSignal("dir").OwnedWrite()
+	worktreeDirSig := ui.NewSignal("").OwnedWrite()
+	worktreeBranchSig := ui.NewSignal("").OwnedWrite()
+	worktreeBaseSig := ui.NewSignal("").OwnedWrite()
 	initStarterSig := ui.NewSignal(true).OwnedWrite()
 	templateSig := ui.NewSignal(StarterTemplateStandard).OwnedWrite()
 	agentSig := ui.NewSignal("codex").OwnedWrite()
@@ -798,6 +802,8 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 	busySig := ui.NewSignal(false).OwnedWrite()
 	errSig := ui.NewSignal("").OwnedWrite()
 	autoName := ""
+	autoWTDir := ""
+	autoWTBranch := ""
 
 	inspectFn := actions.OnInspectDir
 	if inspectFn == nil {
@@ -805,10 +811,26 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 	}
 	detectAgentsFn := actions.OnDetectAgents
 
+	syncAutoWorktreeDefaults := func(repoDir, displayName string) {
+		curDir := strings.TrimSpace(worktreeDirSig.Peek())
+		if curDir == "" || curDir == autoWTDir {
+			nextDir := DefaultWorktreePath(repoDir, displayName)
+			worktreeDirSig.Set(nextDir)
+			autoWTDir = nextDir
+		}
+		curBranch := strings.TrimSpace(worktreeBranchSig.Peek())
+		if curBranch == "" || curBranch == autoWTBranch {
+			nextBranch := DefaultWorktreeBranch(displayName, repoDir)
+			worktreeBranchSig.Set(nextBranch)
+			autoWTBranch = nextBranch
+		}
+	}
+
 	applyDirChoice := func(dir, suggestedName string) {
 		cleanDir := strings.TrimSpace(dir)
 		rootDirSig.Set(cleanDir)
 		curName := strings.TrimSpace(nameSig.Peek())
+		effectiveName := curName
 		if curName == "" || curName == autoName {
 			derived := strings.TrimSpace(suggestedName)
 			if derived == "" && cleanDir != "" {
@@ -817,8 +839,10 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 			if derived != "" && derived != "." {
 				nameSig.Set(derived)
 				autoName = derived
+				effectiveName = derived
 			}
 		}
+		syncAutoWorktreeDefaults(cleanDir, effectiveName)
 		errSig.Set("")
 	}
 
@@ -826,6 +850,8 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 		if cur != nil {
 			busySig.Set(false)
 			errSig.Set("")
+			setupModeSig.Set("dir")
+			worktreeBaseSig.Set("")
 			templateSig.Set(StarterTemplateStandard)
 			agentSig.Set(NormalizeStarterAgent(cur.DefaultAgent))
 			if detectAgentsFn != nil {
@@ -860,9 +886,13 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 				initName = filepath.Base(initDir)
 			}
 			autoName = initName
+			autoWTDir = DefaultWorktreePath(initDir, initName)
+			autoWTBranch = DefaultWorktreeBranch(initName, initDir)
 			selectedProjSig.Set(matchedProj)
 			nameSig.Set(initName)
 			rootDirSig.Set(initDir)
+			worktreeDirSig.Set(autoWTDir)
+			worktreeBranchSig.Set(autoWTBranch)
 			openSig.Set(true)
 		} else {
 			openSig.Set(false)
@@ -911,14 +941,48 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 				errSig.Set(t.T(i18n.KeyFactoryDirStatusInvalid))
 				return
 			}
+			createWT := !isEdit && setupModeSig.Peek() == "new_worktree"
+			wtDir := ""
+			wtBranch := ""
+			wtBase := ""
+			if createWT {
+				if !insp.IsGitRepo {
+					errSig.Set(t.T(i18n.KeyFactoryWorktreeErrNotGit))
+					return
+				}
+				wtDir = strings.TrimSpace(worktreeDirSig.Peek())
+				wtStatus := InspectWorktreeTarget(rootDir, wtDir)
+				if wtStatus.SameAsRepo {
+					errSig.Set(t.T(i18n.KeyFactoryWorktreeErrSameAsRepo))
+					return
+				}
+				if !wtStatus.Valid {
+					errSig.Set(t.T(i18n.KeyFactoryWorktreeErrInvalidDir))
+					return
+				}
+				wtBranch = strings.TrimSpace(worktreeBranchSig.Peek())
+				if wtBranch == "" {
+					errSig.Set(t.T(i18n.KeyFactoryWorktreeErrBranchRequired))
+					return
+				}
+				wtBase = strings.TrimSpace(worktreeBaseSig.Peek())
+			}
+			initStarter := initStarterSig.Peek()
+			if !createWT {
+				initStarter = !insp.HasFactoryYAML && initStarter
+			}
 			req := RegisterRequest{
-				FactoryID:   strings.TrimSpace(modal.EditFactoryID),
-				Name:        name,
-				RootDir:     rootDir,
-				IssuePrefix: prefix,
-				InitStarter: !insp.HasFactoryYAML && initStarterSig.Peek(),
-				TemplateID:  templateSig.Peek(),
-				AgentID:     agentSig.Peek(),
+				FactoryID:      strings.TrimSpace(modal.EditFactoryID),
+				Name:           name,
+				RootDir:        rootDir,
+				IssuePrefix:    prefix,
+				InitStarter:    initStarter,
+				TemplateID:     templateSig.Peek(),
+				AgentID:        agentSig.Peek(),
+				CreateWorktree: createWT,
+				WorktreeDir:    wtDir,
+				WorktreeBranch: wtBranch,
+				WorktreeBase:   wtBase,
 			}
 			if actions.OnSaveFactory != nil {
 				errSig.Set("")
@@ -949,8 +1013,9 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 			return false
 		}
 
-		kit.StyleDialog(t, backdrop, panel, dialogTitle, 520)
+		kit.StyleDialog(t, backdrop, panel, dialogTitle, 540)
 		backdrop.Style(s.ZIndex(68))
+		panel.Style(s.MaxHeight(760))
 
 		var infoLines []string
 		if !isEdit {
@@ -970,7 +1035,14 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 			infoLines...,
 		)
 
-		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Overflow(s.Scroll), s.Gap(8)).Children(func() {
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Shrink(1),
+			s.MinHeight(0),
+			s.Overflow(s.Scroll),
+			s.Padding(0, 8, 0, 0),
+			s.Gap(8),
+		).Children(func() {
 			if len(modal.Projects) > 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldProject))
@@ -986,8 +1058,8 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 							Placeholder: t.T(i18n.KeyFactoryFieldProjectPlaceholder),
 							SelectedID:  selectedProjSig.Get(),
 							Options:     opts,
-							MaxWidth:    470,
-							PopoverW:    470,
+							MaxWidth:    490,
+							PopoverW:    490,
 							OnSelect: func(id string) {
 								selectedProjSig.Set(id)
 								if id == "__custom__" {
@@ -1050,97 +1122,137 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 						return
 					}
 					insp := inspectFn(dir)
-					switch {
-					case !insp.Exists || !insp.IsDir:
+					if !insp.Exists || !insp.IsDir {
 						renderDirStatusRow(t, icons.AlertTriangle, p.UIDangerText(p.Surface1), t.T(i18n.KeyFactoryDirStatusInvalid))
-					case insp.HasFactoryYAML:
-						hint := firstNonEmpty(insp.FactoryNameHint, filepath.Base(dir))
-						renderDirStatusRow(t, icons.CheckCircle, p.StatusGreen, t.Tf(i18n.KeyFactoryDirStatusFound, hint))
-					default:
-						renderDirStatusRow(
-							t,
-							icons.Info,
-							p.StatusWarning,
-							t.Tf(i18n.KeyFactoryDirStatusMissing, firstNonEmpty(filepath.Base(dir), dir)),
-						)
-						initChecked := initStarterSig.Get()
-						renderModalCheckboxRow(
-							t,
-							t.T(i18n.KeyFactoryInitStarterCheck),
-							initChecked,
-							false,
-							func() {
-								initStarterSig.Set(!initStarterSig.Peek())
-							},
-						)
-						if initChecked {
-							curTpl := templateSig.Get()
-							detected := detectedAgentsSig.Get()
-							curAgent := agentSig.Get()
-							agentChoices := StarterAgentChoices()
-							agentOpts := make([]kit.SegmentedOption, 0, len(agentChoices))
-							for _, ag := range agentChoices {
-								baseLbl := StarterAgentDisplayName(ag)
-								dispLbl := baseLbl
-								missing := len(detected) > 0 && !detected[ag]
-								if missing {
-									dispLbl = t.Tf(i18n.KeyFactoryAgentNotInstalledFmt, baseLbl)
-								}
-								agentOpts = append(agentOpts, kit.SegmentedOption{
-									ID:       ag,
-									Label:    dispLbl,
-									A11y:     baseLbl,
-									Disabled: missing && ag != curAgent,
-								})
-							}
-							ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 0, 0, 22)).Children(func() {
-								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-									kit.MicroLabel(t, t.T(i18n.KeyFactoryTemplateLabel))
-									kit.SegmentedControl(kit.SegmentedProps{
-										Tokens:   t,
-										Label:    t.T(i18n.KeyFactoryTemplateLabel),
-										Selected: curTpl,
-										Compact:  true,
-										Options: []kit.SegmentedOption{
-											{
-												ID:    StarterTemplateStandard,
-												Label: t.T(i18n.KeyFactoryTemplateStandard),
-												A11y:  t.T(i18n.KeyFactoryTemplateStandard),
+						return
+					}
+
+					mode := "dir"
+					if !isEdit && insp.IsGitRepo {
+						mode = setupModeSig.Get()
+						ui.Column().Style(s.Width(s.Fill), s.Gap(3), s.Padding(4, 0, 2, 0)).Children(func() {
+							kit.MicroLabel(t, t.T(i18n.KeyFactorySetupModeLabel))
+							kit.SegmentedControl(kit.SegmentedProps{
+								Tokens:   t,
+								Label:    t.T(i18n.KeyFactorySetupModeLabel),
+								Selected: mode,
+								Compact:  true,
+								Options: []kit.SegmentedOption{
+									{
+										ID:    "dir",
+										Label: t.T(i18n.KeyFactorySetupModeCurrentDir),
+										A11y:  t.T(i18n.KeyFactorySetupModeCurrentDir),
+									},
+									{
+										ID:    "new_worktree",
+										Label: t.T(i18n.KeyFactorySetupModeNewWorktree),
+										A11y:  t.T(i18n.KeyFactorySetupModeNewWorktree),
+									},
+								},
+								OnSelect: func(id string) {
+									setupModeSig.Set(id)
+									if id == "new_worktree" {
+										syncAutoWorktreeDefaults(dir, strings.TrimSpace(nameSig.Peek()))
+									}
+									errSig.Set("")
+								},
+							})
+						})
+					}
+
+					if mode == "new_worktree" {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 0)).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+								kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldWorktreeDir))
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+									wtIn := ui.TextInput(worktreeDirSig).
+										Placeholder(t.T(i18n.KeyFactoryFieldWorktreeDirPlaceholder)).
+										OnTextKey(onEnterSubmit)
+									wtIn.Label(t.T(i18n.KeyFactoryFieldWorktreeDir) + " input").
+										Style(append(kit.InputAttrs(t), s.Grow(1), s.MinWidth(0))...)
+									if actions.OnBrowseFolder != nil {
+										kit.Button(kit.ButtonProps{
+											Tokens:  t,
+											Text:    t.T(i18n.KeyFactoryBrowseFolder),
+											Label:   t.T(i18n.KeyFactoryFieldWorktreeDir) + " " + t.T(i18n.KeyFactoryBrowseFolder),
+											Icon:    icons.Folder,
+											Variant: kit.ButtonSecondary,
+											Compact: true,
+											OnClick: func() {
+												curWT := strings.TrimSpace(worktreeDirSig.Peek())
+												browseStart := dir
+												if curWT != "" {
+													browseStart = filepath.Dir(curWT)
+												}
+												actions.OnBrowseFolder(browseStart, func(picked string) {
+													resolved := ResolveBrowsedWorktreeDir(picked, dir, strings.TrimSpace(nameSig.Peek()))
+													worktreeDirSig.Set(resolved)
+													errSig.Set("")
+												})
 											},
-											{
-												ID:    StarterTemplateQuickFix,
-												Label: t.T(i18n.KeyFactoryTemplateQuickFix),
-												A11y:  t.T(i18n.KeyFactoryTemplateQuickFix),
-											},
-										},
-										OnSelect: func(id string) {
-											templateSig.Set(id)
-										},
-									})
+										})
+									}
 								})
-								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
-									kit.MicroLabel(t, t.T(i18n.KeyFactoryFieldAgent))
-									kit.SegmentedControl(kit.SegmentedProps{
-										Tokens:   t,
-										Label:    t.T(i18n.KeyFactoryFieldAgent),
-										Selected: curAgent,
-										Compact:  true,
-										Options:  agentOpts,
-										OnSelect: func(id string) {
-											agentSig.Set(id)
-										},
-									})
-									if len(detected) > 0 && !detected[NormalizeStarterAgent(curAgent)] {
-										ui.Text(t.Tf(i18n.KeyFactoryAgentMissingWarnFmt, StarterAgentDisplayName(curAgent))).Style(
-											kit.ApplyUIFont(t.UIFont),
-											s.FontSize(kit.MicroFontMinSize),
-											s.TextColor(kit.Color(p.StatusWarning)),
+								ui.Dynamic(func() {
+									wtDir := strings.TrimSpace(worktreeDirSig.Get())
+									if wtDir == "" {
+										return
+									}
+									wtStatus := InspectWorktreeTarget(dir, wtDir)
+									if wtStatus.SameAsRepo {
+										renderDirStatusRow(
+											t,
+											icons.AlertTriangle,
+											p.UIDangerText(p.Surface1),
+											t.T(i18n.KeyFactoryWorktreeErrSameAsRepo),
+										)
+									} else if !wtStatus.Valid {
+										renderDirStatusRow(
+											t,
+											icons.AlertTriangle,
+											p.UIDangerText(p.Surface1),
+											t.T(i18n.KeyFactoryWorktreeErrInvalidDir),
 										)
 									}
 								})
 							})
-						}
+
+							ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Start)).Children(func() {
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+									kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldWorktreeBranch))
+									brIn := ui.TextInput(worktreeBranchSig).
+										Placeholder(t.T(i18n.KeyFactoryFieldWorktreeBranchPlaceholder)).
+										OnTextKey(onEnterSubmit)
+									brIn.Label(t.T(i18n.KeyFactoryFieldWorktreeBranch) + " input").
+										Style(kit.InputAttrs(t)...)
+								})
+								ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+									kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldWorktreeBase))
+									baseIn := ui.TextInput(worktreeBaseSig).
+										Placeholder(t.T(i18n.KeyFactoryFieldWorktreeBasePlaceholder)).
+										OnTextKey(onEnterSubmit)
+									baseIn.Label(t.T(i18n.KeyFactoryFieldWorktreeBase) + " input").
+										Style(kit.InputAttrs(t)...)
+								})
+							})
+
+							renderStarterConfigOptions(t, initStarterSig, templateSig, agentSig, detectedAgentsSig)
+						})
+						return
 					}
+
+					if insp.HasFactoryYAML {
+						hint := firstNonEmpty(insp.FactoryNameHint, filepath.Base(dir))
+						renderDirStatusRow(t, icons.CheckCircle, p.StatusGreen, t.Tf(i18n.KeyFactoryDirStatusFound, hint))
+						return
+					}
+					renderDirStatusRow(
+						t,
+						icons.Info,
+						p.StatusWarning,
+						t.Tf(i18n.KeyFactoryDirStatusMissing, firstNonEmpty(filepath.Base(dir), dir)),
+					)
+					renderStarterConfigOptions(t, initStarterSig, templateSig, agentSig, detectedAgentsSig)
 				})
 			})
 
@@ -1214,9 +1326,20 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 			ui.Dynamic(func() {
 				busy := busySig.Get()
 				dir := strings.TrimSpace(rootDirSig.Get())
-				willCreateStarter := !isEdit && dir != "" && initStarterSig.Get() && !inspectFn(dir).HasFactoryYAML
+				insp := DirInspection{}
+				if dir != "" {
+					insp = inspectFn(dir)
+				}
+				createWT := !isEdit && insp.IsGitRepo && setupModeSig.Get() == "new_worktree"
+				initChecked := initStarterSig.Get()
 				submitLabel := t.T(i18n.KeyFactorySubmitCreate)
-				if willCreateStarter {
+				if createWT {
+					if initChecked {
+						submitLabel = t.T(i18n.KeyFactorySubmitCreateWorktreeStarter)
+					} else {
+						submitLabel = t.T(i18n.KeyFactorySubmitCreateWorktree)
+					}
+				} else if !isEdit && dir != "" && initChecked && !insp.HasFactoryYAML {
 					submitLabel = t.T(i18n.KeyFactorySubmitCreateStarter)
 				}
 				if isEdit {
@@ -1241,6 +1364,96 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 					Disabled: busy,
 					OnClick:  submit,
 				})
+			})
+		})
+	})
+}
+
+func renderStarterConfigOptions(
+	t kit.Tokens,
+	initStarterSig *ui.Signal[bool],
+	templateSig *ui.Signal[string],
+	agentSig *ui.Signal[string],
+	detectedAgentsSig *ui.Signal[map[string]bool],
+) {
+	p := t.Palette
+	ui.Dynamic(func() {
+		initChecked := initStarterSig.Get()
+		renderModalCheckboxRow(
+			t,
+			t.T(i18n.KeyFactoryInitStarterCheck),
+			initChecked,
+			false,
+			func() {
+				initStarterSig.Set(!initStarterSig.Peek())
+			},
+		)
+		if !initChecked {
+			return
+		}
+		curTpl := templateSig.Get()
+		detected := detectedAgentsSig.Get()
+		curAgent := agentSig.Get()
+		agentChoices := StarterAgentChoices()
+		agentOpts := make([]kit.SegmentedOption, 0, len(agentChoices))
+		for _, ag := range agentChoices {
+			baseLbl := StarterAgentDisplayName(ag)
+			dispLbl := baseLbl
+			missing := len(detected) > 0 && !detected[ag]
+			if missing {
+				dispLbl = t.Tf(i18n.KeyFactoryAgentNotInstalledFmt, baseLbl)
+			}
+			agentOpts = append(agentOpts, kit.SegmentedOption{
+				ID:       ag,
+				Label:    dispLbl,
+				A11y:     baseLbl,
+				Disabled: missing && ag != curAgent,
+			})
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 0, 0, 22)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+				kit.MicroLabel(t, t.T(i18n.KeyFactoryTemplateLabel))
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    t.T(i18n.KeyFactoryTemplateLabel),
+					Selected: curTpl,
+					Compact:  true,
+					Options: []kit.SegmentedOption{
+						{
+							ID:    StarterTemplateStandard,
+							Label: t.T(i18n.KeyFactoryTemplateStandard),
+							A11y:  t.T(i18n.KeyFactoryTemplateStandard),
+						},
+						{
+							ID:    StarterTemplateQuickFix,
+							Label: t.T(i18n.KeyFactoryTemplateQuickFix),
+							A11y:  t.T(i18n.KeyFactoryTemplateQuickFix),
+						},
+					},
+					OnSelect: func(id string) {
+						templateSig.Set(id)
+					},
+				})
+			})
+			ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+				kit.MicroLabel(t, t.T(i18n.KeyFactoryFieldAgent))
+				kit.SegmentedControl(kit.SegmentedProps{
+					Tokens:   t,
+					Label:    t.T(i18n.KeyFactoryFieldAgent),
+					Selected: curAgent,
+					Compact:  true,
+					Options:  agentOpts,
+					OnSelect: func(id string) {
+						agentSig.Set(id)
+					},
+				})
+				if len(detected) > 0 && !detected[NormalizeStarterAgent(curAgent)] {
+					ui.Text(t.Tf(i18n.KeyFactoryAgentMissingWarnFmt, StarterAgentDisplayName(curAgent))).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.MicroFontMinSize),
+						s.TextColor(kit.Color(p.StatusWarning)),
+					)
+				}
 			})
 		})
 	})

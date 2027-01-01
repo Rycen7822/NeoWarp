@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/workspace"
+	wsgit "github.com/Rycen7822/NeoWarp/core/workspace/git"
 	chatui "github.com/Rycen7822/NeoWarp/desktop/chat"
 	factoryui "github.com/Rycen7822/NeoWarp/desktop/factory"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -438,16 +441,38 @@ func (sh *Shell) factoryLocalProjectOptions() ([]factoryui.ProjectOption, int) {
 		if pr.HiddenAt != nil {
 			continue
 		}
-		p := pathByProj[pr.ID]
-		if p == "" {
+		mainPath := pathByProj[pr.ID]
+		if mainPath == "" {
 			skippedRemote++
 			continue
 		}
+		projName := firstNonEmptyString(pr.DisplayName, filepath.Base(mainPath))
+		seenPaths := map[string]bool{strings.ToLower(filepath.Clean(mainPath)): true}
 		out = append(out, factoryui.ProjectOption{
 			ID:   pr.ID,
-			Name: firstNonEmptyString(pr.DisplayName, filepath.Base(p)),
-			Path: p,
+			Name: projName,
+			Path: mainPath,
 		})
+		for _, ws := range cat.Workspaces {
+			if ws.ProjectID != pr.ID || ws.ArchivedAt != nil || ws.IsMain || !localEnvIDs[ws.EnvID] {
+				continue
+			}
+			wsPath := strings.TrimSpace(ws.Path)
+			if wsPath == "" {
+				continue
+			}
+			norm := strings.ToLower(filepath.Clean(wsPath))
+			if seenPaths[norm] {
+				continue
+			}
+			seenPaths[norm] = true
+			wtLabel := firstNonEmptyString(ws.DisplayName, ws.Branch, filepath.Base(wsPath))
+			out = append(out, factoryui.ProjectOption{
+				ID:   "ws:" + ws.ID,
+				Name: projName + " · " + wtLabel,
+				Path: wsPath,
+			})
+		}
 	}
 	return out, skippedRemote
 }
@@ -958,14 +983,105 @@ func (sh *Shell) openFactoryConfigPreview(rootDir string) {
 	}
 }
 
+func (sh *Shell) localFactoryGitService() *wsgit.Service {
+	if sh != nil && sh.wb != nil {
+		if svc, ok := sh.wb.gitService.(*wsgit.Service); ok && svc != nil && svc.Host().Kind == workspace.HostLocal {
+			return svc
+		}
+	}
+	return wsgit.NewLocalService()
+}
+
+func (sh *Shell) provisionFactoryWorktree(
+	ctx context.Context,
+	req factoryui.RegisterRequest,
+) (repoRoot, wtDir, branch string, err error) {
+	gitSvc := sh.localFactoryGitService()
+	sourceDir := strings.TrimSpace(req.RootDir)
+	repoRoot, err = gitSvc.ResolveRepoRoot(ctx, sourceDir)
+	if err != nil {
+		return "", "", "", fmt.Errorf("%s: %w", sh.T(i18n.KeyFactoryWorktreeErrNotGit), err)
+	}
+	targetDir := strings.TrimSpace(req.WorktreeDir)
+	wtStatus := factoryui.InspectWorktreeTarget(repoRoot, targetDir)
+	if wtStatus.SameAsRepo {
+		return "", "", "", fmt.Errorf("%s", sh.T(i18n.KeyFactoryWorktreeErrSameAsRepo))
+	}
+	if !wtStatus.Valid {
+		return "", "", "", fmt.Errorf("%s", sh.T(i18n.KeyFactoryWorktreeErrInvalidDir))
+	}
+	branch = strings.TrimSpace(req.WorktreeBranch)
+	if branch == "" {
+		return "", "", "", fmt.Errorf("%s", sh.T(i18n.KeyFactoryWorktreeErrBranchRequired))
+	}
+	if err := wsgit.ValidateRef(branch); err != nil {
+		return "", "", "", err
+	}
+	baseRef := strings.TrimSpace(req.WorktreeBase)
+	if baseRef != "" {
+		if err := wsgit.ValidateRef(baseRef); err != nil {
+			return "", "", "", err
+		}
+	}
+	cleanTarget := filepath.Clean(targetDir)
+	if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
+		return "", "", "", fmt.Errorf("create worktree parent directory: %w", err)
+	}
+	info, err := gitSvc.AddWorktree(ctx, repoRoot, wsgit.AddWorktreeOptions{
+		Path:         cleanTarget,
+		Branch:       branch,
+		BaseRef:      baseRef,
+		CreateBranch: true,
+	})
+	if err != nil {
+		return "", "", "", err
+	}
+	return repoRoot, firstNonEmptyString(info.Path, cleanTarget), branch, nil
+}
+
+func (sh *Shell) rollbackFactoryWorktree(repoRoot, wtDir, branch string) {
+	if repoRoot == "" || wtDir == "" {
+		return
+	}
+	rbCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	gitSvc := sh.localFactoryGitService()
+	if err := gitSvc.RemoveWorktree(rbCtx, repoRoot, wtDir, true); err != nil {
+		_ = os.RemoveAll(wtDir)
+	}
+	if strings.TrimSpace(branch) != "" {
+		_ = gitSvc.DeleteBranch(rbCtx, repoRoot, branch, true)
+	}
+}
+
 func (sh *Shell) saveFactoryAsync(req factoryui.RegisterRequest, done func(error)) {
 	st := sh.ensureFactoryState()
 	go func() {
-		ctx, cancel := sh.surfaceRPCCtx(15 * time.Second)
+		ctx, cancel := sh.surfaceRPCCtx(25 * time.Second)
 		defer cancel()
 
 		rootDir := strings.TrimSpace(req.RootDir)
 		name := strings.TrimSpace(req.Name)
+		createdWT := false
+		wtRepoRoot := ""
+		wtBranch := ""
+		if req.CreateWorktree && strings.TrimSpace(req.FactoryID) == "" {
+			var wtErr error
+			wtRepoRoot, rootDir, wtBranch, wtErr = sh.provisionFactoryWorktree(ctx, req)
+			if wtErr != nil {
+				sh.finishFactoryModalCall(st, done, wtErr)
+				return
+			}
+			createdWT = true
+		}
+
+		failWithRollback := func(err error) {
+			if createdWT {
+				sh.rollbackFactoryWorktree(wtRepoRoot, rootDir, wtBranch)
+			}
+			sh.finishFactoryModalCall(st, done, err)
+		}
+
 		if req.InitStarter {
 			if _, err := factoryui.WriteStarterFactoryFilesWithOptions(
 				rootDir,
@@ -974,14 +1090,14 @@ func (sh *Shell) saveFactoryAsync(req factoryui.RegisterRequest, done func(error
 				req.AgentID,
 				i18n.NormalizeLocale(string(sh.Settings().Locale)),
 			); err != nil {
-				sh.finishFactoryModalCall(st, done, err)
+				failWithRollback(err)
 				return
 			}
 		}
 
 		cli, err := sh.ensureFactoryRPCClient(ctx)
 		if err != nil {
-			sh.finishFactoryModalCall(st, done, err)
+			failWithRollback(err)
 			return
 		}
 
@@ -992,7 +1108,7 @@ func (sh *Shell) saveFactoryAsync(req factoryui.RegisterRequest, done func(error
 			IssuePrefix: strings.TrimSpace(req.IssuePrefix),
 		})
 		if err != nil {
-			sh.finishFactoryModalCall(st, done, err)
+			failWithRollback(err)
 			return
 		}
 
@@ -1002,6 +1118,10 @@ func (sh *Shell) saveFactoryAsync(req factoryui.RegisterRequest, done func(error
 		)
 		if rootDir != "" && factoryui.InspectFactoryDir(rootDir).HasFactoryYAML {
 			compileRes, compileErr = cli.Compile(ctx, item.ID, rootDir)
+		}
+
+		if createdWT {
+			sh.maybeLoadProjectsCatalogAsync(true)
 		}
 
 		st.PostUpdate(func(s *factoryui.State) {

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -9754,6 +9755,199 @@ func TestFactoryShellSidebarEmptyCTARegisterModalOpens(t *testing.T) {
 				t.Fatalf("expected setup dialog visible from collapsed bar register button, texts=%v", tt.Texts())
 			}
 		})
+	}
+}
+
+func TestFactoryShellWorktreeProvisionRollbackAndProjectOptions(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	repoDir := filepath.Join(base, "demo-repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir repoDir: %v", err)
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit(repoDir, "init", "-b", "main")
+	runGit(repoDir, "config", "user.name", "Test User")
+	runGit(repoDir, "config", "user.email", "test@example.com")
+	runGit(repoDir, "remote", "add", "origin", "https://github.com/acme/demo-repo.git")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGit(repoDir, "add", "README.md")
+	runGit(repoDir, "commit", "-m", "initial")
+
+	var (
+		mu             sync.Mutex
+		failRegister   = true
+		registeredDirs []string
+		srv            = ipc.NewServer(ipc.ServerConfig{ServerName: "factory-wt-test"})
+	)
+	defer srv.CloseConnections()
+
+	srv.Register(rpcv1.MethodFactoryStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return rpcv1.FactoryStatusResult{
+			Installed: true, Enabled: true, Running: true,
+			PluginID: "factory", State: string(factoryv1.StateConnected),
+			SafetyPreset: factoryv1.SafetyBalanced,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"factories": []factoryui.FactoryItem{}}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryRegister, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p FactoryRegisterRequest
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		shouldFail := failRegister
+		registeredDirs = append(registeredDirs, p.RootDir)
+		mu.Unlock()
+		if shouldFail {
+			return nil, errors.New("simulated register failure")
+		}
+		return factoryui.FactoryItem{
+			ID:      "fac-wt-1",
+			Name:    p.Name,
+			Status:  "active",
+			RootDir: p.RootDir,
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryCompile, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return FactoryCompileResult{BlueprintName: "Demo Factory", Stages: []string{"plan", "implement", "review"}}, nil
+	})
+	srv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"approvals": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return factoryv1.ApprovalListResult{}, nil
+	})
+
+	settings := config.DefaultSettings()
+	settings.FactoryPlugin.Enabled = true
+	openTrue := true
+	sh, err := NewShell(ShellConfig{
+		DataDir:         t.TempDir(),
+		TerminalDir:     repoDir,
+		Settings:        &settings,
+		LeftSidebarOpen: &openTrue,
+		ConnFactory:     pipeConnFactory,
+		InitialMode:     ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(ctx, c1) }()
+			return ipc.NewClient(c2, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	existingWTPath := filepath.Join(base, "demo-repo-worktrees", "existing-wt")
+	archivedAt := "2027-01-01T00:00:00Z"
+	sh.wb.projectsState.Catalog.Set(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{{ID: "local", Kind: "local", Label: "Local"}},
+		Projects:     []rpcv1.Project{{ID: "p1", DisplayName: "DemoRepo"}},
+		HostSetups:   []rpcv1.ProjectHostSetup{{ID: "hs1", ProjectID: "p1", EnvID: "local", RootPath: repoDir}},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-main", ProjectID: "p1", EnvID: "local", Path: repoDir, Branch: "main", IsMain: true},
+			{ID: "ws-wt", ProjectID: "p1", EnvID: "local", Path: existingWTPath, Branch: "feat/existing", DisplayName: "existing"},
+			{ID: "ws-arch", ProjectID: "p1", EnvID: "local", Path: filepath.Join(base, "archived"), ArchivedAt: &archivedAt},
+		},
+	})
+	opts, skipped := sh.factoryLocalProjectOptions()
+	if skipped != 0 || len(opts) != 2 || opts[0].Path != repoDir || opts[1].Path != existingWTPath ||
+		!strings.Contains(opts[1].Name, "existing") {
+		t.Fatalf("expected main checkout + non-archived worktree in project options, got opts=%+v skipped=%d", opts, skipped)
+	}
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-factory-wt-test"}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	wtTarget := filepath.Join(base, "demo-repo-worktrees", "factory-demo")
+	req := factoryui.RegisterRequest{
+		Name:           "Demo Factory",
+		RootDir:        repoDir,
+		InitStarter:    true,
+		TemplateID:     factoryui.StarterTemplateStandard,
+		AgentID:        "codex",
+		CreateWorktree: true,
+		WorktreeDir:    wtTarget,
+		WorktreeBranch: "factory/demo",
+	}
+
+	doneCh := make(chan error, 1)
+	sh.saveFactoryAsync(req, func(err error) { doneCh <- err })
+	deadline := time.Now().Add(8 * time.Second)
+	var firstErr error
+	gotFirst := false
+	for time.Now().Before(deadline) && !gotFirst {
+		tt.Frame()
+		select {
+		case firstErr = <-doneCh:
+			gotFirst = true
+		default:
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	if !gotFirst || firstErr == nil {
+		t.Fatalf("expected simulated register error on first attempt: got=%v err=%v", gotFirst, firstErr)
+	}
+	if _, err := os.Stat(wtTarget); !os.IsNotExist(err) {
+		t.Fatalf("expected failed register to roll back created worktree dir %q, stat err=%v", wtTarget, err)
+	}
+
+	mu.Lock()
+	failRegister = false
+	mu.Unlock()
+
+	sh.saveFactoryAsync(req, func(err error) { doneCh <- err })
+	deadline = time.Now().Add(8 * time.Second)
+	var secondErr error
+	gotSecond := false
+	for time.Now().Before(deadline) && !gotSecond {
+		tt.Frame()
+		select {
+		case secondErr = <-doneCh:
+			gotSecond = true
+		default:
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	if !gotSecond || secondErr != nil {
+		t.Fatalf("expected retry after rollback to succeed cleanly: got=%v err=%v", gotSecond, secondErr)
+	}
+
+	if _, err := os.Stat(filepath.Join(repoDir, "factory.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("main checkout must stay clean without factory.yaml, stat err=%v", err)
+	}
+	wtYAML, err := os.ReadFile(filepath.Join(wtTarget, "factory.yaml"))
+	if err != nil {
+		t.Fatalf("expected factory.yaml inside new worktree: %v", err)
+	}
+	if !strings.Contains(string(wtYAML), "owner: acme") || !strings.Contains(string(wtYAML), "name: demo-repo") {
+		t.Fatalf("expected remote owner/repo inferred inside real git worktree:\n%s", string(wtYAML))
+	}
+	if _, err := os.Stat(filepath.Join(wtTarget, "workers", "foreman", "worker.md")); err != nil {
+		t.Fatalf("expected starter worker doc inside new worktree: %v", err)
+	}
+	mu.Lock()
+	lastRegDir := registeredDirs[len(registeredDirs)-1]
+	mu.Unlock()
+	if !strings.EqualFold(filepath.Clean(lastRegDir), filepath.Clean(wtTarget)) {
+		t.Fatalf("factory.register root_dir = %q, want %q", lastRegDir, wtTarget)
 	}
 }
 

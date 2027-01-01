@@ -963,3 +963,166 @@ func TestSidebarEmptyInfoPopoverRevealsOnClick(t *testing.T) {
 	}
 	assertFactoryReactiveClean(t, tt)
 }
+
+func TestStarterWorktreeRemoteInferenceAndTargetValidation(t *testing.T) {
+	base := t.TempDir()
+	mainGit := filepath.Join(base, "repo", ".git")
+	wtGitDir := filepath.Join(mainGit, "worktrees", "fac-wt")
+	if err := os.MkdirAll(wtGitDir, 0o755); err != nil {
+		t.Fatalf("mkdir wtGitDir: %v", err)
+	}
+	gitCfg := "[remote \"origin\"]\n\turl = https://github.com/acme/widget.git\n"
+	if err := os.WriteFile(filepath.Join(mainGit, "config"), []byte(gitCfg), 0o600); err != nil {
+		t.Fatalf("write main git config: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte("../..\n"), 0o600); err != nil {
+		t.Fatalf("write commondir: %v", err)
+	}
+
+	wtDir := filepath.Join(base, "repo-worktrees", "fac-wt")
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatalf("mkdir wtDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: "+wtGitDir+"\n"), 0o600); err != nil {
+		t.Fatalf("write worktree .git pointer: %v", err)
+	}
+
+	insp := InspectFactoryDir(wtDir)
+	if !insp.IsGitRepo || insp.HasFactoryYAML {
+		t.Fatalf("expected worktree detected as git repo without factory.yaml: %+v", insp)
+	}
+	created, err := WriteStarterFactoryFilesWithAgent(wtDir, "Widget", StarterTemplateStandard, "codex")
+	if err != nil || !created {
+		t.Fatalf("WriteStarterFactoryFilesWithAgent = (%v, %v)", created, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(wtDir, "factory.yaml"))
+	if err != nil {
+		t.Fatalf("read factory.yaml: %v", err)
+	}
+	if !strings.Contains(string(raw), "owner: acme") || !strings.Contains(string(raw), "name: widget") {
+		t.Fatalf("expected worktree remote owner/name inferred from commondir config:\n%s", string(raw))
+	}
+
+	repoDir := filepath.Join(base, "repo")
+	def1 := DefaultWorktreePath(repoDir, "Widget")
+	if !strings.HasSuffix(filepath.ToSlash(def1), "/repo-worktrees/factory-widget") {
+		t.Fatalf("unexpected DefaultWorktreePath: %q", def1)
+	}
+	if err := os.MkdirAll(def1, 0o755); err != nil {
+		t.Fatalf("mkdir def1: %v", err)
+	}
+	def2 := DefaultWorktreePath(repoDir, "Widget")
+	if !strings.HasSuffix(filepath.ToSlash(def2), "/repo-worktrees/factory-widget-2") {
+		t.Fatalf("expected collision suffix -2, got %q", def2)
+	}
+
+	emptyDir := filepath.Join(base, "empty-target")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatalf("mkdir emptyDir: %v", err)
+	}
+	if got := ResolveBrowsedWorktreeDir(emptyDir, repoDir, "Widget"); got != emptyDir {
+		t.Fatalf("empty dir should be kept directly: got %q want %q", got, emptyDir)
+	}
+	nonEmptyParent := filepath.Join(base, "existing-parent")
+	if err := os.MkdirAll(nonEmptyParent, 0o755); err != nil {
+		t.Fatalf("mkdir nonEmptyParent: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyParent, "keep.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write keep.txt: %v", err)
+	}
+	resolvedChild := ResolveBrowsedWorktreeDir(nonEmptyParent, repoDir, "Widget")
+	if filepath.Dir(resolvedChild) != nonEmptyParent || !strings.HasPrefix(filepath.Base(resolvedChild), "factory-widget") {
+		t.Fatalf("non-empty parent must resolve to child worktree folder: got %q", resolvedChild)
+	}
+
+	if st := InspectWorktreeTarget(repoDir, repoDir); !st.SameAsRepo || st.Valid {
+		t.Fatalf("repoDir as worktree target must fail SameAsRepo: %+v", st)
+	}
+	if st := InspectWorktreeTarget(repoDir, "relative/path"); !st.NotAbs || st.Valid {
+		t.Fatalf("relative path must fail NotAbs: %+v", st)
+	}
+	if st := InspectWorktreeTarget(repoDir, nonEmptyParent); !st.NotEmptyDir || st.Valid {
+		t.Fatalf("non-empty dir must fail NotEmptyDir: %+v", st)
+	}
+	if st := InspectWorktreeTarget(repoDir, emptyDir); !st.Valid {
+		t.Fatalf("empty existing dir should be valid: %+v", st)
+	}
+	if st := InspectWorktreeTarget(repoDir, filepath.Join(base, "brand-new-wt")); !st.Valid {
+		t.Fatalf("non-existent path should be valid: %+v", st)
+	}
+}
+
+func TestSetupModalNewWorktreeModeAndValidation(t *testing.T) {
+	toks := testFactoryTokens(true, config.LocaleEN)
+	st := NewState()
+	defer st.Close()
+	st.PluginConnected.Set(true)
+
+	base := t.TempDir()
+	gitRepo := filepath.Join(base, "my-app")
+	if err := os.MkdirAll(filepath.Join(gitRepo, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir git repo: %v", err)
+	}
+	nonEmptyPick := filepath.Join(base, "worktree-pool")
+	if err := os.MkdirAll(nonEmptyPick, 0o755); err != nil {
+		t.Fatalf("mkdir worktree-pool: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyPick, "readme.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatalf("write readme: %v", err)
+	}
+
+	var saved []RegisterRequest
+	actions := Actions{
+		OnBrowseFolder: func(_ string, onPicked func(string)) {
+			onPicked(nonEmptyPick)
+		},
+		OnSaveFactory: func(req RegisterRequest, done func(error)) {
+			saved = append(saved, req)
+			done(nil)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPane(PaneProps{Tokens: toks, State: st, Actions: actions})
+	}, 1100, 820)
+	defer tt.Close()
+
+	st.RegisterModal.Set(&RegisterModalState{
+		DefaultAgent: "codex",
+		Projects:     []ProjectOption{{ID: "p1", Name: "my-app", Path: gitRepo}},
+	})
+	tt.Frame()
+
+	if !tt.HasText("Current Directory") || !tt.HasText("New Worktree") {
+		t.Fatalf("expected setup mode segmented toggle for git repo, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("New Worktree"); err != nil {
+		t.Fatalf("click New Worktree: %v", err)
+	}
+	tt.Frame()
+
+	if !tt.HasText("Worktree Directory") || !tt.HasText("New Branch Name") || !tt.HasText("Create Worktree & Config") {
+		t.Fatalf("expected worktree fields and primary CTA, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Worktree Directory Browse..."); err != nil {
+		t.Fatalf("click worktree browse: %v", err)
+	}
+	tt.Frame()
+
+	if err := tt.Click("Create Worktree & Config"); err != nil {
+		t.Fatalf("click Create Worktree & Config: %v", err)
+	}
+	tt.Frame()
+
+	if len(saved) != 1 {
+		t.Fatalf("expected 1 saved request, got %d", len(saved))
+	}
+	got := saved[0]
+	if !got.CreateWorktree || !got.InitStarter || got.RootDir != gitRepo || got.WorktreeBranch != "factory/my-app" {
+		t.Fatalf("unexpected worktree RegisterRequest: %+v", got)
+	}
+	if filepath.Dir(got.WorktreeDir) != nonEmptyPick || !strings.HasPrefix(filepath.Base(got.WorktreeDir), "factory-my-app") {
+		t.Fatalf("expected browsed non-empty parent resolved to child worktree dir, got %q", got.WorktreeDir)
+	}
+	assertFactoryReactiveClean(t, tt)
+}

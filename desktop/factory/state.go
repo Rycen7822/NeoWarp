@@ -258,13 +258,17 @@ type ProjectOption struct {
 
 // RegisterRequest carries validated form inputs for creating or updating a Software Factory.
 type RegisterRequest struct {
-	FactoryID   string
-	Name        string
-	RootDir     string
-	IssuePrefix string
-	InitStarter bool
-	TemplateID  string
-	AgentID     string
+	FactoryID      string
+	Name           string
+	RootDir        string
+	IssuePrefix    string
+	InitStarter    bool
+	TemplateID     string
+	AgentID        string
+	CreateWorktree bool
+	WorktreeDir    string
+	WorktreeBranch string
+	WorktreeBase   string
 }
 
 // RegisterModalState tracks defaults and edit context for the Setup / Edit Factory dialog.

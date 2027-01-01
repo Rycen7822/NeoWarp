@@ -250,6 +250,21 @@ const (
 	KeyFactoryMinutesAgoFmt                    Key = "factory.minutes_ago_fmt"
 	KeyFactoryHoursAgoFmt                      Key = "factory.hours_ago_fmt"
 	KeyFactoryDaysAgoFmt                       Key = "factory.days_ago_fmt"
+	KeyFactorySetupModeLabel                   Key = "factory.setup_mode_label"
+	KeyFactorySetupModeCurrentDir              Key = "factory.setup_mode_current_dir"
+	KeyFactorySetupModeNewWorktree             Key = "factory.setup_mode_new_worktree"
+	KeyFactoryFieldWorktreeDir                 Key = "factory.field_worktree_dir"
+	KeyFactoryFieldWorktreeDirPlaceholder      Key = "factory.field_worktree_dir_placeholder"
+	KeyFactoryFieldWorktreeBranch              Key = "factory.field_worktree_branch"
+	KeyFactoryFieldWorktreeBranchPlaceholder   Key = "factory.field_worktree_branch_placeholder"
+	KeyFactoryFieldWorktreeBase                Key = "factory.field_worktree_base"
+	KeyFactoryFieldWorktreeBasePlaceholder     Key = "factory.field_worktree_base_placeholder"
+	KeyFactoryWorktreeErrInvalidDir            Key = "factory.worktree_err_invalid_dir"
+	KeyFactoryWorktreeErrSameAsRepo            Key = "factory.worktree_err_same_as_repo"
+	KeyFactoryWorktreeErrBranchRequired        Key = "factory.worktree_err_branch_required"
+	KeyFactoryWorktreeErrNotGit                Key = "factory.worktree_err_not_git"
+	KeyFactorySubmitCreateWorktree             Key = "factory.submit_create_worktree"
+	KeyFactorySubmitCreateWorktreeStarter      Key = "factory.submit_create_worktree_starter"
 	KeySettingsFactoryHeading                  Key = "settings.factory.heading"
 	KeySettingsFactoryDesc                     Key = "settings.factory.desc"
 	KeySettingsFactoryNotInstalled             Key = "settings.factory.not_installed"
@@ -594,8 +609,8 @@ func init() {
 		KeyFactoryRunPreviewAgentFmt:    {en: "Agent: %s", zh: "执行 Agent：%s"},
 		KeyFactoryStartRunSubmitHint:    {en: "Ctrl+Enter to start", zh: "按 Ctrl+Enter 直接开始"},
 		KeyFactorySetupSafeGuarantee: {
-			en: "Adds factory.yaml & workers/ in repo root (never overwrites existing files; works without committing) — won't edit code or spend quota.",
-			zh: "仅在仓库根目录新增 factory.yaml 与 workers/（不覆盖已有文件，无需先提交即可运行），不改业务代码、不消耗配额。",
+			en: "Current Directory adds factory.yaml & workers/ in place; New Worktree isolates them in a dedicated branch/folder without dirtying main.",
+			zh: "「使用当前目录」仅新增 factory.yaml 与 workers/；「新建独立 Worktree」会在独立分支目录中创建配置，完全不污染主工作树。",
 		},
 		KeyFactorySetupSkipStarterHint: {
 			en: "You can connect now and add factory.yaml later, then use Reload Config.",
@@ -818,5 +833,41 @@ func init() {
 		KeySettingsFactoryAdvancedToggle: {en: "Advanced storage & quota limits", zh: "高级配置（存储与配额上限）"},
 		KeySettingsFactoryApplyPath:      {en: "Apply", zh: "应用"},
 		KeySettingsFactoryAutoSavedHint:  {en: "Changes apply automatically", zh: "开关与档位修改自动生效"},
+		KeyFactorySetupModeLabel:         {en: "Setup Mode", zh: "目录方式"},
+		KeyFactorySetupModeCurrentDir:    {en: "Current Directory", zh: "使用当前目录"},
+		KeyFactorySetupModeNewWorktree:   {en: "New Worktree", zh: "新建独立 Worktree"},
+		KeyFactoryFieldWorktreeDir:       {en: "Worktree Directory", zh: "Worktree 目标目录"},
+		KeyFactoryFieldWorktreeDirPlaceholder: {
+			en: "e.g. D:\\dev\\repo-worktrees\\factory-app",
+			zh: "例如 D:\\dev\\repo-worktrees\\factory-app",
+		},
+		KeyFactoryFieldWorktreeBranch: {en: "New Branch Name", zh: "新建分支名"},
+		KeyFactoryFieldWorktreeBranchPlaceholder: {
+			en: "e.g. factory/my-app",
+			zh: "例如 factory/my-app",
+		},
+		KeyFactoryFieldWorktreeBase: {en: "Base Ref (optional)", zh: "基准分支/提交（可选）"},
+		KeyFactoryFieldWorktreeBasePlaceholder: {
+			en: "Default: current HEAD",
+			zh: "留空基于当前 HEAD",
+		},
+		KeyFactoryWorktreeErrInvalidDir: {
+			en: "Worktree directory must be an absolute path to a new or empty folder.",
+			zh: "Worktree 目标目录必须是不存在或为空的绝对路径。",
+		},
+		KeyFactoryWorktreeErrSameAsRepo: {
+			en: "Worktree directory must differ from the source repository directory.",
+			zh: "Worktree 目标目录不能与源仓库目录相同。",
+		},
+		KeyFactoryWorktreeErrBranchRequired: {
+			en: "Please enter a branch name for the new worktree.",
+			zh: "请填写新 Worktree 的分支名称。",
+		},
+		KeyFactoryWorktreeErrNotGit: {
+			en: "Selected directory is not a Git repository; cannot create a worktree.",
+			zh: "所选目录不是 Git 仓库，无法新建 Worktree。",
+		},
+		KeyFactorySubmitCreateWorktree:        {en: "Create Worktree & Connect", zh: "创建 Worktree 并接入"},
+		KeyFactorySubmitCreateWorktreeStarter: {en: "Create Worktree & Config", zh: "创建 Worktree 并生成配置"},
 	})
 }

@@ -62,6 +62,119 @@ type DirInspection struct {
 	FactoryNameHint string
 }
 
+// WorktreeTargetStatus reports whether a candidate path can host a newly created git worktree.
+type WorktreeTargetStatus struct {
+	Empty       bool
+	Valid       bool
+	SameAsRepo  bool
+	IsFile      bool
+	NotEmptyDir bool
+	NotAbs      bool
+}
+
+// DefaultWorktreePath computes a sibling <repo>-worktrees/factory-<slug> path avoiding existing entries.
+func DefaultWorktreePath(repoDir, name string) string {
+	cleanRepo := strings.TrimSpace(repoDir)
+	if cleanRepo == "" {
+		return ""
+	}
+	if !filepath.IsAbs(cleanRepo) {
+		if abs, err := filepath.Abs(cleanRepo); err == nil {
+			cleanRepo = abs
+		}
+	}
+	cleanRepo = filepath.Clean(cleanRepo)
+	baseName := filepath.Base(cleanRepo)
+	parent := filepath.Dir(cleanRepo)
+	if baseName == "" || baseName == "." || parent == "" || parent == cleanRepo {
+		return ""
+	}
+	slug := strings.ToLower(sanitizeYAMLIdentifier(firstNonEmpty(name, baseName, "workspace")))
+	wtRoot := filepath.Join(parent, baseName+"-worktrees")
+	return pickAvailableWorktreePath(wtRoot, "factory-"+slug)
+}
+
+// DefaultWorktreeBranch computes a default branch name for a newly provisioned factory worktree.
+func DefaultWorktreeBranch(name, repoDir string) string {
+	baseName := ""
+	if clean := strings.TrimSpace(repoDir); clean != "" {
+		baseName = filepath.Base(filepath.Clean(clean))
+	}
+	slug := strings.ToLower(sanitizeYAMLIdentifier(firstNonEmpty(name, baseName, "workspace")))
+	return "factory/" + slug
+}
+
+// ResolveBrowsedWorktreeDir maps a user-picked folder to an empty worktree target path.
+func ResolveBrowsedWorktreeDir(pickedDir, repoDir, name string) string {
+	cleanPicked := strings.TrimSpace(pickedDir)
+	if cleanPicked == "" {
+		return ""
+	}
+	cleanPicked = filepath.Clean(cleanPicked)
+	status := InspectWorktreeTarget(repoDir, cleanPicked)
+	if status.Valid {
+		return cleanPicked
+	}
+	if status.NotEmptyDir || status.SameAsRepo {
+		baseName := ""
+		if cleanRepo := strings.TrimSpace(repoDir); cleanRepo != "" {
+			baseName = filepath.Base(filepath.Clean(cleanRepo))
+		}
+		slug := strings.ToLower(sanitizeYAMLIdentifier(firstNonEmpty(name, baseName, "workspace")))
+		return pickAvailableWorktreePath(cleanPicked, "factory-"+slug)
+	}
+	return cleanPicked
+}
+
+// InspectWorktreeTarget validates that targetDir is an absolute, unused or empty folder distinct from repoDir.
+func InspectWorktreeTarget(repoDir, targetDir string) WorktreeTargetStatus {
+	cleanTarget := strings.TrimSpace(targetDir)
+	if cleanTarget == "" {
+		return WorktreeTargetStatus{Empty: true}
+	}
+	if !filepath.IsAbs(cleanTarget) {
+		return WorktreeTargetStatus{NotAbs: true}
+	}
+	cleanTarget = filepath.Clean(cleanTarget)
+	if cleanRepo := strings.TrimSpace(repoDir); cleanRepo != "" {
+		if strings.EqualFold(filepath.Clean(cleanRepo), cleanTarget) {
+			return WorktreeTargetStatus{SameAsRepo: true}
+		}
+	}
+	info, err := os.Stat(cleanTarget)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return WorktreeTargetStatus{Valid: true}
+		}
+		return WorktreeTargetStatus{}
+	}
+	if !info.IsDir() {
+		return WorktreeTargetStatus{IsFile: true}
+	}
+	entries, err := os.ReadDir(cleanTarget)
+	if err != nil {
+		return WorktreeTargetStatus{}
+	}
+	if len(entries) > 0 {
+		return WorktreeTargetStatus{NotEmptyDir: true}
+	}
+	return WorktreeTargetStatus{Valid: true}
+}
+
+func pickAvailableWorktreePath(parentDir, leaf string) string {
+	candidate := filepath.Join(parentDir, leaf)
+	if _, err := os.Stat(candidate); os.IsNotExist(err) {
+		return candidate
+	}
+	for i := 2; i <= 99; i++ {
+		next := filepath.Join(parentDir, fmt.Sprintf("%s-%d", leaf, i))
+		if _, err := os.Stat(next); os.IsNotExist(err) {
+			return next
+		}
+	}
+	return candidate
+}
+
 var (
 	reYAMLNameLine   = regexp.MustCompile(`(?m)^name\s*:\s*["']?([^"'\r\n#]+)["']?`)
 	reGitRemoteHTTPS = regexp.MustCompile(`(?i)url\s*=\s*https?://[^/]+/([^/\s]+)/([^/\s]+?)(?:\.git)?\s*$`)
@@ -201,18 +314,69 @@ func sanitizeYAMLIdentifier(raw string) string {
 }
 
 func inferRepoOwnerAndName(rootDir, fallbackName string) (string, string) {
-	raw, err := os.ReadFile(filepath.Join(rootDir, ".git", "config"))
-	if err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			if m := reGitRemoteHTTPS.FindStringSubmatch(line); len(m) == 3 {
-				return sanitizeYAMLIdentifier(m[1]), sanitizeYAMLIdentifier(m[2])
-			}
-			if m := reGitRemoteSSH.FindStringSubmatch(line); len(m) == 3 {
-				return sanitizeYAMLIdentifier(m[1]), sanitizeYAMLIdentifier(m[2])
-			}
+	for _, cfgPath := range resolveGitConfigPaths(rootDir) {
+		raw, err := os.ReadFile(cfgPath)
+		if err != nil {
+			continue
+		}
+		if owner, repo, ok := parseGitRemoteOwnerRepo(raw); ok {
+			return owner, repo
 		}
 	}
 	return "local", sanitizeYAMLIdentifier(firstNonEmpty(filepath.Base(rootDir), fallbackName))
+}
+
+func parseGitRemoteOwnerRepo(raw []byte) (string, string, bool) {
+	for _, line := range strings.Split(string(raw), "\n") {
+		if m := reGitRemoteHTTPS.FindStringSubmatch(line); len(m) == 3 {
+			return sanitizeYAMLIdentifier(m[1]), sanitizeYAMLIdentifier(m[2]), true
+		}
+		if m := reGitRemoteSSH.FindStringSubmatch(line); len(m) == 3 {
+			return sanitizeYAMLIdentifier(m[1]), sanitizeYAMLIdentifier(m[2]), true
+		}
+	}
+	return "", "", false
+}
+
+func resolveGitConfigPaths(rootDir string) []string {
+	gitEntry := filepath.Join(rootDir, ".git")
+	info, err := os.Stat(gitEntry)
+	if err != nil {
+		return nil
+	}
+	if info.IsDir() {
+		return []string{filepath.Join(gitEntry, "config")}
+	}
+	raw, err := os.ReadFile(gitEntry)
+	if err != nil {
+		return nil
+	}
+	gitDir := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "gitdir:") {
+			gitDir = strings.TrimSpace(trimmed[7:])
+			break
+		}
+	}
+	if gitDir == "" {
+		return nil
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(rootDir, gitDir)
+	}
+	gitDir = filepath.Clean(gitDir)
+	paths := []string{filepath.Join(gitDir, "config")}
+	if commonRaw, cerr := os.ReadFile(filepath.Join(gitDir, "commondir")); cerr == nil {
+		commonDir := strings.TrimSpace(string(commonRaw))
+		if commonDir != "" {
+			if !filepath.IsAbs(commonDir) {
+				commonDir = filepath.Join(gitDir, commonDir)
+			}
+			paths = append(paths, filepath.Join(filepath.Clean(commonDir), "config"))
+		}
+	}
+	return paths
 }
 
 func renderStandardFactoryYAML(name, owner, repo, harnessType string, zh bool) string {

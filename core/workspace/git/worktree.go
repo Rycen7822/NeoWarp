@@ -217,6 +217,27 @@ func (s *Service) RemoveWorktree(
 	return nil
 }
 
+func (s *Service) DeleteBranch(ctx context.Context, root, branch string, force bool) error {
+	if err := validateSafeRoot(s.host, root); err != nil {
+		return err
+	}
+	if err := ValidateRef(branch); err != nil {
+		return err
+	}
+	flag := "-d"
+	if force {
+		flag = "-D"
+	}
+	res, err := s.runGitC(ctx, root, 64<<10, "branch", flag, "--", strings.TrimSpace(branch))
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		return gitExitError("branch delete", res)
+	}
+	return nil
+}
+
 func (s *Service) Clone(ctx context.Context, parentDir, repoURL, targetPath string) (string, error) {
 	if err := validateSafeRoot(s.host, parentDir); err != nil {
 		return "", err
