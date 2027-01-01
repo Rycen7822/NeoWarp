@@ -12,6 +12,7 @@ import (
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/desktop/boards"
 	settingsui "github.com/Rycen7822/NeoWarp/desktop/settings"
+	"github.com/Rycen7822/NeoWarp/platform/config"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	"github.com/Rycen7822/NeoWarp/platform/ipc"
 	"github.com/Rycen7822/NeoWarp/protocol/channelv1"
@@ -246,19 +247,20 @@ func toSettingsChannelSummaries(list []ChannelSummary) []settingsui.ChannelPlugi
 			settingsCopy = maps.Clone(ch.Settings)
 		}
 		out = append(out, settingsui.ChannelPluginSummary{
-			ID:                ch.ID,
-			DisplayName:       ch.DisplayName,
-			Enabled:           ch.Enabled,
-			State:             ch.State,
-			StatusMessage:     ch.StatusMessage,
-			LatencyMs:         ch.LatencyMs,
-			ConfigSchema:      fields,
-			Settings:          settingsCopy,
-			ConfiguredSecrets: slices.Clone(ch.ConfiguredSecrets),
-			AllowedSenders:    slices.Clone(ch.AllowedSenders),
-			DefaultBotID:      strings.TrimSpace(ch.DefaultBotID),
-			BotSessionMode:    strings.TrimSpace(ch.BotSessionMode),
-			ActiveWatches:     ch.ActiveWatches,
+			ID:                  ch.ID,
+			DisplayName:         ch.DisplayName,
+			Enabled:             ch.Enabled,
+			State:               ch.State,
+			StatusMessage:       ch.StatusMessage,
+			LatencyMs:           ch.LatencyMs,
+			ConfigSchema:        fields,
+			Settings:            settingsCopy,
+			ConfiguredSecrets:   slices.Clone(ch.ConfiguredSecrets),
+			AllowedSenders:      slices.Clone(ch.AllowedSenders),
+			DefaultBotID:        strings.TrimSpace(ch.DefaultBotID),
+			BotSessionMode:      strings.TrimSpace(ch.BotSessionMode),
+			ReplyTimeoutMinutes: config.NormalizeChannelReplyTimeoutMinutes(ch.ReplyTimeoutMinutes),
+			ActiveWatches:       ch.ActiveWatches,
 		})
 	}
 	return out
@@ -492,13 +494,14 @@ func (sh *Shell) saveChannelConfigAsync(req settingsui.ChannelSaveRequest) {
 	sh.runADEAsync(8*time.Second, func(ctx context.Context, ade *ADEHost) {
 		defaultBot := strings.TrimSpace(req.DefaultBotID)
 		res, err := ade.ConfigureChannel(ctx, ChannelConfigureParams{
-			ChannelID:      cid,
-			Enabled:        req.Enabled,
-			Settings:       req.Settings,
-			Secrets:        req.Secrets,
-			AllowedSenders: slices.Clone(req.AllowedSenders),
-			DefaultBotID:   &defaultBot,
-			BotSessionMode: strings.TrimSpace(req.BotSessionMode),
+			ChannelID:           cid,
+			Enabled:             req.Enabled,
+			Settings:            req.Settings,
+			Secrets:             req.Secrets,
+			AllowedSenders:      slices.Clone(req.AllowedSenders),
+			DefaultBotID:        &defaultBot,
+			BotSessionMode:      strings.TrimSpace(req.BotSessionMode),
+			ReplyTimeoutMinutes: config.NormalizeChannelReplyTimeoutMinutes(req.ReplyTimeoutMinutes),
 		})
 		if sh.closed.Load() {
 			return

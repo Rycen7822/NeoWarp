@@ -320,6 +320,9 @@ const (
 	KeySettingsChannelsBotSessionMode         Key = "settings.channels.bot_session_mode"
 	KeySettingsChannelsBotSessionPerThread    Key = "settings.channels.bot_session_per_thread"
 	KeySettingsChannelsBotSessionHome         Key = "settings.channels.bot_session_home"
+	KeySettingsChannelsReplyTimeout           Key = "settings.channels.reply_timeout"
+	KeySettingsChannelsReplyTimeoutDesc       Key = "settings.channels.reply_timeout_desc"
+	KeySettingsChannelsReplyTimeoutFmt        Key = "settings.channels.reply_timeout_fmt"
 	KeySettingsChannelsBotPausedTag           Key = "settings.channels.bot_paused_tag"
 	KeySettingsChannelsBotMissingFmt          Key = "settings.channels.bot_missing_fmt"
 	KeySettingsBotPluginsHeading              Key = "settings.bot_plugins.heading"
@@ -802,9 +805,15 @@ func init() {
 		KeySettingsChannelsBotSessionMode:      {en: "Chat window session mode", zh: "聊天窗口会话模式"},
 		KeySettingsChannelsBotSessionPerThread: {en: "Per-chat window", zh: "按聊天窗口隔离"},
 		KeySettingsChannelsBotSessionHome:      {en: "Share Bot main chat", zh: "复用 Bot 主对话"},
-		KeySettingsChannelsBotPausedTag:        {en: "paused", zh: "已暂停"},
-		KeySettingsChannelsBotMissingFmt:       {en: "Unavailable Bot (%s)", zh: "不可用 Bot（%s）"},
-		KeySettingsBotPluginsHeading:           {en: "Bot Plugins", zh: "Bot 扩展插件"},
+		KeySettingsChannelsReplyTimeout:        {en: "Reply heartbeat timeout", zh: "回复心跳超时时长"},
+		KeySettingsChannelsReplyTimeoutDesc: {
+			en: "Maximum time a channel task keeps streaming heartbeat before timing out (5–180 min).",
+			zh: "外部通道任务持续推送心跳过期的最长等待时长（5–180 分钟）。",
+		},
+		KeySettingsChannelsReplyTimeoutFmt: {en: "%d min", zh: "%d 分钟"},
+		KeySettingsChannelsBotPausedTag:    {en: "paused", zh: "已暂停"},
+		KeySettingsChannelsBotMissingFmt:   {en: "Unavailable Bot (%s)", zh: "不可用 Bot（%s）"},
+		KeySettingsBotPluginsHeading:       {en: "Bot Plugins", zh: "Bot 扩展插件"},
 		KeySettingsBotPluginsDesc: {
 			en: "External Bot tool and bridge plugins discovered under <dataDir>/plugins/bots.d/*.json.",
 			zh: "从 <dataDir>/plugins/bots.d/*.json 自动发现的外部 Bot 工具与桥接插件。",

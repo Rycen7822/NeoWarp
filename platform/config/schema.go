@@ -244,6 +244,12 @@ const (
 	ChannelBotSessionHome      = "home"
 )
 
+const (
+	DefaultChannelReplyTimeoutMinutes = 30
+	MinChannelReplyTimeoutMinutes     = 5
+	MaxChannelReplyTimeoutMinutes     = 180
+)
+
 func NormalizeChannelBotSessionMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case ChannelBotSessionHome:
@@ -253,23 +259,43 @@ func NormalizeChannelBotSessionMode(mode string) string {
 	}
 }
 
+func NormalizeChannelReplyTimeoutMinutes(minutes int) int {
+	if minutes <= 0 {
+		return DefaultChannelReplyTimeoutMinutes
+	}
+	if minutes < MinChannelReplyTimeoutMinutes {
+		return MinChannelReplyTimeoutMinutes
+	}
+	if minutes > MaxChannelReplyTimeoutMinutes {
+		return MaxChannelReplyTimeoutMinutes
+	}
+	return minutes
+}
+
 // ChannelConfig stores non-secret per-channel settings, sender allowlists, and default Bot bindings.
 type ChannelConfig struct {
-	Enabled        bool           `json:"enabled,omitempty"`
-	Settings       map[string]any `json:"settings,omitempty"`
-	AllowedSenders []string       `json:"allowed_senders,omitempty"`
-	DefaultBotID   string         `json:"default_bot_id,omitempty"`
-	BotSessionMode string         `json:"bot_session_mode,omitempty"`
+	Enabled             bool           `json:"enabled,omitempty"`
+	Settings            map[string]any `json:"settings,omitempty"`
+	AllowedSenders      []string       `json:"allowed_senders,omitempty"`
+	DefaultBotID        string         `json:"default_bot_id,omitempty"`
+	BotSessionMode      string         `json:"bot_session_mode,omitempty"`
+	ReplyTimeoutMinutes int            `json:"reply_timeout_minutes,omitempty"`
+}
+
+// EffectiveReplyTimeoutMinutes returns the clamped per-channel reply heartbeat timeout in minutes.
+func (c ChannelConfig) EffectiveReplyTimeoutMinutes() int {
+	return NormalizeChannelReplyTimeoutMinutes(c.ReplyTimeoutMinutes)
 }
 
 // Clone returns a deep defensive copy of c.
 func (c ChannelConfig) Clone() ChannelConfig {
 	return ChannelConfig{
-		Enabled:        c.Enabled,
-		Settings:       cloneAnyMap(c.Settings),
-		AllowedSenders: slices.Clone(c.AllowedSenders),
-		DefaultBotID:   c.DefaultBotID,
-		BotSessionMode: c.BotSessionMode,
+		Enabled:             c.Enabled,
+		Settings:            cloneAnyMap(c.Settings),
+		AllowedSenders:      slices.Clone(c.AllowedSenders),
+		DefaultBotID:        c.DefaultBotID,
+		BotSessionMode:      c.BotSessionMode,
+		ReplyTimeoutMinutes: c.ReplyTimeoutMinutes,
 	}
 }
 
@@ -281,6 +307,9 @@ func (c ChannelConfig) Normalized() ChannelConfig {
 	}
 	if mode := strings.TrimSpace(c.BotSessionMode); mode != "" {
 		out.BotSessionMode = NormalizeChannelBotSessionMode(mode)
+	}
+	if c.ReplyTimeoutMinutes > 0 {
+		out.ReplyTimeoutMinutes = NormalizeChannelReplyTimeoutMinutes(c.ReplyTimeoutMinutes)
 	}
 	out.Settings = normalizeSettingsMap(c.Settings)
 	if len(c.AllowedSenders) > 0 {
@@ -309,7 +338,8 @@ func (c ChannelConfig) Equal(other ChannelConfig) bool {
 	nc := c.Normalized()
 	no := other.Normalized()
 	if nc.Enabled != no.Enabled || nc.DefaultBotID != no.DefaultBotID ||
-		NormalizeChannelBotSessionMode(nc.BotSessionMode) != NormalizeChannelBotSessionMode(no.BotSessionMode) {
+		NormalizeChannelBotSessionMode(nc.BotSessionMode) != NormalizeChannelBotSessionMode(no.BotSessionMode) ||
+		nc.EffectiveReplyTimeoutMinutes() != no.EffectiveReplyTimeoutMinutes() {
 		return false
 	}
 	if !slices.Equal(nc.AllowedSenders, no.AllowedSenders) {

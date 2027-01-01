@@ -1153,7 +1153,7 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 
 			tt := ui.NewTester(func() {
 				Render(ViewProps{Tokens: tok, State: st, Host: host})
-			}, 1280, 2600)
+			}, 1280, 2800)
 			defer tt.Close()
 			tt.Frame()
 
@@ -1227,6 +1227,23 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 			if draft.BotSessionMode.Peek() != config.ChannelBotSessionPerThread {
 				t.Fatalf("default BotSessionMode = %q, want %q", draft.BotSessionMode.Peek(), config.ChannelBotSessionPerThread)
 			}
+			if draft.ReplyTimeoutMinutes.Peek() != config.DefaultChannelReplyTimeoutMinutes {
+				t.Fatalf("default ReplyTimeoutMinutes = %d, want %d", draft.ReplyTimeoutMinutes.Peek(), config.DefaultChannelReplyTimeoutMinutes)
+			}
+			if !tt.HasText(tr.T(i18n.KeySettingsChannelsReplyTimeout)) {
+				t.Fatalf("expected reply heartbeat timeout label %q", tr.T(i18n.KeySettingsChannelsReplyTimeout))
+			}
+			if err := tt.Focus("Reply heartbeat timeout generic-chat"); err != nil {
+				t.Fatalf("focus reply timeout slider: %v", err)
+			}
+			tt.Key(0, ui.KeyRight)
+			tt.Frame()
+			if draft.ReplyTimeoutMinutes.Peek() != 35 {
+				t.Fatalf("ReplyTimeoutMinutes after KeyRight = %d, want 35", draft.ReplyTimeoutMinutes.Peek())
+			}
+			if !tt.HasText(tr.Tf(i18n.KeySettingsChannelsReplyTimeoutFmt, 35)) {
+				t.Fatalf("expected live readout %q", tr.Tf(i18n.KeySettingsChannelsReplyTimeoutFmt, 35))
+			}
 			if err := tt.Click("Bot session mode generic-chat home"); err != nil {
 				t.Fatalf("select bot session mode home: %v", err)
 			}
@@ -1280,8 +1297,10 @@ func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {
 			if len(gotSave.AllowedSenders) != 2 || gotSave.AllowedSenders[1] != "sender-bob" {
 				t.Fatalf("AllowedSenders = %v, want [sender-alice sender-bob]", gotSave.AllowedSenders)
 			}
-			if gotSave.DefaultBotID != "bot-exp" || gotSave.BotSessionMode != config.ChannelBotSessionHome {
-				t.Fatalf("bot binding save = (%q, %q), want (bot-exp, home)", gotSave.DefaultBotID, gotSave.BotSessionMode)
+			if gotSave.DefaultBotID != "bot-exp" || gotSave.BotSessionMode != config.ChannelBotSessionHome ||
+				gotSave.ReplyTimeoutMinutes != 35 {
+				t.Fatalf("bot binding save = (%q, %q, %d), want (bot-exp, home, 35)",
+					gotSave.DefaultBotID, gotSave.BotSessionMode, gotSave.ReplyTimeoutMinutes)
 			}
 			if !tt.HasText(tr.T(i18n.KeySettingsChannelsSaved)) {
 				t.Fatal("expected inline saved feedback")

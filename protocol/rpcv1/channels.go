@@ -15,21 +15,22 @@ const (
 
 // ChannelSummary describes one discovered channel plugin and its live configuration and status.
 type ChannelSummary struct {
-	ID                string                  `json:"id"`
-	DisplayName       string                  `json:"display_name"`
-	Enabled           bool                    `json:"enabled"`
-	State             string                  `json:"state"`
-	StatusMessage     string                  `json:"status_message,omitempty"`
-	LatencyMs         int64                   `json:"latency_ms,omitempty"`
-	Capabilities      channelv1.Capabilities  `json:"capabilities"`
-	Limits            channelv1.Limits        `json:"limits"`
-	ConfigSchema      []channelv1.ConfigField `json:"config_schema,omitempty"`
-	Settings          map[string]any          `json:"settings,omitempty"`
-	ConfiguredSecrets []string                `json:"configured_secrets,omitempty"`
-	AllowedSenders    []string                `json:"allowed_senders,omitempty"`
-	DefaultBotID      string                  `json:"default_bot_id,omitempty"`
-	BotSessionMode    string                  `json:"bot_session_mode,omitempty"`
-	ActiveWatches     int                     `json:"active_watches"`
+	ID                  string                  `json:"id"`
+	DisplayName         string                  `json:"display_name"`
+	Enabled             bool                    `json:"enabled"`
+	State               string                  `json:"state"`
+	StatusMessage       string                  `json:"status_message,omitempty"`
+	LatencyMs           int64                   `json:"latency_ms,omitempty"`
+	Capabilities        channelv1.Capabilities  `json:"capabilities"`
+	Limits              channelv1.Limits        `json:"limits"`
+	ConfigSchema        []channelv1.ConfigField `json:"config_schema,omitempty"`
+	Settings            map[string]any          `json:"settings,omitempty"`
+	ConfiguredSecrets   []string                `json:"configured_secrets,omitempty"`
+	AllowedSenders      []string                `json:"allowed_senders,omitempty"`
+	DefaultBotID        string                  `json:"default_bot_id,omitempty"`
+	BotSessionMode      string                  `json:"bot_session_mode,omitempty"`
+	ReplyTimeoutMinutes int                     `json:"reply_timeout_minutes,omitempty"`
+	ActiveWatches       int                     `json:"active_watches"`
 }
 
 // ChannelListResult is the response payload for channel.list.
@@ -39,13 +40,14 @@ type ChannelListResult struct {
 
 // ChannelConfigureParams configures a channel plugin, sealing secrets and updating settings.
 type ChannelConfigureParams struct {
-	ChannelID      string            `json:"channel_id"`
-	Enabled        bool              `json:"enabled"`
-	Settings       map[string]any    `json:"settings,omitempty"`
-	Secrets        map[string]string `json:"secrets,omitempty"`
-	AllowedSenders []string          `json:"allowed_senders,omitempty"`
-	DefaultBotID   *string           `json:"default_bot_id,omitempty"`
-	BotSessionMode string            `json:"bot_session_mode,omitempty"`
+	ChannelID           string            `json:"channel_id"`
+	Enabled             bool              `json:"enabled"`
+	Settings            map[string]any    `json:"settings,omitempty"`
+	Secrets             map[string]string `json:"secrets,omitempty"`
+	AllowedSenders      []string          `json:"allowed_senders,omitempty"`
+	DefaultBotID        *string           `json:"default_bot_id,omitempty"`
+	BotSessionMode      string            `json:"bot_session_mode,omitempty"`
+	ReplyTimeoutMinutes int               `json:"reply_timeout_minutes,omitempty"`
 }
 
 // ChannelConfigureResult reports the immediate outcome of channel.configure.

@@ -746,7 +746,10 @@ func (b *daemonChannelChatBridge) SendMessage(
 	subID := "channel-reply:" + replyID
 	stream := newChannelReplyStreamerWithOptions(
 		b.d, b.host, svc, sessionID, subID, replyID, req.ChannelID, req.ExternalThreadID, "",
-		channelReplyStreamerOptions{interactive: true},
+		channelReplyStreamerOptions{
+			interactive:   true,
+			streamTimeout: b.d.channelReplyStreamTimeout(ctx, req.ChannelID),
+		},
 	)
 	stream.Start()
 
@@ -1113,11 +1116,32 @@ func (d *Daemon) attachChannelBotTurnPush(
 	for _, target := range targets {
 		replyID := newChannelShortID("botpush")
 		subID := "channel-botpush:" + replyID
-		st := newChannelReplyStreamer(d, rt.host, chatSvc, sessionID, subID, replyID, target.ChannelID, target.ExternalThreadID, prefix)
+		st := newChannelReplyStreamerWithOptions(
+			d, rt.host, chatSvc, sessionID, subID, replyID, target.ChannelID, target.ExternalThreadID, prefix,
+			channelReplyStreamerOptions{
+				streamTimeout: d.channelReplyStreamTimeout(ctx, target.ChannelID),
+			},
+		)
 		st.Start()
 		streamers = append(streamers, st)
 	}
 	return streamers
+}
+
+func (d *Daemon) channelReplyStreamTimeout(ctx context.Context, channelID string) time.Duration {
+	if d == nil {
+		return channelChatStreamTimeout
+	}
+	cid := strings.ToLower(strings.TrimSpace(channelID))
+	if cid == "" {
+		return channelChatStreamTimeout
+	}
+	st := d.loadSettingsForDaemon(ctx)
+	cfg, ok := st.ChannelConfig(cid)
+	if !ok {
+		return channelChatStreamTimeout
+	}
+	return time.Duration(cfg.EffectiveReplyTimeoutMinutes()) * time.Minute
 }
 
 func (d *Daemon) hasEnabledChannels() bool {
@@ -1316,21 +1340,22 @@ func (d *Daemon) handleChannelList(ctx context.Context, _ json.RawMessage) (any,
 		statusMsg := firstNonEmptyStr(st.LastError, st.Details)
 		configuredSecrets, _ := rt.secrets.HasKeys(m.ID)
 		out = append(out, rpcv1.ChannelSummary{
-			ID:                m.ID,
-			DisplayName:       m.DisplayName,
-			Enabled:           cfg.Enabled,
-			State:             state,
-			StatusMessage:     statusMsg,
-			LatencyMs:         st.LatencyMs,
-			Capabilities:      m.Capabilities,
-			Limits:            m.Limits,
-			ConfigSchema:      m.ConfigSchema,
-			Settings:          stripSecretSettings(m.ConfigSchema, cfg.Settings),
-			ConfiguredSecrets: configuredSecrets,
-			AllowedSenders:    slices.Clone(cfg.AllowedSenders),
-			DefaultBotID:      strings.TrimSpace(cfg.DefaultBotID),
-			BotSessionMode:    config.NormalizeChannelBotSessionMode(cfg.BotSessionMode),
-			ActiveWatches:     watchCounts[m.ID],
+			ID:                  m.ID,
+			DisplayName:         m.DisplayName,
+			Enabled:             cfg.Enabled,
+			State:               state,
+			StatusMessage:       statusMsg,
+			LatencyMs:           st.LatencyMs,
+			Capabilities:        m.Capabilities,
+			Limits:              m.Limits,
+			ConfigSchema:        m.ConfigSchema,
+			Settings:            stripSecretSettings(m.ConfigSchema, cfg.Settings),
+			ConfiguredSecrets:   configuredSecrets,
+			AllowedSenders:      slices.Clone(cfg.AllowedSenders),
+			DefaultBotID:        strings.TrimSpace(cfg.DefaultBotID),
+			BotSessionMode:      config.NormalizeChannelBotSessionMode(cfg.BotSessionMode),
+			ReplyTimeoutMinutes: cfg.EffectiveReplyTimeoutMinutes(),
+			ActiveWatches:       watchCounts[m.ID],
 		})
 	}
 	return rpcv1.ChannelListResult{Channels: out}, nil
@@ -1368,12 +1393,17 @@ func (d *Daemon) handleChannelConfigure(ctx context.Context, raw json.RawMessage
 		if strings.TrimSpace(params.BotSessionMode) != "" {
 			nextSessionMode = config.NormalizeChannelBotSessionMode(params.BotSessionMode)
 		}
+		nextTimeout := prev.ReplyTimeoutMinutes
+		if params.ReplyTimeoutMinutes > 0 {
+			nextTimeout = config.NormalizeChannelReplyTimeoutMinutes(params.ReplyTimeoutMinutes)
+		}
 		return config.ChannelConfig{
-			Enabled:        params.Enabled,
-			Settings:       cleanSettings,
-			AllowedSenders: nextSenders,
-			DefaultBotID:   nextDefaultBot,
-			BotSessionMode: nextSessionMode,
+			Enabled:             params.Enabled,
+			Settings:            cleanSettings,
+			AllowedSenders:      nextSenders,
+			DefaultBotID:        nextDefaultBot,
+			BotSessionMode:      nextSessionMode,
+			ReplyTimeoutMinutes: nextTimeout,
 		}
 	}); err != nil {
 		return nil, err

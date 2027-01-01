@@ -1061,7 +1061,8 @@ func TestChannelConfigCloneNormalizeEqualityAndRoundTrip(t *testing.T) {
 				"nested":   map[string]any{"retry": float64(3)},
 				"   ":      "dropped",
 			},
-			AllowedSenders: []string{" user-1 ", "user-2", "user-1", ""},
+			AllowedSenders:      []string{" user-1 ", "user-2", "user-1", ""},
+			ReplyTimeoutMinutes: 60,
 		},
 		"": {Enabled: true},
 	}
@@ -1094,12 +1095,21 @@ func TestChannelConfigCloneNormalizeEqualityAndRoundTrip(t *testing.T) {
 	if _, hasBlank := got.Settings[""]; hasBlank {
 		t.Fatalf("blank setting key should be stripped: %+v", got.Settings)
 	}
+	if got.EffectiveReplyTimeoutMinutes() != 60 {
+		t.Fatalf("EffectiveReplyTimeoutMinutes = %d, want 60", got.EffectiveReplyTimeoutMinutes())
+	}
+	if NormalizeChannelReplyTimeoutMinutes(0) != DefaultChannelReplyTimeoutMinutes ||
+		NormalizeChannelReplyTimeoutMinutes(1) != MinChannelReplyTimeoutMinutes ||
+		NormalizeChannelReplyTimeoutMinutes(999) != MaxChannelReplyTimeoutMinutes {
+		t.Fatal("NormalizeChannelReplyTimeoutMinutes clamping failed")
+	}
 
 	equiv := map[string]ChannelConfig{
 		"demo": {
-			Enabled:        true,
-			Settings:       map[string]any{"domain": "primary", "nested": map[string]any{"retry": float64(3)}},
-			AllowedSenders: []string{"user-1", "user-2"},
+			Enabled:             true,
+			Settings:            map[string]any{"domain": "primary", "nested": map[string]any{"retry": float64(3)}},
+			AllowedSenders:      []string{"user-1", "user-2"},
+			ReplyTimeoutMinutes: 60,
 		},
 	}
 	if !ChannelsEqual(orig.Channels, equiv) {

@@ -351,11 +351,12 @@ func TestChannelBotBindingAndProactiveApprovalPush(t *testing.T) {
 
 	defaultBotID := botRec.ID
 	cfgParams, _ := json.Marshal(rpcv1.ChannelConfigureParams{
-		ChannelID:      "mockbot",
-		Enabled:        true,
-		AllowedSenders: []string{"owner-1"},
-		DefaultBotID:   &defaultBotID,
-		BotSessionMode: config.ChannelBotSessionPerThread,
+		ChannelID:           "mockbot",
+		Enabled:             true,
+		AllowedSenders:      []string{"owner-1"},
+		DefaultBotID:        &defaultBotID,
+		BotSessionMode:      config.ChannelBotSessionPerThread,
+		ReplyTimeoutMinutes: 45,
 	})
 	if _, err := d.handleChannelConfigure(ctx, cfgParams); err != nil {
 		t.Fatalf("channel.configure: %v", err)
@@ -367,8 +368,12 @@ func TestChannelBotBindingAndProactiveApprovalPush(t *testing.T) {
 	}
 	listRes := listRaw.(rpcv1.ChannelListResult)
 	if len(listRes.Channels) != 1 || listRes.Channels[0].DefaultBotID != botRec.ID ||
-		listRes.Channels[0].BotSessionMode != config.ChannelBotSessionPerThread {
+		listRes.Channels[0].BotSessionMode != config.ChannelBotSessionPerThread ||
+		listRes.Channels[0].ReplyTimeoutMinutes != 45 {
 		t.Fatalf("channel.list bot binding = %+v", listRes.Channels)
+	}
+	if got := d.channelReplyStreamTimeout(ctx, "mockbot"); got != 45*time.Minute {
+		t.Fatalf("channelReplyStreamTimeout(mockbot) = %v, want 45m", got)
 	}
 
 	rt, err := d.ensureChannelsRuntime(ctx)

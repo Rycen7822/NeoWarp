@@ -58,29 +58,31 @@ type ChannelBotOption struct {
 }
 
 type ChannelPluginSummary struct {
-	ID                string
-	DisplayName       string
-	Enabled           bool
-	State             string
-	StatusMessage     string
-	LatencyMs         int64
-	ConfigSchema      []ChannelConfigField
-	Settings          map[string]any
-	ConfiguredSecrets []string
-	AllowedSenders    []string
-	DefaultBotID      string
-	BotSessionMode    string
-	ActiveWatches     int
+	ID                  string
+	DisplayName         string
+	Enabled             bool
+	State               string
+	StatusMessage       string
+	LatencyMs           int64
+	ConfigSchema        []ChannelConfigField
+	Settings            map[string]any
+	ConfiguredSecrets   []string
+	AllowedSenders      []string
+	DefaultBotID        string
+	BotSessionMode      string
+	ReplyTimeoutMinutes int
+	ActiveWatches       int
 }
 
 type ChannelSaveRequest struct {
-	ChannelID      string
-	Enabled        bool
-	Settings       map[string]any
-	Secrets        map[string]string
-	AllowedSenders []string
-	DefaultBotID   string
-	BotSessionMode string
+	ChannelID           string
+	Enabled             bool
+	Settings            map[string]any
+	Secrets             map[string]string
+	AllowedSenders      []string
+	DefaultBotID        string
+	BotSessionMode      string
+	ReplyTimeoutMinutes int
 }
 
 type ChannelTestRequest struct {
@@ -157,20 +159,21 @@ type FactoryFeedback struct {
 }
 
 type ChannelCardDraft struct {
-	Initialized    bool
-	Enabled        *ui.Signal[bool]
-	TextFields     map[string]*ui.Signal[string]
-	SecretFields   map[string]*ui.Signal[string]
-	BoolFields     map[string]*ui.Signal[bool]
-	EnumFields     map[string]*ui.Signal[string]
-	AllowedSenders *ui.Signal[[]string]
-	NewSenderInput *ui.Signal[string]
-	DefaultBotID   *ui.Signal[string]
-	BotSessionMode *ui.Signal[string]
-	Busy           *ui.Signal[bool]
-	Feedback       *ui.Signal[ChannelFeedback]
-	Pairing        *ui.Signal[ChannelPairingResult]
-	PairingCopied  *ui.Signal[bool]
+	Initialized         bool
+	Enabled             *ui.Signal[bool]
+	TextFields          map[string]*ui.Signal[string]
+	SecretFields        map[string]*ui.Signal[string]
+	BoolFields          map[string]*ui.Signal[bool]
+	EnumFields          map[string]*ui.Signal[string]
+	AllowedSenders      *ui.Signal[[]string]
+	NewSenderInput      *ui.Signal[string]
+	DefaultBotID        *ui.Signal[string]
+	BotSessionMode      *ui.Signal[string]
+	ReplyTimeoutMinutes *ui.Signal[int]
+	Busy                *ui.Signal[bool]
+	Feedback            *ui.Signal[ChannelFeedback]
+	Pairing             *ui.Signal[ChannelPairingResult]
+	PairingCopied       *ui.Signal[bool]
 }
 
 type State struct {
@@ -310,20 +313,21 @@ func (st *State) channelDraft(ch ChannelPluginSummary, force bool) *ChannelCardD
 	d := st.channelDrafts[ch.ID]
 	if d == nil {
 		d = &ChannelCardDraft{
-			Initialized:    true,
-			Enabled:        ui.NewSignal(ch.Enabled),
-			TextFields:     make(map[string]*ui.Signal[string]),
-			SecretFields:   make(map[string]*ui.Signal[string]),
-			BoolFields:     make(map[string]*ui.Signal[bool]),
-			EnumFields:     make(map[string]*ui.Signal[string]),
-			AllowedSenders: ui.NewSignalFunc(append([]string(nil), ch.AllowedSenders...), slices.Equal),
-			NewSenderInput: ui.NewSignal(""),
-			DefaultBotID:   ui.NewSignal(strings.TrimSpace(ch.DefaultBotID)),
-			BotSessionMode: ui.NewSignal(config.NormalizeChannelBotSessionMode(ch.BotSessionMode)),
-			Busy:           ui.NewSignal(false),
-			Feedback:       ui.NewSignal(ChannelFeedback{}),
-			Pairing:        ui.NewSignal(ChannelPairingResult{}),
-			PairingCopied:  ui.NewSignal(false),
+			Initialized:         true,
+			Enabled:             ui.NewSignal(ch.Enabled),
+			TextFields:          make(map[string]*ui.Signal[string]),
+			SecretFields:        make(map[string]*ui.Signal[string]),
+			BoolFields:          make(map[string]*ui.Signal[bool]),
+			EnumFields:          make(map[string]*ui.Signal[string]),
+			AllowedSenders:      ui.NewSignalFunc(append([]string(nil), ch.AllowedSenders...), slices.Equal),
+			NewSenderInput:      ui.NewSignal(""),
+			DefaultBotID:        ui.NewSignal(strings.TrimSpace(ch.DefaultBotID)),
+			BotSessionMode:      ui.NewSignal(config.NormalizeChannelBotSessionMode(ch.BotSessionMode)),
+			ReplyTimeoutMinutes: ui.NewSignal(config.NormalizeChannelReplyTimeoutMinutes(ch.ReplyTimeoutMinutes)),
+			Busy:                ui.NewSignal(false),
+			Feedback:            ui.NewSignal(ChannelFeedback{}),
+			Pairing:             ui.NewSignal(ChannelPairingResult{}),
+			PairingCopied:       ui.NewSignal(false),
 		}
 		st.channelDrafts[ch.ID] = d
 		force = false
@@ -345,6 +349,9 @@ func hydrateChannelDraft(d *ChannelCardDraft, ch ChannelPluginSummary, force boo
 		}
 		if d.BotSessionMode != nil {
 			d.BotSessionMode.Set(config.NormalizeChannelBotSessionMode(ch.BotSessionMode))
+		}
+		if d.ReplyTimeoutMinutes != nil {
+			d.ReplyTimeoutMinutes.Set(config.NormalizeChannelReplyTimeoutMinutes(ch.ReplyTimeoutMinutes))
 		}
 	}
 	for _, f := range ch.ConfigSchema {

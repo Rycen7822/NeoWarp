@@ -132,7 +132,7 @@ var navItems = []navEntry{
 			"chat agent queue follow up width expand height collapse tool output reasoning font scale bots daemon keep alive auto approve " +
 			"self control mcp external client token cli wsl " +
 			"live monitoring refresh polling loopback " +
-			"remote channel channels plugin pairing bind sender sync " +
+			"remote channel channels plugin pairing bind sender sync timeout heartbeat 超时 心跳 " +
 			"factory software blueprint safety preset strict balanced permissive feishu durability litestream tokens turns quota " +
 			"插件 审批 停用 对话 聊天 智能体 队列 宽度 展开 高度 折叠 思考 输出 缩放 守护进程 自控 外部 客户端 令牌 " +
 			"实时 监控 轮询 回环 降频 展板 画布 远程 通道 配对 白名单 同步 " +
@@ -2550,14 +2550,19 @@ func buildChannelRequests(ch ChannelPluginSummary, draft *ChannelCardDraft) (Cha
 	if rawMode, ok := peekTrimmedSignal(draft.BotSessionMode); ok {
 		sessionMode = config.NormalizeChannelBotSessionMode(rawMode)
 	}
+	replyTimeoutMinutes := config.DefaultChannelReplyTimeoutMinutes
+	if draft.ReplyTimeoutMinutes != nil {
+		replyTimeoutMinutes = config.NormalizeChannelReplyTimeoutMinutes(draft.ReplyTimeoutMinutes.Peek())
+	}
 	saveReq := ChannelSaveRequest{
-		ChannelID:      ch.ID,
-		Enabled:        draft.Enabled.Peek(),
-		Settings:       settingsMap,
-		Secrets:        secretsMap,
-		AllowedSenders: slices.Clone(draft.AllowedSenders.Peek()),
-		DefaultBotID:   defaultBotID,
-		BotSessionMode: sessionMode,
+		ChannelID:           ch.ID,
+		Enabled:             draft.Enabled.Peek(),
+		Settings:            settingsMap,
+		Secrets:             secretsMap,
+		AllowedSenders:      slices.Clone(draft.AllowedSenders.Peek()),
+		DefaultBotID:        defaultBotID,
+		BotSessionMode:      sessionMode,
+		ReplyTimeoutMinutes: replyTimeoutMinutes,
 	}
 	testReq := ChannelTestRequest{
 		ChannelID: ch.ID,
@@ -2900,6 +2905,72 @@ func (v viewRenderer) renderChannelBotBindingSection(
 				})
 			})
 		})
+
+		if draft.ReplyTimeoutMinutes != nil {
+			const timeoutStep = 5
+			minMin := config.MinChannelReplyTimeoutMinutes
+			maxMin := config.MaxChannelReplyTimeoutMinutes
+			spanMin := maxMin - minMin
+			steps := spanMin / timeoutStep
+			minsForFrac := func(f float32) int {
+				idx := int(math.Round(float64(min(max(f, 0), 1)) * float64(steps)))
+				return config.NormalizeChannelReplyTimeoutMinutes(minMin + idx*timeoutStep)
+			}
+			fracForMins := func(m int) float32 {
+				norm := config.NormalizeChannelReplyTimeoutMinutes(m)
+				return float32(norm-minMin) / float32(spanMin)
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(12),
+				s.Wrap(true),
+			).Children(func() {
+				ui.Column().Style(s.Grow(1), s.MinWidth(160), s.Gap(2)).Children(func() {
+					renderUIText(tokens, v.T(i18n.KeySettingsChannelsReplyTimeout), compact, kit.Color(p.TextMain), s.FontWeight(s.Semibold))
+					renderUIText(tokens, v.T(i18n.KeySettingsChannelsReplyTimeoutDesc), subDesc, kit.Color(p.TextSub))
+				})
+				ui.Dynamic(func() {
+					curMin := config.NormalizeChannelReplyTimeoutMinutes(draft.ReplyTimeoutMinutes.Get())
+					initFrac := fracForMins(curMin)
+					renderSliderControl(tokens, sliderControlProps{
+						Label:      "Reply heartbeat timeout " + ch.ID,
+						Min:        float64(minMin),
+						Max:        float64(maxMin),
+						Value:      float64(curMin),
+						Step:       float64(timeoutStep),
+						Frac:       initFrac,
+						TrackWidth: 180,
+						SnapFrac: func(f float32) float32 {
+							return fracForMins(minsForFrac(f))
+						},
+						FormatValue: func(f float32) string {
+							if f == initFrac {
+								return v.Tf(i18n.KeySettingsChannelsReplyTimeoutFmt, curMin)
+							}
+							return v.Tf(i18n.KeySettingsChannelsReplyTimeoutFmt, minsForFrac(f))
+						},
+						OnChange: func(f float32) {
+							draft.ReplyTimeoutMinutes.Set(minsForFrac(f))
+						},
+						OnStep: func(curFrac float32, dir int) float32 {
+							nextMin := config.NormalizeChannelReplyTimeoutMinutes(minsForFrac(curFrac) + dir*timeoutStep)
+							draft.ReplyTimeoutMinutes.Set(nextMin)
+							return fracForMins(nextMin)
+						},
+						OnEdge: func(end bool) float32 {
+							nextMin := minMin
+							if end {
+								nextMin = maxMin
+							}
+							draft.ReplyTimeoutMinutes.Set(nextMin)
+							return fracForMins(nextMin)
+						},
+					})
+				})
+			})
+		}
 	})
 }
 
