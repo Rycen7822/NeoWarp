@@ -288,9 +288,9 @@ func TestRenderDarkLightENAndZhCNThemesAndLocales(t *testing.T) {
 
 			wantUSDDisclaimer := i18n.T(tc.locale, i18n.KeyFactoryQuotaUSDDisclaimer)
 			wantBrakeOpen := i18n.T(tc.locale, i18n.KeyFactoryBrakeOpen)
-			wantEmergency := i18n.T(tc.locale, i18n.KeyFactoryEmergencyStop)
+			wantStop := i18n.T(tc.locale, i18n.KeyFactoryCancelRun)
 			if !tt.HasText("Core Service") || !tt.HasText(wantUSDDisclaimer) ||
-				!tt.HasText(wantBrakeOpen) || !tt.HasText(wantEmergency) {
+				!tt.HasText(wantBrakeOpen) || !tt.HasText(wantStop) {
 				t.Fatalf("missing expected texts for %s: texts=%v", tc.name, tt.Texts())
 			}
 			assertFactoryReactiveClean(t, tt)
@@ -318,7 +318,15 @@ func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
 	if nodeStates["implement"].Status != diagram.NodeStatusRunning || !nodeStates["implement"].Active {
 		t.Fatalf("expected active running node state for implement, got %+v", nodeStates["implement"])
 	}
-	if !strings.Contains(nodeStates["implement"].Detail, "v1 · r1") ||
+	if nodeStates["implement"].ActiveEdge {
+		t.Fatalf("running implement node must not pre-highlight outgoing edge, got %+v", nodeStates["implement"])
+	}
+	for _, n := range spec.Nodes {
+		if n.ID == "implement" && n.Shape == diagram.ShapeDiamond {
+			t.Fatalf("execution stage implement must use rounded rectangle, not diamond")
+		}
+	}
+	if !strings.Contains(nodeStates["implement"].Detail, "Run 1 · Retry 1") ||
 		!strings.Contains(nodeStates["implement"].Detail, "18.5k tok") {
 		t.Fatalf("expected visit/retry and token stats in node detail, got %q", nodeStates["implement"].Detail)
 	}
@@ -354,7 +362,7 @@ func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
 		t.Fatal("missing implement node in diagram layout")
 	}
 
-	bounds, ok := tt.Find("bugfix-pipeline Canvas")
+	bounds, ok := tt.Find("Pipeline Flow Canvas")
 	if !ok {
 		t.Fatal("expected diagram canvas element")
 	}
@@ -372,12 +380,12 @@ func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
 	if got := st.SelectedStageKey.Peek(); got != "implement" {
 		t.Fatalf("expected DAG click to select stage implement, got %q", got)
 	}
-	if !tt.HasText("Open Live Chat") || !tt.HasText("sess-impl-99") {
+	if !tt.HasText("Open Full Chat Tab") || !tt.HasText("42 AI messages recorded in this stage. Open the full chat tab to watch live or intervene.") {
 		t.Fatalf("expected Chat tab with live session CTA, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Open Live Chat"); err != nil {
-		t.Fatalf("click Open Live Chat: %v", err)
+	if err := tt.Click("Open Full Chat Tab"); err != nil {
+		t.Fatalf("click Open Full Chat Tab: %v", err)
 	}
 	if openedChat != "sess-impl-99" {
 		t.Fatalf("OnOpenStageChat got %q, want sess-impl-99", openedChat)
@@ -394,8 +402,8 @@ func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
 		t.Fatalf("OnOpenStageDiff got %q, want pkg/worker.go", openedDiff)
 	}
 
-	if err := tt.Click("Check Logs"); err != nil {
-		t.Fatalf("switch to Check Logs tab: %v", err)
+	if err := tt.Click("Test Logs"); err != nil {
+		t.Fatalf("switch to Test Logs tab: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Last 8 KiB") || !tt.HasText("FAIL pkg/worker_test.go:14 expected ready=true\nPASS after retry") {
@@ -418,21 +426,21 @@ func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
 		t.Fatalf("expected pretty FinalOutput JSON, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Fork"); err != nil {
-		t.Fatalf("click Fork: %v", err)
+	if err := tt.Click("Fork Here"); err != nil {
+		t.Fatalf("click Fork Here: %v", err)
 	}
-	if err := tt.Click("Rewind"); err != nil {
-		t.Fatalf("click Rewind: %v", err)
+	if err := tt.Click("Rewind Here"); err != nil {
+		t.Fatalf("click Rewind Here: %v", err)
 	}
 	tt.Frame()
 	if rewoundRun != "" {
-		t.Fatalf("expected Rewind to await confirmation modal before firing, got %q", rewoundRun)
+		t.Fatalf("expected Rewind Here to await confirmation modal before firing, got %q", rewoundRun)
 	}
 	if st.ConfirmModal.Peek() == nil {
-		t.Fatal("expected confirmation modal open for Rewind")
+		t.Fatal("expected confirmation modal open for Rewind Here")
 	}
-	if err := tt.Click("Rewind"); err != nil {
-		t.Fatalf("confirm Rewind in modal: %v", err)
+	if err := tt.Click("Rewind Here"); err != nil {
+		t.Fatalf("confirm Rewind Here in modal: %v", err)
 	}
 	tt.Frame()
 	if forkedRun != "run-0196abc001:sr-2:22222222" || rewoundRun != "run-0196abc001:sr-2:22222222" {
@@ -462,8 +470,12 @@ func TestEmergencyStopTwoStepConfirmationFlow(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if err := tt.Click("Emergency STOP"); err != nil {
-		t.Fatalf("click Emergency STOP trigger: %v", err)
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("open overflow menu: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Freeze Factory"); err != nil {
+		t.Fatalf("click Freeze Factory trigger: %v", err)
 	}
 	tt.Frame()
 	if st.EmergencyModal.Peek() == nil {
@@ -475,18 +487,22 @@ func TestEmergencyStopTwoStepConfirmationFlow(t *testing.T) {
 		t.Fatal("expected Esc dismissal to clear EmergencyModal state")
 	}
 
-	if err := tt.Click("Emergency STOP"); err != nil {
-		t.Fatalf("re-open Emergency STOP trigger: %v", err)
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("re-open overflow menu: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Freeze Factory"); err != nil {
+		t.Fatalf("re-open Freeze Factory trigger: %v", err)
 	}
 	tt.Frame()
 	if stopCalls != 0 {
 		t.Fatalf("step 1 click must open modal without firing Emergency STOP, calls=%d", stopCalls)
 	}
-	if !tt.HasText("Confirm Emergency STOP") {
+	if !tt.HasText("Confirm Freeze Factory") {
 		t.Fatalf("expected confirmation modal title, texts=%v", tt.Texts())
 	}
 
-	_ = tt.Click("Execute Emergency STOP")
+	_ = tt.Click("Freeze Now")
 	tt.Frame()
 	if stopCalls != 0 {
 		t.Fatalf("execute button must remain disabled before step-2 confirmation checkbox, calls=%d", stopCalls)
@@ -498,13 +514,13 @@ func TestEmergencyStopTwoStepConfirmationFlow(t *testing.T) {
 	tt.Type("runaway loop")
 	tt.Frame()
 
-	if err := tt.Click("I confirm in-flight stage runs will be terminated immediately"); err != nil {
+	if err := tt.Click("I confirm all running stages will be force-stopped immediately"); err != nil {
 		t.Fatalf("click step-2 confirmation checkbox: %v", err)
 	}
 	tt.Frame()
 
-	if err := tt.Click("Execute Emergency STOP"); err != nil {
-		t.Fatalf("click Execute Emergency STOP: %v", err)
+	if err := tt.Click("Freeze Now"); err != nil {
+		t.Fatalf("click Freeze Now: %v", err)
 	}
 	tt.Frame()
 
@@ -535,25 +551,25 @@ func TestQuotaBarBrakeResetAndPinToBoardOpenUI(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if !tt.HasText("~$4.25") || !tt.HasText("Estimated · display-only") {
+	if !tt.HasText("~$4.25") || !tt.HasText("Estimated only") {
 		t.Fatalf("expected USD display-only telemetry badge, texts=%v", tt.Texts())
 	}
 	if !tt.HasText("80% Warn") || !tt.HasText("100% Stop") {
 		t.Fatalf("expected 80%%/100%% quota threshold indicators, texts=%v", tt.Texts())
 	}
-	if !tt.HasText("Brake Open") || !tt.HasText("Probe in 42s") {
+	if !tt.HasText("Guard: Paused") || !tt.HasText("Retry in 42s") {
 		t.Fatalf("expected open brake badge and probe countdown, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Reset Brake"); err != nil {
-		t.Fatalf("click Reset Brake: %v", err)
+	if err := tt.Click("Reset Guard"); err != nil {
+		t.Fatalf("click Reset Guard: %v", err)
 	}
 	if resetFID != "fac-core" {
 		t.Fatalf("OnResetBrake got %q, want fac-core", resetFID)
 	}
 
-	if err := tt.Click("Pin to Board"); err != nil {
-		t.Fatalf("click Pin to Board: %v", err)
+	if err := tt.Click("Pin Summary to Board"); err != nil {
+		t.Fatalf("click Pin Summary to Board: %v", err)
 	}
 	tt.Frame()
 	if pinFID != "fac-core" || pinTitle != "Core Service" || pinSource == "" {
@@ -694,19 +710,24 @@ func TestSetupModalStarterInitAndAsyncErrorRetention(t *testing.T) {
 	defer tt.Close()
 
 	st.RegisterModal.Set(&RegisterModalState{
-		Projects: []ProjectOption{{ID: "proj-1", Name: "my-app", Path: repoDir}},
+		DefaultAgent:       "agy",
+		SkippedRemoteCount: 1,
+		Projects:           []ProjectOption{{ID: "proj-1", Name: "my-app", Path: repoDir}},
 	})
 	tt.Frame()
 
-	if !tt.HasText("No factory.yaml found in this directory yet.") {
+	if !tt.HasText("has no factory.yaml yet.") {
 		t.Fatalf("expected missing factory.yaml notice, texts=%v", tt.Texts())
+	}
+	if !tt.HasText("1 WSL/SSH project(s) hidden — Software Factory currently runs on local folders.") {
+		t.Fatalf("expected skipped remote projects hint, texts=%v", tt.Texts())
 	}
 	if _, ok := tt.Find("Task Prefix (optional) input"); ok {
 		t.Fatal("expected optional task prefix collapsed under Advanced options by default")
 	}
 
-	if err := tt.Click("Connect & Compile"); err != nil {
-		t.Fatalf("click Connect & Compile (first attempt): %v", err)
+	if err := tt.Click("Create Config & Connect"); err != nil {
+		t.Fatalf("click Create Config & Connect (first attempt): %v", err)
 	}
 	tt.Frame()
 	if st.RegisterModal.Peek() == nil {
@@ -716,15 +737,15 @@ func TestSetupModalStarterInitAndAsyncErrorRetention(t *testing.T) {
 		t.Fatalf("expected inline error inside modal, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Connect & Compile"); err != nil {
-		t.Fatalf("click Connect & Compile (retry): %v", err)
+	if err := tt.Click("Create Config & Connect"); err != nil {
+		t.Fatalf("click Create Config & Connect (retry): %v", err)
 	}
 	tt.Frame()
 	if st.RegisterModal.Peek() != nil {
 		t.Fatal("expected modal to close after successful save")
 	}
 	if len(savedReqs) != 2 || !savedReqs[1].InitStarter || savedReqs[1].TemplateID != StarterTemplateStandard ||
-		savedReqs[1].Name != "my-app" || savedReqs[1].RootDir != repoDir {
+		savedReqs[1].AgentID != "antigravity" || savedReqs[1].Name != "my-app" || savedReqs[1].RootDir != repoDir {
 		t.Fatalf("unexpected saved request: %+v", savedReqs)
 	}
 	assertFactoryReactiveClean(t, tt)
@@ -745,19 +766,32 @@ func TestPanePreviewBlueprintStartRunModalAndConfirmations(t *testing.T) {
 	st.SelectedFactoryID.Set("fac-demo")
 	st.ApplyPreviewBlueprint([]byte(`{
 		"factory_name": "Demo App",
+		"workers": {
+			"foreman": {"name":"foreman","role":"foreman","harness":{"type":"antigravity"}}
+		},
 		"stage_order": ["plan", "implement", "review"],
 		"stages": {
-			"plan": {"key":"plan","kind":"prompt","transitions":[{"stage":"implement"}]},
-			"implement": {"key":"implement","kind":"agent","transitions":[{"stage":"review"}]},
-			"review": {"key":"review","kind":"agent"}
+			"plan": {
+				"key":"plan","display_name":"Plan","kind":"prompt","worker":"foreman",
+				"workspace_isolation":"readonly_shared","max_visits":1,
+				"prompt":"Outline changes.","transitions":[{"stage":"implement"}]
+			},
+			"implement": {
+				"key":"implement","display_name":"Implement","kind":"agent","worker":"foreman",
+				"max_visits":3,"prompt":"Write code and tests.","transitions":[{"stage":"review"}]
+			},
+			"review": {
+				"key":"review","display_name":"Review","kind":"agent","worker":"foreman",
+				"workspace_isolation":"readonly_shared","max_visits":1,"prompt":"Audit diff."
+			}
 		}
 	}`))
 
-	var launchedTask, launchedRef, deletedFID, approvalsFID string
+	var launchedReq LaunchRunRequest
+	var deletedFID, approvalsFID string
 	actions := Actions{
-		OnLaunchRun: func(_, task, baseRef string, done func(error)) {
-			launchedTask = task
-			launchedRef = baseRef
+		OnLaunchRun: func(req LaunchRunRequest, done func(error)) {
+			launchedReq = req
 			done(nil)
 		},
 		OnDeleteFactory: func(fid string) { deletedFID = fid },
@@ -770,22 +804,35 @@ func TestPanePreviewBlueprintStartRunModalAndConfirmations(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	if !tt.HasText("Blueprint Preview") {
+	if !tt.HasText("Ready to Run") {
 		t.Fatalf("expected static blueprint preview badge with zero runs, texts=%v", tt.Texts())
 	}
-	if tt.HasText("80% Warn") {
-		t.Fatalf("expected healthy quota chart collapsed by default, texts=%v", tt.Texts())
+	if tt.HasText("Queued") {
+		t.Fatalf("static preview must not display Queued status, texts=%v", tt.Texts())
 	}
-	if err := tt.Click("Chart"); err != nil {
-		t.Fatalf("expand quota chart: %v", err)
+	if tt.HasText("80% Warn") {
+		t.Fatalf("expected idle quota bar collapsed by default, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Details"); err != nil {
+		t.Fatalf("expand idle quota details: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("80% Warn") {
-		t.Fatalf("expected quota chart visible after clicking Chart, texts=%v", tt.Texts())
+		t.Fatalf("expected quota chart visible after clicking Details, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("Approvals (2)"); err != nil {
-		t.Fatalf("click Approvals shortcut: %v", err)
+	if !tt.HasText("Single run (no retry)") {
+		t.Fatalf("expected Single run (no retry) for plan stage max_visits=1, texts=%v", tt.Texts())
+	}
+
+	st.SelectedStageKey.Set("implement")
+	tt.Frame()
+	if !tt.HasText("Write code and tests.") || !tt.HasText("Antigravity") {
+		t.Fatalf("expected preview stage inspector prompt & agent, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Open Approvals (2)"); err != nil {
+		t.Fatalf("click Open Approvals shortcut: %v", err)
 	}
 	if approvalsFID != "fac-demo" {
 		t.Fatalf("OnOpenApprovals = %q, want fac-demo", approvalsFID)
@@ -798,11 +845,14 @@ func TestPanePreviewBlueprintStartRunModalAndConfirmations(t *testing.T) {
 	if st.StartRunModal.Peek() == nil {
 		t.Fatal("expected StartRunModal open")
 	}
+	if !tt.HasText("Stages: Plan → Implement → Review") {
+		t.Fatalf("expected stage pipeline preview in Start Run modal, texts=%v", tt.Texts())
+	}
 	if err := tt.Focus("Task Objective input"); err != nil {
 		t.Fatalf("focus task input: %v", err)
 	}
 	tt.Type("Add health check endpoint")
-	if err := tt.Focus("Base Branch / Ref (optional) input"); err != nil {
+	if err := tt.Focus("Base Branch or Commit (optional) input"); err != nil {
 		t.Fatalf("focus base ref input: %v", err)
 	}
 	tt.Type("main")
@@ -811,12 +861,16 @@ func TestPanePreviewBlueprintStartRunModalAndConfirmations(t *testing.T) {
 		t.Fatalf("submit Start Run modal: %v", err)
 	}
 	tt.Frame()
-	if launchedTask != "Add health check endpoint" || launchedRef != "main" {
-		t.Fatalf("unexpected launch payload: task=%q ref=%q", launchedTask, launchedRef)
+	if launchedReq.Task != "Add health check endpoint" || launchedReq.BaseRef != "main" || !launchedReq.LocalOnly {
+		t.Fatalf("unexpected default-safe launch payload: %+v", launchedReq)
 	}
 
+	if err := tt.Click("More actions"); err != nil {
+		t.Fatalf("open header overflow menu: %v", err)
+	}
+	tt.Frame()
 	if err := tt.Click("Remove"); err != nil {
-		t.Fatalf("click Remove factory: %v", err)
+		t.Fatalf("click Remove factory in menu: %v", err)
 	}
 	tt.Frame()
 	if deletedFID != "" {
@@ -839,9 +893,18 @@ func TestWriteStarterFactoryFilesTemplatesAndInspection(t *testing.T) {
 		if !before.Exists || !before.IsDir || before.HasFactoryYAML {
 			t.Fatalf("unexpected pre-init inspection for %s: %+v", tpl, before)
 		}
-		created, err := WriteStarterFactoryFiles(dir, "Demo Repo", tpl)
+		created, err := WriteStarterFactoryFilesWithAgent(dir, "Demo Repo", tpl, "agy")
 		if err != nil || !created {
-			t.Fatalf("WriteStarterFactoryFiles(%s) = (%v, %v)", tpl, created, err)
+			t.Fatalf("WriteStarterFactoryFilesWithAgent(%s) = (%v, %v)", tpl, created, err)
+		}
+		rawYAML, err := os.ReadFile(filepath.Join(dir, "factory.yaml"))
+		if err != nil {
+			t.Fatalf("read generated factory.yaml: %v", err)
+		}
+		if !strings.Contains(string(rawYAML), "type: antigravity") ||
+			strings.Contains(string(rawYAML), "model: default") ||
+			!strings.Contains(string(rawYAML), "workspaceIsolation: readonly_shared") {
+			t.Fatalf("unexpected generated starter yaml:\n%s", string(rawYAML))
 		}
 		after := InspectFactoryDir(dir)
 		if !after.HasFactoryYAML || after.FactoryNameHint != "Demo-Repo" {
@@ -851,5 +914,11 @@ func TestWriteStarterFactoryFilesTemplatesAndInspection(t *testing.T) {
 		if err != nil || again {
 			t.Fatalf("second WriteStarterFactoryFiles must not overwrite existing yaml: (%v, %v)", again, err)
 		}
+	}
+	if got := formatCompactInt(500000); got != "500k" {
+		t.Fatalf("formatCompactInt(500000) = %q, want 500k", got)
+	}
+	if got := formatCompactInt(1250000); got != "1.2M" && got != "1.3M" {
+		t.Fatalf("formatCompactInt(1250000) = %q, want ~1.2M/1.3M", got)
 	}
 }

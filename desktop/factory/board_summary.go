@@ -187,13 +187,18 @@ func formatCompactInt(v int64) string {
 	if v < 0 {
 		v = 0
 	}
+	formatUnit := func(div float64, suffix string) string {
+		s := fmt.Sprintf("%.1f", float64(v)/div)
+		s = strings.TrimSuffix(s, ".0")
+		return s + suffix
+	}
 	switch {
 	case v >= 1_000_000_000:
-		return fmt.Sprintf("%.1fB", float64(v)/1_000_000_000)
+		return formatUnit(1_000_000_000, "B")
 	case v >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(v)/1_000_000)
+		return formatUnit(1_000_000, "M")
 	case v >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(v)/1_000)
+		return formatUnit(1_000, "k")
 	default:
 		return strconv.FormatInt(v, 10)
 	}

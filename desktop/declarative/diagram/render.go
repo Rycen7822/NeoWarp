@@ -515,9 +515,13 @@ func renderHeader(
 					s.FontWeight(s.Semibold),
 					s.TextColor(kit.Color(layout.Colors.TitleText)),
 				)
+				summaryText := fmt.Sprintf(labels.SummaryFmt, len(layout.Nodes), len(layout.Edges))
+				if strings.Count(labels.SummaryFmt, "%") == 1 {
+					summaryText = fmt.Sprintf(labels.SummaryFmt, len(layout.Nodes))
+				}
 				kit.Badge(kit.BadgeProps{
 					Tokens:  t,
-					Text:    fmt.Sprintf(labels.SummaryFmt, len(layout.Nodes), len(layout.Edges)),
+					Text:    summaryText,
 					Tone:    kit.BadgeNeutral,
 					Tabular: true,
 				})
@@ -531,11 +535,22 @@ func renderHeader(
 			}
 		})
 
-		renderDirectionButton(t, labels.DirectionTB, dir == DirectionTB, func() {
-			state.SetDirection(DirectionTB)
-		})
-		renderDirectionButton(t, labels.DirectionLR, dir == DirectionLR, func() {
-			state.SetDirection(DirectionLR)
+		ui.Row().Style(
+			s.Align(s.Center),
+			s.Gap(2),
+			s.Padding(2),
+			s.Radius(kit.RadiusSM),
+			s.Background(kit.Color(t.Palette.Surface1)),
+			s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+			s.BorderColor(kit.Color(t.Palette.Outline)),
+			s.NoShrink(true),
+		).Children(func() {
+			renderDirectionButton(t, labels.DirectionTB, dir == DirectionTB, func() {
+				state.SetDirection(DirectionTB)
+			})
+			renderDirectionButton(t, labels.DirectionLR, dir == DirectionLR, func() {
+				state.SetDirection(DirectionLR)
+			})
 		})
 
 		if onLightbox != nil {
@@ -1031,9 +1046,6 @@ func resolveEdgeVisualCached(
 	}
 	fromSt, hasFrom := states[e.From]
 	toSt, hasTo := states[e.To]
-	if e.Active || fromSt.ActiveEdge || toSt.ActiveEdge {
-		return colors.EdgeHighlight, 2.2, true
-	}
 	if hasTo && (toSt.Status == NodeStatusRunning || toSt.Status == NodeStatusWaitingHuman) {
 		if !hasFrom || fromSt.Status == "" || fromSt.Status == NodeStatusSucceeded || fromSt.Status == NodeStatusRunning {
 			if toSt.Status == NodeStatusWaitingHuman {
@@ -1042,10 +1054,14 @@ func resolveEdgeVisualCached(
 			return colors.EdgeHighlight, 2.2, true
 		}
 	}
+	if e.Active || fromSt.ActiveEdge || toSt.ActiveEdge {
+		return colors.EdgeHighlight, 2.2, true
+	}
 	if hasFrom && hasTo && fromSt.Status == NodeStatusSucceeded && toSt.Status == NodeStatusSucceeded {
 		return tones[toneIndex(ToneSuccess)].AccentBar, 1.85, true
 	}
-	if hasFrom && fromSt.Active && (!hasTo || toSt.Status != NodeStatusCancelled) {
+	if hasFrom && fromSt.Active && hasTo &&
+		toSt.Status != "" && toSt.Status != NodeStatusPending && toSt.Status != NodeStatusCancelled {
 		return colors.EdgeHighlight, 2.1, true
 	}
 	return e.Color, 1.5, false
@@ -1218,8 +1234,12 @@ func paintNode(
 		borderCol = kit.Color(colors.HoverRing)
 		strokeW = 2.25
 	} else if isSelected {
-		borderCol = kit.Color(colors.SelectedRing)
-		strokeW = 2.15
+		if !hasState || runState.Status == "" || runState.Status == NodeStatusPending {
+			borderCol = kit.Color(colors.SelectedRing)
+			strokeW = 2.15
+		} else {
+			strokeW = 2.0
+		}
 	} else if hasState && runState.Status == NodeStatusCancelled {
 		fillCol = fillCol.Alpha(0.68)
 		borderCol = borderCol.Alpha(0.62)
@@ -1228,8 +1248,22 @@ func paintNode(
 		borderCol = borderCol.Alpha(0.55)
 	}
 
-	if hasState && (runState.Status == NodeStatusRunning || runState.Status == NodeStatusWaitingHuman) {
+	if hasState && !isSelected && (runState.Status == NodeStatusRunning || runState.Status == NodeStatusWaitingHuman) {
 		paintNodePulseRing(p, r, n.Shape, kit.Color(n.Colors.AccentBar), pulse, reduceMotion)
+	}
+	if isSelected && hasState && runState.Status != "" && runState.Status != NodeStatusPending {
+		selPad := float32(3.5)
+		selOuter := ui.Rect{X: r.X - selPad, Y: r.Y - selPad, W: r.W + selPad*2, H: r.H + selPad*2}
+		selRad := float32(8.5)
+		if n.Shape == ShapeBox {
+			selRad = 4
+		} else if n.Shape == ShapePill {
+			selRad = selOuter.H / 2
+		}
+		if n.Shape != ShapeDiamond {
+			ringCol := kit.Color(t.Palette.TextMain).Alpha(0.55)
+			strokeCenteredRect(p, selOuter, ringCol, 1.5, selRad)
+		}
 	}
 
 	outline := rc.nodeOutlines[nodeIdx]
@@ -1318,7 +1352,21 @@ func paintNodeStatusDot(
 	if status == NodeStatusCancelled {
 		dotCol = kit.Color(t.Palette.TextHint)
 	}
-	if !reduceMotion && (status == NodeStatusRunning || status == NodeStatusWaitingHuman) {
+	switch status {
+	case NodeStatusSucceeded:
+		paintLineSegment(p, cx-3.2, cy+0.2, cx-0.8, cy+2.6, 1.6, dotCol)
+		paintLineSegment(p, cx-0.8, cy+2.6, cx+3.4, cy-2.4, 1.6, dotCol)
+		return
+	case NodeStatusWaitingHuman:
+		p.Fill(ui.Rect{X: cx - 3, Y: cy - 3.5, W: 2, H: 7}, dotCol, 0.8)
+		p.Fill(ui.Rect{X: cx + 1, Y: cy - 3.5, W: 2, H: 7}, dotCol, 0.8)
+		return
+	case NodeStatusFailed:
+		paintLineSegment(p, cx-2.6, cy-2.6, cx+2.6, cy+2.6, 1.5, dotCol)
+		paintLineSegment(p, cx+2.6, cy-2.6, cx-2.6, cy+2.6, 1.5, dotCol)
+		return
+	}
+	if !reduceMotion && status == NodeStatusRunning {
 		haloRad := rad + 1.5 + pulse*2.5
 		strokeCenteredRect(
 			p, ui.Rect{X: cx - haloRad, Y: cy - haloRad, W: haloRad * 2, H: haloRad * 2},

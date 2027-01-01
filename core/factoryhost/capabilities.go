@@ -972,12 +972,13 @@ func (b *AgentHostBackend) OpenOrReattach(
 	if params.ReadOnly {
 		readOnly = adapters.ReadOnlyLookAround
 	}
+	modelName := normalizeAgentModelParam(params.Model)
 	rs, res, reused, err := b.mgr.OpenOrReattach(ctx, agenthost.OpenOrReattachParams{
 		SessionKey: sessionKey,
 		Provider:   strings.TrimSpace(params.Harness),
 		Config: adapters.SessionConfig{
 			CWD:            params.WorkspaceDir,
-			Model:          params.Model,
+			Model:          modelName,
 			Env:            params.Env,
 			ReadOnlyMode:   readOnly,
 			PermissionMode: adapters.PermissionAcceptEdits,
@@ -1098,7 +1099,7 @@ func (b *AdapterFactoryBackend) OpenOrReattach(
 	}
 	live, err := adapter.Open(ctx, adapters.SessionConfig{
 		CWD:            params.WorkspaceDir,
-		Model:          params.Model,
+		Model:          normalizeAgentModelParam(params.Model),
 		Env:            params.Env,
 		ReadOnlyMode:   readOnly,
 		PermissionMode: adapters.PermissionAcceptEdits,
@@ -1204,6 +1205,14 @@ func (s *bufferedAdapterSession) Alive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.alive
+}
+
+func normalizeAgentModelParam(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "default") {
+		return ""
+	}
+	return trimmed
 }
 
 func (s *bufferedAdapterSession) PID() int { return 0 }

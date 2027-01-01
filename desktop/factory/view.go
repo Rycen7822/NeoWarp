@@ -41,12 +41,18 @@ func RenderPane(props PaneProps) ui.Element {
 		return st.PluginConnected.Get() || len(st.Factories.Get()) > 0
 	})
 
+	hasFactories := ui.NewMemo(func() bool {
+		return len(st.Factories.Get()) > 0
+	})
+
 	root.Children(func() {
 		renderPaneHeader(t, st, props.Actions)
 		renderStatusBanners(t, st, props.Actions)
 
 		ui.Show(hasContent, func() {
-			RenderQuotaBar(QuotaBarProps{Tokens: t, State: st, Actions: props.Actions})
+			ui.Show(hasFactories, func() {
+				RenderQuotaBar(QuotaBarProps{Tokens: t, State: st, Actions: props.Actions})
+			})
 
 			ui.Column().Style(
 				s.Width(s.Fill),
@@ -115,6 +121,18 @@ func effectiveSafetyPresetFor(item *FactoryItem) factoryv1.SafetyPreset {
 	return factoryv1.SafetyBalanced
 }
 
+func effectiveSafetyPresetForRun(run *RunDetail, item *FactoryItem) factoryv1.SafetyPreset {
+	if run != nil {
+		if run.SafetyPreset != "" {
+			return run.SafetyPreset
+		}
+		if run.Blueprint.SafetyPreset != "" {
+			return run.Blueprint.SafetyPreset
+		}
+	}
+	return effectiveSafetyPresetFor(item)
+}
+
 func renderPaneHeader(t kit.Tokens, st *State, actions Actions) {
 	p := t.Palette
 	sep := float32(t.Ruler.PanelSeparatorWidth)
@@ -137,7 +155,6 @@ func renderPaneHeader(t kit.Tokens, st *State, actions Actions) {
 			runs := st.Runs.Get()
 			selRunID := st.SelectedRunID.Get()
 			activeRun := st.ActiveRun.Get()
-			previewBP := st.PreviewBlueprint.Get()
 			brake := st.Brake.Get()
 			nowMS := st.NowTick.Peek()
 
@@ -157,37 +174,47 @@ func renderPaneHeader(t kit.Tokens, st *State, actions Actions) {
 					s.TextColor(kit.Color(p.TextMain)),
 					s.SingleLine(true),
 				)
-				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   localizedSafetyPreset(t, preset),
-					Tone:   safetyPresetBadgeTone(preset),
-				})
-				if activeRun != nil && strings.TrimSpace(activeRun.Status) != "" {
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   localizedRunStatus(t, activeRun.Status),
-						Tone:   runBadgeTone(activeRun.Status),
-					})
-				} else if previewBP != nil && len(previewBP.Stages) > 0 {
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   t.T(i18n.KeyFactoryBlueprintPreviewBadge),
-						Tone:   kit.BadgeAccent,
-					})
+				if selFactory != nil {
+					if activeRun != nil {
+						runPreset := effectiveSafetyPresetForRun(activeRun, selFactory)
+						runModeTone := kit.BadgeNeutral
+						if runPreset == factoryv1.SafetyStrict {
+							runModeTone = kit.BadgeSuccess
+						} else if runPreset == factoryv1.SafetyPermissive {
+							runModeTone = kit.BadgeWarning
+						}
+						ui.Box().Tooltip(localizedSafetyPresetHint(t, runPreset)).Children(func() {
+							kit.Badge(kit.BadgeProps{
+								Tokens: t,
+								Text:   localizedRunModeBadge(t, runPreset),
+								Tone:   runModeTone,
+							})
+						})
+					} else {
+						policyTip := t.Tf(i18n.KeyFactorySafetyPolicyClickableTipFmt, localizedSafetyPreset(t, preset))
+						policyTone := kit.BadgeSuccess
+						if preset == factoryv1.SafetyPermissive {
+							policyTone = kit.BadgeWarning
+						}
+						ui.Box().Tooltip(policyTip).Children(func() {
+							kit.Badge(kit.BadgeProps{
+								Tokens: t,
+								Text:   localizedSafetyPolicyBadge(t, preset),
+								Tone:   policyTone,
+							})
+						})
+					}
 				}
-				if selFactory != nil && selFactory.PendingApprovals > 0 && actions.OnOpenApprovals != nil {
-					fid := selFactory.ID
-					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.Tf(i18n.KeyFactoryOpenApprovals, selFactory.PendingApprovals),
-						Label:   t.Tf(i18n.KeyFactoryOpenApprovals, selFactory.PendingApprovals),
-						Icon:    icons.ShieldCheck,
-						Variant: kit.ButtonSecondary,
-						Compact: true,
-						OnClick: func() {
-							actions.OnOpenApprovals(fid)
-						},
-					})
+				approvalBannerActive := selFactory != nil && selFactory.PendingApprovals > 0 && actions.OnOpenApprovals != nil
+				if activeRun != nil && strings.TrimSpace(activeRun.Status) != "" {
+					stLower := strings.ToLower(strings.TrimSpace(activeRun.Status))
+					if !(approvalBannerActive && (stLower == "waiting_human" || stLower == "waiting_gate")) {
+						kit.Badge(kit.BadgeProps{
+							Tokens: t,
+							Text:   localizedRunStatus(t, activeRun.Status),
+							Tone:   runBadgeTone(activeRun.Status),
+						})
+					}
 				}
 			})
 
@@ -223,86 +250,31 @@ func renderPaneHeader(t kit.Tokens, st *State, actions Actions) {
 
 			ui.Spacer()
 
-			ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+				runActive := activeRun != nil && isRunInFlightStatus(activeRun.Status)
 				if selFactory != nil {
 					fCopy := *selFactory
 					canRun := !stopped && !strings.EqualFold(fCopy.Status, "archived")
-					kit.Button(kit.ButtonProps{
-						Tokens:   t,
-						Text:     t.T(i18n.KeyFactoryStartRun),
-						Label:    t.T(i18n.KeyFactoryStartRun),
-						Icon:     icons.Play,
-						Variant:  kit.ButtonPrimary,
-						Compact:  true,
-						Disabled: !canRun,
-						OnClick: func() {
-							openStartRunModal(st, actions, fCopy, "")
-						},
-					})
+					if !runActive {
+						kit.Button(kit.ButtonProps{
+							Tokens:   t,
+							Text:     t.T(i18n.KeyFactoryStartRun),
+							Label:    t.T(i18n.KeyFactoryStartRun),
+							Icon:     icons.Play,
+							Variant:  kit.ButtonPrimary,
+							Compact:  true,
+							Disabled: !canRun,
+							OnClick: func() {
+								openStartRunModal(t, st, actions, fCopy, "")
+							},
+						})
+					}
 				}
 				if activeRun != nil {
 					renderRunLifecycleButtons(t, st, actions, selFactory, *activeRun)
 				}
 				if selFactory != nil {
 					fCopy := *selFactory
-					kit.Button(kit.ButtonProps{
-						Tokens:  t,
-						Text:    t.T(i18n.KeyFactoryCompile),
-						Label:   t.T(i18n.KeyFactoryCompile),
-						Icon:    icons.Refresh,
-						Variant: kit.ButtonSecondary,
-						Compact: true,
-						OnClick: func() {
-							if actions.OnCompileFactory != nil {
-								actions.OnCompileFactory(fCopy.ID, fCopy.RootDir)
-							}
-						},
-					})
-					if actions.OnOpenConfig != nil && strings.TrimSpace(fCopy.RootDir) != "" {
-						kit.Button(kit.ButtonProps{
-							Tokens:  t,
-							Text:    t.T(i18n.KeyFactoryOpenConfig),
-							Label:   t.T(i18n.KeyFactoryOpenConfig),
-							Icon:    icons.FileCode,
-							Variant: kit.ButtonGhost,
-							Compact: true,
-							OnClick: func() {
-								actions.OnOpenConfig(fCopy.ID, fCopy.RootDir)
-							},
-						})
-					}
-					kit.IconButton(kit.IconButtonProps{
-						Tokens:   t,
-						Label:    t.T(i18n.KeyFactoryEditFactory),
-						Tooltip:  t.T(i18n.KeyFactoryEditFactory),
-						Size:     kit.IconButtonCompact,
-						Icon:     icons.Pencil,
-						IconSize: 14,
-						OnClick: func() {
-							openRegisterModal(st, actions, &fCopy)
-						},
-					})
-					if actions.OnDeleteFactory != nil {
-						kit.IconButton(kit.IconButtonProps{
-							Tokens:   t,
-							Label:    t.T(i18n.KeyFactoryDeleteFactory),
-							Tooltip:  t.T(i18n.KeyFactoryDeleteFactory),
-							Size:     kit.IconButtonCompact,
-							Icon:     icons.Trash,
-							IconSize: 14,
-							OnClick: func() {
-								st.ConfirmModal.Set(&ConfirmModalState{
-									Title:       t.T(i18n.KeyFactoryConfirmDeleteTitle),
-									Body:        t.Tf(i18n.KeyFactoryConfirmDeleteBody, firstNonEmpty(fCopy.Name, fCopy.ID)),
-									ConfirmText: t.T(i18n.KeyFactoryDeleteFactory),
-									Danger:      true,
-									OnConfirm: func() {
-										actions.OnDeleteFactory(fCopy.ID)
-									},
-								})
-							},
-						})
-					}
 					if stopped {
 						kit.Button(kit.ButtonProps{
 							Tokens:  t,
@@ -317,63 +289,191 @@ func renderPaneHeader(t kit.Tokens, st *State, actions Actions) {
 								}
 							},
 						})
-					} else {
-						kit.Button(kit.ButtonProps{
-							Tokens:  t,
-							Text:    t.T(i18n.KeyFactoryEmergencyStop),
-							Label:   t.T(i18n.KeyFactoryEmergencyStop),
-							Icon:    icons.Stop,
-							Variant: kit.ButtonDanger,
-							Compact: true,
-							OnClick: func() {
-								st.EmergencyModal.Set(&EmergencyStopModalState{
-									FactoryID:   fCopy.ID,
-									FactoryName: firstNonEmpty(fCopy.Name, fCopy.ID),
-								})
-							},
-						})
 					}
+					renderFactoryHeaderOverflowMenu(t, st, actions, fCopy, stopped)
+				}
+				if actions.OnClosePane != nil {
+					ui.Box().Style(
+						s.Width(1),
+						s.MinWidth(1),
+						s.Height(16),
+						s.Background(kit.Color(p.Outline)),
+						s.Margin(0, 2),
+						s.NoShrink(true),
+					)
+					ui.Box().Tooltip(t.T(i18n.KeyFactoryClosePaneBackgroundTip)).Children(func() {
+						kit.CloseButton(t, t.T(i18n.KeyFactoryClosePane), kit.IconButtonCompact, actions.OnClosePane)
+					})
 				}
 			})
 		})
 	})
 }
 
-func openStartRunModal(st *State, actions Actions, item FactoryItem, defaultTask string) {
+func isRunInFlightStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "running", "queued", "paused", "waiting_human", "waiting_gate":
+		return true
+	default:
+		return false
+	}
+}
+
+func renderFactoryHeaderOverflowMenu(
+	t kit.Tokens,
+	st *State,
+	actions Actions,
+	fCopy FactoryItem,
+	stopped bool,
+) {
+	p := t.Palette
+	buildMenu := func(m *ui.Menu) {
+		kit.MenuMotion(m)
+		if actions.OnCompileFactory != nil {
+			m.Item(t.T(i18n.KeyFactoryCompile)).OnClick(func() {
+				actions.OnCompileFactory(fCopy.ID, fCopy.RootDir)
+			})
+		}
+		if actions.OnOpenConfig != nil && strings.TrimSpace(fCopy.RootDir) != "" {
+			m.Item(t.T(i18n.KeyFactoryOpenConfig)).OnClick(func() {
+				actions.OnOpenConfig(fCopy.ID, fCopy.RootDir)
+			})
+		}
+		m.Item(t.T(i18n.KeyFactoryEditFactory)).OnClick(func() {
+			openRegisterModal(st, actions, &fCopy)
+		})
+		if actions.OnOpenSettings != nil {
+			m.Item(t.T(i18n.KeyFactoryMenuSafetySettings)).OnClick(actions.OnOpenSettings)
+		}
+		m.Item(t.T(i18n.KeyFactoryPinToBoard)).OnClick(func() {
+			pinFactorySummaryToBoard(t, st, actions)
+		})
+		if !stopped {
+			m.Separator()
+			m.Item(t.T(i18n.KeyFactoryEmergencyStop)).Danger().OnClick(func() {
+				st.EmergencyModal.Set(&EmergencyStopModalState{
+					FactoryID:   fCopy.ID,
+					FactoryName: firstNonEmpty(fCopy.Name, fCopy.ID),
+				})
+			})
+		}
+		if actions.OnDeleteFactory != nil {
+			m.Separator()
+			m.Item(t.T(i18n.KeyFactoryDeleteFactory)).Danger().OnClick(func() {
+				st.ConfirmModal.Set(&ConfirmModalState{
+					Title:       t.T(i18n.KeyFactoryConfirmDeleteTitle),
+					Body:        t.Tf(i18n.KeyFactoryConfirmDeleteBody, firstNonEmpty(fCopy.Name, fCopy.ID)),
+					ConfirmText: t.T(i18n.KeyFactoryDeleteFactory),
+					Danger:      true,
+					OnConfirm: func() {
+						actions.OnDeleteFactory(fCopy.ID)
+					},
+				})
+			})
+		}
+	}
+	moreBtn := ui.Row().
+		Role(ui.RoleButton).
+		Label(t.T(i18n.KeyFactoryMoreActions)).
+		Tooltip(t.T(i18n.KeyFactoryMoreActions)).
+		Focusable().
+		Style(
+			s.Size(28, 28),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(kit.RadiusSM),
+			s.Background(s.Transparent),
+			s.TextColor(kit.Color(p.TextSub)),
+			s.BorderWidth(0),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(sidebarHoverWash(p)), s.TextColor(kit.Color(p.TextMain))),
+			kit.FocusRingShadow(t),
+		).
+		PopoverMenuButton(buildMenu, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
+	moreBtn.Children(func() {
+		icons.Render(icons.MoreHorizontal, 15)
+	})
+}
+
+func openStartRunModal(t kit.Tokens, st *State, actions Actions, item FactoryItem, defaultTask string) {
 	if actions.OnLaunchRun == nil && actions.OnStartRun != nil {
 		actions.OnStartRun(item.ID)
 		return
 	}
+	var bp *BlueprintSnapshot
+	if cur := st.ActiveRun.Peek(); cur != nil && len(cur.Blueprint.Stages) > 0 {
+		cp := cur.Blueprint
+		bp = &cp
+	} else if prev := st.PreviewBlueprint.Peek(); prev != nil && len(prev.Stages) > 0 {
+		bp = prev
+	}
+	stageLabels, agentSummary := summarizeBlueprintForRunModal(t, bp)
+	primaryQuota := selectPrimaryQuotaScope(st.Quotas.Peek())
 	st.StartRunModal.Set(&StartRunModalState{
 		FactoryID:    item.ID,
 		FactoryName:  firstNonEmpty(item.Name, item.ID),
 		RootDir:      item.RootDir,
 		SafetyPreset: effectiveSafetyPresetFor(&item),
 		DefaultTask:  strings.TrimSpace(defaultTask),
+		StageLabels:  stageLabels,
+		AgentSummary: agentSummary,
+		TokensLimit:  primaryQuota.WeightedTokensLimit,
+		TurnsLimit:   primaryQuota.TurnsLimit,
 	})
+}
+
+func summarizeBlueprintForRunModal(t kit.Tokens, bp *BlueprintSnapshot) ([]string, string) {
+	if bp == nil || len(bp.Stages) == 0 {
+		return nil, ""
+	}
+	order := bp.StageOrder
+	if len(order) == 0 {
+		for k := range bp.Stages {
+			order = append(order, k)
+		}
+	}
+	labels := make([]string, 0, len(order))
+	var agents []string
+	seenAgent := make(map[string]bool)
+	for _, k := range order {
+		meta, ok := bp.Stages[k]
+		if !ok {
+			continue
+		}
+		labels = append(labels, localizedStageDisplayName(t, meta, k))
+		ag := resolveBlueprintStageAgentLabel(bp, meta)
+		if ag != "" && ag != "-" && !seenAgent[ag] {
+			seenAgent[ag] = true
+			agents = append(agents, ag)
+		}
+	}
+	return labels, strings.Join(agents, ", ")
 }
 
 func renderRunLifecycleButtons(t kit.Tokens, st *State, actions Actions, selFactory *FactoryItem, run RunDetail) {
 	status := strings.ToLower(strings.TrimSpace(run.Status))
 	switch status {
 	case "running", "queued", "waiting_human", "waiting_gate":
-		kit.Button(kit.ButtonProps{
-			Tokens:  t,
-			Text:    t.T(i18n.KeyFactoryPauseRun),
-			Label:   t.T(i18n.KeyFactoryPauseRun),
-			Variant: kit.ButtonSecondary,
-			Compact: true,
-			OnClick: func() {
-				if actions.OnPauseRun != nil {
-					actions.OnPauseRun(run.RunID)
-				}
-			},
-		})
+		if status == "running" || status == "queued" {
+			kit.Button(kit.ButtonProps{
+				Tokens:  t,
+				Text:    t.T(i18n.KeyFactoryPauseRun),
+				Label:   t.T(i18n.KeyFactoryPauseRun),
+				Variant: kit.ButtonSecondary,
+				Compact: true,
+				OnClick: func() {
+					if actions.OnPauseRun != nil {
+						actions.OnPauseRun(run.RunID)
+					}
+				},
+			})
+		}
 		kit.Button(kit.ButtonProps{
 			Tokens:  t,
 			Text:    t.T(i18n.KeyFactoryCancelRun),
 			Label:   t.T(i18n.KeyFactoryCancelRun),
-			Variant: kit.ButtonGhost,
+			Icon:    icons.Stop,
+			Variant: kit.ButtonDanger,
 			Compact: true,
 			OnClick: func() {
 				st.ConfirmModal.Set(&ConfirmModalState{
@@ -414,7 +514,7 @@ func renderRunLifecycleButtons(t kit.Tokens, st *State, actions Actions, selFact
 				Variant: kit.ButtonSecondary,
 				Compact: true,
 				OnClick: func() {
-					openStartRunModal(st, actions, fCopy, run.TaskSummary)
+					openStartRunModal(t, st, actions, fCopy, run.TaskSummary)
 				},
 			})
 		}
@@ -430,6 +530,8 @@ func renderStatusBanners(t kit.Tokens, st *State, actions Actions) {
 		errMsg := strings.TrimSpace(st.ErrorBanner.Get())
 		notice := strings.TrimSpace(st.Notice.Get())
 		selFID := st.SelectedFactoryID.Get()
+		selFactory := selectedFactoryItem(st.Factories.Get(), selFID)
+		previewOnly := st.ActiveRun.Get() == nil && st.PreviewBlueprint.Get() != nil && len(st.PreviewBlueprint.Get().Stages) > 0
 
 		if brake.EmergencyStopped {
 			ui.Row().Role(ui.RoleAlert).Style(
@@ -474,6 +576,55 @@ func renderStatusBanners(t kit.Tokens, st *State, actions Actions) {
 			})
 		}
 
+		if selFactory != nil && selFactory.PendingApprovals > 0 && actions.OnOpenApprovals != nil {
+			fid := selFactory.ID
+			count := selFactory.PendingApprovals
+			runID := ""
+			if cur := st.ActiveRun.Get(); cur != nil {
+				runID = cur.RunID
+			}
+			bannerText := t.Tf(i18n.KeyFactoryPendingApprovalBannerFmt, count)
+			if recs := matchingPendingApprovals(st.PendingApprovals.Get(), fid, runID); len(recs) > 0 {
+				summary := formatApprovalHeadline(recs[0])
+				if summary != "" {
+					bannerText = t.Tf(i18n.KeyFactoryRunApprovalSummaryBannerFmt, count, summary)
+				}
+			}
+			ui.Row().Role(ui.RoleAlert).Style(
+				s.Width(s.Fill),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Gap(8),
+				s.Padding(7, 14),
+				s.Background(kit.Color(p.StatusWarning).Alpha(0.14)),
+				s.BorderWidth(0, 0, sep, 0),
+				s.BorderColor(kit.Color(p.StatusWarning).Alpha(0.45)),
+			).Children(func() {
+				ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning)), s.NoShrink(true)).Children(func() {
+					icons.Render(icons.AlertTriangle, 15)
+				})
+				ui.Text(bannerText).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.FontWeight(s.Medium),
+					s.TextColor(kit.Color(p.TextMain)),
+					s.Grow(1),
+					s.MinWidth(0),
+				)
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    t.Tf(i18n.KeyFactoryOpenApprovals, count),
+					Label:   t.Tf(i18n.KeyFactoryOpenApprovals, count),
+					Icon:    icons.ShieldCheck,
+					Variant: kit.ButtonPrimary,
+					Compact: true,
+					OnClick: func() {
+						actions.OnOpenApprovals(fid)
+					},
+				})
+			})
+		}
+
 		if errMsg != "" {
 			ui.Row().Role(ui.RoleAlert).Style(
 				s.Width(s.Fill),
@@ -496,7 +647,7 @@ func renderStatusBanners(t kit.Tokens, st *State, actions Actions) {
 					st.ErrorBanner.Set("")
 				})
 			})
-		} else if notice != "" {
+		} else if notice != "" && !previewOnly {
 			ui.Row().Role(ui.RoleStatus).Style(
 				s.Width(s.Fill),
 				s.NoShrink(true),
@@ -635,6 +786,8 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 	selectedProjSig := ui.NewSignal("").OwnedWrite()
 	initStarterSig := ui.NewSignal(true).OwnedWrite()
 	templateSig := ui.NewSignal(StarterTemplateStandard).OwnedWrite()
+	agentSig := ui.NewSignal("codex").OwnedWrite()
+	detectedAgentsSig := ui.NewSignalFunc[map[string]bool](nil, nil).OwnedWrite()
 	advancedOpenSig := ui.NewSignal(false).OwnedWrite()
 	busySig := ui.NewSignal(false).OwnedWrite()
 	errSig := ui.NewSignal("").OwnedWrite()
@@ -644,6 +797,7 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 	if inspectFn == nil {
 		inspectFn = InspectFactoryDir
 	}
+	detectAgentsFn := actions.OnDetectAgents
 
 	applyDirChoice := func(dir, suggestedName string) {
 		cleanDir := strings.TrimSpace(dir)
@@ -667,6 +821,12 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 			busySig.Set(false)
 			errSig.Set("")
 			templateSig.Set(StarterTemplateStandard)
+			agentSig.Set(NormalizeStarterAgent(cur.DefaultAgent))
+			if detectAgentsFn != nil {
+				detectedAgentsSig.Set(detectAgentsFn())
+			} else {
+				detectedAgentsSig.Set(nil)
+			}
 			initStarterSig.Set(cur.EditFactoryID == "")
 			advancedOpenSig.Set(strings.TrimSpace(cur.DefaultIssuePrefix) != "")
 			prefixSig.Set(strings.TrimSpace(cur.DefaultIssuePrefix))
@@ -752,6 +912,7 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 				IssuePrefix: prefix,
 				InitStarter: !insp.HasFactoryYAML && initStarterSig.Peek(),
 				TemplateID:  templateSig.Peek(),
+				AgentID:     agentSig.Peek(),
 			}
 			if actions.OnSaveFactory != nil {
 				errSig.Set("")
@@ -795,7 +956,7 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 			)
 		}
 
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Overflow(s.Scroll), s.Gap(6)).Children(func() {
 			if len(modal.Projects) > 0 {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldProject))
@@ -827,7 +988,20 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 							},
 						})
 					})
+					if modal.SkippedRemoteCount > 0 {
+						ui.Text(t.Tf(i18n.KeyFactorySkippedRemoteProjectsHintFmt, modal.SkippedRemoteCount)).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.MicroFontMinSize),
+							s.TextColor(kit.Color(p.TextHint)),
+						)
+					}
 				})
+			} else if modal.SkippedRemoteCount > 0 {
+				ui.Text(t.Tf(i18n.KeyFactorySkippedRemoteProjectsHintFmt, modal.SkippedRemoteCount)).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.MicroFontMinSize),
+					s.TextColor(kit.Color(p.TextHint)),
+				)
 			}
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
@@ -869,7 +1043,12 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 						hint := firstNonEmpty(insp.FactoryNameHint, filepath.Base(dir))
 						renderDirStatusRow(t, icons.CheckCircle, p.StatusGreen, t.Tf(i18n.KeyFactoryDirStatusFound, hint))
 					default:
-						renderDirStatusRow(t, icons.Info, p.StatusWarning, t.T(i18n.KeyFactoryDirStatusMissing))
+						renderDirStatusRow(
+							t,
+							icons.Info,
+							p.StatusWarning,
+							t.Tf(i18n.KeyFactoryDirStatusMissing, firstNonEmpty(filepath.Base(dir), dir)),
+						)
 						initChecked := initStarterSig.Get()
 						renderModalCheckboxRow(
 							t,
@@ -881,37 +1060,120 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 							},
 						)
 						if initChecked {
-							ui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(2, 0, 2, 24)).Children(func() {
-								kit.MicroLabel(t, t.T(i18n.KeyFactoryTemplateLabel))
-								kit.SegmentedControl(kit.SegmentedProps{
-									Tokens:   t,
-									Label:    t.T(i18n.KeyFactoryTemplateLabel),
-									Selected: templateSig.Get(),
-									Compact:  true,
-									Options: []kit.SegmentedOption{
-										{
-											ID:    StarterTemplateStandard,
-											Label: t.T(i18n.KeyFactoryTemplateStandard),
-											A11y:  t.T(i18n.KeyFactoryTemplateStandard),
+							curTpl := templateSig.Get()
+							detected := detectedAgentsSig.Get()
+							curAgent := agentSig.Get()
+							agentChoices := StarterAgentChoices()
+							agentOpts := make([]kit.SegmentedOption, 0, len(agentChoices))
+							for _, ag := range agentChoices {
+								baseLbl := StarterAgentDisplayName(ag)
+								dispLbl := baseLbl
+								missing := len(detected) > 0 && !detected[ag]
+								if missing {
+									dispLbl = t.Tf(i18n.KeyFactoryAgentNotInstalledFmt, baseLbl)
+								}
+								agentOpts = append(agentOpts, kit.SegmentedOption{
+									ID:       ag,
+									Label:    dispLbl,
+									A11y:     baseLbl,
+									Disabled: missing && ag != curAgent,
+								})
+							}
+							ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(2, 0, 0, 22)).Children(func() {
+								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+									kit.MicroLabel(t, t.T(i18n.KeyFactoryTemplateLabel))
+									kit.SegmentedControl(kit.SegmentedProps{
+										Tokens:   t,
+										Label:    t.T(i18n.KeyFactoryTemplateLabel),
+										Selected: curTpl,
+										Compact:  true,
+										Options: []kit.SegmentedOption{
+											{
+												ID:    StarterTemplateStandard,
+												Label: t.T(i18n.KeyFactoryTemplateStandard),
+												A11y:  t.T(i18n.KeyFactoryTemplateStandard),
+											},
+											{
+												ID:    StarterTemplateQuickFix,
+												Label: t.T(i18n.KeyFactoryTemplateQuickFix),
+												A11y:  t.T(i18n.KeyFactoryTemplateQuickFix),
+											},
 										},
-										{
-											ID:    StarterTemplateQuickFix,
-											Label: t.T(i18n.KeyFactoryTemplateQuickFix),
-											A11y:  t.T(i18n.KeyFactoryTemplateQuickFix),
+										OnSelect: func(id string) {
+											templateSig.Set(id)
 										},
-									},
-									OnSelect: func(id string) {
-										templateSig.Set(id)
-									},
+									})
+								})
+								ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+									kit.MicroLabel(t, t.T(i18n.KeyFactoryFieldAgent))
+									kit.SegmentedControl(kit.SegmentedProps{
+										Tokens:   t,
+										Label:    t.T(i18n.KeyFactoryFieldAgent),
+										Selected: curAgent,
+										Compact:  true,
+										Options:  agentOpts,
+										OnSelect: func(id string) {
+											agentSig.Set(id)
+										},
+									})
+									if len(detected) > 0 && !detected[NormalizeStarterAgent(curAgent)] {
+										ui.Text(t.Tf(i18n.KeyFactoryAgentMissingWarnFmt, StarterAgentDisplayName(curAgent))).Style(
+											kit.ApplyUIFont(t.UIFont),
+											s.FontSize(kit.MicroFontMinSize),
+											s.TextColor(kit.Color(p.StatusWarning)),
+										)
+									} else {
+										ui.Text(t.T(i18n.KeyFactoryFieldAgentHint)).Style(
+											kit.ApplyUIFont(t.UIFont),
+											s.FontSize(kit.MicroFontMinSize),
+											s.TextColor(kit.Color(p.TextHint)),
+										)
+									}
+								})
+								ui.Row().Style(
+									s.Width(s.Fill),
+									s.Align(s.Start),
+									s.Gap(6),
+									s.Padding(6, 9),
+									s.Radius(kit.RadiusMD),
+									s.Background(kit.Color(p.Surface2)),
+									s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+									s.BorderColor(kit.Color(p.Outline)),
+								).Children(func() {
+									ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+										icons.Render(icons.ShieldCheck, 14)
+									})
+									ui.Text(t.T(i18n.KeyFactorySetupSafeGuarantee)).Style(
+										kit.ApplyUIFont(t.UIFont),
+										s.FontSize(kit.MicroFontMinSize),
+										s.TextColor(kit.Color(p.TextMain)),
+										s.Grow(1),
+										s.MinWidth(0),
+									)
 								})
 							})
+						} else {
+							ui.Text(t.T(i18n.KeyFactorySetupSkipStarterHint)).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.MicroFontMinSize),
+								s.TextColor(kit.Color(p.TextHint)),
+								s.Padding(0, 0, 0, 24),
+							)
 						}
 					}
 				})
 			})
 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldName))
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldName))
+					ui.Spacer()
+					ui.Text(t.T(i18n.KeyFactoryFieldNameHint)).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.MicroFontMinSize),
+						s.TextColor(kit.Color(p.TextHint)),
+					)
+				})
 				nameIn := ui.TextInput(nameSig).
 					Placeholder(t.T(i18n.KeyFactoryFieldNamePlaceholder)).
 					OnTextKey(onEnterSubmit)
@@ -925,25 +1187,27 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 				if advOpen {
 					chev = icons.ChevronDown
 				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					ui.ButtonBase().Label(t.T(i18n.KeyFactoryAdvancedOptions)).Expanded(advOpen).OnClick(func() {
-						advancedOpenSig.Set(!advancedOpenSig.Peek())
-					}).Style(
-						s.Align(s.Center),
-						s.Gap(4),
-						s.Padding(2, 0),
-						s.Background(s.Transparent),
-						s.BorderWidth(0),
-						s.Cursor(s.CursorPointer),
-					).Children(func() {
-						ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
-							icons.Render(chev, kit.IconSizeMicro)
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.ButtonBase().Label(t.T(i18n.KeyFactoryAdvancedOptions)).Expanded(advOpen).OnClick(func() {
+							advancedOpenSig.Set(!advancedOpenSig.Peek())
+						}).Style(
+							s.Align(s.Center),
+							s.Gap(4),
+							s.Padding(2, 0),
+							s.Background(s.Transparent),
+							s.BorderWidth(0),
+							s.Cursor(s.CursorPointer),
+						).Children(func() {
+							ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+								icons.Render(chev, kit.IconSizeMicro)
+							})
+							ui.Text(t.T(i18n.KeyFactoryAdvancedOptions)).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.MicroFontMinSize),
+								s.TextColor(kit.Color(p.TextSub)),
+							)
 						})
-						ui.Text(t.T(i18n.KeyFactoryAdvancedOptions)).Style(
-							kit.ApplyUIFont(t.UIFont),
-							s.FontSize(kit.MicroFontMinSize),
-							s.TextColor(kit.Color(p.TextSub)),
-						)
 					})
 					if advOpen {
 						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
@@ -977,7 +1241,12 @@ func renderRegisterFactoryDialog(t kit.Tokens, st *State, actions Actions) {
 		kit.DialogFooter(t, nil, func() {
 			ui.Dynamic(func() {
 				busy := busySig.Get()
+				dir := strings.TrimSpace(rootDirSig.Get())
+				willCreateStarter := !isEdit && dir != "" && initStarterSig.Get() && !inspectFn(dir).HasFactoryYAML
 				submitLabel := t.T(i18n.KeyFactorySubmitCreate)
+				if willCreateStarter {
+					submitLabel = t.T(i18n.KeyFactorySubmitCreateStarter)
+				}
 				if isEdit {
 					submitLabel = t.T(i18n.KeyFactorySubmitSave)
 				}
@@ -1025,6 +1294,7 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 	openSig := ui.NewSignal(st.StartRunModal.Peek() != nil).OwnedWrite()
 	taskSig := ui.NewSignal("").OwnedWrite()
 	baseRefSig := ui.NewSignal("").OwnedWrite()
+	localOnlySig := ui.NewSignal(false).OwnedWrite()
 	busySig := ui.NewSignal(false).OwnedWrite()
 	errSig := ui.NewSignal("").OwnedWrite()
 
@@ -1032,6 +1302,7 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 		if cur != nil {
 			taskSig.Set(cur.DefaultTask)
 			baseRefSig.Set("")
+			localOnlySig.Set(cur.SafetyPreset != factoryv1.SafetyPermissive)
 			busySig.Set(false)
 			errSig.Set("")
 			openSig.Set(true)
@@ -1067,7 +1338,12 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 			if actions.OnLaunchRun != nil {
 				errSig.Set("")
 				busySig.Set(true)
-				actions.OnLaunchRun(modal.FactoryID, task, baseRef, func(err error) {
+				actions.OnLaunchRun(LaunchRunRequest{
+					FactoryID: modal.FactoryID,
+					Task:      task,
+					BaseRef:   baseRef,
+					LocalOnly: localOnlySig.Peek() || modal.SafetyPreset == factoryv1.SafetyStrict,
+				}, func(err error) {
 					busySig.Set(false)
 					if err != nil {
 						errSig.Set(err.Error())
@@ -1091,8 +1367,15 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 			}
 			return false
 		}
+		onTaskKey := func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEnter && (k.Mods&(ui.Ctrl|ui.Super)) != 0 {
+				submit()
+				return true
+			}
+			return false
+		}
 
-		kit.StyleDialog(t, backdrop, panel, t.T(i18n.KeyFactoryStartRunTitle), 500)
+		kit.StyleDialog(t, backdrop, panel, t.T(i18n.KeyFactoryStartRunTitle), 520)
 		backdrop.Style(s.ZIndex(69))
 
 		kit.DialogHeader(t, icons.Play, t.T(i18n.KeyFactoryStartRunTitle), t.T(i18n.KeyCommonClose), closeModal)
@@ -1103,55 +1386,184 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 			s.TextColor(kit.Color(p.TextSub)),
 		)
 
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
-			kit.Badge(kit.BadgeProps{Tokens: t, Text: modal.FactoryName, Tone: kit.BadgeNeutral})
-			kit.Badge(kit.BadgeProps{
-				Tokens: t,
-				Text:   localizedSafetyPreset(t, modal.SafetyPreset),
-				Tone:   safetyPresetBadgeTone(modal.SafetyPreset),
-			})
-			if strings.TrimSpace(modal.RootDir) != "" {
-				ui.Text(modal.RootDir).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.MicroFontMinSize),
-					s.TextColor(kit.Color(p.TextHint)),
-					s.SingleLine(true),
-					s.Ellipsis("\u2026"),
-				)
-			}
-		})
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldTask))
-				taskIn := ui.TextInput(taskSig).
-					Placeholder(t.T(i18n.KeyFactoryFieldTaskPlaceholder)).
-					OnTextKey(onEnterSubmit)
-				taskIn.Label(t.T(i18n.KeyFactoryFieldTask) + " input").
-					Style(kit.InputAttrs(t)...)
-			})
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldBaseRef))
-				refIn := ui.TextInput(baseRefSig).
-					Placeholder(t.T(i18n.KeyFactoryFieldBaseRefPlaceholder)).
-					OnTextKey(onEnterSubmit)
-				refIn.Label(t.T(i18n.KeyFactoryFieldBaseRef) + " input").
-					Style(kit.InputAttrs(t)...)
-			})
+		ui.Column().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0), s.Overflow(s.Scroll), s.Gap(10)).Children(func() {
 			ui.Dynamic(func() {
-				if msg := errSig.Get(); msg != "" {
-					ui.Text(msg).Style(
+				lockedStrict := modal.SafetyPreset == factoryv1.SafetyStrict
+				localOnly := lockedStrict || localOnlySig.Get()
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Gap(7),
+					s.Padding(10, 12),
+					s.Radius(kit.RadiusMD),
+					s.Background(kit.Color(p.Surface2)),
+					s.BorderWidth(float32(t.Ruler.PanelSeparatorWidth)),
+					s.BorderColor(kit.Color(p.Outline)),
+				).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.Center), s.Gap(8)).Children(func() {
+						kit.Badge(kit.BadgeProps{Tokens: t, Text: modal.FactoryName, Tone: kit.BadgeNeutral})
+						if strings.TrimSpace(modal.AgentSummary) != "" {
+							kit.Badge(kit.BadgeProps{
+								Tokens: t,
+								Text:   t.Tf(i18n.KeyFactoryRunPreviewAgentFmt, modal.AgentSummary),
+								Tone:   kit.BadgeMuted,
+							})
+						}
+					})
+					if len(modal.StageLabels) > 0 {
+						ui.Text(t.Tf(i18n.KeyFactoryRunPreviewPipelineFmt, strings.Join(modal.StageLabels, " → "))).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.FontWeight(s.Medium),
+							s.TextColor(kit.Color(p.TextMain)),
+						)
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
+						ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+							icons.Render(icons.ShieldCheck, 13)
+						})
+						ui.Text(t.T(i18n.KeyFactoryRunLocalSafetyGuarantee)).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.MicroFontMinSize),
+							s.TextColor(kit.Color(p.TextMain)),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+					})
+					if lockedStrict {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6)).Children(func() {
+							ui.Box().Style(s.TextColor(kit.Color(p.StatusGreen)), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+								icons.Render(icons.ShieldCheck, 13)
+							})
+							ui.Text(t.T(i18n.KeyFactoryRunStrictLockedRemote)).Style(
+								kit.ApplyUIFont(t.UIFont),
+								s.FontSize(kit.MicroFontMinSize),
+								s.TextColor(kit.Color(p.TextMain)),
+								s.Grow(1),
+								s.MinWidth(0),
+							)
+						})
+					} else {
+						ui.Column().Style(s.Width(s.Fill), s.Gap(3)).Children(func() {
+							renderModalCheckboxRow(
+								t,
+								t.T(i18n.KeyFactoryRunLocalOnlyCheck),
+								localOnly,
+								false,
+								func() {
+									localOnlySig.Set(!localOnlySig.Peek())
+								},
+							)
+							if localOnly {
+								ui.Text(t.T(i18n.KeyFactoryRunLocalOnlyDesc)).Style(
+									kit.ApplyUIFont(t.UIFont),
+									s.FontSize(kit.MicroFontMinSize),
+									s.TextColor(kit.Color(p.TextSub)),
+									s.Padding(0, 0, 0, 30),
+								)
+							} else {
+								remoteWarn := t.T(i18n.KeyFactoryRunRemoteBalanced)
+								if modal.SafetyPreset == factoryv1.SafetyPermissive {
+									remoteWarn = localizedSafetyPresetHint(t, modal.SafetyPreset)
+								}
+								ui.Row().Style(s.Width(s.Fill), s.Align(s.Start), s.Gap(6), s.Padding(0, 0, 0, 30)).Children(func() {
+									ui.Box().Style(s.TextColor(kit.Color(p.StatusWarning)), s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
+										icons.Render(icons.ShieldAlert, 13)
+									})
+									ui.Text(remoteWarn).Style(
+										kit.ApplyUIFont(t.UIFont),
+										s.FontSize(kit.MicroFontMinSize),
+										s.TextColor(kit.Color(p.StatusWarning)),
+										s.Grow(1),
+										s.MinWidth(0),
+									)
+								})
+							}
+						})
+					}
+					quotaHint := t.T(i18n.KeyFactoryRunQuotaUnlimitedHint)
+					if modal.TokensLimit > 0 || modal.TurnsLimit > 0 {
+						tokCap := t.T(i18n.KeyFactoryQuotaUnlimited)
+						if modal.TokensLimit > 0 {
+							tokCap = formatCompactInt(modal.TokensLimit)
+						}
+						stepCap := t.T(i18n.KeyFactoryQuotaUnlimited)
+						if modal.TurnsLimit > 0 {
+							stepCap = formatCompactInt(modal.TurnsLimit)
+						}
+						quotaHint = t.Tf(i18n.KeyFactoryRunQuotaLimitFmt, tokCap, stepCap)
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Text(quotaHint).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.MicroFontMinSize),
+							s.TextColor(kit.Color(p.TextSub)),
+							s.Grow(1),
+							s.MinWidth(0),
+						)
+						if actions.OnOpenSettings != nil {
+							kit.Button(kit.ButtonProps{
+								Tokens:  t,
+								Text:    t.T(i18n.KeyFactoryAdjustQuotaSettings),
+								Label:   t.T(i18n.KeyFactoryAdjustQuotaSettings),
+								Icon:    icons.Settings,
+								Variant: kit.ButtonSecondary,
+								Compact: true,
+								OnClick: func() {
+									closeModal()
+									actions.OnOpenSettings()
+								},
+							})
+						}
+					})
+				})
+			})
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldTask))
+						ui.Spacer()
+						ui.Text(t.T(i18n.KeyFactoryStartRunSubmitHint)).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.MicroFontMinSize),
+							s.TextColor(kit.Color(p.TextHint)),
+						)
+					})
+					taskIn := ui.TextArea(taskSig).Lines(3, 6).
+						Placeholder(t.T(i18n.KeyFactoryFieldTaskPlaceholder)).
+						OnTextKey(onTaskKey)
+					taskIn.Label(t.T(i18n.KeyFactoryFieldTask) + " input").
+						Style(kit.InputAttrs(t)...)
+				})
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					kit.FieldLabel(t, t.T(i18n.KeyFactoryFieldBaseRef))
+					refIn := ui.TextInput(baseRefSig).
+						Placeholder(t.T(i18n.KeyFactoryFieldBaseRefPlaceholder)).
+						OnTextKey(onEnterSubmit)
+					refIn.Label(t.T(i18n.KeyFactoryFieldBaseRef) + " input").
+						Style(kit.InputAttrs(t)...)
+					ui.Text(t.T(i18n.KeyFactoryFieldBaseRefHint)).Style(
 						kit.ApplyUIFont(t.UIFont),
-						s.FontSize(kit.CompactFontSize(t.UIFont)),
-						s.TextColor(kit.Color(p.UIDangerText(p.Surface1))),
+						s.FontSize(kit.MicroFontMinSize),
+						s.TextColor(kit.Color(p.TextHint)),
 					)
-				}
+				})
+				ui.Dynamic(func() {
+					if msg := errSig.Get(); msg != "" {
+						ui.Text(msg).Style(
+							kit.ApplyUIFont(t.UIFont),
+							s.FontSize(kit.CompactFontSize(t.UIFont)),
+							s.TextColor(kit.Color(p.UIDangerText(p.Surface1))),
+						)
+					}
+				})
 			})
 		})
 
 		kit.DialogFooter(t, nil, func() {
 			ui.Dynamic(func() {
 				busy := busySig.Get()
+				taskReady := strings.TrimSpace(taskSig.Get()) != ""
 				lbl := t.T(i18n.KeyFactoryStartRunConfirm)
 				if busy {
 					lbl = t.T(i18n.KeyFactorySubmitting)
@@ -1170,7 +1582,7 @@ func renderStartRunDialog(t kit.Tokens, st *State, actions Actions) {
 					Label:    lbl,
 					Icon:     icons.Play,
 					Variant:  kit.ButtonPrimary,
-					Disabled: busy,
+					Disabled: busy || !taskReady,
 					OnClick:  submit,
 				})
 			})
@@ -1247,10 +1659,10 @@ func renderModalCheckboxRow(t kit.Tokens, text string, checked, danger bool, onT
 	p := t.Palette
 	row := ui.Row().Role(ui.RoleToggleButton).Label(text).Checked(checked).Focusable().Style(
 		s.Width(s.Fill),
-		s.MinHeight(34),
+		s.MinHeight(26),
 		s.Align(s.Center),
 		s.Gap(8),
-		s.Padding(6, 8),
+		s.Padding(3, 6),
 		s.Radius(kit.RadiusSM),
 		s.Background(s.Transparent),
 		s.BorderWidth(0),
@@ -1315,6 +1727,38 @@ func formatRelativeAge(t kit.Tokens, createdAtMS, nowMS int64) string {
 		return t.Tf(i18n.KeyFactoryHoursAgoFmt, int(diffSec/3600))
 	}
 	return t.Tf(i18n.KeyFactoryDaysAgoFmt, int(diffSec/86400))
+}
+
+func matchingPendingApprovals(
+	all []factoryv1.ApprovalRecord,
+	factoryID, runID string,
+) []factoryv1.ApprovalRecord {
+	if len(all) == 0 {
+		return nil
+	}
+	var out []factoryv1.ApprovalRecord
+	for _, rec := range all {
+		if rec.Status != "" && !strings.EqualFold(rec.Status, "pending") {
+			continue
+		}
+		if factoryID != "" && rec.FactoryID != "" && rec.FactoryID != factoryID {
+			continue
+		}
+		if runID != "" && rec.RunID != "" && rec.RunID != runID {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+func formatApprovalHeadline(rec factoryv1.ApprovalRecord) string {
+	title := strings.TrimSpace(rec.Title)
+	summary := strings.TrimSpace(rec.Summary)
+	if title != "" && summary != "" {
+		return title + " — " + summary
+	}
+	return firstNonEmpty(title, summary)
 }
 
 func shortRunID(id string) string {

@@ -1,7 +1,6 @@
 package factory
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -79,29 +78,36 @@ func RenderSidebar(props SidebarProps) ui.Element {
 				kit.MicroLabel(t, t.T(i18n.KeyFactoryTitle), s.SingleLine(true))
 			}
 			ui.Spacer()
-			kit.IconButton(kit.IconButtonProps{
-				Tokens:   t,
-				Label:    t.T(i18n.KeyFactoryRefresh),
-				Tooltip:  t.T(i18n.KeyFactoryRefresh),
-				Size:     kit.IconButtonCompact,
-				Icon:     icons.Refresh,
-				IconSize: 14,
-				OnClick: func() {
-					if props.Actions.OnRefresh != nil {
-						props.Actions.OnRefresh()
-					}
-				},
-			})
-			kit.IconButton(kit.IconButtonProps{
-				Tokens:   t,
-				Label:    t.T(i18n.KeyFactoryRegister),
-				Tooltip:  t.T(i18n.KeyFactoryRegisterTitle),
-				Size:     kit.IconButtonCompact,
-				Icon:     icons.Plus,
-				IconSize: 15,
-				OnClick: func() {
-					openRegisterModal(st, props.Actions, nil)
-				},
+			ui.Dynamic(func() {
+				if len(st.Factories.Get()) == 0 {
+					return
+				}
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.NoShrink(true)).Children(func() {
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:   t,
+						Label:    t.T(i18n.KeyFactoryRefresh),
+						Tooltip:  t.T(i18n.KeyFactoryRefresh),
+						Size:     kit.IconButtonCompact,
+						Icon:     icons.Refresh,
+						IconSize: 14,
+						OnClick: func() {
+							if props.Actions.OnRefresh != nil {
+								props.Actions.OnRefresh()
+							}
+						},
+					})
+					kit.IconButton(kit.IconButtonProps{
+						Tokens:   t,
+						Label:    t.T(i18n.KeyFactoryRegister),
+						Tooltip:  t.T(i18n.KeyFactoryRegisterTitle),
+						Size:     kit.IconButtonCompact,
+						Icon:     icons.Plus,
+						IconSize: 15,
+						OnClick: func() {
+							openRegisterModal(st, props.Actions, nil)
+						},
+					})
+				})
 			})
 		})
 
@@ -338,14 +344,14 @@ func localizedSafetyPreset(t kit.Tokens, preset factoryv1.SafetyPreset) string {
 	}
 }
 
-func safetyPresetBadgeTone(preset factoryv1.SafetyPreset) kit.BadgeTone {
+func localizedSafetyPresetHint(t kit.Tokens, preset factoryv1.SafetyPreset) string {
 	switch preset {
 	case factoryv1.SafetyStrict:
-		return kit.BadgeAccent
+		return t.T(i18n.KeySettingsFactorySafetyStrictHint)
 	case factoryv1.SafetyPermissive:
-		return kit.BadgeWarning
+		return t.T(i18n.KeySettingsFactorySafetyPermissiveHint)
 	default:
-		return kit.BadgeNeutral
+		return t.T(i18n.KeySettingsFactorySafetyBalancedHint)
 	}
 }
 
@@ -447,12 +453,60 @@ func localizedIsolation(t kit.Tokens, isolation string) string {
 }
 
 func formatVisitRetry(t kit.Tokens, visit, attempt int) string {
-	if visit < 0 {
-		visit = 0
+	if visit < 1 {
+		visit = 1
 	}
-	retries := 0
-	if attempt > 1 {
-		retries = attempt - 1
+	if attempt <= 1 {
+		return t.Tf(i18n.KeyFactoryDAGVisitOnlyFmt, visit)
 	}
-	return fmt.Sprintf(t.T(i18n.KeyFactoryDAGVisitsFmt), visit, retries)
+	return t.Tf(i18n.KeyFactoryDAGVisitsFmt, visit, attempt-1)
+}
+
+func localizedSafetyPolicyBadge(t kit.Tokens, preset factoryv1.SafetyPreset) string {
+	switch preset {
+	case factoryv1.SafetyStrict:
+		return t.T(i18n.KeyFactorySafetyGuardStrict)
+	case factoryv1.SafetyPermissive:
+		return t.T(i18n.KeyFactorySafetyGuardPermissive)
+	default:
+		return t.T(i18n.KeyFactorySafetyGuardBalanced)
+	}
+}
+
+func localizedRunModeBadge(t kit.Tokens, preset factoryv1.SafetyPreset) string {
+	switch preset {
+	case factoryv1.SafetyStrict:
+		return t.T(i18n.KeyFactoryRunModeStrictBadge)
+	case factoryv1.SafetyPermissive:
+		return t.T(i18n.KeyFactoryRunModePermissiveBadge)
+	default:
+		return t.T(i18n.KeyFactoryRunModeBalancedBadge)
+	}
+}
+
+func localizedStageDisplayName(t kit.Tokens, meta BlueprintStageMeta, fallbackKey string) string {
+	raw := firstNonEmpty(meta.DisplayName, meta.Key, fallbackKey)
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "plan":
+		return t.T(i18n.KeyFactoryStageNamePlan)
+	case "implement":
+		return t.T(i18n.KeyFactoryStageNameImplement)
+	case "review":
+		return t.T(i18n.KeyFactoryStageNameReview)
+	case "verify":
+		return t.T(i18n.KeyFactoryStageNameVerify)
+	default:
+		return raw
+	}
+}
+
+func localizedWorkerRoleName(t kit.Tokens, worker string) string {
+	switch strings.ToLower(strings.TrimSpace(worker)) {
+	case "foreman":
+		return t.T(i18n.KeyFactoryWorkerRoleForeman)
+	case "engineer":
+		return t.T(i18n.KeyFactoryWorkerRoleEngineer)
+	default:
+		return firstNonEmpty(worker, "-")
+	}
 }

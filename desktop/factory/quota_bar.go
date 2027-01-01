@@ -87,8 +87,6 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 	root := ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyFactoryQuotaHeading)).Style(
 		s.Width(s.Fill),
 		s.NoShrink(true),
-		s.Padding(10, 14),
-		s.Gap(8),
 		s.Background(kit.ChatSurface(p)),
 		s.BorderWidth(0, 0, sep, 0),
 		s.BorderColor(kit.Color(p.Outline)),
@@ -99,12 +97,62 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 			scopes := st.Quotas.Get()
 			brake := st.Brake.Get()
 			selFID := st.SelectedFactoryID.Get()
+			manualOpen := st.QuotaExpanded.Get()
 			primary := selectPrimaryQuotaScope(scopes)
 
 			tokCommitted := primary.WeightedTokensUsed + primary.WeightedTokensHeld
 			turnCommitted := primary.TurnsUsed + primary.TurnsHeld
+			idleQuiet := isQuotaIdleQuiet(primary, brake)
+			if idleQuiet && !manualOpen {
+				idleText := t.T(i18n.KeyFactoryQuotaIdleSummary)
+				if primary.WeightedTokensLimit > 0 || primary.TurnsLimit > 0 {
+					tokCap := t.T(i18n.KeyFactoryQuotaUnlimited)
+					if primary.WeightedTokensLimit > 0 {
+						tokCap = formatCompactInt(primary.WeightedTokensLimit)
+					}
+					stepCap := t.T(i18n.KeyFactoryQuotaUnlimited)
+					if primary.TurnsLimit > 0 {
+						stepCap = formatCompactInt(primary.TurnsLimit)
+					}
+					idleText = t.Tf(i18n.KeyFactoryQuotaIdleSummaryWithCapsFmt, tokCap, stepCap)
+				}
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.MinHeight(34),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(4, 14),
+				).Children(func() {
+					ui.Box().Style(
+						s.Size(6),
+						s.Radius(3),
+						s.Background(kit.Color(p.StatusGreen)),
+						s.NoShrink(true),
+					)
+					ui.Text(idleText).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.MicroFontMinSize),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+					kit.Button(kit.ButtonProps{
+						Tokens:  t,
+						Text:    t.T(i18n.KeyFactoryQuotaShowDetails),
+						Label:   t.T(i18n.KeyFactoryQuotaShowDetails),
+						Icon:    icons.ChevronDown,
+						Variant: kit.ButtonGhost,
+						Compact: true,
+						OnClick: func() {
+							st.QuotaExpanded.Set(true)
+						},
+					})
+				})
+				return
+			}
+
 			chartOpen := shouldExpandQuotaChart(
-				st.QuotaExpanded.Get(),
+				manualOpen,
 				tokCommitted,
 				primary.WeightedTokensLimit,
 				turnCommitted,
@@ -112,133 +160,153 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 				brake,
 			)
 
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Wrap(true),
-				s.Align(s.Center),
-				s.Gap(12),
-			).Children(func() {
-				renderQuotaMetricColumn(
-					t,
-					t.T(i18n.KeyFactoryQuotaTokens),
-					formatCommittedReadout(t, tokCommitted, primary.WeightedTokensLimit, primary.WeightedTokensHeld),
-					utilizationPercent(tokCommitted, primary.WeightedTokensLimit),
-				)
-				renderQuotaMetricColumn(
-					t,
-					t.T(i18n.KeyFactoryQuotaTurns),
-					formatCommittedReadout(t, turnCommitted, primary.TurnsLimit, primary.TurnsHeld),
-					utilizationPercent(turnCommitted, primary.TurnsLimit),
-				)
+			ui.Column().Style(s.Width(s.Fill), s.Padding(8, 14), s.Gap(8)).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Wrap(true),
+					s.Align(s.Center),
+					s.Gap(16),
+				).Children(func() {
+					renderQuotaMetricColumn(
+						t,
+						t.T(i18n.KeyFactoryQuotaTokens),
+						formatQuotaUsageReadout(t, primary.WeightedTokensUsed, primary.WeightedTokensLimit),
+						utilizationPercent(tokCommitted, primary.WeightedTokensLimit),
+					)
+					renderQuotaMetricColumn(
+						t,
+						t.T(i18n.KeyFactoryQuotaTurns),
+						formatQuotaUsageReadout(t, primary.TurnsUsed, primary.TurnsLimit),
+						utilizationPercent(turnCommitted, primary.TurnsLimit),
+					)
+					renderQuotaMetricColumn(
+						t,
+						t.T(i18n.KeyFactoryQuotaEstCost),
+						formatDisplayUSD(t, primary.DisplayUSDUsedMicroCents),
+						0,
+					)
 
-				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
-					kit.Badge(kit.BadgeProps{
+					if primary.Paused {
+						kit.Badge(kit.BadgeProps{
+							Tokens: t,
+							Text:   t.T(i18n.KeyFactoryQuotaPausedBadge),
+							Tone:   kit.BadgeError,
+						})
+					}
+
+					ui.Spacer()
+
+					renderBrakeStatusControls(t, st, props.Actions, selFID, brake)
+
+					chartLabel := t.T(i18n.KeyFactoryQuotaShowChart)
+					chartIcon := icons.ChevronDown
+					if chartOpen {
+						chartLabel = t.T(i18n.KeyFactoryQuotaHideChart)
+						if idleQuiet {
+							chartLabel = t.T(i18n.KeyFactoryQuotaHideDetails)
+						}
+						chartIcon = icons.ChevronUp
+					}
+					kit.Button(kit.ButtonProps{
 						Tokens:  t,
-						Text:    formatDisplayUSD(t, primary.DisplayUSDUsedMicroCents),
-						Tone:    kit.BadgeNeutral,
-						Tabular: true,
-					})
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   t.T(i18n.KeyFactoryQuotaUSDDisclaimer),
-						Tone:   kit.BadgeMuted,
+						Text:    chartLabel,
+						Label:   chartLabel,
+						Icon:    chartIcon,
+						Variant: kit.ButtonGhost,
+						Compact: true,
+						OnClick: func() {
+							st.QuotaExpanded.Set(!st.QuotaExpanded.Peek())
+						},
 					})
 				})
 
-				if primary.Paused {
-					kit.Badge(kit.BadgeProps{
-						Tokens: t,
-						Text:   t.T(i18n.KeyFactoryQuotaPausedBadge),
-						Tone:   kit.BadgeError,
-					})
-				}
-
-				ui.Spacer()
-
-				renderBrakeStatusControls(t, st, props.Actions, selFID, brake)
-
-				chartLabel := t.T(i18n.KeyFactoryQuotaShowChart)
-				chartIcon := icons.ChevronDown
 				if chartOpen {
-					chartLabel = t.T(i18n.KeyFactoryQuotaHideChart)
-					chartIcon = icons.ChevronUp
+					ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.End), s.Gap(12), s.Padding(4, 0, 0, 0)).Children(func() {
+						ui.Box().Style(s.Width(s.Fill), s.MaxWidth(480)).Children(func() {
+							chart.View(chart.Props{
+								State:     chartState,
+								Label:     t.T(i18n.KeyFactoryQuotaChartTitle),
+								Frameless: true,
+							})
+						})
+						ui.Row().Style(s.Align(s.Center), s.Wrap(true), s.Gap(6), s.Padding(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
+							kit.Badge(kit.BadgeProps{
+								Tokens:  t,
+								Text:    t.T(i18n.KeyFactoryQuotaWarn80),
+								Tone:    kit.BadgeWarning,
+								Tabular: true,
+							})
+							kit.Badge(kit.BadgeProps{
+								Tokens:  t,
+								Text:    t.T(i18n.KeyFactoryQuotaHard100),
+								Tone:    kit.BadgeError,
+								Tabular: true,
+							})
+							kit.Badge(kit.BadgeProps{
+								Tokens: t,
+								Text:   t.T(i18n.KeyFactoryQuotaUSDDisclaimer),
+								Tone:   kit.BadgeMuted,
+							})
+							kit.Button(kit.ButtonProps{
+								Tokens:  t,
+								Text:    t.T(i18n.KeyFactoryPinToBoard),
+								Label:   t.T(i18n.KeyFactoryPinToBoard),
+								Tooltip: t.T(i18n.KeyFactoryBoardSummarySubtitle),
+								Icon:    icons.Pin,
+								Variant: kit.ButtonSecondary,
+								Compact: true,
+								OnClick: func() {
+									pinFactorySummaryToBoard(t, st, props.Actions)
+								},
+							})
+						})
+					})
 				}
-				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Text:    chartLabel,
-					Label:   chartLabel,
-					Icon:    chartIcon,
-					Variant: kit.ButtonGhost,
-					Compact: true,
-					OnClick: func() {
-						st.QuotaExpanded.Set(!st.QuotaExpanded.Peek())
-					},
-				})
-
-				kit.Button(kit.ButtonProps{
-					Tokens:  t,
-					Text:    t.T(i18n.KeyFactoryPinToBoard),
-					Label:   t.T(i18n.KeyFactoryPinToBoard),
-					Tooltip: t.T(i18n.KeyFactoryBoardSummarySubtitle),
-					Icon:    icons.Pin,
-					Variant: kit.ButtonSecondary,
-					Compact: true,
-					OnClick: func() {
-						snap := st.CaptureSnapshot()
-						var item FactoryItem
-						if snap.SelectedFactory != nil {
-							item = *snap.SelectedFactory
-						} else {
-							item.ID = snap.SelectedFactoryID
-						}
-						src := BuildFactoryBoardSummary(BoardSummaryInput{
-							Factory: item,
-							Run:     snap.ActiveRun,
-							Quotas:  snap.Quotas,
-							Brake:   snap.Brake,
-							PRWatch: snap.PRWatch,
-						}, t)
-						title := strings.TrimSpace(item.Name)
-						if title == "" {
-							title = t.T(i18n.KeyFactoryBoardSummaryTitle)
-						}
-						st.Notice.Set(t.T(i18n.KeyFactoryPinnedNotice))
-						if props.Actions.OnPinToBoard != nil {
-							props.Actions.OnPinToBoard(item.ID, title, t.T(i18n.KeyFactoryBoardSummarySubtitle), src)
-						}
-					},
-				})
 			})
-
-			if chartOpen {
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.End), s.Gap(12), s.Padding(4, 0, 0, 0)).Children(func() {
-					ui.Box().Style(s.Width(s.Fill), s.MaxWidth(520)).Children(func() {
-						chart.View(chart.Props{
-							State:     chartState,
-							Label:     t.T(i18n.KeyFactoryQuotaChartTitle),
-							Frameless: true,
-						})
-					})
-					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
-						kit.Badge(kit.BadgeProps{
-							Tokens:  t,
-							Text:    t.T(i18n.KeyFactoryQuotaWarn80),
-							Tone:    kit.BadgeWarning,
-							Tabular: true,
-						})
-						kit.Badge(kit.BadgeProps{
-							Tokens:  t,
-							Text:    t.T(i18n.KeyFactoryQuotaHard100),
-							Tone:    kit.BadgeError,
-							Tabular: true,
-						})
-					})
-				})
-			}
 		})
 	})
 
 	return root
+}
+
+func isQuotaIdleQuiet(primary QuotaScopeView, brake BrakeView) bool {
+	if primary.Paused || brake.EmergencyStopped {
+		return false
+	}
+	bs := strings.ToLower(strings.TrimSpace(brake.State))
+	if bs != "" && bs != "closed" {
+		return false
+	}
+	return primary.WeightedTokensUsed == 0 &&
+		primary.WeightedTokensHeld == 0 &&
+		primary.TurnsUsed == 0 &&
+		primary.TurnsHeld == 0 &&
+		primary.DisplayUSDUsedMicroCents == 0
+}
+
+func pinFactorySummaryToBoard(t kit.Tokens, st *State, actions Actions) {
+	snap := st.CaptureSnapshot()
+	var item FactoryItem
+	if snap.SelectedFactory != nil {
+		item = *snap.SelectedFactory
+	} else {
+		item.ID = snap.SelectedFactoryID
+	}
+	src := BuildFactoryBoardSummary(BoardSummaryInput{
+		Factory: item,
+		Run:     snap.ActiveRun,
+		Quotas:  snap.Quotas,
+		Brake:   snap.Brake,
+		PRWatch: snap.PRWatch,
+	}, t)
+	title := strings.TrimSpace(item.Name)
+	if title == "" {
+		title = t.T(i18n.KeyFactoryBoardSummaryTitle)
+	}
+	st.Notice.Set(t.T(i18n.KeyFactoryPinnedNotice))
+	if actions.OnPinToBoard != nil {
+		actions.OnPinToBoard(item.ID, title, t.T(i18n.KeyFactoryBoardSummarySubtitle), src)
+	}
 }
 
 func shouldExpandQuotaChart(
@@ -339,10 +407,25 @@ func renderBrakeStatusControls(t kit.Tokens, st *State, actions Actions, factory
 				},
 			})
 		default:
-			kit.Badge(kit.BadgeProps{
-				Tokens: t,
-				Text:   t.T(i18n.KeyFactoryBrakeClosed),
-				Tone:   kit.BadgeSuccess,
+			p := t.Palette
+			ui.Row().Tooltip(t.T(i18n.KeyFactoryBrakeTooltip)).Style(
+				s.Align(s.Center),
+				s.Gap(6),
+				s.Padding(2, 6),
+				s.NoShrink(true),
+			).Children(func() {
+				ui.Box().Style(
+					s.Size(6),
+					s.Radius(3),
+					s.Background(kit.Color(p.StatusGreen)),
+					s.NoShrink(true),
+				)
+				ui.Text(t.T(i18n.KeyFactoryBrakeClosed)).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.MicroFontMinSize),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.SingleLine(true),
+				)
 			})
 		}
 	})
@@ -359,20 +442,18 @@ func formatProbeCountdown(t kit.Tokens, nextProbeAtMS, nowMS int64) string {
 	return t.Tf(i18n.KeyFactoryBrakeProbeFmt, remSec)
 }
 
-func formatCommittedReadout(t kit.Tokens, committed, limit, held int64) string {
+func formatQuotaUsageReadout(t kit.Tokens, used, limit int64) string {
 	if limit <= 0 {
 		return t.Tf(
 			i18n.KeyFactoryQuotaCommittedFmt,
-			formatCompactInt(committed),
+			formatCompactInt(used),
 			t.T(i18n.KeyFactoryQuotaUnlimited),
-			formatCompactInt(held),
 		)
 	}
 	return t.Tf(
 		i18n.KeyFactoryQuotaCommittedFmt,
-		formatCompactInt(committed),
+		formatCompactInt(used),
 		formatCompactInt(limit),
-		formatCompactInt(held),
 	)
 }
 

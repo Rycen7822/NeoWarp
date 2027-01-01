@@ -1,7 +1,6 @@
 package factory
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -41,9 +40,13 @@ func ProjectBlueprintDAG(detail *RunDetail, tokens kit.Tokens) (diagram.DiagramS
 	}
 
 	visited := make(map[string]bool, len(stageByKey))
+	completed := make(map[string]bool, len(stageByKey))
 	for k, sr := range stageByKey {
 		if sr.VisitNum > 0 || sr.AttemptNum > 0 || !strings.EqualFold(sr.Status, "pending") {
 			visited[k] = true
+		}
+		if strings.EqualFold(strings.TrimSpace(sr.Status), "succeeded") {
+			completed[k] = true
 		}
 	}
 
@@ -55,7 +58,7 @@ func ProjectBlueprintDAG(detail *RunDetail, tokens kit.Tokens) (diagram.DiagramS
 		ns, statusStr := buildStageNodeState(t, detail.CurrentStageKey, key, meta, sr, hasRun)
 		nodes = append(nodes, diagram.NodeSpec{
 			ID:       key,
-			Label:    firstNonEmpty(meta.DisplayName, key),
+			Label:    localizedStageDisplayName(t, meta, key),
 			Subtitle: ns.Detail,
 			Shape:    stageDiagramShape(meta, statusStr),
 			Tone:     diagram.StatusTone(ns.Status),
@@ -64,11 +67,13 @@ func ProjectBlueprintDAG(detail *RunDetail, tokens kit.Tokens) (diagram.DiagramS
 		nodeStates[key] = ns
 	}
 
-	edges := projectBlueprintEdges(bp, order, visited, detail.CurrentStageKey)
-	title := firstNonEmpty(detail.BlueprintName, bp.FactoryName, t.T(i18n.KeyFactoryDAGTitle))
-	subtitle := localizedRunStatus(t, detail.Status)
-	if sha := shortCommitSHA(detail.BlueprintSHA256); sha != "" {
-		subtitle = fmt.Sprintf("%s · %s %s", subtitle, t.T(i18n.KeyFactoryFrozenSnapshot), sha)
+	edges := projectBlueprintEdges(t, bp, order, visited, completed, detail.CurrentStageKey)
+	title := t.T(i18n.KeyFactoryDAGTitle)
+	subtitle := t.T(i18n.KeyFactoryDAGPreviewSubtitle)
+	if strings.TrimSpace(detail.Status) != "" {
+		curKey := firstNonEmpty(detail.CurrentStageKey, order[0])
+		curName := localizedStageDisplayName(t, bp.Stages[curKey], curKey)
+		subtitle = t.Tf(i18n.KeyFactoryRunProgressSummaryFmt, len(completed), len(order), curName)
 	}
 
 	spec := diagram.DiagramSpec{
@@ -128,8 +133,19 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 
 	root := ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyFactoryDAGTitle)).Style(
 		s.Width(s.Fill),
-		s.Grow(1),
-		s.MinHeight(180),
+		s.Dynamic(func() s.Attr {
+			if hasRun.Get() && strings.TrimSpace(st.SelectedStageKey.Get()) != "" {
+				return s.Grow(0)
+			}
+			return s.Grow(1)
+		}),
+		s.Dynamic(func() s.Attr {
+			if hasRun.Get() && strings.TrimSpace(st.SelectedStageKey.Get()) != "" {
+				return s.NoShrink(true)
+			}
+			return s.NoShrink(false)
+		}),
+		s.MinHeight(160),
 		s.Padding(10, 14),
 		s.Background(kit.ChatCanvas(p)),
 		s.Overflow(s.Scroll),
@@ -151,7 +167,7 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 					kit.Badge(kit.BadgeProps{
 						Tokens: t,
 						Text:   t.T(i18n.KeyFactoryBlueprintPreviewBadge),
-						Tone:   kit.BadgeAccent,
+						Tone:   kit.BadgeNeutral,
 					})
 					ui.Text(t.T(i18n.KeyFactoryBlueprintPreviewHint)).Style(
 						kit.ApplyUIFont(t.UIFont),
@@ -173,12 +189,15 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 					DirectionLR: t.T(i18n.KeyDeclarativeDirectionLR),
 					Lightbox:    t.T(i18n.KeyDeclarativeZoomLightbox),
 					ResetZoom:   t.T(i18n.KeyPreviewResetZoomTo100),
-					SummaryFmt:  t.T(i18n.KeyDeclarativeDiagramNodesEdges),
+					SummaryFmt:  t.T(i18n.KeyFactoryDAGStagesOnlyFmt),
 					Empty:       t.T(i18n.KeyFactoryDAGEmpty),
 				},
 				OnSelectNode: func(nodeID string) {
 					clean := strings.TrimSpace(nodeID)
-					if clean == "" || st.ActiveRun.Peek() == nil {
+					if clean == "" {
+						return
+					}
+					if st.ActiveRun.Peek() == nil && st.PreviewBlueprint.Peek() == nil {
 						return
 					}
 					st.SelectedStageKey.Set(clean)
@@ -233,7 +252,7 @@ func effectiveDAGDetail(active *RunDetail, preview *BlueprintSnapshot, t kit.Tok
 		RunSummary: RunSummary{
 			RunID:         "preview",
 			BlueprintName: firstNonEmpty(preview.FactoryName, t.T(i18n.KeyFactoryBlueprintPreviewBadge)),
-			Status:        "queued",
+			Status:        "",
 		},
 		Blueprint: *preview,
 	}
@@ -280,16 +299,15 @@ func buildStageNodeState(
 			subtitle = visitStr
 		}
 	} else if meta.Worker != "" {
-		subtitle = meta.Worker
+		subtitle = localizedWorkerRoleName(t, meta.Worker)
 	}
-	visited := hasRun && (sr.VisitNum > 0 || sr.AttemptNum > 0 || !strings.EqualFold(sr.Status, "pending"))
 	isActive := key == currentStageKey || nodeStatus == diagram.NodeStatusRunning || nodeStatus == diagram.NodeStatusWaitingHuman
 	return diagram.NodeRunState{
 		Status:     nodeStatus,
 		Badge:      localizedIsolation(t, isolation),
 		Detail:     subtitle,
 		Active:     isActive,
-		ActiveEdge: visited || isActive,
+		ActiveEdge: nodeStatus == diagram.NodeStatusSucceeded,
 	}, statusStr
 }
 
@@ -370,9 +388,11 @@ func orderedStageKeys(bp BlueprintSnapshot, stages []StageRunView) []string {
 }
 
 func projectBlueprintEdges(
+	t kit.Tokens,
 	bp BlueprintSnapshot,
 	order []string,
 	visited map[string]bool,
+	completed map[string]bool,
 	currentStage string,
 ) []diagram.EdgeSpec {
 	var edges []diagram.EdgeSpec
@@ -390,7 +410,7 @@ func projectBlueprintEdges(
 		if dashed {
 			style = diagram.EdgeDashed
 		}
-		active := visited[from] && (visited[to] || to == currentStage)
+		active := completed[from] && (visited[to] || to == currentStage)
 		edges = append(edges, diagram.EdgeSpec{
 			From:   from,
 			To:     to,
@@ -406,13 +426,18 @@ func projectBlueprintEdges(
 		if !ok {
 			continue
 		}
+		distinctTargets := make(map[string]bool)
 		for _, tr := range meta.Transitions {
-			lbl := firstNonEmpty(tr.Label, tr.Condition, tr.When)
-			tone := diagram.ToneNeutral
-			if tr.OnFailure {
-				tone = diagram.ToneError
+			if tr.To != "" && tr.To != key {
+				distinctTargets[tr.To] = true
 			}
-			addEdge(key, tr.To, lbl, tr.OnFailure || tr.Condition != "" || tr.When != "", tone)
+		}
+		for _, tr := range meta.Transitions {
+			lbl, dashed, tone := humanizeTransitionEdge(t, tr)
+			if len(distinctTargets) <= 1 && !dashed {
+				lbl = ""
+			}
+			addEdge(key, tr.To, lbl, dashed, tone)
 		}
 	}
 
@@ -422,6 +447,27 @@ func projectBlueprintEdges(
 		}
 	}
 	return edges
+}
+
+func humanizeTransitionEdge(t kit.Tokens, tr BlueprintEdgeMeta) (string, bool, diagram.NodeTone) {
+	if lbl := strings.TrimSpace(tr.Label); lbl != "" {
+		tone := diagram.ToneNeutral
+		if tr.OnFailure {
+			tone = diagram.ToneError
+		}
+		return lbl, tr.OnFailure, tone
+	}
+	cond := strings.ToLower(strings.TrimSpace(firstNonEmpty(tr.Condition, tr.When)))
+	if tr.OnFailure || strings.Contains(cond, "failed") {
+		return t.T(i18n.KeyFactoryEdgeOnFail), true, diagram.ToneError
+	}
+	if strings.Contains(cond, "succeeded") {
+		return t.T(i18n.KeyFactoryEdgeOnPass), false, diagram.ToneNeutral
+	}
+	if cond == "" {
+		return "", false, diagram.ToneNeutral
+	}
+	return "", true, diagram.ToneNeutral
 }
 
 func mapStageToDiagramStatus(raw string) diagram.NodeStatus {
@@ -441,11 +487,9 @@ func mapStageToDiagramStatus(raw string) diagram.NodeStatus {
 	}
 }
 
-func stageDiagramShape(meta BlueprintStageMeta, status string) diagram.NodeShape {
+func stageDiagramShape(meta BlueprintStageMeta, _ string) diagram.NodeShape {
 	lowerKind := strings.ToLower(strings.TrimSpace(meta.Kind))
-	lowerStatus := strings.ToLower(strings.TrimSpace(status))
-	if meta.GoalGate || lowerKind == "gate" || lowerKind == "human_gate" ||
-		lowerStatus == "waiting_human" || lowerStatus == "waiting_gate" {
+	if lowerKind == "gate" || lowerKind == "human_gate" {
 		return diagram.ShapeDiamond
 	}
 	if lowerKind == "script" || lowerKind == "check" {

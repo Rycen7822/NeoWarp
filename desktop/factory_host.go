@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -405,13 +406,13 @@ func (sh *Shell) renderFactoryOverlays(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) factoryLocalProjectOptions() []factoryui.ProjectOption {
+func (sh *Shell) factoryLocalProjectOptions() ([]factoryui.ProjectOption, int) {
 	if sh == nil || sh.wb == nil || sh.wb.projectsState == nil {
-		return nil
+		return nil, 0
 	}
 	cat := sh.wb.projectsState.Catalog.Peek()
 	if len(cat.Projects) == 0 {
-		return nil
+		return nil, 0
 	}
 	localEnvIDs := map[string]bool{"local": true, "": true}
 	for _, env := range cat.Environments {
@@ -434,12 +435,14 @@ func (sh *Shell) factoryLocalProjectOptions() []factoryui.ProjectOption {
 		}
 	}
 	out := make([]factoryui.ProjectOption, 0, len(cat.Projects))
+	skippedRemote := 0
 	for _, pr := range cat.Projects {
 		if pr.HiddenAt != nil {
 			continue
 		}
 		p := pathByProj[pr.ID]
 		if p == "" {
+			skippedRemote++
 			continue
 		}
 		out = append(out, factoryui.ProjectOption{
@@ -448,7 +451,7 @@ func (sh *Shell) factoryLocalProjectOptions() []factoryui.ProjectOption {
 			Path: p,
 		})
 	}
-	return out
+	return out, skippedRemote
 }
 
 func (sh *Shell) openFactoryRegisterModal(edit *factoryui.FactoryItem) {
@@ -456,9 +459,12 @@ func (sh *Shell) openFactoryRegisterModal(edit *factoryui.FactoryItem) {
 		return
 	}
 	st := sh.ensureFactoryState()
+	projects, skippedRemote := sh.factoryLocalProjectOptions()
 	modal := &factoryui.RegisterModalState{
-		DefaultRootDir: sh.activeWorkspaceRoot(),
-		Projects:       sh.factoryLocalProjectOptions(),
+		DefaultRootDir:     sh.activeWorkspaceRoot(),
+		DefaultAgent:       sh.Settings().EffectiveChatDefaultAgent(),
+		SkippedRemoteCount: skippedRemote,
+		Projects:           projects,
 	}
 	if edit != nil {
 		modal.EditFactoryID = edit.ID
@@ -497,14 +503,15 @@ func (sh *Shell) factoryActions() factoryui.Actions {
 		OnBrowseFolder: func(currentDir string, onPicked func(path string)) {
 			sh.browseFactoryFolder(currentDir, onPicked)
 		},
+		OnDetectAgents: detectInstalledStarterAgents,
 		OnCompileFactory: func(factoryID, rootDir string) {
 			sh.compileFactoryAsync(factoryID, rootDir)
 		},
 		OnStartRun: func(factoryID string) {
-			sh.launchFactoryRunAsync(factoryID, "", "", nil)
+			sh.launchFactoryRunAsync(factoryui.LaunchRunRequest{FactoryID: factoryID}, nil)
 		},
-		OnLaunchRun: func(factoryID, task, baseRef string, done func(error)) {
-			sh.launchFactoryRunAsync(factoryID, task, baseRef, done)
+		OnLaunchRun: func(req factoryui.LaunchRunRequest, done func(error)) {
+			sh.launchFactoryRunAsync(req, done)
 		},
 		OnSelectRun: func(runID string) {
 			sh.loadFactoryRunDetailAsync(runID)
@@ -575,6 +582,9 @@ func (sh *Shell) factoryActions() factoryui.Actions {
 		},
 		OnOpenSettings: func() {
 			sh.OpenSettings()
+		},
+		OnClosePane: func() {
+			sh.CloseFactoryPane()
 		},
 	}
 }
@@ -711,6 +721,8 @@ func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, fact
 			bErr      error
 			prSummary factoryui.PRWatchSummary
 			pErr      error
+			approvals []factoryv1.ApprovalRecord
+			aErr      error
 		)
 		var wg sync.WaitGroup
 		wg.Go(func() { facItem, fErr = cli.GetFactory(ctx, fid) })
@@ -718,6 +730,9 @@ func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, fact
 		wg.Go(func() { scopes, qErr = cli.QuotaSummary(ctx, factoryv1.QuotaSummaryParams{FactoryID: fid}) })
 		wg.Go(func() { brake, bErr = cli.BrakeStatus(ctx, fid) })
 		wg.Go(func() { prSummary, pErr = cli.ListPRWatchSummary(ctx, fid) })
+		wg.Go(func() {
+			approvals, aErr = cli.ListApprovals(ctx, factoryv1.ApprovalListParams{FactoryID: fid, Status: "pending"})
+		})
 		wg.Wait()
 		st.PostUpdate(func(s *factoryui.State) {
 			if !s.IsFactoryGenCurrent(gen) {
@@ -743,6 +758,9 @@ func (sh *Shell) refreshFactoryDetailWithClientAsync(cli *FactoryRPCClient, fact
 			}
 			if pErr == nil {
 				s.PRWatch.Set(prSummary)
+			}
+			if aErr == nil {
+				s.ApplyPendingApprovalsSnapshot(gen, approvals)
 			}
 		})
 	}()
@@ -883,6 +901,25 @@ func (sh *Shell) runFactoryActionAsync(timeout time.Duration, fn func(context.Co
 	}()
 }
 
+func detectInstalledStarterAgents() map[string]bool {
+	bins := map[string][]string{
+		"antigravity": {"agy", "antigravity"},
+		"codex":       {"codex"},
+		"claude":      {"claude"},
+		"pi":          {"pi"},
+	}
+	res := make(map[string]bool, len(bins))
+	for id, names := range bins {
+		for _, bin := range names {
+			if _, err := exec.LookPath(bin); err == nil {
+				res[id] = true
+				break
+			}
+		}
+	}
+	return res
+}
+
 func (sh *Shell) browseFactoryFolder(currentDir string, onPicked func(path string)) {
 	if sh == nil || onPicked == nil {
 		return
@@ -932,7 +969,13 @@ func (sh *Shell) saveFactoryAsync(req factoryui.RegisterRequest, done func(error
 		rootDir := strings.TrimSpace(req.RootDir)
 		name := strings.TrimSpace(req.Name)
 		if req.InitStarter {
-			if _, err := factoryui.WriteStarterFactoryFiles(rootDir, name, req.TemplateID); err != nil {
+			if _, err := factoryui.WriteStarterFactoryFilesWithOptions(
+				rootDir,
+				name,
+				req.TemplateID,
+				req.AgentID,
+				i18n.NormalizeLocale(string(sh.Settings().Locale)),
+			); err != nil {
 				sh.finishFactoryModalCall(st, done, err)
 				return
 			}
@@ -1046,7 +1089,7 @@ func (sh *Shell) compileFactoryAsync(factoryID, rootDir string) {
 	})
 }
 
-func (sh *Shell) launchFactoryRunAsync(factoryID, task, baseRef string, done func(error)) {
+func (sh *Shell) launchFactoryRunAsync(req factoryui.LaunchRunRequest, done func(error)) {
 	st := sh.ensureFactoryState()
 	snap := st.CaptureSnapshot()
 	rootDir := sh.activeWorkspaceRoot()
@@ -1062,15 +1105,20 @@ func (sh *Shell) launchFactoryRunAsync(factoryID, task, baseRef string, done fun
 			return
 		}
 		var initCtx map[string]any
-		if cleanTask := strings.TrimSpace(task); cleanTask != "" {
+		if cleanTask := strings.TrimSpace(req.Task); cleanTask != "" {
 			initCtx = map[string]any{"task": cleanTask}
 		}
+		var safetyOverride factoryv1.SafetyPreset
+		if req.LocalOnly {
+			safetyOverride = factoryv1.SafetyStrict
+		}
 		res, err := cli.StartRun(ctx, FactoryRunStartRequest{
-			FactoryID:      strings.TrimSpace(factoryID),
-			RootDir:        rootDir,
-			WorkDir:        rootDir,
-			BaseRef:        strings.TrimSpace(baseRef),
-			InitialContext: initCtx,
+			FactoryID:             strings.TrimSpace(req.FactoryID),
+			RootDir:               rootDir,
+			WorkDir:               rootDir,
+			BaseRef:               strings.TrimSpace(req.BaseRef),
+			FactorySafetyOverride: safetyOverride,
+			InitialContext:        initCtx,
 		})
 		if err != nil {
 			sh.finishFactoryModalCall(st, done, err)
@@ -1083,7 +1131,7 @@ func (sh *Shell) launchFactoryRunAsync(factoryID, task, baseRef string, done fun
 				done(nil)
 			}
 		})
-		sh.refreshFactoryDetailAsync(factoryID)
+		sh.refreshFactoryDetailAsync(req.FactoryID)
 	}()
 }
 

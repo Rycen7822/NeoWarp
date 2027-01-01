@@ -46,20 +46,21 @@ type FactoryItem struct {
 
 // RunSummary summarizes one blueprint run in the factory run selector and status strip.
 type RunSummary struct {
-	RunID           string `json:"run_id"`
-	FactoryID       string `json:"factory_id"`
-	ProjectID       string `json:"project_id,omitempty"`
-	IssueID         string `json:"issue_id,omitempty"`
-	BlueprintName   string `json:"blueprint_name"`
-	BlueprintSHA256 string `json:"blueprint_sha256,omitempty"`
-	TaskSummary     string `json:"task_summary,omitempty"`
-	Status          string `json:"status"`
-	CurrentStageKey string `json:"current_stage_key,omitempty"`
-	ControlEpoch    int64  `json:"control_epoch,omitempty"`
-	TotalVisits     int    `json:"total_visits,omitempty"`
-	CreatedAtMS     int64  `json:"created_at_ms,omitempty"`
-	UpdatedAtMS     int64  `json:"updated_at_ms,omitempty"`
-	FinishedAtMS    int64  `json:"finished_at_ms,omitempty"`
+	RunID           string                 `json:"run_id"`
+	FactoryID       string                 `json:"factory_id"`
+	ProjectID       string                 `json:"project_id,omitempty"`
+	IssueID         string                 `json:"issue_id,omitempty"`
+	BlueprintName   string                 `json:"blueprint_name"`
+	BlueprintSHA256 string                 `json:"blueprint_sha256,omitempty"`
+	SafetyPreset    factoryv1.SafetyPreset `json:"safety_preset,omitempty"`
+	TaskSummary     string                 `json:"task_summary,omitempty"`
+	Status          string                 `json:"status"`
+	CurrentStageKey string                 `json:"current_stage_key,omitempty"`
+	ControlEpoch    int64                  `json:"control_epoch,omitempty"`
+	TotalVisits     int                    `json:"total_visits,omitempty"`
+	CreatedAtMS     int64                  `json:"created_at_ms,omitempty"`
+	UpdatedAtMS     int64                  `json:"updated_at_ms,omitempty"`
+	FinishedAtMS    int64                  `json:"finished_at_ms,omitempty"`
 }
 
 // BlueprintEdgeMeta describes one directed transition edge parsed from blueprint_snapshot_jsonb.
@@ -73,26 +74,64 @@ type BlueprintEdgeMeta struct {
 	OnFailure     bool   `json:"on_failure,omitempty"`
 }
 
+// BlueprintHarnessMeta describes an agent harness binding parsed from blueprint_snapshot_jsonb.
+type BlueprintHarnessMeta struct {
+	Type           string `json:"type,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ReasoningLevel string `json:"reasoning_level,omitempty"`
+}
+
+// BlueprintWorkerMeta describes a worker role parsed from blueprint_snapshot_jsonb.
+type BlueprintWorkerMeta struct {
+	Name    string                `json:"name,omitempty"`
+	Role    string                `json:"role,omitempty"`
+	Model   string                `json:"model,omitempty"`
+	Harness *BlueprintHarnessMeta `json:"harness,omitempty"`
+}
+
+// BlueprintChecksMeta summarizes configured stage verification commands.
+type BlueprintChecksMeta struct {
+	Mode     string `json:"mode,omitempty"`
+	Commands []struct {
+		Name string `json:"name,omitempty"`
+		Run  string `json:"run,omitempty"`
+	} `json:"commands,omitempty"`
+}
+
+// BlueprintGateMeta summarizes one human approval gate configured on a stage.
+type BlueprintGateMeta struct {
+	Name   string `json:"name,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
+}
+
 // BlueprintStageMeta describes one immutable stage definition parsed from blueprint_snapshot_jsonb.
 type BlueprintStageMeta struct {
-	Key                string              `json:"key"`
-	DisplayName        string              `json:"display_name,omitempty"`
-	Kind               string              `json:"kind,omitempty"`
-	Worker             string              `json:"worker,omitempty"`
-	WorkspaceIsolation string              `json:"workspace_isolation,omitempty"`
-	GoalGate           bool                `json:"goal_gate,omitempty"`
-	OnFailure          string              `json:"on_failure,omitempty"`
-	Transitions        []BlueprintEdgeMeta `json:"transitions,omitempty"`
+	Key                string                `json:"key"`
+	DisplayName        string                `json:"display_name,omitempty"`
+	Description        string                `json:"description,omitempty"`
+	Kind               string                `json:"kind,omitempty"`
+	Worker             string                `json:"worker,omitempty"`
+	Model              string                `json:"model,omitempty"`
+	Harness            *BlueprintHarnessMeta `json:"harness,omitempty"`
+	WorkspaceIsolation string                `json:"workspace_isolation,omitempty"`
+	GoalGate           bool                  `json:"goal_gate,omitempty"`
+	OnFailure          string                `json:"on_failure,omitempty"`
+	MaxVisits          int                   `json:"max_visits,omitempty"`
+	Prompt             string                `json:"prompt,omitempty"`
+	Checks             *BlueprintChecksMeta  `json:"checks,omitempty"`
+	Gates              []BlueprintGateMeta   `json:"gates,omitempty"`
+	Transitions        []BlueprintEdgeMeta   `json:"transitions,omitempty"`
 }
 
 // BlueprintSnapshot holds the UI-relevant subset of a run's frozen blueprint_snapshot_jsonb.
 type BlueprintSnapshot struct {
-	SchemaVersion    string                        `json:"schema_version,omitempty"`
-	FactoryName      string                        `json:"factory_name,omitempty"`
-	SafetyPreset     factoryv1.SafetyPreset        `json:"safety_preset,omitempty"`
-	StartTransitions []BlueprintEdgeMeta           `json:"start_transitions,omitempty"`
-	StageOrder       []string                      `json:"stage_order,omitempty"`
-	Stages           map[string]BlueprintStageMeta `json:"stages,omitempty"`
+	SchemaVersion    string                         `json:"schema_version,omitempty"`
+	FactoryName      string                         `json:"factory_name,omitempty"`
+	SafetyPreset     factoryv1.SafetyPreset         `json:"safety_preset,omitempty"`
+	Workers          map[string]BlueprintWorkerMeta `json:"workers,omitempty"`
+	StartTransitions []BlueprintEdgeMeta            `json:"start_transitions,omitempty"`
+	StageOrder       []string                       `json:"stage_order,omitempty"`
+	Stages           map[string]BlueprintStageMeta  `json:"stages,omitempty"`
 }
 
 // ParseBlueprintSnapshot parses frozen blueprint_snapshot_jsonb into a UI-ready BlueprintSnapshot.
@@ -159,6 +198,7 @@ type StageRunView struct {
 	L2Verdict          string          `json:"l2_verdict,omitempty"`
 	L2Findings         []ReviewFinding `json:"l2_findings,omitempty"`
 	FinalOutputJSON    string          `json:"final_output_json,omitempty"`
+	LatestSummary      string          `json:"latest_summary,omitempty"`
 	ErrorMessage       string          `json:"error_message,omitempty"`
 	CanFork            bool            `json:"can_fork,omitempty"`
 	CanRewind          bool            `json:"can_rewind,omitempty"`
@@ -224,6 +264,7 @@ type RegisterRequest struct {
 	IssuePrefix string
 	InitStarter bool
 	TemplateID  string
+	AgentID     string
 }
 
 // RegisterModalState tracks defaults and edit context for the Setup / Edit Factory dialog.
@@ -232,6 +273,8 @@ type RegisterModalState struct {
 	DefaultName        string
 	DefaultRootDir     string
 	DefaultIssuePrefix string
+	DefaultAgent       string
+	SkippedRemoteCount int
 	Projects           []ProjectOption
 }
 
@@ -242,6 +285,18 @@ type StartRunModalState struct {
 	RootDir      string
 	SafetyPreset factoryv1.SafetyPreset
 	DefaultTask  string
+	StageLabels  []string
+	AgentSummary string
+	TokensLimit  int64
+	TurnsLimit   int64
+}
+
+// LaunchRunRequest carries operator inputs when launching a Software Factory pipeline run.
+type LaunchRunRequest struct {
+	FactoryID string
+	Task      string
+	BaseRef   string
+	LocalOnly bool
 }
 
 // ConfirmModalState tracks one destructive or state-changing action awaiting operator confirmation.
@@ -263,9 +318,10 @@ type Actions struct {
 	OnOpenConfig        func(factoryID, rootDir string)
 	OnBrowseFolder      func(currentDir string, onPicked func(path string))
 	OnInspectDir        func(dir string) DirInspection
+	OnDetectAgents      func() map[string]bool
 	OnCompileFactory    func(factoryID, rootDir string)
 	OnStartRun          func(factoryID string)
-	OnLaunchRun         func(factoryID, task, baseRef string, done func(error))
+	OnLaunchRun         func(req LaunchRunRequest, done func(error))
 	OnSelectRun         func(runID string)
 	OnPauseRun          func(runID string)
 	OnResumeRun         func(runID string)
@@ -282,6 +338,7 @@ type Actions struct {
 	OnForkStage         func(runID, stageRunID, commitSHA string)
 	OnRewindStage       func(runID, stageRunID, commitSHA string)
 	OnOpenSettings      func()
+	OnClosePane         func()
 }
 
 // StateSnapshot captures an immutable copy of current Factory UI state for safe background use.
@@ -319,6 +376,7 @@ type State struct {
 	QuotaExpanded     *ui.Signal[bool]
 	Brake             *ui.Signal[BrakeView]
 	PRWatch           *ui.Signal[PRWatchSummary]
+	PendingApprovals  *ui.Signal[[]factoryv1.ApprovalRecord]
 	Notice            *ui.Signal[string]
 	ErrorBanner       *ui.Signal[string]
 	EmergencyModal    *ui.Signal[*EmergencyStopModalState]
@@ -371,6 +429,7 @@ func NewState() *State {
 		QuotaExpanded:     ui.NewSignal(false),
 		Brake:             ui.NewSignal(BrakeView{State: "closed"}),
 		PRWatch:           ui.NewSignal(PRWatchSummary{}),
+		PendingApprovals:  ui.NewSignalFunc[[]factoryv1.ApprovalRecord](nil, nil),
 		Notice:            ui.NewSignal(""),
 		ErrorBanner:       ui.NewSignal(""),
 		EmergencyModal:    ui.NewSignal[*EmergencyStopModalState](nil),
@@ -627,6 +686,7 @@ func (st *State) ApplyFactoriesSnapshot(gen uint64, items []FactoryItem) bool {
 			st.SelectedRunID.Set("")
 			st.ActiveRun.Set(nil)
 			st.PreviewBlueprint.Set(nil)
+			st.PendingApprovals.Set(nil)
 			st.SelectedStageKey.Set("")
 		}
 	}
@@ -645,6 +705,9 @@ func (st *State) ApplyPreviewBlueprint(raw []byte) {
 	if parsed, err := ParseBlueprintSnapshot(raw); err == nil && len(parsed.Stages) > 0 {
 		cp := parsed
 		st.PreviewBlueprint.Set(&cp)
+		if st.ActiveRun.Peek() == nil && strings.TrimSpace(st.SelectedStageKey.Peek()) == "" && len(cp.StageOrder) > 0 {
+			st.SelectedStageKey.Set(cp.StageOrder[0])
+		}
 	}
 }
 
@@ -720,6 +783,15 @@ func (st *State) ApplyBrakeSnapshot(gen uint64, brake BrakeView) bool {
 		return false
 	}
 	st.Brake.Set(brake)
+	return true
+}
+
+// ApplyPendingApprovalsSnapshot updates the pending approval records on the UI thread if gen is current.
+func (st *State) ApplyPendingApprovalsSnapshot(gen uint64, items []factoryv1.ApprovalRecord) bool {
+	if st == nil || !st.IsFactoryGenCurrent(gen) {
+		return false
+	}
+	st.PendingApprovals.Set(slices.Clone(items))
 	return true
 }
 
@@ -835,6 +907,7 @@ func stageRunViewsEqual(a, b StageRunView) bool {
 		a.L2TotalCount == b.L2TotalCount &&
 		a.L2Verdict == b.L2Verdict &&
 		a.FinalOutputJSON == b.FinalOutputJSON &&
+		a.LatestSummary == b.LatestSummary &&
 		a.ErrorMessage == b.ErrorMessage &&
 		a.CanFork == b.CanFork &&
 		a.CanRewind == b.CanRewind &&
