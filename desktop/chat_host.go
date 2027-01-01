@@ -1364,6 +1364,9 @@ func (sh *Shell) chatActionsFor(sess *chatui.SessionState, _ string) chatui.Chat
 				sh.setChatNotice(sess, sh.T(i18n.KeyShellOpenFileFailed)+err.Error())
 			}
 		},
+		OnOpenDiff: func(path string) {
+			sh.OpenChatDiffReview(sess, path)
+		},
 		OnRunInTerminal: func(code, _ string) {
 			sh.RunCommandInActivePane(code)
 		},

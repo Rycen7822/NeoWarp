@@ -839,6 +839,7 @@ type ChatActions interface {
 	LoadOlderHistory(cursor string, limit int)
 	OpenFile(path string, line int)
 	OpenFileExternal(path string)
+	OpenDiff(path string)
 	RunInTerminal(code, language string)
 	UpdateSettings(fontScale int, width ContentWidth)
 	SetPermissionMode(mode PermissionMode)
@@ -879,6 +880,7 @@ type CallbackActions struct {
 	OnLoadOlderHistory    func(cursor string, limit int)
 	OnOpenFile            func(path string, line int)
 	OnOpenFileExternal    func(path string)
+	OnOpenDiff            func(path string)
 	OnRunInTerminal       func(code, language string)
 	OnUpdateSettings      func(fontScale int, width ContentWidth)
 	OnSetPermissionMode   func(PermissionMode)
@@ -949,6 +951,12 @@ func (a *CallbackActions) OpenFileExternal(path string) {
 	}
 	if a.OnOpenFile != nil {
 		a.OnOpenFile(path, 1)
+	}
+}
+
+func (a *CallbackActions) OpenDiff(path string) {
+	if a != nil && a.OnOpenDiff != nil {
+		a.OnOpenDiff(path)
 	}
 }
 

@@ -1130,6 +1130,56 @@ func (st *PanelState) SetCardExpanded(id string, expanded bool) {
 	c.expanded.Set(expanded)
 }
 
+func normalizeReviewMatchPath(raw string) string {
+	p := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	p = strings.TrimPrefix(p, "./")
+	return strings.TrimRight(p, "/")
+}
+
+func reviewCardMatchesPath(cardPath, target, repoRoot string) bool {
+	cp := normalizeReviewMatchPath(cardPath)
+	tp := normalizeReviewMatchPath(target)
+	if cp == "" || tp == "" {
+		return false
+	}
+	if strings.EqualFold(cp, tp) {
+		return true
+	}
+	if root := normalizeReviewMatchPath(repoRoot); root != "" {
+		prefix := root + "/"
+		if len(tp) > len(prefix) && strings.EqualFold(tp[:len(prefix)], prefix) {
+			if strings.EqualFold(cp, tp[len(prefix):]) {
+				return true
+			}
+		}
+	}
+	if strings.HasSuffix(strings.ToLower(tp), "/"+strings.ToLower(cp)) {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(cp), "/"+strings.ToLower(tp))
+}
+
+// FocusFile expands the diff card matching path, checking worktree truth first and falling back to tool edits.
+func (st *PanelState) FocusFile(path string) bool {
+	if st == nil || strings.TrimSpace(path) == "" {
+		return false
+	}
+	root := st.EffectiveRepoRoot()
+	modes := [2]ViewMode{ViewWorktreeTruth, ViewToolClaimedEdits}
+	for _, mode := range modes {
+		for _, c := range st.cardsForMode(mode) {
+			if reviewCardMatchesPath(c.path, path, root) {
+				if st.viewMode.Peek() != mode {
+					st.SetViewMode(mode)
+				}
+				st.SetCardExpanded(c.id, true)
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ToggleAllActive collapses all cards in the active view if any is expanded, else expands all.
 func (st *PanelState) ToggleAllActive() bool {
 	cards := st.cardsForMode(st.viewMode.Peek())

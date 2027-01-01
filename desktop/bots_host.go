@@ -841,6 +841,23 @@ func (sh *Shell) OpenChatFileExternal(sess *chatui.SessionState, path string) er
 	return sh.openLinkExternal(link)
 }
 
+func (sh *Shell) OpenChatDiffReview(sess *chatui.SessionState, path string) {
+	if sh == nil || sh.wb == nil || sh.wb.reviewState == nil {
+		return
+	}
+	target := normalizeChatFilePath(path)
+	root, host, _ := sh.resolveChatPreviewContext(sess, target)
+	if root != "" {
+		sh.setReviewTarget(host, root)
+	}
+	sh.settingsState.Active.Set(false)
+	sh.OpenRightSidebar(RightDiff)
+	sh.syncReviewToolChangesForSession(sess, true)
+	if target != "" {
+		sh.wb.reviewState.FocusFile(target)
+	}
+}
+
 func (sh *Shell) OpenBotDiffReview(_, target string, focus bool) {
 	if sh.wb == nil {
 		return

@@ -6961,3 +6961,50 @@ func TestToolOutputExpandStaysAnchoredAndBottomCollapseFoldsBack(t *testing.T) {
 	}
 	assertReactiveClean(t, ttFull)
 }
+
+func TestStepDiffCountsClickOpensDiffWithoutTriggeringPreview(t *testing.T) {
+	state := NewSessionState("s-step-diff", "Step Diff")
+	path := `D:\dev\NeoWarp\desktop\workbench.go`
+	row := NewMessageRow("a-edit", "t1", RoleAssistant, "", false)
+	row.SetTools([]ToolBlock{{
+		ID:        "tb-edit-1",
+		Name:      "edit_file",
+		Status:    ToolStatusDone,
+		Path:      path,
+		Additions: 12,
+		Deletions: 4,
+		DiffPatch: "--- a/desktop/workbench.go\n+++ b/desktop/workbench.go\n@@ -1,2 +1,2 @@\n-old\n+new\n",
+	}})
+	state.AppendRow(NewMessageRow("u1", "t1", RoleUser, "Edit file", false))
+	state.AppendRow(row)
+
+	var openedFiles []string
+	var openedDiffs []string
+	actions := &CallbackActions{
+		OnOpenFile: func(p string, _ int) { openedFiles = append(openedFiles, p) },
+		OnOpenDiff: func(p string) { openedDiffs = append(openedDiffs, p) },
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 600)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.Click("Open diff " + path); err != nil {
+		t.Fatalf("click diff counts button: %v", err)
+	}
+	tt.Frame()
+	if len(openedDiffs) != 1 || openedDiffs[0] != path || len(openedFiles) != 0 {
+		t.Fatalf("diff click = diffs:%v files:%v, want diffs:[%q] files:[]", openedDiffs, openedFiles, path)
+	}
+
+	if err := tt.Click("Open " + path); err != nil {
+		t.Fatalf("click file preview button: %v", err)
+	}
+	tt.Frame()
+	if len(openedFiles) != 1 || openedFiles[0] != path || len(openedDiffs) != 1 {
+		t.Fatalf("file click = diffs:%v files:%v, want diffs:[%q] files:[%q]", openedDiffs, openedFiles, path, path)
+	}
+	assertReactiveClean(t, tt)
+}

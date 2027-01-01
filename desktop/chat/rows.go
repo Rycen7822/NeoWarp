@@ -3499,10 +3499,36 @@ func renderSingleToolBlock(
 	renderDiffCountsSlot := func() {
 		ui.Dynamic(func() {
 			dc := diffCountsMemo.Get()
-			if dc[0] > 0 || dc[1] > 0 {
-				ct := resolveChatTokens(t, state.FontScale.Get())
-				renderChatDiffCounts(ct, dc[0], dc[1])
+			if dc[0] <= 0 && dc[1] <= 0 {
+				return
 			}
+			ct := resolveChatTokens(t, state.FontScale.Get())
+			if actions == nil {
+				renderChatDiffCounts(ct, dc[0], dc[1])
+				return
+			}
+			cleanPath := normalizeChatFilePath(fileLinkMemo.Get().path)
+			label := "Open diff"
+			tip := t.T(i18n.KeyReviewChanges)
+			if cleanPath != "" {
+				label = "Open diff " + cleanPath
+				tip = tip + ": " + cleanPath
+			}
+			btn := ui.Row().Role(ui.RoleButton).Label(label).Tooltip(tip).Focusable().Style(
+				s.Align(s.Center),
+				s.Padding(1, 4),
+				s.Radius(ChatRadiusSM),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(ct.HoverBG)),
+				s.NoShrink(true),
+				ct.focusRingAttr(),
+			)
+			btn.OnClick(func() {
+				actions.OpenDiff(cleanPath)
+			})
+			btn.Children(func() {
+				renderChatDiffCounts(ct, dc[0], dc[1])
+			})
 		})
 	}
 

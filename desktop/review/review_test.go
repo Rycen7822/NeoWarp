@@ -1232,3 +1232,36 @@ func TestWorktreeDiffLazyMaterializeAndReuseUnchanged(t *testing.T) {
 		t.Fatal("re-expanding trimmed card must lazily rebuild DiffState")
 	}
 }
+
+func TestFocusFileMatchesWorktreeAndFallsBackToToolChanges(t *testing.T) {
+	st := NewPanelState(`D:\dev\NeoWarp`, campbellTokens(), git.DefaultSizeLimits())
+	st.SetWorktreeDiffs([]workspace.FileDiff{{
+		Path:      "desktop/workbench.go",
+		Additions: 2,
+		Deletions: 1,
+		Patch:     "--- a/desktop/workbench.go\n+++ b/desktop/workbench.go\n@@ -1,2 +1,3 @@\n-a\n+b\n+c\n",
+	}})
+	st.SetCardExpanded("wt:desktop/workbench.go", false)
+	st.SetToolChanges([]domain.ToolChange{{
+		Path:      "desktop/factory/sidebar.go",
+		Additions: 1,
+		Deletions: 1,
+		Diff:      "--- a/desktop/factory/sidebar.go\n+++ b/desktop/factory/sidebar.go\n@@ -1,2 +1,2 @@\n-x\n+y\n",
+	}})
+	st.SetViewMode(ViewToolClaimedEdits)
+	st.SetCardExpanded(st.toolEdits.cards[0].id, false)
+
+	if !st.FocusFile(`D:\dev\NeoWarp\desktop\workbench.go`) {
+		t.Fatal("expected FocusFile to match worktree file from Windows absolute path")
+	}
+	if st.ViewMode() != ViewWorktreeTruth || !st.WorktreeCards()[0].Expanded {
+		t.Fatalf("expected ViewWorktreeTruth with expanded card, mode=%q cards=%+v", st.ViewMode(), st.WorktreeCards())
+	}
+
+	if !st.FocusFile("D:/dev/NeoWarp/desktop/factory/sidebar.go") {
+		t.Fatal("expected FocusFile to fall back to tool changes when worktree has no match")
+	}
+	if st.ViewMode() != ViewToolClaimedEdits || !st.ToolCards()[0].Expanded {
+		t.Fatalf("expected ViewToolClaimedEdits with expanded card, mode=%q cards=%+v", st.ViewMode(), st.ToolCards())
+	}
+}
