@@ -170,7 +170,7 @@ func openMotionTransitionsTarget(_ context.Context, req openRequest) (targetInst
 								s.Position(s.Absolute),
 								s.Insets(0),
 								s.Background(s.RGB(80, 120, 200)),
-								kit.SlideMotionIf(mtSlideMatchKey{}, t.slidePointer.Peek()),
+								kit.MatchedSlideFor(mtSlideMatchKey{}, fmt.Sprintf("slot-%d", idx), t.slidePointer.Peek()),
 							)
 						})
 						ui.Text(fmt.Sprintf("Tab %d", idx))
@@ -380,7 +380,7 @@ func (t *mtTarget) Act(_ context.Context, raw json.RawMessage) (any, error) {
 }
 
 func (t *mtTarget) opMatchedSlideConcurrent() mtReply {
-	distinct := kit.ProjectsActiveSlide() != kit.BotsActiveSlide()
+	distinct := kit.ProjectsActiveSlideFor("a", false) != kit.BotsActiveSlideFor("a", false)
 	var wg sync.WaitGroup
 	var mismatch atomic.Bool
 	for g := 0; g < 4; g++ {
@@ -389,15 +389,15 @@ func (t *mtTarget) opMatchedSlideConcurrent() mtReply {
 			defer wg.Done()
 			for i := 0; i < 30; i++ {
 				key := fmt.Sprintf("k-%d", i%6)
-				a1 := kit.MatchedSlide(key)
-				a2 := kit.MatchedSlide(key)
+				a1 := kit.MatchedSlideFor(key, "item-a", false)
+				a2 := kit.MatchedSlideFor(key, "item-a", false)
 				if a1 != a2 {
 					mismatch.Store(true)
 				}
-				if kit.ProjectsActiveSlide() == kit.BotsActiveSlide() {
+				if kit.ProjectsActiveSlideFor("a", false) == kit.BotsActiveSlideFor("a", false) {
 					mismatch.Store(true)
 				}
-				_ = kit.SlideMotionIf(key, (id+i)%2 == 0)
+				_ = kit.MatchedSlideFor(key, fmt.Sprintf("item-%d", (id+i)%2), (id+i)%2 == 0)
 			}
 		}(g)
 	}
