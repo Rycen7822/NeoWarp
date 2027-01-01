@@ -25,10 +25,12 @@ import (
 )
 
 var (
-	sharedBinOnce sync.Once
-	sharedBinPath string
-	sharedBinDir  string
-	sharedBinErr  error
+	sharedBinOnce      sync.Once
+	sharedBinPath      string
+	sharedManifestPath string
+	sharedSkillsDir    string
+	sharedBinDir       string
+	sharedBinErr       error
 )
 
 func findRepoRoot(t *testing.T) string {
@@ -51,28 +53,43 @@ func findRepoRoot(t *testing.T) string {
 	}
 }
 
+func copyTestBinary(t *testing.T, src, dst string) {
+	t.Helper()
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read cached binary %s: %v", src, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(dst), err)
+	}
+	if err := os.WriteFile(dst, raw, 0o755); err != nil {
+		t.Fatalf("write binary %s: %v", dst, err)
+	}
+}
+
+func rewriteCachedManifestCommand(t *testing.T, rawManifest []byte, newBinPath string) []byte {
+	t.Helper()
+	if bytes.HasPrefix(rawManifest, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("cached manifest must be UTF-8 without BOM")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rawManifest, &doc); err != nil {
+		t.Fatalf("parse cached manifest: %v", err)
+	}
+	if _, ok := doc["command"].(string); !ok {
+		t.Fatal("cached manifest missing string command field")
+	}
+	doc["command"] = newBinPath
+	rendered, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	return append(rendered, '\n')
+}
+
 func buildPluginViaScript(t *testing.T, repoRoot, dataDir string) (string, string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		script := filepath.Join(repoRoot, "scripts", "ci", "build_plugin_factory.ps1")
-		cmd := exec.Command(
-			"powershell.exe",
-			"-NoProfile",
-			"-NonInteractive",
-			"-ExecutionPolicy", "Bypass",
-			"-File", script,
-			"-DataDir", dataDir,
-		)
-		cmd.Dir = repoRoot
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("build_plugin_factory.ps1 failed: %v\n%s", err, string(out))
-		}
-		binPath := filepath.Join(dataDir, "plugins", "factory", "neowarp-plugin-factory.exe")
-		manifestPath := filepath.Join(dataDir, "plugins", "factory.d", "factory.json")
-		return binPath, manifestPath
-	}
-
+	srcBin := ensureSharedPluginBinary(t)
 	binDir := filepath.Join(dataDir, "plugins", "factory")
 	manDir := filepath.Join(dataDir, "plugins", "factory.d")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -81,35 +98,21 @@ func buildPluginViaScript(t *testing.T, repoRoot, dataDir string) (string, strin
 	if err := os.MkdirAll(manDir, 0o755); err != nil {
 		t.Fatalf("mkdir factory.d dir: %v", err)
 	}
-	binPath := filepath.Join(binDir, "neowarp-plugin-factory")
-	cmd := exec.Command("go", "build", "-trimpath", "-o", binPath, ".")
-	cmd.Dir = filepath.Join(repoRoot, "plugins", "factory")
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local")
-	out, err := cmd.CombinedOutput()
+	binPath := filepath.Join(binDir, filepath.Base(srcBin))
+	copyTestBinary(t, srcBin, binPath)
+
+	rawManifest, err := os.ReadFile(sharedManifestPath)
 	if err != nil {
-		t.Fatalf("go build plugins/factory failed: %v\n%s", err, string(out))
+		t.Fatalf("read shared factory.json: %v", err)
 	}
-	templatePath := filepath.Join(repoRoot, "plugins", "factory", "factory.json")
-	tplRaw, err := os.ReadFile(templatePath)
-	if err != nil {
-		t.Fatalf("read factory.json template: %v", err)
-	}
-	var manifestDoc map[string]any
-	if err := json.Unmarshal(tplRaw, &manifestDoc); err != nil {
-		t.Fatalf("unmarshal factory.json template: %v", err)
-	}
-	manifestDoc["command"] = binPath
-	manRaw, err := json.MarshalIndent(manifestDoc, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal factory.json: %v", err)
-	}
+	rendered := rewriteCachedManifestCommand(t, rawManifest, binPath)
 	manifestPath := filepath.Join(manDir, "factory.json")
-	if err := os.WriteFile(manifestPath, append(manRaw, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(manifestPath, rendered, 0o600); err != nil {
 		t.Fatalf("write factory.json: %v", err)
 	}
-	skillsSrc := filepath.Join(repoRoot, "plugins", "factory", "skills")
+
 	skillsDst := filepath.Join(binDir, "skills")
-	if err := os.CopyFS(skillsDst, os.DirFS(skillsSrc)); err != nil {
+	if err := os.CopyFS(skillsDst, os.DirFS(sharedSkillsDir)); err != nil {
 		t.Fatalf("copy factory skills: %v", err)
 	}
 	return binPath, manifestPath
@@ -142,9 +145,21 @@ func ensureSharedPluginBinary(t *testing.T) string {
 				return
 			}
 			sharedBinPath = filepath.Join(dir, "plugins", "factory", "neowarp-plugin-factory.exe")
+			sharedManifestPath = filepath.Join(dir, "plugins", "factory.d", "factory.json")
+			sharedSkillsDir = filepath.Join(dir, "plugins", "factory", "skills")
 			return
 		}
-		binPath := filepath.Join(dir, "neowarp-plugin-factory")
+		binDir := filepath.Join(dir, "plugins", "factory")
+		manDir := filepath.Join(dir, "plugins", "factory.d")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			sharedBinErr = err
+			return
+		}
+		if err := os.MkdirAll(manDir, 0o755); err != nil {
+			sharedBinErr = err
+			return
+		}
+		binPath := filepath.Join(binDir, "neowarp-plugin-factory")
 		cmd := exec.Command("go", "build", "-trimpath", "-o", binPath, ".")
 		cmd.Dir = filepath.Join(repoRoot, "plugins", "factory")
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local")
@@ -153,7 +168,35 @@ func ensureSharedPluginBinary(t *testing.T) string {
 			sharedBinErr = fmt.Errorf("go build plugins/factory: %w\n%s", cerr, string(out))
 			return
 		}
+		tplRaw, err := os.ReadFile(filepath.Join(repoRoot, "plugins", "factory", "factory.json"))
+		if err != nil {
+			sharedBinErr = err
+			return
+		}
+		var manifestDoc map[string]any
+		if err := json.Unmarshal(tplRaw, &manifestDoc); err != nil {
+			sharedBinErr = err
+			return
+		}
+		manifestDoc["command"] = binPath
+		manRaw, err := json.MarshalIndent(manifestDoc, "", "  ")
+		if err != nil {
+			sharedBinErr = err
+			return
+		}
+		manPath := filepath.Join(manDir, "factory.json")
+		if err := os.WriteFile(manPath, append(manRaw, '\n'), 0o600); err != nil {
+			sharedBinErr = err
+			return
+		}
+		skillsDst := filepath.Join(binDir, "skills")
+		if err := os.CopyFS(skillsDst, os.DirFS(filepath.Join(repoRoot, "plugins", "factory", "skills"))); err != nil {
+			sharedBinErr = err
+			return
+		}
 		sharedBinPath = binPath
+		sharedManifestPath = manPath
+		sharedSkillsDir = skillsDst
 	})
 	if sharedBinErr != nil {
 		t.Fatalf("build factory plugin binary: %v", sharedBinErr)
@@ -166,6 +209,7 @@ func TestMain(m *testing.M) {
 	if sharedBinDir != "" {
 		_ = os.RemoveAll(sharedBinDir)
 	}
+	cleanupSharedRunnerBuilds()
 	os.Exit(code)
 }
 
@@ -260,6 +304,7 @@ func isBusyError(err error) bool {
 }
 
 func TestFactoryPluginBuildHandshakeDrainCrashRecoveryAndManifestSecurity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoRoot := findRepoRoot(t)
 	dataDir := t.TempDir()
@@ -443,6 +488,7 @@ func TestFactoryPluginBuildHandshakeDrainCrashRecoveryAndManifestSecurity(t *tes
 }
 
 func TestFactoryPluginHighConcurrencyCheckoutCASWakeupAndZeroBusy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -634,6 +680,7 @@ func TestFactoryPluginHighConcurrencyCheckoutCASWakeupAndZeroBusy(t *testing.T) 
 }
 
 func TestFactoryPluginBudgetConcurrencyCommitBefore409USDAndDualBotL3(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -835,6 +882,7 @@ func TestFactoryPluginBudgetConcurrencyCommitBefore409USDAndDualBotL3(t *testing
 }
 
 func TestFactoryPluginEmergencyStopHotVacuumBackupAndUNCRejection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -1007,6 +1055,7 @@ func TestFactoryPluginEmergencyStopHotVacuumBackupAndUNCRejection(t *testing.T) 
 }
 
 func TestFactoryRegisterRootDirStarterTemplatesAndArchiveLifecycle(t *testing.T) {
+	t.Parallel()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
 	writeFactoryManifestForBin(t, dataDir, binPath)

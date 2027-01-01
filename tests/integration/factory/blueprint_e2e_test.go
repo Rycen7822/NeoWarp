@@ -417,6 +417,7 @@ func readAllStageLogEvents(
 }
 
 func TestFactoryBlueprintE2EL1SelfRepairAndLKGSnapshotIsolation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -661,6 +662,7 @@ blueprint:
 }
 
 func TestFactoryBlueprintImportsSupplyChainAndBenchmarks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -885,6 +887,7 @@ startingRepoRefs:
 }
 
 func TestFactoryHotRestartSeamlessTakeoverMidImplement(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -1141,6 +1144,7 @@ blueprint:
 }
 
 func TestFactorySxSDrainHotSwapPreservesLiveAgentAndReattaches(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()

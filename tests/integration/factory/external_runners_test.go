@@ -34,8 +34,47 @@ import (
 
 const wsAcceptMagicGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-func buildExternalRunnerIntoDataDir(t *testing.T, repoRoot, runnerName, dataDir string) (string, string) {
+type cachedRunnerBuild struct {
+	rootDir      string
+	binPath      string
+	manifestPath string
+}
+
+var (
+	sharedRunnersMu      sync.Mutex
+	sharedRunners        = map[string]cachedRunnerBuild{}
+	sharedFakeDockerOnce sync.Once
+	sharedFakeDockerDir  string
+	sharedFakeDockerBin  string
+	sharedFakeDockerErr  error
+)
+
+func cleanupSharedRunnerBuilds() {
+	sharedRunnersMu.Lock()
+	defer sharedRunnersMu.Unlock()
+	for name, b := range sharedRunners {
+		if b.rootDir != "" {
+			_ = os.RemoveAll(b.rootDir)
+		}
+		delete(sharedRunners, name)
+	}
+	if sharedFakeDockerDir != "" {
+		_ = os.RemoveAll(sharedFakeDockerDir)
+		sharedFakeDockerDir = ""
+	}
+}
+
+func ensureSharedRunnerBuild(t *testing.T, repoRoot, runnerName string) cachedRunnerBuild {
 	t.Helper()
+	sharedRunnersMu.Lock()
+	defer sharedRunnersMu.Unlock()
+	if cached, ok := sharedRunners[runnerName]; ok {
+		return cached
+	}
+	dir, err := os.MkdirTemp("", "neowarp-runner-"+runnerName+"-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp runner %s: %v", runnerName, err)
+	}
 	binName := "neowarp-runner-" + runnerName
 	if runtime.GOOS == "windows" {
 		binName += ".exe"
@@ -46,24 +85,32 @@ func buildExternalRunnerIntoDataDir(t *testing.T, repoRoot, runnerName, dataDir 
 			"-NonInteractive",
 			"-ExecutionPolicy", "Bypass",
 			"-File", script,
-			"-DataDir", dataDir,
+			"-DataDir", dir,
 		)
 		cmd.Dir = repoRoot
 		procutil.HideWindow(cmd)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
+			_ = os.RemoveAll(dir)
 			t.Fatalf("build_runner_%s.ps1 failed: %v\n%s", runnerName, err, string(out))
 		}
-		return filepath.Join(dataDir, "plugins", "factory-runners", binName),
-			filepath.Join(dataDir, "plugins", "factory-runners.d", runnerName+".json")
+		b := cachedRunnerBuild{
+			rootDir:      dir,
+			binPath:      filepath.Join(dir, "plugins", "factory-runners", binName),
+			manifestPath: filepath.Join(dir, "plugins", "factory-runners.d", runnerName+".json"),
+		}
+		sharedRunners[runnerName] = b
+		return b
 	}
 
-	binDir := filepath.Join(dataDir, "plugins", "factory-runners")
-	manDir := filepath.Join(dataDir, "plugins", "factory-runners.d")
+	binDir := filepath.Join(dir, "plugins", "factory-runners")
+	manDir := filepath.Join(dir, "plugins", "factory-runners.d")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("mkdir factory-runners: %v", err)
 	}
 	if err := os.MkdirAll(manDir, 0o755); err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("mkdir factory-runners.d: %v", err)
 	}
 	runnerSrcDir := filepath.Join(repoRoot, "plugins", "runners", runnerName)
@@ -73,23 +120,56 @@ func buildExternalRunnerIntoDataDir(t *testing.T, repoRoot, runnerName, dataDir 
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("go build plugins/runners/%s failed: %v\n%s", runnerName, err, string(out))
 	}
 	tmplRaw, err := os.ReadFile(filepath.Join(runnerSrcDir, runnerName+".json"))
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("read %s.json template: %v", runnerName, err)
 	}
 	var mf factoryrunnerv1.Manifest
 	if err := json.Unmarshal(tmplRaw, &mf); err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("unmarshal %s.json template: %v", runnerName, err)
 	}
 	mf.Command = binPath
 	rendered, err := json.MarshalIndent(mf, "", "  ")
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("marshal %s.json: %v", runnerName, err)
 	}
 	manifestPath := filepath.Join(manDir, runnerName+".json")
 	if err := os.WriteFile(manifestPath, append(rendered, '\n'), 0o600); err != nil {
+		_ = os.RemoveAll(dir)
+		t.Fatalf("write %s.json: %v", runnerName, err)
+	}
+	b := cachedRunnerBuild{rootDir: dir, binPath: binPath, manifestPath: manifestPath}
+	sharedRunners[runnerName] = b
+	return b
+}
+
+func buildExternalRunnerIntoDataDir(t *testing.T, repoRoot, runnerName, dataDir string) (string, string) {
+	t.Helper()
+	cached := ensureSharedRunnerBuild(t, repoRoot, runnerName)
+	binDir := filepath.Join(dataDir, "plugins", "factory-runners")
+	manDir := filepath.Join(dataDir, "plugins", "factory-runners.d")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir factory-runners: %v", err)
+	}
+	if err := os.MkdirAll(manDir, 0o755); err != nil {
+		t.Fatalf("mkdir factory-runners.d: %v", err)
+	}
+	binPath := filepath.Join(binDir, filepath.Base(cached.binPath))
+	copyTestBinary(t, cached.binPath, binPath)
+
+	rawManifest, err := os.ReadFile(cached.manifestPath)
+	if err != nil {
+		t.Fatalf("read cached %s.json: %v", runnerName, err)
+	}
+	rendered := rewriteCachedManifestCommand(t, rawManifest, binPath)
+	manifestPath := filepath.Join(manDir, runnerName+".json")
+	if err := os.WriteFile(manifestPath, rendered, 0o600); err != nil {
 		t.Fatalf("write %s.json: %v", runnerName, err)
 	}
 	return binPath, manifestPath
@@ -216,10 +296,16 @@ func (c *runnerProcClient) shutdownAndWait(t *testing.T) {
 
 func buildFakeDockerCLI(t *testing.T) (string, string) {
 	t.Helper()
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "docker-calls.jsonl")
-	srcPath := filepath.Join(dir, "main.go")
-	src := `package main
+	logPath := filepath.Join(t.TempDir(), "docker-calls.jsonl")
+	sharedFakeDockerOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "neowarp-fake-docker-*")
+		if err != nil {
+			sharedFakeDockerErr = fmt.Errorf("mkdirtemp fake docker: %w", err)
+			return
+		}
+		sharedFakeDockerDir = dir
+		srcPath := filepath.Join(dir, "main.go")
+		src := `package main
 
 import (
 	"bytes"
@@ -290,22 +376,29 @@ func main() {
 	}
 }
 `
-	if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
-		t.Fatalf("write fake docker src: %v", err)
+		if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
+			sharedFakeDockerErr = fmt.Errorf("write fake docker src: %w", err)
+			return
+		}
+		binName := "docker"
+		if runtime.GOOS == "windows" {
+			binName = "docker.exe"
+		}
+		binPath := filepath.Join(dir, binName)
+		cmd := exec.Command("go", "build", "-o", binPath, srcPath)
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local")
+		procutil.HideWindow(cmd)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			sharedFakeDockerErr = fmt.Errorf("build fake docker binary: %w\n%s", err, string(out))
+			return
+		}
+		sharedFakeDockerBin = binPath
+	})
+	if sharedFakeDockerErr != nil {
+		t.Fatal(sharedFakeDockerErr)
 	}
-	binName := "docker"
-	if runtime.GOOS == "windows" {
-		binName = "docker.exe"
-	}
-	binPath := filepath.Join(dir, binName)
-	cmd := exec.Command("go", "build", "-o", binPath, srcPath)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOTOOLCHAIN=local")
-	procutil.HideWindow(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build fake docker binary: %v\n%s", err, string(out))
-	}
-	return binPath, logPath
+	return sharedFakeDockerBin, logPath
 }
 
 type fakeDockerLogEntry struct {
@@ -708,6 +801,7 @@ func writeServerWSClose(w net.Conn, code uint16, reason string) error {
 }
 
 func TestExternalRunnerBuildScriptsAndManifestContracts(t *testing.T) {
+	t.Parallel()
 	repoRoot := findRepoRoot(t)
 	dataDir := t.TempDir()
 
@@ -754,6 +848,7 @@ func TestExternalRunnerBuildScriptsAndManifestContracts(t *testing.T) {
 }
 
 func TestExternalRunnerOpenHandsRealBinaryProtocolAndInvariants(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoRoot := findRepoRoot(t)
 	dataDir := t.TempDir()
@@ -948,6 +1043,7 @@ func TestExternalRunnerOpenHandsRealBinaryProtocolAndInvariants(t *testing.T) {
 }
 
 func TestExternalRunnerDockerRealBinaryProtocolAndInvariants(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoRoot := findRepoRoot(t)
 	dataDir := t.TempDir()
@@ -1102,6 +1198,7 @@ func TestExternalRunnerDockerRealBinaryProtocolAndInvariants(t *testing.T) {
 }
 
 func TestFactoryPluginDiscoversAndRunsExternalRunnersViaExternalRunner(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoRoot := findRepoRoot(t)
 	factoryBin := ensureSharedPluginBinary(t)

@@ -3126,7 +3126,7 @@ func openChatTestDB(t *testing.T) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
-	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;", "PRAGMA busy_timeout=5000;"} {
+	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA synchronous=OFF;", "PRAGMA foreign_keys=ON;", "PRAGMA busy_timeout=5000;"} {
 		if _, err := db.Exec(p); err != nil {
 			t.Fatalf("exec %q: %v", p, err)
 		}
@@ -6577,7 +6577,7 @@ func TestStreamEvictionCleansCommittedMetaAndPreservesConcurrentDelta(t *testing
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA foreign_keys=ON;"} {
+	for _, p := range []string{"PRAGMA journal_mode=WAL;", "PRAGMA synchronous=OFF;", "PRAGMA foreign_keys=ON;"} {
 		if _, err := db.Exec(p); err != nil {
 			t.Fatalf("exec %q: %v", p, err)
 		}

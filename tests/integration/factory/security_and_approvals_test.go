@@ -106,6 +106,7 @@ func startFactoryHostWithOpts(
 }
 
 func TestFactoryPhase2SafetyMatrixHooksSkillScanAndSecrets(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoRoot := findRepoRoot(t)
 	dataDir := t.TempDir()
@@ -341,6 +342,7 @@ workerDefaults:
 }
 
 func TestFactoryPhase2ParallelCrashSkipL2ReadOnlyAndZeroSlotHumanGate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -877,6 +879,7 @@ func (b *feishuFactoryChatBridge) ResolveApproval(ctx context.Context, req chann
 }
 
 func TestFactoryPhase2BotsRedlineAndFeishuRemoteApprovalEndToEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repoRoot := findRepoRoot(t)
 	dataDir := t.TempDir()

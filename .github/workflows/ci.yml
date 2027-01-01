@@ -25,12 +25,16 @@ env:
   NODE_VERSION: '26.15.0'
   PNPM_VERSION: '10.33.0'
   GOTOOLCHAIN: local
+  CGO_ENABLED: '0'
 
 jobs:
   lint-and-manifest:
-    name: Lint, Format & Ghostty Manifest
+    name: Lint, Format, TypeScript & Ghostty Manifest
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GOMODCACHE: ${{ runner.temp }}/go-mod-cache
+      GOCACHE: ${{ runner.temp }}/go-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,19 +45,47 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
 
-      - name: Verify pinned Go version
+      - name: Cache Go build cache (lint)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GOCACHE }}
+          key: go-lint-build-linux-amd64-${{ env.GO_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            go-lint-build-linux-amd64-${{ env.GO_VERSION }}-
+
+      - name: Setup pinned pnpm (from packageManager)
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup pinned Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Verify pinned toolchain versions
         shell: bash
         run: |
           set -euo pipefail
           got_go="$(go version)"
-          echo "$got_go"
-          if [[ "$got_go" != *"go${GO_VERSION} "* ]]; then
-            echo "Expected Go ${GO_VERSION}, got: ${got_go}" >&2
+          got_node="$(node --version)"
+          got_pnpm="$(pnpm --version)"
+          echo "Go:   ${got_go}"
+          echo "Node: ${got_node}"
+          echo "pnpm: ${got_pnpm}"
+          [[ "$got_go" == *"go${GO_VERSION} "* ]] || {
+            echo "Go version mismatch (want ${GO_VERSION})" >&2
             exit 1
-          fi
+          }
+          [[ "$got_node" == "v${NODE_VERSION}" ]] || {
+            echo "Node version mismatch (want v${NODE_VERSION})" >&2
+            exit 1
+          }
+          [[ "$got_pnpm" == "${PNPM_VERSION}" ]] || {
+            echo "pnpm version mismatch (want ${PNPM_VERSION})" >&2
+            exit 1
+          }
 
       - name: Check source line length (<= 150 chars)
         shell: bash
@@ -88,10 +120,22 @@ jobs:
         shell: bash
         run: shellcheck -S style scripts/ci/*.sh
 
+      - name: TypeScript install, typecheck, build, and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+          pnpm run test
+
   verify:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      GOMODCACHE: ${{ runner.temp }}/go-mod-cache
+      GOCACHE: ${{ runner.temp }}/go-build-cache
     strategy:
       fail-fast: false
       matrix:
@@ -112,62 +156,76 @@ jobs:
             goarch: amd64
             binary_ext: ''
     steps:
+      - name: Configure Windows Defender exclusions for CI workspace and caches
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            $paths = @(
+              $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP,
+              $env:RUNNER_TOOL_CACHE, $env:GOMODCACHE, $env:GOCACHE
+            ) | Where-Object { $_ } | Select-Object -Unique
+            Add-MpPreference -ExclusionPath $paths
+          } catch {
+            Write-Warning "Defender exclusion skipped: $_"
+          }
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup pinned Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
 
-      - name: Setup pinned pnpm (from packageManager)
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup pinned Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Cache Go modules (root + plugins + mygo)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
+          path: ${{ env.GOMODCACHE }}
+          key: >-
+            go-mod-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.GO_VERSION }}-${{
+              hashFiles(
+                'go.sum',
+                'third_party/mygo/go.sum',
+                'plugins/factory/go.sum',
+                'plugins/channels/feishu/go.sum',
+                'plugins/bots/agy-app-bridge/go.sum'
+              )
+            }}
+          restore-keys: |
+            go-mod-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.GO_VERSION }}-
 
-      - name: Verify pinned toolchain versions
+      - name: Cache rolling Go build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GOCACHE }}
+          key: go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.GO_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.GO_VERSION }}-
+
+      - name: Verify pinned Go version
         shell: bash
         run: |
           set -euo pipefail
           got_go="$(go version)"
-          got_node="$(node --version)"
-          got_pnpm="$(pnpm --version)"
-          echo "Go:   ${got_go}"
-          echo "Node: ${got_node}"
-          echo "pnpm: ${got_pnpm}"
+          echo "Go: ${got_go}"
           [[ "$got_go" == *"go${GO_VERSION} "* ]] || {
             echo "Go version mismatch (want ${GO_VERSION})" >&2
             exit 1
           }
-          [[ "$got_node" == "v${NODE_VERSION}" ]] || {
-            echo "Node version mismatch (want v${NODE_VERSION})" >&2
-            exit 1
-          }
-          [[ "$got_pnpm" == "${PNPM_VERSION}" ]] || {
-            echo "pnpm version mismatch (want ${PNPM_VERSION})" >&2
-            exit 1
-          }
 
-      - name: Install Linux GTK 4 and Vulkan dependencies (zero WebKitGTK)
+      - name: Verify zero WebKitGTK on Linux and install runtime GTK 4 / Vulkan
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-4-1 \
-            libgtk-4-dev \
-            libvulkan1 \
-            libvulkan-dev \
-            mesa-vulkan-drivers
+          if ! dpkg -s libgtk-4-1 libvulkan1 >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libgtk-4-1 libvulkan1
+          fi
           if dpkg-query -W -f='${Package}\n' '*webkit*' 2>/dev/null | grep -iE 'webkit'; then
             echo "WebKitGTK package must never be installed on Linux CI" >&2
             exit 1
@@ -196,23 +254,6 @@ jobs:
         shell: bash
         run: go vet -tags mygo_nowebview ./...
 
-      - name: Go architecture import-boundary tests
-        shell: bash
-        run: go test -tags mygo_nowebview -count=1 -v ./tests/arch/...
-
-      - name: Go test suite (no-WebView)
-        shell: bash
-        run: go test -tags mygo_nowebview -count=1 ./...
-
-      - name: TypeScript install, typecheck, build, and test
-        shell: bash
-        run: |
-          set -euo pipefail
-          pnpm install --frozen-lockfile
-          pnpm run typecheck
-          pnpm run build
-          pnpm run test
-
       - name: Build NeoWarp binaries (Zero-WebView & no-inspector)
         shell: bash
         run: |
@@ -226,19 +267,7 @@ jobs:
             -o "${out_dir}/neowarpd${ext}" ./cmd/neowarpd
           "${out_dir}/neowarp${ext}" -version
           "${out_dir}/neowarpd${ext}" -version
-
-      - name: Verify static Linux neowarp-wsl-bridge (zero VT / zero glibc)
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          CGO_ENABLED: '0'
-          GOOS: linux
-          GOARCH: amd64
-        run: |
-          set -euo pipefail
-          static_bin="${RUNNER_TEMP}/neowarp-bin/neowarp-wsl-bridge-static"
-          go build -tags mygo_nowebview -o "$static_bin" ./cmd/neowarp-wsl-bridge
-          bash scripts/ci/check_no_webview_unix.sh --platform linux "$static_bin"
+          echo "NEOWARP_CI_BINARY=${out_dir}/neowarp${ext}" >> "$GITHUB_ENV"
 
       - name: Windows Zero-WebView binary gate
         if: runner.os == 'Windows'
@@ -254,7 +283,25 @@ jobs:
           bash scripts/ci/check_no_webview_unix.sh \
             "${RUNNER_TEMP}/neowarp-bin/neowarp"
 
-      - name: Windows WARP D3D11 software-renderer headless test
+      - name: Verify static Linux neowarp-wsl-bridge (zero VT / zero glibc)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          set -euo pipefail
+          static_bin="${RUNNER_TEMP}/neowarp-bin/neowarp-wsl-bridge-static"
+          go build -tags mygo_nowebview -o "$static_bin" ./cmd/neowarp-wsl-bridge
+          bash scripts/ci/check_no_webview_unix.sh --platform linux "$static_bin"
+
+      - name: Go test suite (no-WebView, includes arch & Windows WARP D3D11)
+        shell: bash
+        env:
+          MYGO_SOFTWARE_RENDERER: ${{ runner.os == 'Windows' && '1' || '' }}
+        run: go test -tags mygo_nowebview -count=1 ./...
+
+      - name: Windows WARP D3D11 device smoke test
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -270,8 +317,6 @@ jobs:
           } finally {
             Pop-Location
           }
-          go test -tags mygo_nowebview -count=1 -v ./desktop/...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Linux headless plugins/terminal/core test (no display server)
         if: runner.os == 'Linux'

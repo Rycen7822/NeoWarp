@@ -299,6 +299,7 @@ func TestFactoryAutonomyBrakesSilenceWatchdogAndEmergencyStopSub10ms(t *testing.
 }
 
 func TestFactoryTimeTravelForkRewindFidelityDowngradeAndScorers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()
@@ -559,6 +560,7 @@ Evaluate output quality.
 }
 
 func TestFactoryPRWatchEdgeDedupBabySitCapsStaleBotRevocationAndFetchSafety(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	binPath := ensureSharedPluginBinary(t)
 	dataDir := t.TempDir()

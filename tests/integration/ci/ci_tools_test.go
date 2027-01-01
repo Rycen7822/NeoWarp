@@ -9,8 +9,50 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
+
+var (
+	ciToolsDirOnce sync.Once
+	ciToolsDir     string
+	ciToolsDirErr  error
+	ciToolsMu      sync.Mutex
+	ciToolBins     = map[string]string{}
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if ciToolsDir != "" {
+		_ = os.RemoveAll(ciToolsDir)
+	}
+	os.Exit(code)
+}
+
+func buildCIToolBin(t *testing.T, root, scriptName string) string {
+	t.Helper()
+	ciToolsDirOnce.Do(func() {
+		ciToolsDir, ciToolsDirErr = os.MkdirTemp("", "neowarp-ci-tools-*")
+	})
+	if ciToolsDirErr != nil {
+		t.Fatalf("mkdirtemp ci tools: %v", ciToolsDirErr)
+	}
+	ciToolsMu.Lock()
+	defer ciToolsMu.Unlock()
+	if bin, ok := ciToolBins[scriptName]; ok {
+		return bin
+	}
+	bin := filepath.Join(ciToolsDir, strings.TrimSuffix(scriptName, ".go"))
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	script := filepath.Join(root, "scripts", "ci", scriptName)
+	if out, err := runTool(t, root, "go", "build", "-o", bin, script); err != nil {
+		t.Fatalf("build %s: %v\n%s", scriptName, err, out)
+	}
+	ciToolBins[scriptName] = bin
+	return bin
+}
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
@@ -42,10 +84,11 @@ func runTool(t *testing.T, dir, name string, args ...string) (string, error) {
 }
 
 func TestCheckLineLengthScript(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
-	script := filepath.Join(root, "scripts", "ci", "check_line_length.go")
+	bin := buildCIToolBin(t, root, "check_line_length.go")
 
-	out, err := runTool(t, root, "go", "run", script)
+	out, err := runTool(t, root, bin)
 	if err != nil {
 		t.Fatalf("expected repo line-length check to pass: %v\n%s", err, out)
 	}
@@ -62,10 +105,10 @@ func TestCheckLineLengthScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out, err := runTool(t, root, "go", "run", script, "-files", okFile); err != nil {
+	if out, err := runTool(t, root, bin, "-files", okFile); err != nil {
 		t.Fatalf("150-char line must pass: %v\n%s", err, out)
 	}
-	out, err = runTool(t, root, "go", "run", script, "-files", badFile)
+	out, err = runTool(t, root, bin, "-files", badFile)
 	if err == nil {
 		t.Fatalf("151-char line must fail, got PASS:\n%s", out)
 	}
@@ -75,8 +118,9 @@ func TestCheckLineLengthScript(t *testing.T) {
 }
 
 func TestCheckLineLengthVendorDiff(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
-	script := filepath.Join(root, "scripts", "ci", "check_line_length.go")
+	bin := buildCIToolBin(t, root, "check_line_length.go")
 
 	repo := t.TempDir()
 	mustGit := func(args ...string) {
@@ -108,7 +152,7 @@ func TestCheckLineLengthVendorDiff(t *testing.T) {
 	if err := os.WriteFile(upstreamFile, []byte(patchedOK), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runTool(t, root, "go", "run", script, "-root", repo); err != nil {
+	if out, err := runTool(t, root, bin, "-root", repo); err != nil {
 		t.Fatalf("short patch in vendor file must pass: %v\n%s", err, out)
 	}
 
@@ -116,7 +160,7 @@ func TestCheckLineLengthVendorDiff(t *testing.T) {
 	if err := os.WriteFile(upstreamFile, []byte(patchedBad), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runTool(t, root, "go", "run", script, "-root", repo)
+	out, err := runTool(t, root, bin, "-root", repo)
 	if err == nil {
 		t.Fatalf("long modified line in vendor file must fail:\n%s", out)
 	}
@@ -126,10 +170,11 @@ func TestCheckLineLengthVendorDiff(t *testing.T) {
 }
 
 func TestCheckGhosttyManifestScript(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
-	script := filepath.Join(root, "scripts", "ci", "check_ghostty_manifest.go")
+	bin := buildCIToolBin(t, root, "check_ghostty_manifest.go")
 
-	out, err := runTool(t, root, "go", "run", script)
+	out, err := runTool(t, root, bin)
 	if err != nil {
 		t.Fatalf("expected repo ghostty manifest check to pass: %v\n%s", err, out)
 	}
@@ -162,10 +207,7 @@ func TestCheckGhosttyManifestScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err = runTool(
-		t, root, "go", "run", script,
-		"-upstream", upstreamSrc, "-manifest", badManifest,
-	)
+	out, err = runTool(t, root, bin, "-upstream", upstreamSrc, "-manifest", badManifest)
 	if err == nil {
 		t.Fatalf("drifted ghostty sha256 must fail:\n%s", out)
 	}
@@ -174,7 +216,26 @@ func TestCheckGhosttyManifestScript(t *testing.T) {
 	}
 }
 
+func resolveOrBuildCleanNeoWarpBin(t *testing.T, root, tmp, binName string) string {
+	t.Helper()
+	if prebuilt := strings.TrimSpace(os.Getenv("NEOWARP_CI_BINARY")); prebuilt != "" {
+		clean := filepath.Clean(prebuilt)
+		if info, err := os.Stat(clean); err == nil && !info.IsDir() && info.Size() > 0 {
+			return clean
+		}
+	}
+	cleanBin := filepath.Join(tmp, binName)
+	if out, err := runTool(
+		t, root, "go", "build", "-tags", "mygo_nowebview,mygo_noinspector",
+		"-o", cleanBin, "./cmd/neowarp",
+	); err != nil {
+		t.Fatalf("build %s: %v\n%s", binName, err, out)
+	}
+	return cleanBin
+}
+
 func TestCheckNoWebViewScriptNegativeAndPositive(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	tmp := t.TempDir()
 
@@ -184,14 +245,7 @@ func TestCheckNoWebViewScriptNegativeAndPositive(t *testing.T) {
 			ps = "pwsh"
 		}
 		script := filepath.Join(root, "scripts", "ci", "check_no_webview.ps1")
-
-		cleanBin := filepath.Join(tmp, "neowarp.exe")
-		if out, err := runTool(
-			t, root, "go", "build", "-tags", "mygo_nowebview,mygo_noinspector",
-			"-o", cleanBin, "./cmd/neowarp",
-		); err != nil {
-			t.Fatalf("build neowarp.exe: %v\n%s", err, out)
-		}
+		cleanBin := resolveOrBuildCleanNeoWarpBin(t, root, tmp, "neowarp.exe")
 		out, err := runTool(
 			t, root, ps, "-NoProfile", "-ExecutionPolicy", "Bypass",
 			"-File", script, "-BinaryPath", cleanBin,
@@ -239,13 +293,7 @@ func TestCheckNoWebViewScriptNegativeAndPositive(t *testing.T) {
 
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
 		script := filepath.Join(root, "scripts", "ci", "check_no_webview_unix.sh")
-		cleanBin := filepath.Join(tmp, "neowarp")
-		if out, err := runTool(
-			t, root, "go", "build", "-tags", "mygo_nowebview,mygo_noinspector",
-			"-o", cleanBin, "./cmd/neowarp",
-		); err != nil {
-			t.Fatalf("build neowarp: %v\n%s", err, out)
-		}
+		cleanBin := resolveOrBuildCleanNeoWarpBin(t, root, tmp, "neowarp")
 		out, err := runTool(t, root, "bash", script, cleanBin)
 		if err != nil {
 			t.Fatalf("clean neowarp must pass check_no_webview_unix.sh: %v\n%s", err, out)
@@ -287,6 +335,7 @@ func TestCheckNoWebViewScriptNegativeAndPositive(t *testing.T) {
 }
 
 func TestCheckNoWebViewUnixLinuxPattern(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	scriptPath := filepath.Join(root, "scripts", "ci", "check_no_webview_unix.sh")
 	raw, err := os.ReadFile(scriptPath)
@@ -326,10 +375,11 @@ func TestCheckNoWebViewUnixLinuxPattern(t *testing.T) {
 }
 
 func TestCheckCommentsScript(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
-	script := filepath.Join(root, "scripts", "ci", "check_comments.go")
+	bin := buildCIToolBin(t, root, "check_comments.go")
 
-	if out, err := runTool(t, root, "go", "run", script); err != nil {
+	if out, err := runTool(t, root, bin); err != nil {
 		t.Fatalf("expected repo comment check to pass: %v\n%s", err, out)
 	}
 
@@ -357,34 +407,27 @@ func TestCheckCommentsScript(t *testing.T) {
 		}
 	}
 
-	if out, err := runTool(t, root, "go", "run", script, "-files", okGo+","+okTS); err != nil {
+	if out, err := runTool(t, root, bin, "-files", okGo+","+okTS); err != nil {
 		t.Fatalf("protected Go/TS comments and URL/regex literals must pass: %v\n%s", err, out)
 	}
-	if out, err := runTool(t, root, "go", "run", script, "-files", badGo); err == nil {
+	if out, err := runTool(t, root, bin, "-files", badGo); err == nil {
 		t.Fatalf("non-exempt narration comment must fail, got PASS:\n%s", out)
 	}
-	if out, err := runTool(t, root, "go", "run", script, "-files", badTS); err == nil {
+	if out, err := runTool(t, root, bin, "-files", badTS); err == nil {
 		t.Fatalf("forbidden lint suppression must fail, got PASS:\n%s", out)
 	}
-	if out, err := runTool(t, root, "go", "run", script, "-files", badTSIgnore); err == nil {
+	if out, err := runTool(t, root, bin, "-files", badTSIgnore); err == nil {
 		t.Fatalf("forbidden @ts-expect-error suppression must fail, got PASS:\n%s", out)
 	}
 }
 
 func buildCheckCommentsBin(t *testing.T, root string) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "check_comments")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	script := filepath.Join(root, "scripts", "ci", "check_comments.go")
-	if out, err := runTool(t, root, "go", "build", "-o", bin, script); err != nil {
-		t.Fatalf("build check_comments: %v\n%s", err, out)
-	}
-	return bin
+	return buildCIToolBin(t, root, "check_comments.go")
 }
 
 func TestCheckCommentsBaselineIntegrity(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	bin := buildCheckCommentsBin(t, root)
 	repo := t.TempDir()
@@ -453,6 +496,7 @@ func TestCheckCommentsBaselineIntegrity(t *testing.T) {
 }
 
 func TestCheckCommentsScriptLanguages(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	bin := buildCheckCommentsBin(t, root)
 	tmp := t.TempDir()
@@ -548,6 +592,7 @@ func TestCheckCommentsScriptLanguages(t *testing.T) {
 }
 
 func TestCheckCommentsHardenedRules(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	bin := buildCheckCommentsBin(t, root)
 	tmp := t.TempDir()
