@@ -769,4 +769,47 @@ func TestParseSessionExcludesBuiltInStallMonitorFromTasksAndStatus(t *testing.T)
 		t.Fatalf("explicitly planned monitor worker must not be treated as internal: tasks=%d/%d status=%q",
 			plannedSnap.TasksDone, plannedSnap.TasksTotal, plannedSnap.Status)
 	}
+
+	writeFile("plan.json", `{
+		"goal": {"title": "Optimize perf", "line": "Ship perf wins."},
+		"tasks": {"builder": "Build feature", "monitor": "Watch swarm health and wake stalled agents"},
+		"threads": [{"id":"t1","title":"Verify","tasks":["builder","monitor"]}]
+	}`)
+	writeFile("board.jsonl", strings.Join([]string{
+		`{"seq":1,"agent":"coordinator","kind":"brief","text":"@builder Build feature","time":"2026-12-30T00:00:01Z"}`,
+		`{"seq":2,"agent":"coordinator","kind":"brief",` +
+			`"text":"@monitor You are this swarm's stall monitor. Load the swarm_monitor skill.","time":"2026-12-30T00:00:02Z"}`,
+		`{"seq":3,"agent":"monitor","text":"@verifier-perf [stall] #1 is for you","time":"2026-12-30T00:00:30Z"}`,
+		`{"seq":4,"agent":"verifier-perf","text":"@coordinator [done] all gates green","time":"2026-12-30T00:01:00Z"}`,
+		`{"seq":5,"agent":"coordinator","text":"[done] swarm completed","time":"2026-12-30T00:01:05Z"}`,
+	}, "\n")+"\n")
+	plannedStallSnap, err := ReadSnapshot(root, sid, 3)
+	if err != nil {
+		t.Fatalf("ReadSnapshot(planned stall monitor): %v", err)
+	}
+	if plannedStallSnap.Status != StatusDone || plannedStallSnap.TasksDone != 1 || plannedStallSnap.TasksTotal != 1 ||
+		plannedStallSnap.InReviewCount != 0 || plannedStallSnap.OpenThreads != 0 {
+		t.Fatalf("planned stall monitor must stay internal and never show in-review/open: status=%q tasks=%d/%d inReview=%d open=%d",
+			plannedStallSnap.Status, plannedStallSnap.TasksDone, plannedStallSnap.TasksTotal,
+			plannedStallSnap.InReviewCount, plannedStallSnap.OpenThreads)
+	}
+
+	if detectMemberInReview(GroupStandingBy, Post{
+		Seq: 3, Agent: "w1", Recipients: []string{"verifier-perf"},
+		Text: "@verifier-perf [stall] ping",
+	}, 0, nil) {
+		t.Fatal("[stall] post mentioning verifier must never set InReview=true")
+	}
+	if detectMemberInReview(GroupStandingBy, Post{
+		Seq: 3, Agent: "w1", Recipients: []string{"verifier-perf"},
+		Text: "@verifier-perf [ready] please check",
+	}, 0, map[string]int{"verifier-perf": 4}) {
+		t.Fatal("review already completed by verifier after lastPost.Seq must clear InReview")
+	}
+	if detectMemberInReview(GroupStandingBy, Post{
+		Seq: 3, Agent: "w1", Recipients: []string{"verifier-perf"},
+		Text: "@verifier-perf [ready] please check",
+	}, 5, nil) {
+		t.Fatal("coordinator [done] after lastPost.Seq must clear InReview")
+	}
 }

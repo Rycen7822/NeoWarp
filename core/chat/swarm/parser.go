@@ -617,8 +617,16 @@ func ReadSnapshot(appDataRoot, providerSessionID string, rev uint64) (Snapshot, 
 
 	briefByMember := make(map[string]string)
 	lastPostByMember := make(map[string]Post)
+	lastTerminalByAgent := make(map[string]int)
+	lastCoordDoneSeq := 0
 	for _, p := range posts {
 		lastPostByMember[p.Agent] = p
+		if isTerminalSwarmPostText(p.Text) {
+			lastTerminalByAgent[p.Agent] = p.Seq
+			if strings.EqualFold(p.Agent, "coordinator") {
+				lastCoordDoneSeq = p.Seq
+			}
+		}
 		if strings.EqualFold(p.Kind, "brief") && len(p.Recipients) > 0 {
 			target := p.Recipients[0]
 			if _, exists := briefByMember[target]; !exists {
@@ -627,7 +635,16 @@ func ReadSnapshot(appDataRoot, providerSessionID string, rev uint64) (Snapshot, 
 		}
 	}
 
-	members := buildMembers(membersFile.Members, planFile, briefByMember, lastPostByMember, subMeta, root)
+	members := buildMembers(
+		membersFile.Members,
+		planFile,
+		briefByMember,
+		lastPostByMember,
+		lastTerminalByAgent,
+		lastCoordDoneSeq,
+		subMeta,
+		root,
+	)
 	snap.Members = members
 	for _, m := range members {
 		if m.Internal {
@@ -672,6 +689,8 @@ func buildMembers(
 	plan diskPlanFile,
 	briefByMember map[string]string,
 	lastPostByMember map[string]Post,
+	lastTerminalByAgent map[string]int,
+	lastCoordDoneSeq int,
 	subMeta map[string]diskSubagentMeta,
 	appDataRoot string,
 ) []Member {
@@ -698,7 +717,7 @@ func buildMembers(
 		if !internal && group == GroupActive && rec.ConversationID != "" {
 			curAction = ReadWorkerLatestActivity(appDataRoot, rec.ConversationID)
 		}
-		inReview := !internal && detectMemberInReview(group, lp)
+		inReview := !internal && detectMemberInReview(group, lp, lastCoordDoneSeq, lastTerminalByAgent)
 		out = append(out, Member{
 			Name:            name,
 			ConversationID:  rec.ConversationID,
@@ -734,8 +753,24 @@ func buildMembers(
 	return out
 }
 
+func isStallMonitorTaskDesc(taskDesc string) bool {
+	low := strings.ToLower(strings.TrimSpace(taskDesc))
+	if low == "" {
+		return true
+	}
+	return strings.Contains(low, "stall") ||
+		strings.Contains(low, "swarm_monitor") ||
+		strings.Contains(low, "swarm health") ||
+		strings.Contains(low, "unstick")
+}
+
 func isInternalSwarmMonitor(name, brief string, plan diskPlanFile) bool {
-	if strings.TrimSpace(plan.Tasks[name]) != "" {
+	lowBrief := strings.ToLower(strings.TrimSpace(brief))
+	taskDesc := strings.TrimSpace(plan.Tasks[name])
+	if strings.Contains(lowBrief, "swarm_monitor") || strings.Contains(lowBrief, "stall monitor") {
+		return isStallMonitorTaskDesc(taskDesc)
+	}
+	if taskDesc != "" {
 		return false
 	}
 	for _, th := range plan.Threads {
@@ -745,11 +780,17 @@ func isInternalSwarmMonitor(name, brief string, plan diskPlanFile) bool {
 			}
 		}
 	}
-	lowBrief := strings.ToLower(strings.TrimSpace(brief))
-	if strings.Contains(lowBrief, "swarm_monitor") || strings.Contains(lowBrief, "stall monitor") {
-		return true
-	}
 	return strings.EqualFold(strings.TrimSpace(name), "monitor") && lowBrief == ""
+}
+
+func isTerminalSwarmPostText(text string) bool {
+	low := strings.ToLower(text)
+	return strings.Contains(low, "[landed]") || strings.Contains(low, "[done]")
+}
+
+func isReviewRecipient(name string) bool {
+	rl := strings.ToLower(name)
+	return strings.Contains(rl, "verifier") || strings.Contains(rl, "shepherd") || strings.Contains(rl, "review")
 }
 
 func classifyMemberGroup(name string, rec diskMemberRecord) MemberGroup {
@@ -778,27 +819,33 @@ func memberGroupRank(g MemberGroup) int {
 	}
 }
 
-func detectMemberInReview(group MemberGroup, lastPost Post) bool {
+func detectMemberInReview(
+	group MemberGroup,
+	lastPost Post,
+	lastCoordDoneSeq int,
+	lastTerminalByAgent map[string]int,
+) bool {
 	if group != GroupActive && group != GroupStandingBy {
 		return false
 	}
-	if lastPost.Seq == 0 {
+	if lastPost.Seq == 0 || lastCoordDoneSeq > lastPost.Seq {
 		return false
 	}
 	low := strings.ToLower(lastPost.Text)
-	if strings.Contains(low, "[landed]") || strings.Contains(low, "[done]") {
+	if isTerminalSwarmPostText(low) || strings.Contains(low, "[stall]") {
 		return false
 	}
-	if strings.Contains(low, "[ready]") || strings.Contains(low, "in review") {
-		return true
-	}
+	hasPendingReviewer := false
 	for _, r := range lastPost.Recipients {
-		rl := strings.ToLower(r)
-		if strings.Contains(rl, "verifier") || strings.Contains(rl, "shepherd") || strings.Contains(rl, "review") {
-			return true
+		if !isReviewRecipient(r) {
+			continue
 		}
+		if lastTerminalByAgent[r] > lastPost.Seq {
+			return false
+		}
+		hasPendingReviewer = true
 	}
-	return false
+	return hasPendingReviewer || strings.Contains(low, "[ready]") || strings.Contains(low, "in review")
 }
 
 func deriveSwarmStatus(active, standing, retired int) Status {

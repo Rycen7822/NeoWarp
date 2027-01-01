@@ -161,10 +161,14 @@ func renderRunningCard(t kit.Tokens, st *PanelState, snap swarmcore.Snapshot, ac
 		})
 		for _, m := range running {
 			member := m
+			status := "running"
+			if member.Group == swarmcore.GroupStandingBy {
+				status = "standing_by"
+			}
 			renderTaskRow(t, st, swarmcore.TaskItem{
 				Member:        member.Name,
 				Title:         firstNonEmptyStr(member.TaskTitle, member.Name),
-				Status:        "running",
+				Status:        status,
 				InReview:      member.InReview,
 				CurrentAction: firstNonEmptyStr(member.CurrentAction, member.LastPostPreview),
 				Model:         member.Model,
