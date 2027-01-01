@@ -2537,3 +2537,89 @@ func TestHotSwapWatchdogSuccessRollbackAndPreflight(t *testing.T) {
 		}
 	})
 }
+
+func TestDaemonHotUpdateTriggerCLIAndReverseRPC(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var dStderr syncBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- runDaemonWithOptions(ctx, Config{
+			DataDir:     dir,
+			IdleTimeout: 5 * time.Second,
+			KeepAlive:   true,
+		}, bytes.NewReader(nil), io.Discard, &dStderr, daemonOptions{})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	ep, err := ipc.DefaultEndpoint(dir)
+	if err != nil {
+		t.Fatalf("DefaultEndpoint: %v", err)
+	}
+	probe := dialDaemonWithRetry(t, ctx, ep, &dStderr)
+	_ = probe.Close()
+
+	var outBuf, errBuf bytes.Buffer
+	code := runCLI([]string{"hot-update", "trigger", "--data-dir", dir}, bytes.NewReader(nil), &outBuf, &errBuf)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit without registered desktop, stdout=%s", outBuf.String())
+	}
+
+	var gotParams rpcv1.DesktopHotSwapParams
+	desktopCli, err := ipc.Dial(ctx, ep, ipc.ClientConfig{
+		OnRequest: func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+			if method != rpcv1.MethodDesktopHotSwap {
+				return nil, errors.New("unexpected method " + method)
+			}
+			if uerr := json.Unmarshal(raw, &gotParams); uerr != nil {
+				return nil, uerr
+			}
+			return rpcv1.DesktopHotSwapResult{
+				OK:            true,
+				Triggered:     true,
+				Scheduled:     true,
+				DelayMs:       gotParams.DelayMs,
+				ActiveVersion: "1.0.0",
+				TargetVersion: "2.0.0",
+				Message:       "hot-swap scheduled",
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial desktop client: %v", err)
+	}
+	defer func() { _ = desktopCli.Close() }()
+	if err := desktopCli.Call(ctx, rpcv1.MethodDesktopRegister, map[string]any{
+		"host_id":      "desktop-test",
+		"capabilities": []string{"hot.swap"},
+	}, nil); err != nil {
+		t.Fatalf("desktop.register: %v", err)
+	}
+
+	outBuf.Reset()
+	errBuf.Reset()
+	code = runCLI(
+		[]string{"hot-update", "trigger", "--data-dir", dir, "--delay-ms", "1500", "--force"},
+		bytes.NewReader(nil),
+		&outBuf,
+		&errBuf,
+	)
+	if code != 0 {
+		t.Fatalf("hot-update trigger exit=%d stderr=%s stdout=%s", code, errBuf.String(), outBuf.String())
+	}
+	if !gotParams.Force || gotParams.DelayMs != 1500 {
+		t.Fatalf("forwarded params = %+v, want Force=true DelayMs=1500", gotParams)
+	}
+	var res rpcv1.DesktopHotSwapResult
+	if err := json.Unmarshal(outBuf.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal CLI output %q: %v", outBuf.String(), err)
+	}
+	if !res.OK || !res.Triggered || !res.Scheduled || res.TargetVersion != "2.0.0" {
+		t.Fatalf("unexpected CLI result: %+v", res)
+	}
+}

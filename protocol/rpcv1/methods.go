@@ -11,6 +11,7 @@ const (
 	MethodDaemonDrain             = "daemon.drain"
 	MethodDaemonShutdown          = "daemon.shutdown"
 	MethodDaemonReloadConfig      = "daemon.reload_config"
+	MethodDaemonHotUpdateTrigger  = "daemon.hot_update.trigger"
 	MethodDaemonSetEdgeGateway    = "daemon.set_edge_gateway"
 	MethodDaemonSelfControlSet    = "daemon.self_control.set"
 	MethodDaemonSelfControlStatus = "daemon.self_control.status"
@@ -228,6 +229,7 @@ const (
 	MethodDesktopStatusUpdate = "desktop.status.update"
 	MethodDesktopCanvasSync   = "desktop.canvas.sync"
 	MethodDesktopBoardSync    = "desktop.board.sync"
+	MethodDesktopHotSwap      = "desktop.hot_swap"
 )
 
 type HelloParams struct {
@@ -301,6 +303,24 @@ type ChatSubscribeParams struct {
 
 type DaemonReloadConfigParams struct {
 	Reason string `json:"reason,omitempty"`
+}
+
+type DesktopHotSwapParams struct {
+	Force   bool  `json:"force,omitempty"`
+	DelayMs int64 `json:"delay_ms,omitempty"`
+}
+
+type DesktopHotSwapResult struct {
+	OK             bool     `json:"ok"`
+	Triggered      bool     `json:"triggered"`
+	Scheduled      bool     `json:"scheduled,omitempty"`
+	DelayMs        int64    `json:"delay_ms,omitempty"`
+	ActiveVersion  string   `json:"active_version,omitempty"`
+	TargetVersion  string   `json:"target_version,omitempty"`
+	AlreadyCurrent bool     `json:"already_current,omitempty"`
+	InFlight       bool     `json:"in_flight,omitempty"`
+	BlockedByTerms []string `json:"blocked_by_terminals,omitempty"`
+	Message        string   `json:"message,omitempty"`
 }
 
 type DaemonReloadHookResult struct {

@@ -838,6 +838,7 @@ func (d *Daemon) registerMethods() {
 	d.server.Register(rpcv1.MethodDaemonDrain, d.handleDaemonDrain)
 	d.server.Register(rpcv1.MethodDaemonShutdown, d.handleDaemonShutdown)
 	d.server.Register(rpcv1.MethodDaemonReloadConfig, d.handleDaemonReloadConfig)
+	d.server.Register(rpcv1.MethodDaemonHotUpdateTrigger, d.handleDaemonHotUpdateTrigger)
 	d.server.Register(rpcv1.MethodEventNotify, d.handleEventNotify)
 	d.server.Register(rpcv1.MethodEventSubscribe, d.handleEventSubscribe)
 	d.server.Register(rpcv1.MethodEventUnsubscribe, d.handleEventUnsubscribe)
@@ -1869,6 +1870,29 @@ func (d *Daemon) handleDaemonShutdown(_ context.Context, _ json.RawMessage) (any
 		time.AfterFunc(25*time.Millisecond, d.cancelFn)
 	}
 	return map[string]any{"ok": true}, nil
+}
+
+func (d *Daemon) handleDaemonHotUpdateTrigger(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.DesktopHotSwapParams
+	if err := decodeOptionalParams(raw, &params); err != nil {
+		return nil, err
+	}
+	if d.draining.Load() || d.handoffDraining.Load() {
+		return nil, &rpcv1.Error{Code: rpcv1.CodePluginDraining, Message: errDraining.Error()}
+	}
+	if d.server == nil || !d.server.HasDesktop() {
+		return nil, &rpcv1.Error{
+			Code:    rpcv1.CodePluginUnavailable,
+			Message: "no desktop GUI connected to trigger hot-update",
+		}
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var res rpcv1.DesktopHotSwapResult
+	if err := d.server.CallDesktop(callCtx, rpcv1.MethodDesktopHotSwap, params, &res); err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 func (d *Daemon) handleEventNotify(ctx context.Context, raw json.RawMessage) (any, error) {

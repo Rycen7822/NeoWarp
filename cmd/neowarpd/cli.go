@@ -79,7 +79,7 @@ func isControlPlaneSubcommand(args []string) bool {
 		case "bot", "worker", "orchestration", "file",
 			"warehouse", "canvas", "board", "feed",
 			"terminal", "tab", "view", "ui", "workspace", "chat", "approval",
-			"agent-context", "skills", "daemon":
+			"agent-context", "skills", "daemon", "hot-update":
 			return true
 		default:
 			return false
@@ -749,6 +749,11 @@ func buildControlPlaneCall(
 		return buildBoardCall(args[0], args[1:], target, stderr)
 	case "feed":
 		return buildFeedCall(args[0], args[1:], target, stderr)
+	case "hot-update":
+		if len(args) == 0 {
+			return "", nil, errors.New("usage: neowarpd hot-update trigger [--delay-ms <ms>] [--force]")
+		}
+		return buildHotUpdateCall(args[0], args[1:], target, stderr)
 	case "terminal", "tab", "view", "ui", "workspace", "chat", "approval", "daemon":
 		return buildControlSpecCall(append([]string{domainCmd}, args...), target, stderr)
 	default:
@@ -2394,5 +2399,25 @@ func buildFeedCall(sub string, args []string, target *cliTargetConfig, stderr io
 		return methodMap[sub], payload, nil
 	default:
 		return "", nil, fmt.Errorf("unknown feed subcommand %q (want attach|consume|detach|list|status|read|start|stop|restart)", sub)
+	}
+}
+
+func buildHotUpdateCall(sub string, args []string, target *cliTargetConfig, stderr io.Writer) (string, any, error) {
+	switch sub {
+	case "trigger":
+		var force bool
+		var delayMs int64
+		if _, err := parseSubFlags("hot-update trigger", args, target, stderr, func(fs *flag.FlagSet) {
+			fs.BoolVar(&force, "force", false, "bypass unhosted terminal activity guard")
+			fs.Int64Var(&delayMs, "delay-ms", 0, "optional delay in ms before starting desktop hot-swap")
+		}); err != nil {
+			return "", nil, err
+		}
+		return rpcv1.MethodDaemonHotUpdateTrigger, rpcv1.DesktopHotSwapParams{
+			Force:   force,
+			DelayMs: delayMs,
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("unknown hot-update subcommand %q (want trigger)", sub)
 	}
 }

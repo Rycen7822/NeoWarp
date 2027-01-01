@@ -401,6 +401,7 @@ type HotUpdateController struct {
 	pendingDetectedAt      time.Time
 	failedVersions         map[string]bool
 	swapInFlight           bool
+	scheduledSwapTimer     *time.Timer
 	rollbackInProgress     bool
 	recheckAfterSwap       bool
 	autoSwapCooldownUntil  time.Time
@@ -516,6 +517,10 @@ func (hc *HotUpdateController) Stop() {
 	hc.autoSwapEvalQueued.Store(false)
 	hc.mu.Lock()
 	hc.stopped = true
+	if hc.scheduledSwapTimer != nil {
+		hc.scheduledSwapTimer.Stop()
+		hc.scheduledSwapTimer = nil
+	}
 	cancel := hc.cancel
 	done := hc.doneCh
 	hc.cancel = nil
@@ -1232,12 +1237,157 @@ func (hc *HotUpdateController) TriggerHotSwap() {
 	hc.StartHotSwap()
 }
 
+func (hc *HotUpdateController) clearFailedVersions() {
+	if hc == nil {
+		return
+	}
+	hc.mu.Lock()
+	clear(hc.failedVersions)
+	hc.mu.Unlock()
+}
+
+func (hc *HotUpdateController) executeRemoteHotSwapOnUI(params rpcv1.DesktopHotSwapParams) rpcv1.DesktopHotSwapResult {
+	if hc == nil || hc.sh == nil || hc.sh.closed.Load() {
+		return rpcv1.DesktopHotSwapResult{OK: false, Message: "hot-update controller unavailable"}
+	}
+	hc.mu.Lock()
+	stopped := hc.stopped
+	inFlight := hc.swapInFlight
+	scheduled := hc.scheduledSwapTimer != nil
+	activeVer := hc.activeVersion
+	var targetVer string
+	if hc.pendingTarget != nil {
+		targetVer = hc.pendingTarget.Version
+	}
+	hc.mu.Unlock()
+
+	if stopped {
+		return rpcv1.DesktopHotSwapResult{OK: false, ActiveVersion: activeVer, Message: "hot-update controller stopped"}
+	}
+	if inFlight {
+		return rpcv1.DesktopHotSwapResult{
+			OK: true, InFlight: true, ActiveVersion: activeVer, TargetVersion: targetVer,
+			Message: "hot-swap already in progress",
+		}
+	}
+	if scheduled {
+		return rpcv1.DesktopHotSwapResult{
+			OK: true, Triggered: true, Scheduled: true, InFlight: true,
+			ActiveVersion: activeVer, TargetVersion: targetVer,
+			Message: "hot-swap already scheduled",
+		}
+	}
+	if targetVer == "" {
+		if hc.tryTriggerDaemonOnlyUpgrade(params.Force) {
+			return rpcv1.DesktopHotSwapResult{
+				OK: true, Triggered: true, AlreadyCurrent: true,
+				ActiveVersion: activeVer, TargetVersion: activeVer,
+				Message: "desktop already current; triggered daemon upgrade",
+			}
+		}
+		return rpcv1.DesktopHotSwapResult{
+			OK: true, AlreadyCurrent: true, ActiveVersion: activeVer, TargetVersion: activeVer,
+			Message: "desktop and daemon are already up to date",
+		}
+	}
+
+	if !params.Force {
+		if active := hc.HasInterruptibleTerminalWork(); len(active) > 0 {
+			blocked := make([]string, 0, len(active))
+			for _, item := range active {
+				blocked = append(blocked, firstNonEmptyString(item.Title, item.TabID, item.PaneID))
+			}
+			return rpcv1.DesktopHotSwapResult{
+				OK: false, ActiveVersion: activeVer, TargetVersion: targetVer,
+				BlockedByTerms: blocked,
+				Message:        "blocked by active unhosted terminals; pass --force to override",
+			}
+		}
+	}
+
+	delayMs := params.DelayMs
+	if delayMs < 0 {
+		delayMs = 0
+	}
+	if delayMs > 30000 {
+		delayMs = 30000
+	}
+	if delayMs > 0 {
+		hc.mu.Lock()
+		if hc.stopped || hc.swapInFlight || hc.pendingTarget == nil {
+			stillInFlight := hc.swapInFlight
+			hc.mu.Unlock()
+			return rpcv1.DesktopHotSwapResult{
+				OK: true, InFlight: stillInFlight, ActiveVersion: activeVer, TargetVersion: targetVer,
+			}
+		}
+		hc.scheduledSwapTimer = time.AfterFunc(time.Duration(delayMs)*time.Millisecond, func() {
+			hc.sh.postSurfaceUI(func() {
+				hc.runScheduledHotSwapOnUI(params.Force)
+			})
+		})
+		hc.mu.Unlock()
+		return rpcv1.DesktopHotSwapResult{
+			OK: true, Triggered: true, Scheduled: true, DelayMs: delayMs,
+			ActiveVersion: activeVer, TargetVersion: targetVer,
+			Message: "hot-swap scheduled",
+		}
+	}
+
+	hc.StartHotSwap()
+	return rpcv1.DesktopHotSwapResult{
+		OK: true, Triggered: true, ActiveVersion: activeVer, TargetVersion: targetVer,
+		Message: "hot-swap started",
+	}
+}
+
+func (hc *HotUpdateController) runScheduledHotSwapOnUI(force bool) {
+	if hc == nil || hc.sh == nil || hc.sh.closed.Load() {
+		return
+	}
+	hc.mu.Lock()
+	hc.scheduledSwapTimer = nil
+	ready := !hc.stopped && !hc.swapInFlight && hc.pendingTarget != nil
+	hc.mu.Unlock()
+	if !ready {
+		return
+	}
+	if !force && len(hc.HasInterruptibleTerminalWork()) > 0 {
+		return
+	}
+	hc.StartHotSwap()
+}
+
+func (hc *HotUpdateController) tryTriggerDaemonOnlyUpgrade(force bool) bool {
+	if hc == nil || hc.sh == nil || hc.sh.wb == nil || hc.sh.wb.ade == nil || !hc.isCurrentActiveRelease() {
+		return false
+	}
+	daemonHash := strings.TrimSpace(hc.sh.wb.ade.DaemonBinaryHash())
+	if daemonHash == "" {
+		return false
+	}
+	stagedHash, err := hc.computeStagedDaemonHash()
+	if err != nil || strings.TrimSpace(stagedHash) == "" || strings.EqualFold(daemonHash, stagedHash) {
+		return false
+	}
+	if force {
+		go hc.drainAndUpgradeDaemon(true)
+	} else {
+		go hc.evaluateDaemonBinaryMismatch(daemonHash)
+	}
+	return true
+}
+
 // StartHotSwap initiates an authenticated overlap swap to the verified target version.
 func (hc *HotUpdateController) StartHotSwap() {
 	if hc == nil || hc.sh == nil {
 		return
 	}
 	hc.mu.Lock()
+	if hc.scheduledSwapTimer != nil {
+		hc.scheduledSwapTimer.Stop()
+		hc.scheduledSwapTimer = nil
+	}
 	if hc.swapInFlight || hc.pendingTarget == nil || hc.stopped {
 		hc.mu.Unlock()
 		return

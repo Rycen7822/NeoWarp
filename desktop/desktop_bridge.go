@@ -50,7 +50,7 @@ type DesktopBridge struct {
 
 var bridgeCapabilities = []string{
 	"ui.execute", "terminal.op", "view.dispatch", "status.update",
-	"tab.manage", "declarative.views", "canvas.sync", "board.sync",
+	"tab.manage", "declarative.views", "canvas.sync", "board.sync", "hot.swap",
 }
 
 func newDesktopBridge(sh *Shell) *DesktopBridge {
@@ -355,11 +355,35 @@ func (b *DesktopBridge) handleRequest(ctx context.Context, method string, params
 		return b.handleCanvasSync(ctx, params)
 	case rpcv1.MethodDesktopBoardSync:
 		return b.handleBoardSync(ctx, params)
+	case rpcv1.MethodDesktopHotSwap:
+		return b.handleHotSwap(ctx, params)
 	case rpcv1.MethodEventNotify:
 		return b.handleEventNotify(params)
 	default:
 		return nil, rpcErr(rpcv1.CodeMethodNotFound, "unsupported desktop method: "+method)
 	}
+}
+
+func (b *DesktopBridge) handleHotSwap(ctx context.Context, raw json.RawMessage) (any, error) {
+	var params rpcv1.DesktopHotSwapParams
+	if len(raw) > 0 && strings.TrimSpace(string(raw)) != "null" {
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, rpcErr(rpcv1.CodeInvalidParams, "invalid hot-swap params: "+err.Error())
+		}
+	}
+	hc := b.sh.HotUpdate()
+	if hc == nil {
+		return nil, unavailableErr("hot-update controller unavailable")
+	}
+	if params.Force {
+		hc.clearFailedVersions()
+	}
+	if _, err := hc.CheckNow(); err != nil {
+		return nil, rpcErr(rpcv1.CodeInternalError, "hot-update check failed: "+err.Error())
+	}
+	return postUIResult(b, ctx, func() (rpcv1.DesktopHotSwapResult, error) {
+		return hc.executeRemoteHotSwapOnUI(params), nil
+	})
 }
 
 func (b *DesktopBridge) handleEventNotify(raw json.RawMessage) (any, error) {

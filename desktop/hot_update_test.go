@@ -3008,3 +3008,125 @@ func TestHotSwapManifestPreservesBotsListAndCollapsedState(t *testing.T) {
 		t.Fatal("CollapsedBots state not preserved across hot-swap")
 	}
 }
+
+func TestDesktopBridgeHotSwapTriggerAndSchedule(t *testing.T) {
+	appRoot := t.TempDir()
+	stageFakeSxSVersionWithProto(t, appRoot, "1.0.0", ptyhost.ProtocolVersion, 1)
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion: "1.0.0",
+		DataDir:    t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	t.Cleanup(func() { _ = sh.Close() })
+
+	hc := sh.HotUpdate()
+	var spawnCalls atomic.Int32
+	spawnedCh := make(chan struct{}, 2)
+	hc.mu.Lock()
+	hc.appRoot = appRoot
+	hc.activeVersion = "1.0.0"
+	hc.activeExeHashed = true
+	hc.activeExePath = ""
+	hc.activeExeHash = ""
+	hc.swapTimeout = 500 * time.Millisecond
+	hc.visualSettleFn = func() {}
+	hc.closeForSwapFn = func() error { return nil }
+	hc.spawnChild = func(_ string, env []string) (<-chan swapChildExit, error) {
+		spawnCalls.Add(1)
+		select {
+		case spawnedCh <- struct{}{}:
+		default:
+		}
+		var pipeAddr, token string
+		for _, entry := range env {
+			if k, v, ok := strings.Cut(entry, "="); ok {
+				switch k {
+				case EnvSwapPipe:
+					pipeAddr = v
+				case EnvSwapToken:
+					token = v
+				}
+			}
+		}
+		go func() {
+			cli, err := dialSwapEndpoint(context.Background(), pipeAddr)
+			if err != nil {
+				return
+			}
+			defer func() { _ = cli.Close() }()
+			_ = writeSwapJSONLine(cli, swapAuthRequest{Token: token, PID: os.Getpid()})
+			reader := bufio.NewReader(cli)
+			var envl swapManifestEnvelope
+			_ = readSwapJSONLine(reader, &envl)
+			_ = writeSwapJSONLine(cli, swapReadyAck{OK: true})
+		}()
+		ch := make(chan swapChildExit)
+		return ch, nil
+	}
+	hc.mu.Unlock()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+
+	callHotSwap := func(raw string) rpcv1.DesktopHotSwapResult {
+		t.Helper()
+		type resp struct {
+			val any
+			err error
+		}
+		ch := make(chan resp, 1)
+		go func() {
+			v, err := sh.bridge.handleRequest(context.Background(), rpcv1.MethodDesktopHotSwap, json.RawMessage(raw))
+			ch <- resp{val: v, err: err}
+		}()
+		var out resp
+		if !waitUntilFrame(tt, 3*time.Second, func() bool {
+			select {
+			case out = <-ch:
+				return true
+			default:
+				return false
+			}
+		}) {
+			t.Fatalf("timed out waiting for handleRequest(%s)", raw)
+		}
+		if out.err != nil {
+			t.Fatalf("handleRequest(%s): %v", raw, out.err)
+		}
+		return out.val.(rpcv1.DesktopHotSwapResult)
+	}
+
+	curRes := callHotSwap(`{}`)
+	if !curRes.OK || !curRes.AlreadyCurrent || curRes.Triggered {
+		t.Fatalf("already current result = %+v", curRes)
+	}
+
+	stageFakeSxSVersionWithProto(t, appRoot, "2.0.0", ptyhost.ProtocolVersion, 1)
+	schedRes := callHotSwap(`{"delay_ms":40}`)
+	if !schedRes.OK || !schedRes.Triggered || !schedRes.Scheduled || schedRes.TargetVersion != "2.0.0" {
+		t.Fatalf("scheduled result = %+v", schedRes)
+	}
+
+	dupRes := callHotSwap(`{}`)
+	if !dupRes.OK || !dupRes.InFlight {
+		t.Fatalf("duplicate result = %+v, want in_flight=true", dupRes)
+	}
+
+	if !waitUntilFrame(tt, 3*time.Second, func() bool {
+		select {
+		case <-spawnedCh:
+			return true
+		default:
+			return spawnCalls.Load() > 0
+		}
+	}) {
+		t.Fatal("timed out waiting for scheduled hot-swap to spawn child")
+	}
+	if got := spawnCalls.Load(); got != 1 {
+		t.Fatalf("spawnCalls = %d, want 1", got)
+	}
+}
