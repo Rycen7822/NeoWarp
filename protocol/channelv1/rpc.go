@@ -18,6 +18,10 @@ const (
 	MethodInboundMessage      = "inbound.message"
 	MethodInboundAction       = "inbound.action"
 	MethodHostCapturePreview  = "host.capture_preview"
+
+	MaxInboundAttachmentBytes      int64 = 25 << 20
+	MaxInboundTotalAttachmentBytes int64 = 25 << 20
+	MaxChannelRPCFrameBytes              = 48 << 20
 )
 
 // ConnectionState describes the plugin's live transport state reported via channel.status.
@@ -201,16 +205,25 @@ type ChannelStatusNotification struct {
 	Timestamp string          `json:"timestamp,omitempty"`
 }
 
+// InboundAttachment carries a downloaded media attachment forwarded from a remote channel.
+type InboundAttachment struct {
+	Name       string `json:"name,omitempty"`
+	MimeType   string `json:"mime_type,omitempty"`
+	DataBase64 string `json:"data_base64,omitempty"`
+	ByteLength int64  `json:"byte_length,omitempty"`
+}
+
 // InboundMessageParams forwards a user message from a remote channel to the host.
 type InboundMessageParams struct {
-	EventID    string `json:"event_id"`
-	ThreadID   string `json:"thread_id"`
-	SenderID   string `json:"sender_id"`
-	SenderName string `json:"sender_name,omitempty"`
-	Text       string `json:"text"`
-	IsGroup    bool   `json:"is_group,omitempty"`
-	Mentioned  bool   `json:"mentioned,omitempty"`
-	Timestamp  string `json:"timestamp,omitempty"`
+	EventID     string              `json:"event_id"`
+	ThreadID    string              `json:"thread_id"`
+	SenderID    string              `json:"sender_id"`
+	SenderName  string              `json:"sender_name,omitempty"`
+	Text        string              `json:"text"`
+	Attachments []InboundAttachment `json:"attachments,omitempty"`
+	IsGroup     bool                `json:"is_group,omitempty"`
+	Mentioned   bool                `json:"mentioned,omitempty"`
+	Timestamp   string              `json:"timestamp,omitempty"`
 }
 
 // InboundMessageResult returns the host's routing decision and optional synchronous reply.

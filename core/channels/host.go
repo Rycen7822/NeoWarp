@@ -736,6 +736,7 @@ func (h *PluginHost) spawnAndInitialize(
 	}
 	channelID := manifest.ID
 	inst.peer = jsonlrpc.NewPeerPaused(tr.Reader, tr.Writer, jsonlrpc.StreamCloser(tr.Reader, tr.Writer), jsonlrpc.Config{
+		MaxLineBytes: channelv1.MaxChannelRPCFrameBytes,
 		OnNotification: func(method string, params json.RawMessage) {
 			h.handleNotification(channelID, mc, method, params)
 		},

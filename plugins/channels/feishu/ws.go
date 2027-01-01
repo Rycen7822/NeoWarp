@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -42,6 +43,12 @@ type ConfirmPromptSender func(
 // MessageForwarder forwards incoming Feishu messages to the host.
 type MessageForwarder func(ctx context.Context, params InboundMessageParams) error
 
+// ImageDownloader downloads a Feishu message image resource as an InboundAttachment.
+type ImageDownloader func(ctx context.Context, messageID, imageKey string, maxBytes int64) (InboundAttachment, error)
+
+// ErrorReplier sends a readable error message back to the Feishu chat when media download fails.
+type ErrorReplier func(ctx context.Context, threadID, messageID, text string) error
+
 // StatusReporter emits channel.status notifications to the host.
 type StatusReporter func(status, errMsg string)
 
@@ -54,6 +61,8 @@ type WSBridgeConfig struct {
 	ProxyURL         string
 	ActionACKTimeout time.Duration
 	OnMessage        MessageForwarder
+	DownloadImage    ImageDownloader
+	OnReplyError     ErrorReplier
 	OnAction         ActionForwarder
 	OnConfirm        ConfirmPromptSender
 	OnStatus         StatusReporter
@@ -204,8 +213,9 @@ func (b *WSBridge) HandleMessageEvent(ctx context.Context, event *larkim.P2Messa
 		eventID = event.EventV2Base.Header.EventID
 	}
 	chatType := derefStr(msg.ChatType)
+	msgType := derefStr(msg.MessageType)
 	rawContent := derefStr(msg.Content)
-	text := extractMessageText(derefStr(msg.MessageType), rawContent)
+	text, imageKeys := parseInboundMessageContent(msgType, rawContent)
 
 	params := InboundMessageParams{
 		EventID:   eventID,
@@ -221,11 +231,63 @@ func (b *WSBridge) HandleMessageEvent(ctx context.Context, event *larkim.P2Messa
 		return nil
 	}
 	go func() {
-		fwdCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		fwdCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if len(imageKeys) > 0 {
+			atts, dlErrs := b.downloadInboundImages(fwdCtx, params.MessageID, imageKeys)
+			params.Attachments = atts
+			if len(dlErrs) > 0 {
+				errSummary := strings.Join(dlErrs, "; ")
+				if len(atts) == 0 && strings.TrimSpace(params.Text) == "" {
+					if b.cfg.OnReplyError != nil {
+						_ = b.cfg.OnReplyError(fwdCtx, params.ThreadID, params.MessageID, "图片接收失败："+errSummary)
+					}
+					return
+				}
+				note := "[图片下载失败: " + errSummary + "]"
+				if strings.TrimSpace(params.Text) == "" {
+					params.Text = note
+				} else {
+					params.Text = params.Text + "\n" + note
+				}
+			}
+		}
+		if strings.TrimSpace(params.Text) == "" && len(params.Attachments) == 0 {
+			return
+		}
 		_ = b.cfg.OnMessage(fwdCtx, params)
 	}()
 	return nil
+}
+
+func (b *WSBridge) downloadInboundImages(
+	ctx context.Context,
+	messageID string,
+	imageKeys []string,
+) ([]InboundAttachment, []string) {
+	if b.cfg.DownloadImage == nil {
+		return nil, []string{"飞书图片下载器未初始化"}
+	}
+	var (
+		atts      []InboundAttachment
+		dlErrs    []string
+		usedBytes int64
+	)
+	for _, key := range imageKeys {
+		remain := maxInboundTotalAttachmentBytes - usedBytes
+		if remain <= 0 {
+			dlErrs = append(dlErrs, fmt.Sprintf("image %s skipped: total attachment size exceeds %d MiB", key, maxInboundTotalAttachmentBytes>>20))
+			continue
+		}
+		att, err := b.cfg.DownloadImage(ctx, messageID, key, remain)
+		if err != nil {
+			dlErrs = append(dlErrs, err.Error())
+			continue
+		}
+		usedBytes += att.ByteLength
+		atts = append(atts, att)
+	}
+	return atts, dlErrs
 }
 
 // HandleCardActionEvent forwards card.action.trigger to the host with a 2s guard for Feishu's 3s ACK rule.
@@ -388,6 +450,95 @@ func buildInboundActionParams(event *callback.CardActionTriggerEvent) InboundAct
 		}
 	}
 	return params
+}
+
+func parseInboundMessageContent(msgType, rawContent string) (string, []string) {
+	trimmed := strings.TrimSpace(rawContent)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch strings.ToLower(strings.TrimSpace(msgType)) {
+	case "image":
+		var payload struct {
+			ImageKey string `json:"image_key"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &payload); err == nil {
+			if key := strings.TrimSpace(payload.ImageKey); key != "" {
+				return "", []string{key}
+			}
+		}
+		return "", nil
+	case "post":
+		return extractPostContent(trimmed)
+	default:
+		return extractMessageText(msgType, trimmed), nil
+	}
+}
+
+type feishuPostBody struct {
+	Title   string                `json:"title"`
+	Content [][]feishuPostElement `json:"content"`
+}
+
+type feishuPostElement struct {
+	Tag      string `json:"tag"`
+	Text     string `json:"text"`
+	Href     string `json:"href"`
+	UserName string `json:"user_name"`
+	ImageKey string `json:"image_key"`
+}
+
+func extractPostContent(raw string) (string, []string) {
+	var body feishuPostBody
+	if err := json.Unmarshal([]byte(raw), &body); err != nil || (body.Title == "" && len(body.Content) == 0) {
+		var wrapped map[string]feishuPostBody
+		if err := json.Unmarshal([]byte(raw), &wrapped); err == nil {
+			for _, locale := range []string{"zh_cn", "en_us", "ja_jp"} {
+				if cand, ok := wrapped[locale]; ok && (cand.Title != "" || len(cand.Content) > 0) {
+					body = cand
+					break
+				}
+			}
+			if body.Title == "" && len(body.Content) == 0 {
+				for _, cand := range wrapped {
+					if cand.Title != "" || len(cand.Content) > 0 {
+						body = cand
+						break
+					}
+				}
+			}
+		}
+	}
+
+	var lines []string
+	if title := strings.TrimSpace(body.Title); title != "" {
+		lines = append(lines, title)
+	}
+	var imageKeys []string
+	seenKey := make(map[string]bool)
+	for _, para := range body.Content {
+		var b strings.Builder
+		for _, el := range para {
+			switch strings.ToLower(strings.TrimSpace(el.Tag)) {
+			case "img":
+				if key := strings.TrimSpace(el.ImageKey); key != "" && !seenKey[key] {
+					seenKey[key] = true
+					imageKeys = append(imageKeys, key)
+				}
+			case "text", "a":
+				b.WriteString(el.Text)
+			case "at":
+				if el.UserName != "" {
+					b.WriteString("@")
+					b.WriteString(el.UserName)
+				}
+			}
+		}
+		if line := strings.TrimSpace(mentionPlaceholderRe.ReplaceAllString(b.String(), "")); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n"), imageKeys
 }
 
 func extractMessageText(msgType, rawContent string) string {

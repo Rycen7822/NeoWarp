@@ -37,6 +37,9 @@ type mockFeishuAPI struct {
 	imgCounter      atomic.Int32
 	expireNextCard  bool
 	failNextContent bool
+	resources       map[string][]byte
+	resourceErrCode int
+	resourceErrMsg  string
 }
 
 func newMockFeishuAPI(t *testing.T) *mockFeishuAPI {
@@ -78,6 +81,30 @@ func (m *mockFeishuAPI) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/messages/") && strings.HasSuffix(r.URL.Path, "/reply"):
 		id := fmt.Sprintf("om_reply_%d", m.msgCounter.Add(1))
 		_, _ = fmt.Fprintf(w, `{"code":0,"msg":"ok","data":{"message_id":"%s"}}`, id)
+
+	case r.Method == http.MethodGet &&
+		strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/messages/") &&
+		strings.Contains(r.URL.Path, "/resources/"):
+		m.mu.Lock()
+		errCode := m.resourceErrCode
+		errMsg := m.resourceErrMsg
+		idx := strings.Index(r.URL.Path, "/resources/")
+		key := r.URL.Path[idx+len("/resources/"):]
+		data, ok := m.resources[key]
+		m.mu.Unlock()
+		if errCode != 0 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"code":%d,"msg":%q}`, errCode, errMsg)
+			return
+		}
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":404,"msg":"resource not found"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.png"`, key))
+		_, _ = w.Write(data)
 
 	case r.Method == http.MethodPost && r.URL.Path == "/open-apis/im/v1/images":
 		id := fmt.Sprintf("img_v3_%d", m.imgCounter.Add(1))
@@ -1034,5 +1061,147 @@ func TestCardKitBoundedEvictionAndConcurrentLockSafety(t *testing.T) {
 	svc.mu.Unlock()
 	if gotCards > maxTrackedCards || gotLocks > maxTrackedCards || gotSeqs > maxTrackedCards {
 		t.Fatalf("card maps exceeded cap %d: lastUsed=%d locks=%d seqs=%d", maxTrackedCards, gotCards, gotLocks, gotSeqs)
+	}
+}
+
+func TestFeishuInboundImageAndPostDownloadAndErrorDegradation(t *testing.T) {
+	if encodedMax := int64(base64.StdEncoding.EncodedLen(int(maxInboundTotalAttachmentBytes))); encodedMax+1<<20 >= int64(defaultMaxLineBytes) {
+		t.Fatalf("defaultMaxLineBytes (%d) must comfortably exceed max base64 attachment size (%d)", defaultMaxLineBytes, encodedMax)
+	}
+
+	pngBytes := []byte{
+		0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+	}
+
+	api := newMockFeishuAPI(t)
+	api.resources = map[string][]byte{
+		"img_v3_pic1": pngBytes,
+		"img_v3_pic2": pngBytes,
+	}
+
+	ck, err := NewCardKitService(CardKitConfig{
+		BaseURL:    api.server.URL,
+		AppID:      "cli_img",
+		AppSecret:  "sec_img",
+		PerCardQPS: 1e6,
+		GlobalQPS:  1e6,
+	})
+	if err != nil {
+		t.Fatalf("NewCardKitService: %v", err)
+	}
+
+	msgCh := make(chan InboundMessageParams, 4)
+	errCh := make(chan string, 4)
+	bridge, err := NewWSBridge(WSBridgeConfig{
+		BaseURL:   api.server.URL,
+		AppID:     "cli_img",
+		AppSecret: "sec_img",
+		OnMessage: func(_ context.Context, params InboundMessageParams) error {
+			msgCh <- params
+			return nil
+		},
+		DownloadImage: func(ctx context.Context, messageID, imageKey string, maxBytes int64) (InboundAttachment, error) {
+			data, name, mimeType, derr := ck.DownloadMessageImage(ctx, messageID, imageKey, maxBytes)
+			if derr != nil {
+				return InboundAttachment{}, derr
+			}
+			return InboundAttachment{
+				Name:       name,
+				MimeType:   mimeType,
+				DataBase64: base64.StdEncoding.EncodeToString(data),
+				ByteLength: int64(len(data)),
+			}, nil
+		},
+		OnReplyError: func(_ context.Context, _, _, text string) error {
+			errCh <- text
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWSBridge: %v", err)
+	}
+
+	sendEvt := func(evID, msgID, msgType, content string) {
+		t.Helper()
+		openID, senderType, chatID, chatType := "ou_user", "user", "oc_chat", "p2p"
+		if err := bridge.HandleMessageEvent(context.Background(), &larkim.P2MessageReceiveV1{
+			EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{EventID: evID}},
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderType: &senderType,
+					SenderId:   &larkim.UserId{OpenId: &openID},
+				},
+				Message: &larkim.EventMessage{
+					ChatId:      &chatID,
+					MessageId:   &msgID,
+					ChatType:    &chatType,
+					MessageType: &msgType,
+					Content:     &content,
+				},
+			},
+		}); err != nil {
+			t.Fatalf("HandleMessageEvent(%s): %v", evID, err)
+		}
+	}
+
+	sendEvt("ev_img_1", "om_img_1", "image", `{"image_key":"img_v3_pic1"}`)
+	select {
+	case got := <-msgCh:
+		if got.Text != "" {
+			t.Fatalf("pure image message must not forward raw JSON as Text, got %q", got.Text)
+		}
+		if len(got.Attachments) != 1 || got.Attachments[0].MimeType != "image/png" {
+			t.Fatalf("unexpected image attachments: %+v", got.Attachments)
+		}
+		decoded, derr := base64.StdEncoding.DecodeString(got.Attachments[0].DataBase64)
+		if derr != nil || string(decoded) != string(pngBytes) {
+			t.Fatalf("decoded attachment mismatch: err=%v len=%d", derr, len(decoded))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for image inbound message")
+	}
+
+	postContent := `{"zh_cn":{"title":"巡检截图","content":[` +
+		`[{"tag":"text","text":"请看这张图"}],` +
+		`[{"tag":"img","image_key":"img_v3_pic1"},{"tag":"img","image_key":"img_v3_pic2"}]]}}`
+	sendEvt("ev_post_1", "om_post_1", "post", postContent)
+	select {
+	case got := <-msgCh:
+		if !strings.Contains(got.Text, "巡检截图") || !strings.Contains(got.Text, "请看这张图") {
+			t.Fatalf("post text mismatch: %q", got.Text)
+		}
+		if len(got.Attachments) != 2 {
+			t.Fatalf("post attachments = %d, want 2", len(got.Attachments))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for post inbound message")
+	}
+
+	api.mu.Lock()
+	api.resourceErrCode = 99991672
+	api.resourceErrMsg = "no permission: im:resource"
+	api.mu.Unlock()
+	sendEvt("ev_img_perm", "om_img_perm", "image", `{"image_key":"img_v3_pic1"}`)
+	select {
+	case errMsg := <-errCh:
+		if !strings.Contains(errMsg, "im:resource") {
+			t.Fatalf("expected im:resource permission hint in reply error, got %q", errMsg)
+		}
+	case got := <-msgCh:
+		t.Fatalf("failed pure image download must not forward raw text to bot: %+v", got)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for permission error reply")
+	}
+
+	api.mu.Lock()
+	api.resourceErrCode = 0
+	api.resourceErrMsg = ""
+	api.mu.Unlock()
+	if _, _, _, err := ck.DownloadMessageImage(context.Background(), "om_big", "img_v3_pic1", 8); err == nil ||
+		!strings.Contains(err.Error(), "exceeds max size") {
+		t.Fatalf("expected size limit error, got %v", err)
 	}
 }

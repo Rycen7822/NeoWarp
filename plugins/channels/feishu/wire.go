@@ -23,7 +23,9 @@ const (
 	// PluginVersion is the semantic version reported in channel.initialize.
 	PluginVersion = "0.1.0"
 
-	defaultMaxLineBytes = 16 << 20
+	defaultMaxLineBytes            = 48 << 20
+	maxInboundAttachmentBytes      = int64(25 << 20)
+	maxInboundTotalAttachmentBytes = int64(25 << 20)
 )
 
 // ErrWireClosed is returned when the stdio JSON-RPC peer has been closed.
@@ -611,16 +613,25 @@ type ApprovalPromptResult struct {
 	ExternalRef     json.RawMessage `json:"external_ref,omitempty"`
 }
 
+// InboundAttachment carries a downloaded media attachment forwarded from Feishu to the host.
+type InboundAttachment struct {
+	Name       string `json:"name,omitempty"`
+	MimeType   string `json:"mime_type,omitempty"`
+	DataBase64 string `json:"data_base64,omitempty"`
+	ByteLength int64  `json:"byte_length,omitempty"`
+}
+
 // InboundMessageParams forwards an external chat message from Feishu to the host.
 type InboundMessageParams struct {
-	EventID   string `json:"event_id"`
-	ThreadID  string `json:"thread_id"`
-	MessageID string `json:"message_id,omitempty"`
-	SenderID  string `json:"sender_id"`
-	Text      string `json:"text"`
-	IsGroup   bool   `json:"is_group"`
-	Mentioned bool   `json:"mentioned"`
-	Timestamp string `json:"timestamp,omitempty"`
+	EventID     string              `json:"event_id"`
+	ThreadID    string              `json:"thread_id"`
+	MessageID   string              `json:"message_id,omitempty"`
+	SenderID    string              `json:"sender_id"`
+	Text        string              `json:"text"`
+	Attachments []InboundAttachment `json:"attachments,omitempty"`
+	IsGroup     bool                `json:"is_group"`
+	Mentioned   bool                `json:"mentioned"`
+	Timestamp   string              `json:"timestamp,omitempty"`
 }
 
 // InboundMessageResult carries the host routing decision and optional synchronous reply text.

@@ -54,6 +54,9 @@ func parseFlags(args []string, stderr io.Writer) (Config, error) {
 }
 
 func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "hot-swap-watchdog" {
+		return runHotSwapWatchdogCLI(args[1:], stdout, stderr)
+	}
 	if isControlPlaneSubcommand(args) {
 		return runControlPlaneCLI(args, stdout, stderr)
 	}

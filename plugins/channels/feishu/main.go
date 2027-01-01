@@ -175,15 +175,17 @@ func (p *Plugin) handleConfigure(ctx context.Context, raw json.RawMessage) (any,
 	}
 
 	bridge, err := NewWSBridge(WSBridgeConfig{
-		Domain:    cfg.domain,
-		BaseURL:   cfg.baseURL,
-		AppID:     cfg.appID,
-		AppSecret: cfg.appSecret,
-		ProxyURL:  cfg.proxyURL,
-		OnMessage: p.forwardInboundMessage,
-		OnAction:  p.forwardInboundAction,
-		OnConfirm: p.sendConfirmPrompt,
-		OnStatus:  p.notifyStatus,
+		Domain:        cfg.domain,
+		BaseURL:       cfg.baseURL,
+		AppID:         cfg.appID,
+		AppSecret:     cfg.appSecret,
+		ProxyURL:      cfg.proxyURL,
+		OnMessage:     p.forwardInboundMessage,
+		DownloadImage: p.downloadInboundImage,
+		OnReplyError:  p.replyInboundError,
+		OnAction:      p.forwardInboundAction,
+		OnConfirm:     p.sendConfirmPrompt,
+		OnStatus:      p.notifyStatus,
 	})
 	if err != nil {
 		return p.configureError(err.Error()), nil
@@ -401,6 +403,36 @@ func (p *Plugin) makeImageResolver(ck *CardKitService, surfaceID string, ref *Ex
 		}
 		return imgKey, nil
 	}
+}
+
+func (p *Plugin) downloadInboundImage(
+	ctx context.Context,
+	messageID, imageKey string,
+	maxBytes int64,
+) (InboundAttachment, error) {
+	ck, rpcErr := p.requireCardKit()
+	if rpcErr != nil {
+		return InboundAttachment{}, fmt.Errorf("%s", rpcErr.Message)
+	}
+	data, fileName, mimeType, err := ck.DownloadMessageImage(ctx, messageID, imageKey, maxBytes)
+	if err != nil {
+		return InboundAttachment{}, err
+	}
+	return InboundAttachment{
+		Name:       fileName,
+		MimeType:   mimeType,
+		DataBase64: base64.StdEncoding.EncodeToString(data),
+		ByteLength: int64(len(data)),
+	}, nil
+}
+
+func (p *Plugin) replyInboundError(ctx context.Context, threadID, messageID, text string) error {
+	ck, rpcErr := p.requireCardKit()
+	if rpcErr != nil {
+		return fmt.Errorf("%s", rpcErr.Message)
+	}
+	_, err := ck.SendTextReply(ctx, threadID, "", messageID, text)
+	return err
 }
 
 func (p *Plugin) forwardInboundMessage(ctx context.Context, params InboundMessageParams) error {

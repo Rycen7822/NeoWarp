@@ -598,6 +598,101 @@ func (s *CardKitService) UploadImageCached(
 	return imageKey, false, nil
 }
 
+// DownloadMessageImage downloads an inbound Feishu image resource bounded by maxBytes.
+func (s *CardKitService) DownloadMessageImage(
+	ctx context.Context,
+	messageID, imageKey string,
+	maxBytes int64,
+) ([]byte, string, string, error) {
+	mid := strings.TrimSpace(messageID)
+	key := strings.TrimSpace(imageKey)
+	if mid == "" || key == "" {
+		return nil, "", "", errors.New("message_id and image_key are required")
+	}
+	if maxBytes <= 0 || maxBytes > maxInboundAttachmentBytes {
+		maxBytes = maxInboundAttachmentBytes
+	}
+
+	req := larkim.NewGetMessageResourceReqBuilder().
+		MessageId(mid).
+		FileKey(key).
+		Type("image").
+		Build()
+	resp, err := s.client.Im.V1.MessageResource.Get(ctx, req)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("download feishu image %s: %w", key, err)
+	}
+	if !resp.Success() {
+		return nil, "", "", formatFeishuResourceError(key, resp.Code, resp.Msg)
+	}
+	if resp.File == nil {
+		return nil, "", "", fmt.Errorf("download feishu image %s: empty response body", key)
+	}
+	if closer, ok := resp.File.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.File, maxBytes+1))
+	if err != nil {
+		return nil, "", "", fmt.Errorf("read feishu image %s: %w", key, err)
+	}
+	if len(data) == 0 {
+		return nil, "", "", fmt.Errorf("download feishu image %s: zero-byte image", key)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, "", "", fmt.Errorf("feishu image %s exceeds max size (%d MiB)", key, maxBytes>>20)
+	}
+
+	mimeType := detectInboundImageMIME(data, resp.ApiResp)
+	fileName := strings.TrimSpace(resp.FileName)
+	if fileName == "" {
+		fileName = key + extForImageMIME(mimeType)
+	}
+	return data, fileName, mimeType, nil
+}
+
+func formatFeishuResourceError(imageKey string, code int, msg string) error {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if code == 99991672 || code == 99991663 || code == 99991679 ||
+		strings.Contains(low, "im:resource") || strings.Contains(low, "permission") ||
+		strings.Contains(low, "scope") || strings.Contains(low, "no authority") {
+		return fmt.Errorf(
+			"飞书下载图片失败 (code=%d): 缺少应用权限 im:resource，请在飞书开放平台开通「获取消息中资源文件 (im:resource)」权限后重新发布应用 (%s)",
+			code, strings.TrimSpace(msg),
+		)
+	}
+	return fmt.Errorf("download feishu image %s failed: code=%d msg=%s", imageKey, code, strings.TrimSpace(msg))
+}
+
+func detectInboundImageMIME(data []byte, rawResp *larkcore.ApiResp) string {
+	detected := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]))
+	if strings.HasPrefix(detected, "image/") {
+		return detected
+	}
+	if rawResp != nil && rawResp.Header != nil {
+		hdr := strings.ToLower(strings.TrimSpace(strings.Split(rawResp.Header.Get("Content-Type"), ";")[0]))
+		if strings.HasPrefix(hdr, "image/") {
+			return hdr
+		}
+	}
+	return "image/png"
+}
+
+func extForImageMIME(mimeType string) string {
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "image/bmp":
+		return ".bmp"
+	default:
+		return ".png"
+	}
+}
+
 func (s *CardKitService) withCardSequence(
 	ctx context.Context,
 	ref ExternalRef,

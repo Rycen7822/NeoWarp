@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -16,7 +17,9 @@ import (
 	bothome "github.com/Rycen7822/NeoWarp/core/bots/home"
 	"github.com/Rycen7822/NeoWarp/core/channels"
 	"github.com/Rycen7822/NeoWarp/core/chat"
+	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
+	"github.com/Rycen7822/NeoWarp/core/chat/catalog"
 	chatjournal "github.com/Rycen7822/NeoWarp/core/chat/journal"
 	"github.com/Rycen7822/NeoWarp/core/scheduler/policy"
 	"github.com/Rycen7822/NeoWarp/platform/config"
@@ -1105,5 +1108,122 @@ func TestDaemonFeedReadRoutesToEdgeWithSyncAndLease(t *testing.T) {
 	mu.Unlock()
 	if gotSync < 2 || gotClient != "channel-watch" || gotRemoved != "board-old-1" {
 		t.Fatalf("edge sync/lease state = (sync=%d, client=%q, removed=%q)", gotSync, gotClient, gotRemoved)
+	}
+}
+
+type capturePromptAdapter struct {
+	mu   sync.Mutex
+	reqs []adapters.PromptRequest
+	done chan struct{}
+}
+
+func (a *capturePromptAdapter) Descriptor() rpcv1.AgentDescriptor {
+	return rpcv1.AgentDescriptor{AdapterID: "acp-antigravity", Provider: "agy"}
+}
+
+func (a *capturePromptAdapter) ProbeModels(context.Context, catalog.Scope) (catalog.ProbeResult, error) {
+	return catalog.ProbeResult{}, nil
+}
+
+func (a *capturePromptAdapter) Open(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+	return &capturePromptSession{a: a, cfg: cfg}, nil
+}
+
+type capturePromptSession struct {
+	a   *capturePromptAdapter
+	cfg adapters.SessionConfig
+}
+
+func (s *capturePromptSession) SessionID() string { return "agy-img-test" }
+func (s *capturePromptSession) Send(_ context.Context, req adapters.PromptRequest) error {
+	s.a.mu.Lock()
+	s.a.reqs = append(s.a.reqs, req)
+	s.a.mu.Unlock()
+	s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-img"})
+	s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTextDelta, TurnID: "t-img", Delta: "saw image"})
+	s.cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-img"})
+	select {
+	case s.a.done <- struct{}{}:
+	default:
+	}
+	return nil
+}
+func (s *capturePromptSession) Interrupt(context.Context) error                { return nil }
+func (s *capturePromptSession) SetModel(context.Context, string, string) error { return nil }
+func (s *capturePromptSession) SetPermissionMode(context.Context, adapters.PermissionMode) error {
+	return nil
+}
+func (s *capturePromptSession) Close(context.Context) error { return nil }
+
+func TestDaemonChannelBridgeUploadsInboundImageAttachments(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	adp := &capturePromptAdapter{done: make(chan struct{}, 2)}
+
+	d, err := newDaemonWithOptions(ctx, Config{DataDir: dataDir, Stdio: true}, nil, nil, daemonOptions{
+		EnableLiveAdapters: true,
+		AdapterFactory: func(string) (adapters.Adapter, error) {
+			return adp, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	t.Cleanup(d.Close)
+
+	chatSvc, err := d.ensureChatService(ctx)
+	if err != nil {
+		t.Fatalf("ensureChatService: %v", err)
+	}
+	if _, err := chatSvc.CreateSession(ctx, chat.CreateSessionRequest{
+		ID:           "s-ch-img",
+		WorkspaceDir: t.TempDir(),
+		ProviderKind: "agy",
+		EnvID:        "wsl:Ubuntu-24.04-F",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	pngBytes := []byte{
+		0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+	}
+	bridge := &daemonChannelChatBridge{d: d}
+	if _, err := bridge.SendMessage(ctx, channels.ChatForwardRequest{
+		ChannelID:        "feishu",
+		ExternalThreadID: "oc_img_1",
+		SenderID:         "ou_1",
+		ChatSessionID:    "s-ch-img",
+		Text:             "",
+		Attachments: []channelv1.InboundAttachment{{
+			Name:       "img_v3_0218u.png",
+			MimeType:   "image/png",
+			DataBase64: base64.StdEncoding.EncodeToString(pngBytes),
+			ByteLength: int64(len(pngBytes)),
+		}},
+	}); err != nil {
+		t.Fatalf("bridge.SendMessage: %v", err)
+	}
+
+	select {
+	case <-adp.done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for live adapter to receive image prompt")
+	}
+
+	adp.mu.Lock()
+	reqs := append([]adapters.PromptRequest(nil), adp.reqs...)
+	adp.mu.Unlock()
+	if len(reqs) != 1 || len(reqs[0].Parts) != 1 {
+		t.Fatalf("expected 1 prompt with 1 image part, got %+v", reqs)
+	}
+	part := reqs[0].Parts[0]
+	if part.Type != "image" || part.MIMEType != "image/png" || part.Data != base64.StdEncoding.EncodeToString(pngBytes) {
+		t.Fatalf("unexpected image content part: %+v", part)
+	}
+	if !strings.HasPrefix(part.FilePath, filepath.Join(dataDir, "chat-attachments")) {
+		t.Fatalf("expected attachment staged under chat-attachments, got %q", part.FilePath)
 	}
 }

@@ -1342,3 +1342,43 @@ func TestActiveReplyMetaStorePreservationAndStatusStopCommands(t *testing.T) {
 		t.Fatalf("/stop idle = (%+v, %v)", stop2, err)
 	}
 }
+
+func TestRouterForwardsImageOnlyInboundMessageAndLargeFrameLimit(t *testing.T) {
+	encodedMax := int64(base64.StdEncoding.EncodedLen(int(channelv1.MaxInboundTotalAttachmentBytes)))
+	if encodedMax+1<<20 >= int64(channelv1.MaxChannelRPCFrameBytes) {
+		t.Fatalf("MaxChannelRPCFrameBytes (%d) too small for max base64 attachments (%d)",
+			channelv1.MaxChannelRPCFrameBytes, encodedMax)
+	}
+
+	ctx := context.Background()
+	st := openChannelTestStore(t)
+	chatB := &fakeChatBridge{}
+	router := NewRouter(RouterOptions{
+		Store:     st,
+		Allowlist: NewMemoryAllowlist(map[string][]string{"feishu": {"u-img"}}),
+		Chat:      chatB,
+	})
+	imgB64 := base64.StdEncoding.EncodeToString([]byte("fake-png-bytes"))
+	res, err := router.HandleInboundMessage(ctx, "feishu", channelv1.InboundMessageParams{
+		EventID:  "ev-img-only",
+		ThreadID: "th-img-1",
+		SenderID: "u-img",
+		Text:     "",
+		Attachments: []channelv1.InboundAttachment{{
+			Name:       "img_v3_test.png",
+			MimeType:   "image/png",
+			DataBase64: imgB64,
+			ByteLength: 14,
+		}},
+	})
+	if err != nil || !res.Accepted {
+		t.Fatalf("HandleInboundMessage(image-only) = (%+v, %v)", res, err)
+	}
+	chatB.mu.Lock()
+	forwarded := slices.Clone(chatB.forwarded)
+	chatB.mu.Unlock()
+	if len(forwarded) != 1 || forwarded[0].Text != "" || len(forwarded[0].Attachments) != 1 ||
+		forwarded[0].Attachments[0].Name != "img_v3_test.png" {
+		t.Fatalf("forwarded chat request mismatch: %+v", forwarded)
+	}
+}

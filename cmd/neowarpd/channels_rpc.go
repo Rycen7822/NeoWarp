@@ -699,10 +699,37 @@ func (b *daemonChannelChatBridge) SendMessage(
 		workspaceID = snap.Session.WorkspaceID
 	}
 
+	var uploadedRefs []rpcv1.ChatAttachmentRef
+	if len(req.Attachments) > 0 {
+		uploadedRefs = make([]rpcv1.ChatAttachmentRef, 0, len(req.Attachments))
+		for idx, att := range req.Attachments {
+			if strings.TrimSpace(att.DataBase64) == "" {
+				continue
+			}
+			name := strings.TrimSpace(att.Name)
+			if name == "" {
+				name = fmt.Sprintf("channel-attachment-%d.bin", idx+1)
+			}
+			upRes, uerr := svc.UploadAttachment(ctx, rpcv1.ChatAttachmentUploadParams{
+				Name:       name,
+				DataBase64: att.DataBase64,
+			})
+			if uerr != nil {
+				return channels.ChatForwardResult{}, fmt.Errorf("upload attachment %q: %w", name, uerr)
+			}
+			ref := upRes.Attachment
+			if strings.TrimSpace(ref.MimeType) == "" && strings.TrimSpace(att.MimeType) != "" {
+				ref.MimeType = strings.TrimSpace(att.MimeType)
+			}
+			uploadedRefs = append(uploadedRefs, ref)
+		}
+	}
+
 	sendReq := chat.SendRequest{
-		SessionID: sessionID,
-		Text:      req.Text,
-		Mode:      delivery.ModeQueue,
+		SessionID:   sessionID,
+		Text:        req.Text,
+		Attachments: uploadedRefs,
+		Mode:        delivery.ModeQueue,
 	}
 	if botID != "" {
 		if botSvc, berr := b.d.ensureBotsService(ctx); berr == nil {

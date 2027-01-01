@@ -33,6 +33,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/platform/redact"
 	"github.com/Rycen7822/NeoWarp/platform/store"
 	"github.com/Rycen7822/NeoWarp/platform/store/migrations"
+	"github.com/Rycen7822/NeoWarp/platform/sxs"
 	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
@@ -2287,4 +2288,252 @@ func TestSQLiteInspectAndQueryRORPC(t *testing.T) {
 	}, &queryRes); err == nil {
 		t.Fatal("expected sqlite.query_ro write query to fail")
 	}
+}
+
+type fakeWatchdogProc struct {
+	pid    int
+	alive  bool
+	killed bool
+}
+
+func (p *fakeWatchdogProc) PID() int    { return p.pid }
+func (p *fakeWatchdogProc) Alive() bool { return p.alive }
+func (p *fakeWatchdogProc) Kill() error { p.killed = true; p.alive = false; return nil }
+
+func TestHotSwapWatchdogSuccessRollbackAndPreflight(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success_waits_idle_swaps_plugin_and_verifies_feishu", func(t *testing.T) {
+		dir := t.TempDir()
+		srcPlugin := filepath.Join(dir, "feishu-new.exe")
+		targetPlugin := filepath.Join(dir, "plugins", "feishu.exe")
+		newDaemon := filepath.Join(dir, "versions", "v2", "neowarpd.exe")
+		statusPath := filepath.Join(dir, "watchdog.json")
+		if err := os.MkdirAll(filepath.Dir(targetPlugin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(newDaemon), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(srcPlugin, []byte("NEW-FEISHU-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(targetPlugin, []byte("OLD-FEISHU-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(newDaemon, []byte("NEW-DAEMON-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		newDaemonHash, _ := sxs.FileSHA256(newDaemon)
+
+		now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+		curVer := "v1"
+		liveHash := "old-hash"
+		busyTicks := 2
+		feishuState := "connected"
+		var drained bool
+		var spawnedExe string
+
+		ops := watchdogOps{
+			now: func() time.Time { return now },
+			sleep: func(_ context.Context, d time.Duration) error {
+				now = now.Add(d)
+				return nil
+			},
+			checkDaemonBin: func(context.Context, string, string) error { return nil },
+			checkPluginBin: func(context.Context, string) error { return nil },
+			queryStatus: func(context.Context) (rpcv1.DaemonStatusResult, error) {
+				turns := 0
+				if !drained && busyTicks > 0 {
+					turns = 1
+					busyTicks--
+				}
+				return rpcv1.DaemonStatusResult{
+					BinaryHash:      liveHash,
+					ActiveChatTurns: turns,
+				}, nil
+			},
+			listChannels: func(context.Context) ([]rpcv1.ChannelSummary, error) {
+				return []rpcv1.ChannelSummary{{ID: "feishu", State: feishuState}}, nil
+			},
+			drainDaemon: func(context.Context, bool) (rpcv1.DaemonDrainResult, error) {
+				drained = true
+				feishuState = "disconnected"
+				return rpcv1.DaemonDrainResult{DrainedCleanly: true}, nil
+			},
+			spawnDaemon: func(_ context.Context, exe string) (watchdogSpawnedProc, error) {
+				spawnedExe = exe
+				liveHash = newDaemonHash
+				feishuState = "connected"
+				return &fakeWatchdogProc{pid: 2222, alive: true}, nil
+			},
+			switchSXSVersion: func(_ string, ver string) error {
+				curVer = ver
+				return nil
+			},
+			readCurrentSXS: func(string) (sxs.CurrentPointer, error) {
+				return sxs.CurrentPointer{Version: curVer}, nil
+			},
+			fileSHA256:        sxs.FileSHA256,
+			swapFileWithPrev:  swapRunningBinaryWithBackup,
+			restoreBackupFile: restoreRunningBinaryFromBackup,
+		}
+
+		plan := HotSwapWatchdogPlan{
+			AppRoot:         dir,
+			DataDir:         dir,
+			NewVersion:      "v2",
+			NewDaemonExe:    newDaemon,
+			NewDaemonSHA256: newDaemonHash,
+			PluginSwaps: []WatchdogPluginSwap{{
+				ChannelID: "feishu",
+				SourceExe: srcPlugin,
+				TargetExe: targetPlugin,
+			}},
+			RequireChannels:   []string{"feishu"},
+			InitialDelayMs:    100,
+			IdleWaitTimeoutMs: 5000,
+			HealthTimeoutMs:   5000,
+			StabilityDwellMs:  200,
+			PollIntervalMs:    50,
+			StatusPath:        statusPath,
+		}
+
+		st, err := runHotSwapWatchdog(ctx, plan, ops)
+		if err != nil {
+			t.Fatalf("runHotSwapWatchdog: %v (status=%+v)", err, st)
+		}
+		if st.Phase != "succeeded" || st.RolledBack || curVer != "v2" || spawnedExe != newDaemon ||
+			st.ChannelStates["feishu"] != "connected" || st.ObservedDaemonHash != newDaemonHash {
+			t.Fatalf("unexpected success state: st=%+v curVer=%q spawned=%q", st, curVer, spawnedExe)
+		}
+		gotPlugin, _ := os.ReadFile(targetPlugin)
+		if string(gotPlugin) != "NEW-FEISHU-BIN" {
+			t.Fatalf("installed plugin bytes = %q, want NEW-FEISHU-BIN", string(gotPlugin))
+		}
+		rawStatus, err := os.ReadFile(statusPath)
+		if err != nil || !strings.Contains(string(rawStatus), `"phase": "succeeded"`) {
+			t.Fatalf("persisted watchdog status mismatch: err=%v body=%s", err, string(rawStatus))
+		}
+	})
+
+	t.Run("rolls_back_when_feishu_fails_to_connect", func(t *testing.T) {
+		dir := t.TempDir()
+		srcPlugin := filepath.Join(dir, "feishu-bad.exe")
+		targetPlugin := filepath.Join(dir, "plugins", "feishu.exe")
+		newDaemon := filepath.Join(dir, "versions", "v2", "neowarpd.exe")
+		statusPath := filepath.Join(dir, "watchdog-rb.json")
+		_ = os.MkdirAll(filepath.Dir(targetPlugin), 0o755)
+		_ = os.MkdirAll(filepath.Dir(newDaemon), 0o755)
+		_ = os.WriteFile(srcPlugin, []byte("BAD-FEISHU-BIN"), 0o755)
+		_ = os.WriteFile(targetPlugin, []byte("GOOD-OLD-FEISHU"), 0o755)
+		_ = os.WriteFile(newDaemon, []byte("NEW-DAEMON-BIN"), 0o755)
+		newDaemonHash, _ := sxs.FileSHA256(newDaemon)
+
+		now := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+		curVer := "v1"
+		liveHash := "old-hash-v1"
+		feishuState := "connected"
+		var newProc *fakeWatchdogProc
+		var spawnedExes []string
+
+		ops := watchdogOps{
+			now: func() time.Time { return now },
+			sleep: func(_ context.Context, d time.Duration) error {
+				now = now.Add(d)
+				return nil
+			},
+			checkDaemonBin: func(context.Context, string, string) error { return nil },
+			checkPluginBin: func(context.Context, string) error { return nil },
+			queryStatus: func(context.Context) (rpcv1.DaemonStatusResult, error) {
+				return rpcv1.DaemonStatusResult{BinaryHash: liveHash}, nil
+			},
+			listChannels: func(context.Context) ([]rpcv1.ChannelSummary, error) {
+				return []rpcv1.ChannelSummary{{ID: "feishu", State: feishuState}}, nil
+			},
+			drainDaemon: func(context.Context, bool) (rpcv1.DaemonDrainResult, error) {
+				return rpcv1.DaemonDrainResult{DrainedCleanly: true}, nil
+			},
+			spawnDaemon: func(_ context.Context, exe string) (watchdogSpawnedProc, error) {
+				spawnedExes = append(spawnedExes, exe)
+				if exe == newDaemon {
+					liveHash = newDaemonHash
+					feishuState = "error"
+					newProc = &fakeWatchdogProc{pid: 3333, alive: true}
+					return newProc, nil
+				}
+				liveHash = "old-hash-v1"
+				feishuState = "connected"
+				return &fakeWatchdogProc{pid: 4444, alive: true}, nil
+			},
+			switchSXSVersion: func(_ string, ver string) error {
+				curVer = ver
+				return nil
+			},
+			readCurrentSXS: func(string) (sxs.CurrentPointer, error) {
+				return sxs.CurrentPointer{Version: curVer}, nil
+			},
+			fileSHA256:        sxs.FileSHA256,
+			swapFileWithPrev:  swapRunningBinaryWithBackup,
+			restoreBackupFile: restoreRunningBinaryFromBackup,
+		}
+
+		plan := HotSwapWatchdogPlan{
+			AppRoot:         dir,
+			DataDir:         dir,
+			NewVersion:      "v2",
+			NewDaemonExe:    newDaemon,
+			NewDaemonSHA256: newDaemonHash,
+			PluginSwaps: []WatchdogPluginSwap{{
+				ChannelID: "feishu",
+				SourceExe: srcPlugin,
+				TargetExe: targetPlugin,
+			}},
+			RequireChannels:  []string{"feishu"},
+			HealthTimeoutMs:  200,
+			StabilityDwellMs: 50,
+			PollIntervalMs:   50,
+			StatusPath:       statusPath,
+		}
+
+		st, err := runHotSwapWatchdog(ctx, plan, ops)
+		if err == nil {
+			t.Fatal("expected error when feishu failed to connect")
+		}
+		if st.Phase != "rolled_back" || !st.RolledBack || !st.RollbackOK || curVer != "v1" ||
+			st.ChannelStates["feishu"] != "connected" || newProc == nil || !newProc.killed {
+			t.Fatalf("unexpected rollback state: st=%+v curVer=%q spawned=%v newProc=%+v", st, curVer, spawnedExes, newProc)
+		}
+		gotPlugin, _ := os.ReadFile(targetPlugin)
+		if string(gotPlugin) != "GOOD-OLD-FEISHU" {
+			t.Fatalf("rolled back plugin bytes = %q, want GOOD-OLD-FEISHU", string(gotPlugin))
+		}
+	})
+
+	t.Run("preflight_rejects_bad_binary_without_mutating_live", func(t *testing.T) {
+		dir := t.TempDir()
+		newDaemon := filepath.Join(dir, "neowarpd.exe")
+		_ = os.WriteFile(newDaemon, []byte("BAD"), 0o755)
+		swapped := false
+		ops := watchdogOps{
+			now: time.Now,
+			checkDaemonBin: func(context.Context, string, string) error {
+				return errors.New("daemon -check failed")
+			},
+			fileSHA256: sxs.FileSHA256,
+			switchSXSVersion: func(string, string) error {
+				swapped = true
+				return nil
+			},
+		}
+		st, err := runHotSwapWatchdog(ctx, HotSwapWatchdogPlan{
+			AppRoot:      dir,
+			NewVersion:   "v2",
+			NewDaemonExe: newDaemon,
+			StatusPath:   filepath.Join(dir, "pf.json"),
+		}, ops)
+		if err == nil || st.Phase != "failed" || swapped {
+			t.Fatalf("preflight must fail cleanly without touching live: err=%v st=%+v swapped=%v", err, st, swapped)
+		}
+	})
 }

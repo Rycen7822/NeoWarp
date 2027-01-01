@@ -187,6 +187,7 @@ type ChatForwardRequest struct {
 	ChatSessionID    string
 	BotID            string
 	Text             string
+	Attachments      []channelv1.InboundAttachment
 }
 
 // ChatForwardResult returns the bound chat session ID and optional immediate reply text.
@@ -367,8 +368,11 @@ func (r *Router) HandleInboundMessage(
 	if isBind {
 		return r.handleBind(ctx, cid, params, code)
 	}
-	if strings.HasPrefix(text, "/") {
+	if text != "" && strings.HasPrefix(text, "/") {
 		return r.handleCommand(ctx, cid, params, text)
+	}
+	if text == "" && len(params.Attachments) == 0 {
+		return channelv1.InboundMessageResult{Accepted: false}, nil
 	}
 	return r.forwardChat(ctx, cid, params, text)
 }
@@ -1031,6 +1035,7 @@ func (r *Router) forwardChat(
 		ChatSessionID:    sessionID,
 		BotID:            resolvedBotID,
 		Text:             text,
+		Attachments:      params.Attachments,
 	})
 	if err != nil {
 		return channelv1.InboundMessageResult{
