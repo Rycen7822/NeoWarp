@@ -1984,19 +1984,22 @@ func TestMotionStructuralEnterChevronAndSwapRules(t *testing.T) {
 
 	active := ui.NewSignal(0)
 	byPointer := ui.NewSignal(false)
+	boxW := ui.NewSignal[float32](200)
 	type testSlideKey struct{}
 	tt := ui.NewTester(func() {
-		ui.Column().Style(s.Size(200, 120)).Children(func() {
+		ui.Column().Style(s.Width(260), s.Height(120)).Children(func() {
 			for i := 0; i < 2; i++ {
 				idx := i
-				ui.Box().Style(s.Size(200, 32)).Children(func() {
+				ui.Box().Style(s.Dynamic(func() s.Attr {
+					return s.Size(boxW.Get(), 32)
+				})).Children(func() {
 					ui.Show(func() bool { return active.Get() == idx }, func() {
-						ui.Box().Style(s.Size(200, 32), SlideMotionIf(testSlideKey{}, byPointer.Get()))
+						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), SlideMotionIf(testSlideKey{}, byPointer.Get()))
 					})
 				})
 			}
 		})
-	}, 200, 120)
+	}, 260, 120)
 	defer tt.Close()
 
 	tt.Frame()
@@ -2017,6 +2020,11 @@ func TestMotionStructuralEnterChevronAndSwapRules(t *testing.T) {
 	tt.Advance(220 * time.Millisecond)
 	if tt.Animating() {
 		t.Fatal("expected SlideMotionIf(true) to settle cleanly")
+	}
+	boxW.Set(240)
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("expected settled SlideMotionIf(true) indicator to track parent resize without lag animation")
 	}
 
 	busy := ui.NewSignal(false)

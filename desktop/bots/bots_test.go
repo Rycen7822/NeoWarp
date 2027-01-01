@@ -15,6 +15,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/desktop/theme"
 	"github.com/Rycen7822/NeoWarp/platform/config"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -946,6 +947,44 @@ func TestBotsSidebarChevronAndTreeCollapseAnimateCleanly(t *testing.T) {
 	if tt.Animating() {
 		t.Fatal("expected bots sidebar collapse animation to settle")
 	}
+
+	mod.State.CollapsedBots.Toggle("b-1")
+	tt.Frame()
+	tt.Advance(260 * time.Millisecond)
+	mod.State.MarkPointerNav("chat:bot-b-1-main")
+	activeChat := ui.NewSignal("bot-b-1-main")
+	upperExpanded := ui.NewSignal(true)
+	ttShift := ui.NewTester(func() {
+		ui.Column().Style(s.Width(280), s.Height(500)).Children(func() {
+			ui.Dynamic(func() {
+				topH := float32(20)
+				if upperExpanded.Get() {
+					topH = 100
+				}
+				ui.Untrack(func() struct{} {
+					ui.Box().Style(s.Width(s.Fill), s.Height(topH), s.NoShrink(true))
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						SidebarView(SidebarProps{
+							Tokens:        testBotsTokens(),
+							Module:        mod,
+							ActiveChatKey: activeChat.Get,
+						})
+					})
+					return struct{}{}
+				})
+			})
+		})
+	}, 280, 500)
+	defer ttShift.Close()
+	ttShift.Frame()
+	ttShift.Advance(260 * time.Millisecond)
+
+	upperExpanded.Set(false)
+	ttShift.Frame()
+	if ttShift.Animating() {
+		t.Fatal("shifting bots sidebar layout must not replay detached pointer-nav highlight glide")
+	}
+	assertBotsReactiveClean(t, ttShift)
 	assertBotsReactiveClean(t, tt)
 }
 

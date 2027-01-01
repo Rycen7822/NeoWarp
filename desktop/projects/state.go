@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	coreprojects "github.com/Rycen7822/NeoWarp/core/projects"
@@ -133,7 +134,6 @@ type State struct {
 	ActiveProjectID     *ui.Signal[string]
 	ActiveWorkspaceID   *ui.Signal[string]
 	ActiveChatSessionID *ui.Signal[string]
-	NavByPointer        *ui.Signal[bool]
 	ActivityOpen        *ui.Signal[bool]
 	SectionCollapsed    *ui.Signal[bool]
 	ShowHidden          *ui.Signal[bool]
@@ -159,6 +159,9 @@ type State struct {
 	RenameChatError        *ui.Signal[string]
 	returnDialog           *ui.Signal[string]
 
+	pointerNavMu     sync.Mutex
+	pointerNavTarget string
+
 	Now func() time.Time
 }
 
@@ -171,7 +174,6 @@ func NewState() *State {
 		ActiveProjectID:        ui.NewSignal(""),
 		ActiveWorkspaceID:      ui.NewSignal(""),
 		ActiveChatSessionID:    ui.NewSignal(""),
-		NavByPointer:           ui.NewSignal(false),
 		ActivityOpen:           ui.NewSignal(false),
 		SectionCollapsed:       ui.NewSignal(false),
 		ShowHidden:             ui.NewSignal(false),
@@ -233,9 +235,7 @@ func (st *State) ClearActiveSelection() {
 	if st == nil {
 		return
 	}
-	if st.NavByPointer != nil && st.NavByPointer.Peek() {
-		st.NavByPointer.Set(false)
-	}
+	st.setPointerNavTarget("")
 	if st.ActiveProjectID != nil && st.ActiveProjectID.Peek() != "" {
 		st.ActiveProjectID.Set("")
 	}
@@ -300,8 +300,8 @@ func (st *State) pruneActiveSelection(snap rpcv1.CatalogSnapshot) {
 			pruned = true
 		}
 	}
-	if pruned && st.NavByPointer != nil && st.NavByPointer.Peek() {
-		st.NavByPointer.Set(false)
+	if pruned {
+		st.setPointerNavTarget("")
 	}
 }
 
@@ -392,13 +392,51 @@ func (st *State) SetActiveChatSession(sessionID string) {
 	st.ActiveChatSessionID.Set(sessionID)
 }
 
-// SelectByPointer activates a workspace/chat from a pointer click so the active highlight glides.
+func pointerNavKey(workspaceID, sessionID string) string {
+	return workspaceID + "\x00" + sessionID
+}
+
+func (st *State) setPointerNavTarget(target string) {
+	st.pointerNavMu.Lock()
+	st.pointerNavTarget = target
+	st.pointerNavMu.Unlock()
+}
+
+// ConsumePointerNav reports and clears a pending pointer-driven slide for (workspaceID, sessionID).
+func (st *State) ConsumePointerNav(workspaceID, sessionID string) bool {
+	if st == nil {
+		return false
+	}
+	want := pointerNavKey(workspaceID, sessionID)
+	st.pointerNavMu.Lock()
+	ok := st.pointerNavTarget != "" && st.pointerNavTarget == want
+	if ok {
+		st.pointerNavTarget = ""
+	}
+	st.pointerNavMu.Unlock()
+	return ok
+}
+
+// SelectByPointer activates a workspace/chat from a pointer click so the active highlight glides once.
 func (st *State) SelectByPointer(workspaceID, sessionID string) {
 	if st == nil {
 		return
 	}
-	if st.NavByPointer != nil {
-		st.NavByPointer.Set(true)
+	curWS := ""
+	if st.ActiveWorkspaceID != nil {
+		curWS = st.ActiveWorkspaceID.Peek()
+	}
+	curChat := ""
+	if st.ActiveChatSessionID != nil {
+		curChat = st.ActiveChatSessionID.Peek()
+	}
+	effectiveWS := workspaceID
+	if effectiveWS == "" {
+		effectiveWS = curWS
+	}
+	changed := (workspaceID != "" && curWS != workspaceID) || curChat != sessionID
+	if changed {
+		st.setPointerNavTarget(pointerNavKey(effectiveWS, sessionID))
 	}
 	if workspaceID != "" {
 		st.SetActiveWorkspace(workspaceID)
@@ -413,8 +451,8 @@ func (st *State) SyncActiveBinding(workspaceID, sessionID string) {
 	}
 	changed := (workspaceID != "" && st.ActiveWorkspaceID != nil && st.ActiveWorkspaceID.Peek() != workspaceID) ||
 		(st.ActiveChatSessionID != nil && st.ActiveChatSessionID.Peek() != sessionID)
-	if changed && st.NavByPointer != nil {
-		st.NavByPointer.Set(false)
+	if changed {
+		st.setPointerNavTarget("")
 	}
 	if workspaceID != "" {
 		st.SetActiveWorkspace(workspaceID)

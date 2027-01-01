@@ -247,7 +247,9 @@ func renderBotTreeSection(
 	}
 
 	selectBot := func() {
-		mod.State.MarkPointerNav("bot:" + bot.ID)
+		if !ui.Untrack(isRowActive) {
+			mod.State.MarkPointerNav("bot:" + bot.ID)
+		}
 		if mod.State.SelectedBotID.Peek() != bot.ID {
 			mod.State.SettingsOpen.Set(false)
 			mod.State.SettingsPage.Set("root")
@@ -258,7 +260,9 @@ func renderBotTreeSection(
 		mod.actions().SelectBot(bot.ID)
 	}
 	openBotHome := func() {
-		mod.State.MarkPointerNav("bot:" + bot.ID)
+		if !ui.Untrack(isRowActive) {
+			mod.State.MarkPointerNav("bot:" + bot.ID)
+		}
 		mod.State.SelectedBotID.Set(bot.ID)
 		mod.State.ChiefOfStaffOpen.Set(false)
 		mod.State.SettingsOpen.Set(false)
@@ -338,7 +342,7 @@ func renderBotTreeSection(
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(botSidebarActiveWash(p)),
-					kit.BotsActiveSlideIf(mod.State.IsPointerNav("bot:"+botID)),
+					kit.BotsActiveSlideIf(mod.State.ConsumePointerNav("bot:"+botID)),
 				)
 			})
 			toggleBtn := ui.Row().
@@ -520,7 +524,9 @@ func renderBotTreeSection(
 						}
 						chatDisplay := FormatBotSessionTitle(t, chatNode.Title)
 						openChat := func() {
-							mod.State.MarkPointerNav("chat:" + chatKey)
+							if activeChatKey != chatKey {
+								mod.State.MarkPointerNav("chat:" + chatKey)
+							}
 							mod.actions().OpenChat(bot.ID, chatNode.ID)
 						}
 						buildChatMenu := func(m *ui.Menu) {
@@ -543,10 +549,11 @@ func renderBotTreeSection(
 								})
 							})
 						}
+						chatActive := activeChatKey != "" && activeChatKey == chatKey
 						renderBotBranchRow(
 							t, mod, bot.ID, "Chat "+chatNode.Title, "", chatDisplay,
-							activeChatKey != "" && activeChatKey == chatKey,
-							mod.State.IsPointerNav("chat:"+chatKey),
+							chatActive,
+							chatActive && mod.State.ConsumePointerNav("chat:"+chatKey),
 							chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
 							openChat,
 							buildChatMenu,
@@ -557,17 +564,20 @@ func renderBotTreeSection(
 						groupNode := grp
 						groupKey := "bot-" + bot.ID + "-group-" + strings.TrimSpace(groupNode.ID)
 						openGrp := func() {
-							mod.State.MarkPointerNav("chat:" + groupKey)
+							if activeChatKey != groupKey {
+								mod.State.MarkPointerNav("chat:" + groupKey)
+							}
 							mod.actions().OpenGroup(bot.ID, groupNode.ID)
 						}
 						buildGroupMenu := func(m *ui.Menu) {
 							kit.MenuMotion(m)
 							m.Item(t.T(i18n.KeyBotsOpenSession)).OnClick(openGrp)
 						}
+						groupActive := activeChatKey != "" && activeChatKey == groupKey
 						renderBotBranchRow(
 							t, mod, bot.ID, "Group "+groupNode.Name, t.T(i18n.KeyBotsGroup), groupNode.Name,
-							activeChatKey != "" && activeChatKey == groupKey,
-							mod.State.IsPointerNav("chat:"+groupKey),
+							groupActive,
+							groupActive && mod.State.ConsumePointerNav("chat:"+groupKey),
 							groupNode.NeedsYou, 0, groupNode.Workers,
 							openGrp,
 							buildGroupMenu,

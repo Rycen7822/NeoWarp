@@ -1084,6 +1084,19 @@ func (s *State) IsPointerNav(target string) bool {
 	return ok
 }
 
+func (s *State) ConsumePointerNav(target string) bool {
+	if s == nil || target == "" {
+		return false
+	}
+	s.wizardMu.Lock()
+	ok := s.pointerNavTarget == target
+	if ok {
+		s.pointerNavTarget = ""
+	}
+	s.wizardMu.Unlock()
+	return ok
+}
+
 func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 	s.wizardMu.Lock()
 	defer s.wizardMu.Unlock()

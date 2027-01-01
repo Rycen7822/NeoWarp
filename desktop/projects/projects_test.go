@@ -727,9 +727,22 @@ func TestProjectActiveIndicatorSnapsOnKeyboardSyncAndGlidesOnPointer(t *testing.
 		},
 	})
 	st.SelectByPointer("ws-1", "")
+	upperExpanded := ui.NewSignal(true)
 	tt := ui.NewTester(func() {
-		ui.Box().Style(s.Width(320), s.Height(600)).Children(func() {
-			Panel(Props{Tokens: testTokens(), State: st})
+		ui.Column().Style(s.Width(320), s.Height(600)).Children(func() {
+			ui.Dynamic(func() {
+				topH := float32(36)
+				if upperExpanded.Get() {
+					topH = 120
+				}
+				ui.Untrack(func() struct{} {
+					ui.Box().Style(s.Width(s.Fill), s.Height(topH), s.NoShrink(true))
+					ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						Panel(Props{Tokens: testTokens(), State: st})
+					})
+					return struct{}{}
+				})
+			})
 		})
 	}, 320, 600)
 	defer tt.Close()
@@ -752,6 +765,22 @@ func TestProjectActiveIndicatorSnapsOnKeyboardSyncAndGlidesOnPointer(t *testing.
 	tt.Advance(240 * time.Millisecond)
 	if tt.Animating() {
 		t.Fatal("expected sidebar active indicator glide to settle")
+	}
+
+	upperExpanded.Set(false)
+	tt.Frame()
+	if tt.Animating() {
+		t.Fatal("collapsing an upper sidebar section must not detach or glide the active project indicator")
+	}
+
+	st.SelectByPointer("ws-1", "")
+	tt.Frame()
+	if !tt.Animating() {
+		t.Fatal("expected subsequent pointer click after section collapse to glide from updated row position")
+	}
+	tt.Advance(240 * time.Millisecond)
+	if tt.Animating() {
+		t.Fatal("expected subsequent pointer glide to settle cleanly")
 	}
 	assertReactiveClean(t, tt)
 }

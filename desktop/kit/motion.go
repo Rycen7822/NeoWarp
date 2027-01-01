@@ -552,8 +552,6 @@ func cachedMatchedSlide(key any, pose, instant bool) s.Attr {
 	attr := ui.Animate(&ui.Transition{
 		Colors:    true,
 		Pose:      pose,
-		Position:  true,
-		Size:      true,
 		Match:     key,
 		Animation: ui.Animation{Duration: dur, Ease: EaseInOut},
 	})

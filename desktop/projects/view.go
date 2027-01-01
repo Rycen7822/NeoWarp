@@ -912,7 +912,7 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(sidebarActiveWash(p)),
-					kit.ProjectsActiveSlideIf(state.NavByPointer != nil && state.NavByPointer.Peek()),
+					kit.ProjectsActiveSlideIf(state.ConsumePointerNav(row.WorkspaceID, "")),
 				)
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -1142,7 +1142,7 @@ func renderAgentRow(t kit.Tokens, state *State, row Row, props Props) {
 							s.Insets(0),
 							s.Radius(kit.RadiusSM),
 							s.Background(sidebarActiveWash(p)),
-							kit.ProjectsActiveSlideIf(state.NavByPointer != nil && state.NavByPointer.Peek()),
+							kit.ProjectsActiveSlideIf(state.ConsumePointerNav(row.WorkspaceID, row.SessionID)),
 						)
 					})
 					renderAgentStatusGlyph(t, row, props.WindowPaused)
