@@ -387,22 +387,20 @@ func (sh *Shell) renderFactoryPane(tokens kit.Tokens) {
 }
 
 func (sh *Shell) renderFactoryOverlays(tokens kit.Tokens) {
-	ui.Dynamic(func() {
-		visible := sh.factoryVisibleTracked()
+	ui.Show(func() bool {
+		if !sh.factoryVisibleTracked() {
+			return false
+		}
 		paneMounted := sh.mode != nil && sh.mode.Get() == ModeSplit &&
 			sh.inspector != nil && sh.inspector.Get() == PaneFactory &&
 			!sh.settingsState.IsVisible()
-		ui.Untrack(func() struct{} {
-			if !visible || paneMounted {
-				return struct{}{}
-			}
-			st := sh.existingFactoryState()
-			if st == nil {
-				return struct{}{}
-			}
-			factoryui.RenderOverlays(tokens, st, sh.factoryActions())
-			return struct{}{}
-		})
+		return !paneMounted
+	}, func() {
+		st := sh.ensureFactoryState()
+		if st == nil {
+			return
+		}
+		factoryui.RenderOverlays(tokens, st, sh.factoryActions())
 	})
 }
 

@@ -9662,6 +9662,101 @@ func TestFactoryShellHiddenBasicModeCleanAndConditionalVisibility(t *testing.T) 
 	}
 }
 
+func TestFactoryShellSidebarEmptyCTARegisterModalOpens(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		leftSidebarOpen bool
+	}{
+		{name: "sidebar_closed_on_start", leftSidebarOpen: false},
+		{name: "sidebar_open_on_start", leftSidebarOpen: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			cfgStore, err := config.NewFileStore(dataDir)
+			if err != nil {
+				t.Fatalf("NewFileStore: %v", err)
+			}
+			cfg := config.DefaultSettings()
+			cfg.Locale = "zh-CN"
+			cfg.FactoryPlugin.Enabled = true
+			if err := cfgStore.Save(context.Background(), cfg); err != nil {
+				t.Fatalf("save settings: %v", err)
+			}
+
+			leftOpen := tc.leftSidebarOpen
+			sh, err := NewShell(ShellConfig{
+				DataDir:         dataDir,
+				ConfigStore:     cfgStore,
+				TerminalDir:     t.TempDir(),
+				LeftSidebarOpen: &leftOpen,
+				ConnFactory:     pipeConnFactory,
+				InitialMode:     ModeTerminal,
+			})
+			if err != nil {
+				t.Fatalf("NewShell: %v", err)
+			}
+			defer func() { _ = sh.Close() }()
+
+			tt := ui.NewTester(sh.View, 1280, 760)
+			defer tt.Close()
+			tt.Frame()
+
+			if !tc.leftSidebarOpen {
+				sh.wb.leftSidebar.SetOpen(true)
+				tt.Frame()
+			}
+
+			ctaLabel := sh.T(i18n.KeyFactorySidebarEmptyAction)
+			if err := tt.Click(ctaLabel); err != nil {
+				t.Fatalf("click %q: %v (texts=%v)", ctaLabel, err, tt.Texts())
+			}
+			tt.Frame()
+
+			st := sh.existingFactoryState()
+			if st == nil || st.RegisterModal.Peek() == nil {
+				t.Fatalf("expected RegisterModal state non-nil after clicking %q", ctaLabel)
+			}
+			dialogField := sh.T(i18n.KeyFactoryFieldRootDir)
+			if !tt.HasText(dialogField) {
+				t.Fatalf("expected setup dialog field %q visible after clicking %q, texts=%v", dialogField, ctaLabel, tt.Texts())
+			}
+
+			if err := tt.Click(sh.T(i18n.KeyFactoryAdvancedOptions)); err != nil {
+				t.Fatalf("click advanced options: %v", err)
+			}
+			tt.Frame()
+			prefixField := sh.T(i18n.KeyFactoryFieldIssuePrefix)
+			if !tt.HasText(prefixField) {
+				t.Fatalf("expected advanced field %q visible after expanding, texts=%v", prefixField, tt.Texts())
+			}
+
+			sh.SyncFactoryOnline(true)
+			tt.Frame()
+			if !tt.HasText(dialogField) || !tt.HasText(prefixField) {
+				t.Fatalf("expected setup dialog state to survive SyncFactoryOnline(true), texts=%v", tt.Texts())
+			}
+
+			if err := tt.Click(sh.T(i18n.KeyCommonCancel)); err != nil {
+				t.Fatalf("click cancel: %v", err)
+			}
+			tt.Frame()
+			if st.RegisterModal.Peek() != nil {
+				t.Fatal("expected RegisterModal cleared after cancel")
+			}
+
+			sh.wb.factoriesCollapsed.Set(true)
+			tt.Frame()
+			if err := tt.Click(sh.T(i18n.KeyFactoryRegister)); err != nil {
+				t.Fatalf("click collapsed factory register button: %v", err)
+			}
+			tt.Frame()
+			if st.RegisterModal.Peek() == nil || !tt.HasText(dialogField) {
+				t.Fatalf("expected setup dialog visible from collapsed bar register button, texts=%v", tt.Texts())
+			}
+		})
+	}
+}
+
 func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 	ctx := context.Background()
 	wsDir := t.TempDir()
