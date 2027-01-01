@@ -17,8 +17,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/plugins/factory/model"
+	"github.com/Rycen7822/NeoWarp/plugins/factory/store/migrations"
 )
 
 func openTestStore(t *testing.T, modify func(*OpenOptions)) *Store {
@@ -1131,5 +1133,68 @@ func TestShrinkMemoryAndDesktopCacheLimits(t *testing.T) {
 	}
 	if err := s.ShrinkMemory(ctx); !errors.Is(err, ErrClosed) {
 		t.Fatalf("ShrinkMemory after Close = %v, want ErrClosed", err)
+	}
+}
+
+func TestLegacyFactoriesRootDirMigrationAndTailLast(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "control.db")
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy sqlite: %v", err)
+	}
+	legacyDDL := strings.Replace(migrations.SchemaSQL(), "    root_dir TEXT NOT NULL DEFAULT '',\n", "", 1)
+	if _, err := rawDB.ExecContext(ctx, legacyDDL); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("apply legacy schema: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, "PRAGMA user_version = 1;"); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("set legacy user_version: %v", err)
+	}
+	_ = rawDB.Close()
+
+	st, err := Open(ctx, OpenOptions{DataDir: dataDir, DBPath: dbPath})
+	if err != nil {
+		t.Fatalf("Open legacy control.db: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if err := st.InWriteTx(ctx, func(wctx context.Context, tx *WriteTx) error {
+		_, err := tx.ExecContext(
+			wctx,
+			`INSERT INTO factories (id, name, root_dir, issue_prefix, created_at_ms, updated_at_ms)
+			 VALUES ('fac-legacy', 'Legacy', '/repo/legacy', 'LEG', 1, 1)`,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("insert with migrated root_dir column: %v", err)
+	}
+	var gotRoot string
+	if err := st.InReadTx(ctx, func(rctx context.Context, tx *ReadTx) error {
+		return tx.QueryRowContext(rctx, `SELECT root_dir FROM factories WHERE id = 'fac-legacy'`).Scan(&gotRoot)
+	}); err != nil || gotRoot != "/repo/legacy" {
+		t.Fatalf("read migrated root_dir = (%q, %v), want (/repo/legacy, nil)", gotRoot, err)
+	}
+
+	logs := NewLogStore(dataDir)
+	for i := 0; i < 400; i++ {
+		line := fmt.Sprintf(`{"seq":%d,"msg":"日志行-%04d-中文内容"}`, i, i)
+		if _, err := logs.Append("fac-legacy", "sr-tail", []byte(line)); err != nil {
+			t.Fatalf("Append log %d: %v", i, err)
+		}
+	}
+	tailRaw, totalRaw, eofRaw, err := logs.TailLast("fac-legacy", "sr-tail", 256)
+	if err != nil || !eofRaw || totalRaw <= 256 || !utf8.Valid(tailRaw) || !strings.Contains(string(tailRaw), "日志行-0399") {
+		t.Fatalf("TailLast raw failed: len=%d total=%d eof=%v err=%v text=%q", len(tailRaw), totalRaw, eofRaw, err, string(tailRaw))
+	}
+	if _, err := logs.Finalize("fac-legacy", "sr-tail"); err != nil {
+		t.Fatalf("Finalize log: %v", err)
+	}
+	tailGZ, totalGZ, eofGZ, err := logs.TailLast("fac-legacy", "sr-tail", 256)
+	if err != nil || !eofGZ || totalGZ != totalRaw || !utf8.Valid(tailGZ) || !strings.Contains(string(tailGZ), "日志行-0399") {
+		t.Fatalf("TailLast gzip failed: len=%d total=%d eof=%v err=%v text=%q", len(tailGZ), totalGZ, eofGZ, err, string(tailGZ))
 	}
 }

@@ -2184,26 +2184,6 @@ func (v viewRenderer) renderFactoryPluginSection(tokens kit.Tokens, st config.Se
 				applyCfg(func(c *config.FactoryPluginConfig) { c.AllowFeishuL3Approval = !c.AllowFeishuL3Approval })
 			},
 		)
-		renderToggleRow(
-			tokens,
-			v.T(i18n.KeySettingsFactoryStrictDurability),
-			v.T(i18n.KeySettingsFactoryStrictDurabilityDesc),
-			"Factory SQLite strict durability",
-			cfg.StrictDurability,
-			func() {
-				applyCfg(func(c *config.FactoryPluginConfig) { c.StrictDurability = !c.StrictDurability })
-			},
-		)
-		renderToggleRow(
-			tokens,
-			v.T(i18n.KeySettingsFactoryLitestreamMode),
-			v.T(i18n.KeySettingsFactoryLitestreamModeDesc),
-			"Factory Litestream mode",
-			cfg.LitestreamMode,
-			func() {
-				applyCfg(func(c *config.FactoryPluginConfig) { c.LitestreamMode = !c.LitestreamMode })
-			},
-		)
 
 		curConc := cfg.EffectiveMaxConcurrent()
 		concSpan := float32(config.MaxFactoryMaxConcurrent - config.MinFactoryMaxConcurrent)
@@ -2302,53 +2282,108 @@ func (v viewRenderer) renderFactoryPluginSection(tokens kit.Tokens, st config.Se
 			})
 		}
 
-		renderStopSlider(
-			i18n.KeySettingsFactoryDefaultMonthlyTokens,
-			i18n.KeySettingsFactoryDefaultMonthlyTokensDesc,
-			"Factory monthly tokens slider",
-			factoryMonthlyTokenStops,
-			cfg.EffectiveMonthlyWeightedTokens(),
-			func(c *config.FactoryPluginConfig, val int64) { c.DefaultMonthlyWeightedTokens = val },
-		)
-		renderStopSlider(
-			i18n.KeySettingsFactoryDefaultMonthlyTurns,
-			i18n.KeySettingsFactoryDefaultMonthlyTurnsDesc,
-			"Factory monthly turns slider",
-			factoryMonthlyTurnStops,
-			cfg.EffectiveMonthlyTurns(),
-			func(c *config.FactoryPluginConfig, val int64) { c.DefaultMonthlyTurns = val },
-		)
-
-		renderRow(
-			tokens,
-			v.T(i18n.KeySettingsFactoryPricingTablePath),
-			v.T(i18n.KeySettingsFactoryPricingTablePathDesc),
-			func() {
-				renderFlexTextInput(
+		ui.Dynamic(func() {
+			advOpen := v.state.FactoryAdvancedOpen != nil && v.state.FactoryAdvancedOpen.Get()
+			chev := icons.ChevronRight
+			if advOpen {
+				chev = icons.ChevronDown
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Margin(4, 0, 0, 0)).Children(func() {
+				ui.ButtonBase().Label("Toggle Factory advanced settings").Expanded(advOpen).OnClick(func() {
+					if v.state.FactoryAdvancedOpen != nil {
+						v.state.FactoryAdvancedOpen.Set(!v.state.FactoryAdvancedOpen.Peek())
+					}
+				}).Style(
+					s.Align(s.Center),
+					s.Gap(6),
+					s.Padding(4, 0),
+					s.Background(s.Transparent),
+					s.BorderWidth(0),
+					s.Cursor(s.CursorPointer),
+				).Children(func() {
+					ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+						icons.Render(chev, kit.IconSizeMicro)
+					})
+					renderUIText(
+						tokens,
+						v.T(i18n.KeySettingsFactoryAdvancedToggle),
+						kit.CompactFontSize(tokens.UIFont),
+						kit.Color(p.TextSub),
+						s.FontWeight(s.Medium),
+					)
+				})
+				if !advOpen {
+					return
+				}
+				renderToggleRow(
 					tokens,
-					v.state.FactoryPricingPath,
-					"pricing.json",
-					"Factory pricing table path",
-					200,
-					func() { applyCfg(nil) },
+					v.T(i18n.KeySettingsFactoryStrictDurability),
+					v.T(i18n.KeySettingsFactoryStrictDurabilityDesc),
+					"Factory SQLite strict durability",
+					cfg.StrictDurability,
+					func() {
+						applyCfg(func(c *config.FactoryPluginConfig) { c.StrictDurability = !c.StrictDurability })
+					},
 				)
-			},
-		)
+				renderToggleRow(
+					tokens,
+					v.T(i18n.KeySettingsFactoryLitestreamMode),
+					v.T(i18n.KeySettingsFactoryLitestreamModeDesc),
+					"Factory Litestream mode",
+					cfg.LitestreamMode,
+					func() {
+						applyCfg(func(c *config.FactoryPluginConfig) { c.LitestreamMode = !c.LitestreamMode })
+					},
+				)
+				renderStopSlider(
+					i18n.KeySettingsFactoryDefaultMonthlyTokens,
+					i18n.KeySettingsFactoryDefaultMonthlyTokensDesc,
+					"Factory monthly tokens slider",
+					factoryMonthlyTokenStops,
+					cfg.EffectiveMonthlyWeightedTokens(),
+					func(c *config.FactoryPluginConfig, val int64) { c.DefaultMonthlyWeightedTokens = val },
+				)
+				renderStopSlider(
+					i18n.KeySettingsFactoryDefaultMonthlyTurns,
+					i18n.KeySettingsFactoryDefaultMonthlyTurnsDesc,
+					"Factory monthly turns slider",
+					factoryMonthlyTurnStops,
+					cfg.EffectiveMonthlyTurns(),
+					func(c *config.FactoryPluginConfig, val int64) { c.DefaultMonthlyTurns = val },
+				)
+				renderRow(
+					tokens,
+					v.T(i18n.KeySettingsFactoryPricingTablePath),
+					v.T(i18n.KeySettingsFactoryPricingTablePathDesc),
+					func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							renderFlexTextInput(
+								tokens,
+								v.state.FactoryPricingPath,
+								"pricing.json",
+								"Factory pricing table path",
+								180,
+								func() { applyCfg(nil) },
+							)
+							kit.Button(kit.ButtonProps{
+								Tokens:   tokens,
+								Text:     v.T(i18n.KeySettingsFactoryApplyPath),
+								Label:    "Apply Factory pricing path",
+								Variant:  kit.ButtonSecondary,
+								Compact:  true,
+								Disabled: v.state.FactoryBusy.Get(),
+								OnClick:  func() { applyCfg(nil) },
+							})
+						})
+					},
+				)
+			})
+		})
 
 		ui.Dynamic(func() {
-			busy := v.state.FactoryBusy.Get()
 			fb := v.state.FactoryFeedback.Get()
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true)).Children(func() {
-				kit.Button(kit.ButtonProps{
-					Tokens:   tokens,
-					Text:     v.T(i18n.KeySettingsFactorySave),
-					Label:    "Save Factory settings",
-					Icon:     icons.Check,
-					Variant:  kit.ButtonPrimary,
-					Compact:  true,
-					Disabled: busy,
-					OnClick:  func() { applyCfg(nil) },
-				})
+				renderUIText(tokens, v.T(i18n.KeySettingsFactoryAutoSavedHint), kit.MicroFontMinSize, kit.Color(p.TextHint))
 				if fb.Message != "" {
 					if fb.IsError {
 						renderErrorTextOn(tokens, fb.Message, p.Surface1)

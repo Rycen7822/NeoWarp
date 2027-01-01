@@ -2083,3 +2083,95 @@ func TestAsyncNonBlockingL3ScorersAndSampling(t *testing.T) {
 		t.Fatalf("expected runner-backed scorer evaluation persisted, got %+v err=%v", evals2, err)
 	}
 }
+
+func TestTaskObjectiveInjectionAndEnrichedGetRunDetails(t *testing.T) {
+	fx := newEngineFixture(t)
+	ctx := context.Background()
+
+	var capturedPrompt string
+	runner := &scriptRunner{
+		id:   "task-runner",
+		tier: runnerhost.TierLocalRepo,
+		onStage: func(_ context.Context, req runnerhost.StageExecRequest) (runnerhost.StageExecResult, error) {
+			capturedPrompt = req.Prompt
+			return runnerhost.StageExecResult{
+				SessionID: "sess-task-1",
+				Output:    `{"stderr_tail":"ok: 12 tests passed","status":"done"}`,
+			}, nil
+		},
+	}
+	mgr := runnerhost.NewManager(runnerhost.ManagerOptions{Store: fx.st, Logs: fx.logs})
+	mgr.RegisterRunner(runner)
+	svc := NewService(ServiceConfig{Store: fx.st, Logs: fx.logs, CAS: fx.cas, Runners: mgr})
+
+	bp := &blueprint.FrozenBlueprint{
+		SchemaVersion: "1.0.0",
+		FactoryName:   "task-demo",
+		ForemanWorker: "coder",
+		StageOrder:    []string{"implement"},
+		Workers:       map[string]*blueprint.CompiledWorker{"coder": {Name: "coder", Role: "implement", Model: "default"}},
+		Stages: map[string]*blueprint.CompiledStage{
+			"implement": {
+				Key: "implement", Kind: "agent", Worker: "coder", Runner: "task-runner",
+				WorkspaceIsolation: "local_repo", Prompt: "Fix the bug cleanly.",
+				Transitions: []blueprint.CompiledTransition{{Stage: "end", Unconditional: true}},
+			},
+		},
+	}
+
+	started, err := svc.StartRun(ctx, StartRunRequest{
+		FactoryID:      fx.factoryID,
+		Blueprint:      bp,
+		WorkDir:        fx.repoDir,
+		InitialContext: map[string]any{"task": "Fix auth timeout race"},
+		ExecuteSync:    true,
+	})
+	if err != nil || started.Status != model.BlueprintRunSucceeded {
+		t.Fatalf("StartRun failed: %+v err=%v", started, err)
+	}
+	if !strings.Contains(capturedPrompt, "Task Objective:\nFix auth timeout race") {
+		t.Fatalf("expected task objective prepended to first stage prompt, got %q", capturedPrompt)
+	}
+
+	runs, err := svc.ListRuns(ctx, fx.factoryID, "", 10)
+	if err != nil || len(runs) == 0 || runs[0].TaskSummary != "Fix auth timeout race" {
+		t.Fatalf("ListRuns missing TaskSummary: %+v err=%v", runs, err)
+	}
+
+	detail, err := svc.GetRun(ctx, started.RunID)
+	if err != nil || len(detail.Stages) != 1 {
+		t.Fatalf("GetRun failed: %+v err=%v", detail, err)
+	}
+	srID := detail.Stages[0].StageRunID
+	if err := fx.st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+		now := model.NowMS()
+		if _, err := tx.ExecContext(
+			wctx,
+			`INSERT INTO cost_events (
+			     id, factory_id, stage_run_id, provider, model, weighted_tokens, turns_delta, occurred_at_ms, created_at_ms
+			 ) VALUES (?, ?, ?, 'acp', 'default', 4200, 2, ?, ?)`,
+			model.NewUUIDv7(), fx.factoryID, srID, now, now,
+		); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(
+			wctx,
+			`UPDATE stage_checkpoints SET git_commit_sha = '1111111111111111111111111111111111111111'
+			 WHERE blueprint_run_id = ? AND stage_run_id = ?`,
+			started.RunID, srID,
+		)
+		return err
+	}); err != nil {
+		t.Fatalf("seed stage cost/checkpoint: %v", err)
+	}
+
+	enriched, err := svc.GetRun(ctx, started.RunID)
+	if err != nil || len(enriched.Stages) != 1 {
+		t.Fatalf("GetRun enriched failed: %+v err=%v", enriched, err)
+	}
+	sr := enriched.Stages[0]
+	if enriched.TaskSummary != "Fix auth timeout race" || sr.WeightedTokens != 4200 ||
+		!sr.CanFork || !sr.CanRewind || sr.L1StderrTail != "ok: 12 tests passed" || sr.Worker == "" {
+		t.Fatalf("expected enriched stage telemetry and checkpoint flags, got detail=%+v stage=%+v", enriched, sr)
+	}
+}

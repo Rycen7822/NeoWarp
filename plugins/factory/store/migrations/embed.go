@@ -82,6 +82,9 @@ func Apply(ctx context.Context, conn *sql.Conn) (int, error) {
 		return current, fmt.Errorf("%w: db=%d supported=%d", ErrUnsupportedSchemaVersion, current, LatestVersion)
 	}
 	if current == LatestVersion {
+		if err := ensureFactoryColumns(ctx, conn); err != nil {
+			return current, err
+		}
 		if err := ensureSecondaryIndexes(ctx, conn); err != nil {
 			return current, err
 		}
@@ -121,6 +124,45 @@ func Apply(ctx context.Context, conn *sql.Conn) (int, error) {
 		return 0, fmt.Errorf("post-migration optimize: %w", err)
 	}
 	return LatestVersion, nil
+}
+
+func ensureFactoryColumns(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, "PRAGMA table_info(factories);")
+	if err != nil {
+		return fmt.Errorf("inspect factories columns: %w", err)
+	}
+	hasRootDir := false
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			colType string
+			notNull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan factories table_info: %w", err)
+		}
+		if name == "root_dir" {
+			hasRootDir = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if hasRootDir {
+		return nil
+	}
+	return runImmediateTx(ctx, conn, "add factories.root_dir", func() error {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE factories ADD COLUMN root_dir TEXT NOT NULL DEFAULT '';`); err != nil {
+			return fmt.Errorf("add factories.root_dir: %w", err)
+		}
+		return nil
+	})
 }
 
 func ensureSecondaryIndexes(ctx context.Context, conn *sql.Conn) error {

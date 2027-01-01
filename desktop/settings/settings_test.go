@@ -1500,6 +1500,16 @@ func TestFactoryPluginSettingsCardBilingualControlsAndSliders(t *testing.T) {
 			if err := tt.Click("Allow Feishu L3 factory approvals"); err != nil {
 				t.Fatalf("toggle feishu l3 approvals: %v", err)
 			}
+			if _, ok := tt.Find("Factory SQLite strict durability"); ok {
+				t.Fatalf("expected advanced Factory storage controls collapsed by default for %s", loc)
+			}
+			if err := tt.Click("Toggle Factory advanced settings"); err != nil {
+				t.Fatalf("expand advanced factory settings: %v", err)
+			}
+			tt.Frame()
+			st.Scroll.ScrollTo(0, 10000)
+			tt.Frame()
+
 			if err := tt.Click("Factory SQLite strict durability"); err != nil {
 				t.Fatalf("toggle strict durability: %v", err)
 			}
@@ -1532,8 +1542,8 @@ func TestFactoryPluginSettingsCardBilingualControlsAndSliders(t *testing.T) {
 			tt.Frame()
 
 			st.FactoryPricingPath.Set("D:/config/factory-pricing.json")
-			if err := tt.Click("Save Factory settings"); err != nil {
-				t.Fatalf("click save factory settings: %v", err)
+			if err := tt.Click("Apply Factory pricing path"); err != nil {
+				t.Fatalf("click apply factory pricing path: %v", err)
 			}
 			tt.Frame()
 

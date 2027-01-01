@@ -130,6 +130,56 @@ const (
 	KeyFactoryEmergencyStopStep2Check          Key = "factory.emergency_stop_step2_check"
 	KeyFactoryEmergencyStopExecute             Key = "factory.emergency_stop_execute"
 	KeyFactoryEmergencyStoppedBanner           Key = "factory.emergency_stopped_banner"
+	KeyFactorySetupSubtitle                    Key = "factory.setup_subtitle"
+	KeyFactoryEditTitle                        Key = "factory.edit_title"
+	KeyFactoryFieldProject                     Key = "factory.field_project"
+	KeyFactoryFieldProjectPlaceholder          Key = "factory.field_project_placeholder"
+	KeyFactoryCustomPathOption                 Key = "factory.custom_path_option"
+	KeyFactoryBrowseFolder                     Key = "factory.browse_folder"
+	KeyFactoryDirStatusFound                   Key = "factory.dir_status_found"
+	KeyFactoryDirStatusMissing                 Key = "factory.dir_status_missing"
+	KeyFactoryDirStatusInvalid                 Key = "factory.dir_status_invalid"
+	KeyFactoryInitStarterCheck                 Key = "factory.init_starter_check"
+	KeyFactoryTemplateLabel                    Key = "factory.template_label"
+	KeyFactoryTemplateStandard                 Key = "factory.template_standard"
+	KeyFactoryTemplateQuickFix                 Key = "factory.template_quickfix"
+	KeyFactoryAdvancedOptions                  Key = "factory.advanced_options"
+	KeyFactoryIssuePrefixHint                  Key = "factory.issue_prefix_hint"
+	KeyFactorySubmitCreate                     Key = "factory.submit_create"
+	KeyFactorySubmitSave                       Key = "factory.submit_save"
+	KeyFactorySubmitting                       Key = "factory.submitting"
+	KeyFactorySetupReadyNoticeFmt              Key = "factory.setup_ready_notice_fmt"
+	KeyFactoryCompiledNoticeFmt                Key = "factory.compiled_notice_fmt"
+	KeyFactoryBlueprintPreviewBadge            Key = "factory.blueprint_preview_badge"
+	KeyFactoryBlueprintPreviewHint             Key = "factory.blueprint_preview_hint"
+	KeyFactoryStartRunTitle                    Key = "factory.start_run_title"
+	KeyFactoryStartRunSubtitle                 Key = "factory.start_run_subtitle"
+	KeyFactoryFieldTask                        Key = "factory.field_task"
+	KeyFactoryFieldTaskPlaceholder             Key = "factory.field_task_placeholder"
+	KeyFactoryFieldBaseRef                     Key = "factory.field_base_ref"
+	KeyFactoryFieldBaseRefPlaceholder          Key = "factory.field_base_ref_placeholder"
+	KeyFactoryStartRunConfirm                  Key = "factory.start_run_confirm"
+	KeyFactoryOpenConfig                       Key = "factory.open_config"
+	KeyFactoryEditFactory                      Key = "factory.edit_factory"
+	KeyFactoryDeleteFactory                    Key = "factory.delete_factory"
+	KeyFactoryRerun                            Key = "factory.rerun"
+	KeyFactoryOpenApprovals                    Key = "factory.open_approvals"
+	KeyFactoryQuotaShowChart                   Key = "factory.quota_show_chart"
+	KeyFactoryQuotaHideChart                   Key = "factory.quota_hide_chart"
+	KeyFactoryForkDisabledTip                  Key = "factory.fork_disabled_tip"
+	KeyFactoryRewindDisabledTip                Key = "factory.rewind_disabled_tip"
+	KeyFactoryConfirmDeleteTitle               Key = "factory.confirm_delete_title"
+	KeyFactoryConfirmDeleteBody                Key = "factory.confirm_delete_body"
+	KeyFactoryConfirmCancelTitle               Key = "factory.confirm_cancel_title"
+	KeyFactoryConfirmCancelBody                Key = "factory.confirm_cancel_body"
+	KeyFactoryConfirmRewindTitle               Key = "factory.confirm_rewind_title"
+	KeyFactoryConfirmRewindBody                Key = "factory.confirm_rewind_body"
+	KeyFactoryDeletedNotice                    Key = "factory.deleted_notice"
+	KeyFactorySidebarEmptyAction               Key = "factory.sidebar_empty_action"
+	KeyFactoryJustNow                          Key = "factory.just_now"
+	KeyFactoryMinutesAgoFmt                    Key = "factory.minutes_ago_fmt"
+	KeyFactoryHoursAgoFmt                      Key = "factory.hours_ago_fmt"
+	KeyFactoryDaysAgoFmt                       Key = "factory.days_ago_fmt"
 	KeySettingsFactoryHeading                  Key = "settings.factory.heading"
 	KeySettingsFactoryDesc                     Key = "settings.factory.desc"
 	KeySettingsFactoryNotInstalled             Key = "settings.factory.not_installed"
@@ -169,6 +219,9 @@ const (
 	KeySettingsFactoryRefresh                  Key = "settings.factory.refresh"
 	KeySettingsFactorySaved                    Key = "settings.factory.saved"
 	KeySettingsFactorySaveFailed               Key = "settings.factory.save_failed"
+	KeySettingsFactoryAdvancedToggle           Key = "settings.factory.advanced_toggle"
+	KeySettingsFactoryApplyPath                Key = "settings.factory.apply_path"
+	KeySettingsFactoryAutoSavedHint            Key = "settings.factory.auto_saved_hint"
 )
 
 func init() {
@@ -189,13 +242,13 @@ func init() {
 		KeyFactoryResumeRun:                   {en: "Resume", zh: "恢复"},
 		KeyFactoryCancelRun:                   {en: "Cancel", zh: "取消"},
 		KeyFactoryRefresh:                     {en: "Refresh", zh: "刷新"},
-		KeyFactoryRegisterTitle:               {en: "Register Factory", zh: "注册软件工厂"},
+		KeyFactoryRegisterTitle:               {en: "Add Software Factory", zh: "接入软件工厂"},
 		KeyFactoryFieldName:                   {en: "Factory Name", zh: "工厂名称"},
-		KeyFactoryFieldNamePlaceholder:        {en: "e.g. core-service", zh: "例如 core-service"},
-		KeyFactoryFieldRootDir:                {en: "Repository Path", zh: "仓库路径"},
-		KeyFactoryFieldRootDirPlaceholder:     {en: "Path to directory containing factory.yaml", zh: "包含 factory.yaml 的目录路径"},
-		KeyFactoryFieldIssuePrefix:            {en: "Issue Prefix", zh: "工单前缀"},
-		KeyFactoryFieldIssuePrefixPlaceholder: {en: "e.g. CORE", zh: "例如 CORE"},
+		KeyFactoryFieldNamePlaceholder:        {en: "e.g. my-service", zh: "例如 my-service"},
+		KeyFactoryFieldRootDir:                {en: "Repository Directory", zh: "仓库目录"},
+		KeyFactoryFieldRootDirPlaceholder:     {en: "Select a project or enter a local repository path", zh: "选择已有项目或填写本地仓库目录"},
+		KeyFactoryFieldIssuePrefix:            {en: "Task Prefix (optional)", zh: "工单前缀（可选）"},
+		KeyFactoryFieldIssuePrefixPlaceholder: {en: "Auto-derived from name, e.g. CORE", zh: "留空自动生成，例如 CORE"},
 		KeyFactoryRegisterValidationErr: {
 			en: "Factory name and repository path are required.",
 			zh: "请填写工厂名称与仓库路径。",
@@ -256,20 +309,20 @@ func init() {
 			zh: "点击任意 DAG 阶段节点以查看原生对话、变更 Diff、L1 日志、L2 评审与输出。",
 		},
 		KeyFactoryTabChat:        {en: "Chat", zh: "对话"},
-		KeyFactoryTabDiff:        {en: "Diff", zh: "Diff"},
-		KeyFactoryTabL1Logs:      {en: "L1 Logs", zh: "L1 日志"},
-		KeyFactoryTabL2Findings:  {en: "L2 Findings", zh: "L2 评审"},
-		KeyFactoryTabOutput:      {en: "Output", zh: "输出"},
+		KeyFactoryTabDiff:        {en: "Diff", zh: "变更 Diff"},
+		KeyFactoryTabL1Logs:      {en: "Check Logs", zh: "校验日志"},
+		KeyFactoryTabL2Findings:  {en: "Review", zh: "评审意见"},
+		KeyFactoryTabOutput:      {en: "Output", zh: "阶段输出"},
 		KeyFactoryOpenStageChat:  {en: "Open Live Chat", zh: "打开实时对话"},
-		KeyFactoryOpenStageDiff:  {en: "Open Option-C Diff", zh: "在审查面板打开 Diff"},
+		KeyFactoryOpenStageDiff:  {en: "Open in Diff Panel", zh: "在变更面板打开 Diff"},
 		KeyFactoryNoStageChat:    {en: "No live native chat session attached to this stage.", zh: "该阶段尚未关联原生实时对话会话。"},
 		KeyFactoryChatSessionFmt: {en: "Session %s · seq %d", zh: "会话 %s · 序号 %d"},
 		KeyFactoryNoStageDiff:    {en: "No code diff recorded for this stage.", zh: "该阶段暂无代码差异记录。"},
-		KeyFactoryNoL1Logs:       {en: "No L1 check logs captured for this stage.", zh: "该阶段暂无 L1 校验日志。"},
-		KeyFactoryL1TailBadge:    {en: "8 KiB tail", zh: "末尾 8 KiB"},
+		KeyFactoryNoL1Logs:       {en: "No check logs captured for this stage.", zh: "该阶段暂无校验日志。"},
+		KeyFactoryL1TailBadge:    {en: "Last 8 KiB", zh: "末尾 8 KiB"},
 		KeyFactoryRefreshLogs:    {en: "Refresh Logs", zh: "刷新日志"},
-		KeyFactoryNoL2Findings:   {en: "No L2 cross-model review findings.", zh: "暂无 L2 跨模型评审发现。"},
-		KeyFactoryL2QuorumFmt:    {en: "Quorum %d/%d · %s", zh: "法定人数 %d/%d · %s"},
+		KeyFactoryNoL2Findings:   {en: "No code review findings.", zh: "暂无评审意见。"},
+		KeyFactoryL2QuorumFmt:    {en: "Quorum %d/%d · %s", zh: "评审共识 %d/%d · %s"},
 		KeyFactoryL2SeverityCritical: {
 			en: "CRITICAL",
 			zh: "严重",
@@ -277,7 +330,7 @@ func init() {
 		KeyFactoryL2SeverityHigh:   {en: "HIGH", zh: "高"},
 		KeyFactoryL2SeverityMedium: {en: "MEDIUM", zh: "中"},
 		KeyFactoryL2SeverityLow:    {en: "LOW", zh: "低"},
-		KeyFactoryNoFinalOutput:    {en: "No structured FinalOutput JSON produced yet.", zh: "尚未生成结构化 FinalOutput JSON。"},
+		KeyFactoryNoFinalOutput:    {en: "No structured stage output produced yet.", zh: "该阶段尚未生成结构化输出。"},
 		KeyFactoryFork:             {en: "Fork", zh: "分叉"},
 		KeyFactoryRewind:           {en: "Rewind", zh: "回退"},
 		KeyFactoryForkTooltip:      {en: "Fork a new run from this stage checkpoint", zh: "从此阶段检查点分叉新运行"},
@@ -338,7 +391,114 @@ func init() {
 		},
 		KeyFactoryEmergencyStopExecute:   {en: "Execute Emergency STOP", zh: "执行紧急急停"},
 		KeyFactoryEmergencyStoppedBanner: {en: "Factory frozen by Emergency STOP", zh: "工厂已因紧急急停冻结"},
-		KeySettingsFactoryHeading:        {en: "Software Factory Plugin", zh: "软件工厂插件"},
+		KeyFactorySetupSubtitle: {
+			en: "Link a local repository to run automated multi-stage pipelines defined by factory.yaml.",
+			zh: "关联一个本地仓库，使用 factory.yaml 编排多阶段自动化研发流水线。",
+		},
+		KeyFactoryEditTitle:               {en: "Edit Software Factory", zh: "编辑软件工厂"},
+		KeyFactoryFieldProject:            {en: "Link from Project", zh: "从已有项目选择"},
+		KeyFactoryFieldProjectPlaceholder: {en: "Choose an existing NeoWarp project (optional)", zh: "选择已添加的 NeoWarp 项目（可选）"},
+		KeyFactoryCustomPathOption:        {en: "Custom local folder...", zh: "自定义本地目录..."},
+		KeyFactoryBrowseFolder:            {en: "Browse...", zh: "浏览..."},
+		KeyFactoryDirStatusFound: {
+			en: "Detected factory.yaml (%s) — ready to compile.",
+			zh: "已检测到 factory.yaml（%s），接入后将自动编译。",
+		},
+		KeyFactoryDirStatusMissing: {
+			en: "No factory.yaml found in this directory yet.",
+			zh: "该目录尚未包含 factory.yaml。",
+		},
+		KeyFactoryDirStatusInvalid: {
+			en: "Directory does not exist or cannot be accessed.",
+			zh: "目录不存在或无法访问，请检查路径。",
+		},
+		KeyFactoryInitStarterCheck: {
+			en: "Create starter factory.yaml and worker files automatically",
+			zh: "自动在目录中创建入门版 factory.yaml 与默认 Worker 配置",
+		},
+		KeyFactoryTemplateLabel: {en: "Starter Pipeline Template", zh: "入门流水线模板"},
+		KeyFactoryTemplateStandard: {
+			en: "Standard (Plan -> Implement -> Review)",
+			zh: "标准研发（规划 → 实现 → 审查）",
+		},
+		KeyFactoryTemplateQuickFix: {
+			en: "Quick Fix (Implement -> Verify)",
+			zh: "轻量修复（实现 → 验证）",
+		},
+		KeyFactoryAdvancedOptions: {en: "Advanced options", zh: "高级选项"},
+		KeyFactoryIssuePrefixHint: {
+			en: "Used as prefix for automated task IDs (e.g. CORE-1). Leave blank to auto-generate.",
+			zh: "用于自动化工单编号（如 CORE-1），留空将根据名称自动生成。",
+		},
+		KeyFactorySubmitCreate: {en: "Connect & Compile", zh: "接入并编译"},
+		KeyFactorySubmitSave:   {en: "Save Changes", zh: "保存修改"},
+		KeyFactorySubmitting:   {en: "Working...", zh: "处理中..."},
+		KeyFactorySetupReadyNoticeFmt: {
+			en: "Connected \"%s\" (%d stages ready). Click Start Run when ready.",
+			zh: "已接入「%s」（%d 个阶段就绪），点击「启动运行」即可开始执行。",
+		},
+		KeyFactoryCompiledNoticeFmt: {
+			en: "Compiled \"%s\" (%d stages).",
+			zh: "编译成功：「%s」（共 %d 个阶段）。",
+		},
+		KeyFactoryBlueprintPreviewBadge: {en: "Blueprint Preview", zh: "蓝图预览"},
+		KeyFactoryBlueprintPreviewHint: {
+			en: "Blueprint compiled and ready — click Start Run to launch a live execution.",
+			zh: "蓝图已就绪（静态预览）— 点击「启动运行」输入任务目标即可开始执行。",
+		},
+		KeyFactoryStartRunTitle: {en: "Start Pipeline Run", zh: "启动流水线运行"},
+		KeyFactoryStartRunSubtitle: {
+			en: "Describe what this run should accomplish. The goal is passed directly into the first stage.",
+			zh: "说明本次运行要完成的目标，该说明会直接作为首阶段的执行任务。",
+		},
+		KeyFactoryFieldTask: {en: "Task Objective", zh: "任务目标"},
+		KeyFactoryFieldTaskPlaceholder: {
+			en: "e.g. Fix login timeout race and add regression tests",
+			zh: "例如：修复登录超时竞态并补充回归测试",
+		},
+		KeyFactoryFieldBaseRef: {en: "Base Branch / Ref (optional)", zh: "基准分支 / Ref（可选）"},
+		KeyFactoryFieldBaseRefPlaceholder: {
+			en: "Leave blank to use repository HEAD",
+			zh: "留空默认使用当前仓库 HEAD",
+		},
+		KeyFactoryStartRunConfirm: {en: "Start Run", zh: "开始运行"},
+		KeyFactoryOpenConfig:      {en: "factory.yaml", zh: "打开配置"},
+		KeyFactoryEditFactory:     {en: "Edit", zh: "编辑"},
+		KeyFactoryDeleteFactory:   {en: "Remove", zh: "移除"},
+		KeyFactoryRerun:           {en: "Re-run", zh: "重新运行"},
+		KeyFactoryOpenApprovals:   {en: "Approvals (%d)", zh: "去审批 (%d)"},
+		KeyFactoryQuotaShowChart:  {en: "Chart", zh: "展开图表"},
+		KeyFactoryQuotaHideChart:  {en: "Hide Chart", zh: "收起图表"},
+		KeyFactoryForkDisabledTip: {
+			en: "Available once this stage records a checkpoint commit.",
+			zh: "仅在该阶段产生检查点提交后可分叉。",
+		},
+		KeyFactoryRewindDisabledTip: {
+			en: "Available once this stage records a checkpoint commit.",
+			zh: "仅在该阶段产生检查点提交后可回退。",
+		},
+		KeyFactoryConfirmDeleteTitle: {en: "Remove Software Factory", zh: "移除软件工厂"},
+		KeyFactoryConfirmDeleteBody: {
+			en: "Remove \"%s\" from NeoWarp? Your repository files and factory.yaml on disk will NOT be deleted.",
+			zh: "确认从 NeoWarp 移除「%s」？本地仓库文件与 factory.yaml 不会被删除。",
+		},
+		KeyFactoryConfirmCancelTitle: {en: "Cancel Active Run", zh: "取消当前运行"},
+		KeyFactoryConfirmCancelBody: {
+			en: "Stop this pipeline run immediately? In-flight stages will be terminated.",
+			zh: "确认立即取消当前流水线运行？正在执行的阶段将被终止。",
+		},
+		KeyFactoryConfirmRewindTitle: {en: "Rewind to Checkpoint", zh: "回退到阶段检查点"},
+		KeyFactoryConfirmRewindBody: {
+			en: "Rewind this run back to stage \"%s\" (%s)? Later stages will be superseded.",
+			zh: "确认将当前运行回退至阶段「%s」（%s）？后续阶段进度将被替换。",
+		},
+		KeyFactoryDeletedNotice:      {en: "Factory removed.", zh: "已移除软件工厂。"},
+		KeyFactorySidebarEmptyAction: {en: "Add Software Factory", zh: "接入软件工厂"},
+		KeyFactoryJustNow:            {en: "just now", zh: "刚刚"},
+		KeyFactoryMinutesAgoFmt:      {en: "%dm ago", zh: "%d分钟前"},
+		KeyFactoryHoursAgoFmt:        {en: "%dh ago", zh: "%d小时前"},
+		KeyFactoryDaysAgoFmt:         {en: "%dd ago", zh: "%d天前"},
+		KeySettingsFactoryHeading:    {en: "Software Factory Plugin", zh: "软件工厂插件"},
 		KeySettingsFactoryDesc: {
 			en: "Out-of-process blueprint orchestrator with isolated SQLite WAL, Token+Turn quotas, and native DAG UI.",
 			zh: "独立外置进程蓝图编排插件，内置隔离 SQLite WAL、Token+Turn 配额与原生 DAG 视图。",
@@ -418,9 +578,12 @@ func init() {
 			en: "Optional JSON pricing table for display-only USD estimates (never triggers hard stop).",
 			zh: "可选 JSON 价格表，仅用于 USD 估算展示（永不触发自动硬停）。",
 		},
-		KeySettingsFactorySave:       {en: "Save", zh: "保存"},
-		KeySettingsFactoryRefresh:    {en: "Refresh status", zh: "刷新状态"},
-		KeySettingsFactorySaved:      {en: "Factory settings saved", zh: "软件工厂设置已保存"},
-		KeySettingsFactorySaveFailed: {en: "Failed to save Factory settings: %s", zh: "保存软件工厂设置失败：%s"},
+		KeySettingsFactorySave:           {en: "Save", zh: "保存"},
+		KeySettingsFactoryRefresh:        {en: "Refresh status", zh: "刷新状态"},
+		KeySettingsFactorySaved:          {en: "Factory settings saved", zh: "软件工厂设置已保存"},
+		KeySettingsFactorySaveFailed:     {en: "Failed to save Factory settings: %s", zh: "保存软件工厂设置失败：%s"},
+		KeySettingsFactoryAdvancedToggle: {en: "Advanced storage & quota limits", zh: "高级配置（存储与配额上限）"},
+		KeySettingsFactoryApplyPath:      {en: "Apply", zh: "应用"},
+		KeySettingsFactoryAutoSavedHint:  {en: "Changes apply automatically", zh: "开关与档位修改自动生效"},
 	})
 }

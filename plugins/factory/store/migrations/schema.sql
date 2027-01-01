@@ -1,6 +1,7 @@
 CREATE TABLE factories (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    root_dir TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'archived')),
     pause_reason TEXT,
     paused_at_ms INTEGER,

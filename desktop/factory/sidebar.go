@@ -2,6 +2,7 @@ package factory
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
@@ -99,7 +100,7 @@ func RenderSidebar(props SidebarProps) ui.Element {
 				Icon:     icons.Plus,
 				IconSize: 15,
 				OnClick: func() {
-					st.RegisterModal.Set(&RegisterModalState{})
+					openRegisterModal(st, props.Actions, nil)
 				},
 			})
 		})
@@ -107,45 +108,93 @@ func RenderSidebar(props SidebarProps) ui.Element {
 		ui.Dynamic(func() {
 			items := st.Factories.Get()
 			selectedID := st.SelectedFactoryID.Get()
-			brake := st.Brake.Get()
+			errMsg := strings.TrimSpace(st.ErrorBanner.Get())
 			surfaceActive := true
 			if props.ActiveSurface != nil {
 				surfaceActive = props.ActiveSurface()
 			}
+			if !surfaceActive && errMsg != "" {
+				renderSidebarErrorNotice(t, st, errMsg)
+			}
 			if len(items) == 0 {
-				ui.Text(t.T(i18n.KeyFactoryEmptyTitle)).Style(
-					kit.ApplyUIFont(t.UIFont),
-					s.FontSize(kit.CompactFontSize(t.UIFont)),
-					s.TextColor(kit.Color(p.TextSub)),
-					s.Padding(2, 8, 4, 8),
-				)
+				renderSidebarEmptyCTA(t, st, props.Actions)
 				return
 			}
 
-			var selectedItem *FactoryItem
 			for idx := range items {
 				it := items[idx]
-				isSelected := it.ID == selectedID
-				if isSelected {
-					cp := it
-					selectedItem = &cp
-				}
-				renderFactorySidebarRow(t, st, props.Actions, it, surfaceActive && isSelected)
+				renderFactorySidebarRow(t, st, props.Actions, it, surfaceActive && it.ID == selectedID)
 			}
-
-			if selectedItem != nil {
-				renderSidebarQuickActions(t, props.Actions, *selectedItem)
-			}
-			target := selectedItem
-			if target == nil {
-				cp := items[0]
-				target = &cp
-			}
-			renderSidebarEmergencyFooter(t, st, props.Actions, *target, brake)
 		})
 	})
 
 	return root
+}
+
+func openRegisterModal(st *State, actions Actions, edit *FactoryItem) {
+	if actions.OnOpenRegisterModal != nil {
+		actions.OnOpenRegisterModal(edit)
+		return
+	}
+	modal := &RegisterModalState{}
+	if edit != nil {
+		modal.EditFactoryID = edit.ID
+		modal.DefaultName = edit.Name
+		modal.DefaultRootDir = edit.RootDir
+		modal.DefaultIssuePrefix = edit.IssuePrefix
+	}
+	st.RegisterModal.Set(modal)
+}
+
+func renderSidebarEmptyCTA(t kit.Tokens, st *State, actions Actions) {
+	p := t.Palette
+	ui.Column().Style(
+		s.Width(s.Fill),
+		s.Padding(4, 8, 6, 8),
+		s.Gap(8),
+	).Children(func() {
+		ui.Text(t.T(i18n.KeyFactoryEmptyDesc)).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.MicroFontMinSize),
+			s.TextColor(kit.Color(p.TextSub)),
+		)
+		kit.Button(kit.ButtonProps{
+			Tokens:  t,
+			Text:    t.T(i18n.KeyFactorySidebarEmptyAction),
+			Label:   t.T(i18n.KeyFactorySidebarEmptyAction),
+			Icon:    icons.Plus,
+			Variant: kit.ButtonSecondary,
+			Compact: true,
+			OnClick: func() {
+				openRegisterModal(st, actions, nil)
+			},
+		})
+	})
+}
+
+func renderSidebarErrorNotice(t kit.Tokens, st *State, errMsg string) {
+	p := t.Palette
+	ui.Row().Role(ui.RoleAlert).Style(
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Gap(4),
+		s.Padding(4, 6),
+		s.Radius(kit.RadiusSM),
+		s.Background(kit.Color(p.StatusError).Alpha(0.10)),
+	).Children(func() {
+		ui.Text(errMsg).Style(
+			kit.ApplyUIFont(t.UIFont),
+			s.FontSize(kit.MicroFontMinSize),
+			s.TextColor(kit.Color(p.UIDangerText(p.Surface1))),
+			s.Grow(1),
+			s.MinWidth(0),
+			s.SingleLine(true),
+			s.Ellipsis("\u2026"),
+		)
+		kit.CloseButton(t, t.T(i18n.KeyCommonDismiss), kit.IconButtonCompact, func() {
+			st.ErrorBanner.Set("")
+		})
+	})
 }
 
 func renderFactorySidebarRow(t kit.Tokens, st *State, actions Actions, item FactoryItem, active bool) {
@@ -164,6 +213,13 @@ func renderFactorySidebarRow(t kit.Tokens, st *State, actions Actions, item Fact
 	name := strings.TrimSpace(item.Name)
 	if name == "" {
 		name = item.ID
+	}
+	dirHint := ""
+	if root := strings.TrimSpace(item.RootDir); root != "" {
+		base := filepath.Base(root)
+		if base != "" && base != "." && !strings.EqualFold(base, name) {
+			dirHint = base
+		}
 	}
 
 	row := ui.Row().Role(ui.RoleButton).Label("Factory "+name).Focusable().Style(
@@ -194,16 +250,25 @@ func renderFactorySidebarRow(t kit.Tokens, st *State, actions Actions, item Fact
 			s.Background(factoryStatusDotColor(p, item)),
 			s.NoShrink(true),
 		)
-		ui.Text(name).Style(
-			kit.ApplyUIFont(t.UIFont),
-			s.FontSize(kit.CompactFontSize(t.UIFont)),
-			s.FontWeight(weight),
-			s.TextColor(kit.Color(fg)),
-			s.Grow(1),
-			s.MinWidth(0),
-			s.SingleLine(true),
-			s.Ellipsis("\u2026"),
-		)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+			ui.Text(name).Style(
+				kit.ApplyUIFont(t.UIFont),
+				s.FontSize(kit.CompactFontSize(t.UIFont)),
+				s.FontWeight(weight),
+				s.TextColor(kit.Color(fg)),
+				s.SingleLine(true),
+				s.Ellipsis("\u2026"),
+			)
+			if dirHint != "" {
+				ui.Text(dirHint).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.MicroFontMinSize),
+					s.TextColor(kit.Color(p.TextHint)),
+					s.SingleLine(true),
+					s.Ellipsis("\u2026"),
+				)
+			}
+		})
 		if item.ActiveRuns > 0 {
 			kit.Badge(kit.BadgeProps{
 				Tokens:  t,
@@ -213,130 +278,34 @@ func renderFactorySidebarRow(t kit.Tokens, st *State, actions Actions, item Fact
 			})
 		}
 		if item.PendingApprovals > 0 {
-			kit.Badge(kit.BadgeProps{
-				Tokens:  t,
-				Text:    t.Tf(i18n.KeyFactoryPendingApprovalsFmt, item.PendingApprovals),
-				Tone:    kit.BadgeWarning,
-				Tabular: true,
-			})
-		}
-	})
-}
-
-func renderSidebarQuickActions(t kit.Tokens, actions Actions, item FactoryItem) {
-	p := t.Palette
-	sep := float32(t.Ruler.PanelSeparatorWidth)
-	preset := item.EffectiveSafetyPreset
-	if preset == "" {
-		preset = item.SafetyPreset
-	}
-	if preset == "" {
-		preset = factoryv1.SafetyBalanced
-	}
-
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Margin(4, 0, 0, 0),
-		s.Padding(6, 6, 4, 6),
-		s.Gap(6),
-		s.BorderWidth(sep, 0, 0, 0),
-		s.BorderColor(kit.Color(p.Outline)),
-	).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			kit.MicroLabel(t, t.T(i18n.KeySettingsFactorySafetyPreset), s.Grow(1), s.MinWidth(0))
-			kit.Badge(kit.BadgeProps{
-				Tokens: t,
-				Text:   localizedSafetyPreset(t, preset),
-				Tone:   safetyPresetBadgeTone(preset),
-			})
-		})
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-			kit.Button(kit.ButtonProps{
-				Tokens:  t,
-				Text:    t.T(i18n.KeyFactoryCompile),
-				Label:   t.T(i18n.KeyFactoryCompile),
-				Icon:    icons.Refresh,
-				Variant: kit.ButtonSecondary,
-				Compact: true,
-				OnClick: func() {
-					if actions.OnCompileFactory != nil {
-						actions.OnCompileFactory(item.ID, item.RootDir)
-					}
-				},
-			})
-			kit.Button(kit.ButtonProps{
-				Tokens:   t,
-				Text:     t.T(i18n.KeyFactoryStartRun),
-				Label:    t.T(i18n.KeyFactoryStartRun),
-				Icon:     icons.Play,
-				Variant:  kit.ButtonPrimary,
-				Compact:  true,
-				Disabled: item.EmergencyStopped || strings.EqualFold(item.Status, "archived"),
-				OnClick: func() {
-					if actions.OnStartRun != nil {
-						actions.OnStartRun(item.ID)
-					}
-				},
-			})
-		})
-	})
-}
-
-func renderSidebarEmergencyFooter(t kit.Tokens, st *State, actions Actions, target FactoryItem, brake BrakeView) {
-	p := t.Palette
-	sep := float32(t.Ruler.PanelSeparatorWidth)
-	stopped := target.EmergencyStopped || (brake.EmergencyStopped && (brake.FactoryID == "" || brake.FactoryID == target.ID))
-
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.NoShrink(true),
-		s.Padding(6, 6, 4, 6),
-		s.Gap(6),
-		s.BorderWidth(sep, 0, 0, 0),
-		s.BorderColor(kit.Color(p.Outline)),
-	).Children(func() {
-		if stopped {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+			badgeText := t.Tf(i18n.KeyFactoryPendingApprovalsFmt, item.PendingApprovals)
+			if actions.OnOpenApprovals != nil {
+				btn := ui.ButtonBase().Label(badgeText).OnClick(func() {
+					actions.OnOpenApprovals(item.ID)
+				}).Style(
+					s.Background(s.Transparent),
+					s.BorderWidth(0),
+					s.Padding(0),
+					s.Cursor(s.CursorPointer),
+					s.NoShrink(true),
+				)
+				btn.Children(func() {
+					kit.Badge(kit.BadgeProps{
+						Tokens:  t,
+						Text:    badgeText,
+						Tone:    kit.BadgeWarning,
+						Tabular: true,
+					})
+				})
+			} else {
 				kit.Badge(kit.BadgeProps{
-					Tokens: t,
-					Text:   t.T(i18n.KeyFactoryStatusEmergencyStopped),
-					Tone:   kit.BadgeError,
+					Tokens:  t,
+					Text:    badgeText,
+					Tone:    kit.BadgeWarning,
+					Tabular: true,
 				})
-			})
-			kit.Button(kit.ButtonProps{
-				Tokens:  t,
-				Text:    t.T(i18n.KeyFactoryEmergencyResume),
-				Label:   t.T(i18n.KeyFactoryEmergencyResume),
-				Icon:    icons.Play,
-				Variant: kit.ButtonSecondary,
-				Compact: true,
-				OnClick: func() {
-					if actions.OnEmergencyResume != nil {
-						actions.OnEmergencyResume(target.ID)
-					}
-				},
-			})
-			return
+			}
 		}
-
-		name := strings.TrimSpace(target.Name)
-		if name == "" {
-			name = target.ID
-		}
-		kit.Button(kit.ButtonProps{
-			Tokens:  t,
-			Text:    t.T(i18n.KeyFactoryEmergencyStop),
-			Label:   t.T(i18n.KeyFactoryEmergencyStop),
-			Icon:    icons.Stop,
-			Variant: kit.ButtonDanger,
-			Compact: true,
-			OnClick: func() {
-				st.EmergencyModal.Set(&EmergencyStopModalState{
-					FactoryID:   target.ID,
-					FactoryName: name,
-				})
-			},
-		})
 	})
 }
 

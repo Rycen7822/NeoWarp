@@ -27,14 +27,15 @@ type FactoryRegisterRequest struct {
 
 // FactoryCompileResult reports blueprint compilation or hot-reload status.
 type FactoryCompileResult struct {
-	OK              bool                   `json:"ok"`
-	Changed         bool                   `json:"changed,omitempty"`
-	DefinitionID    string                 `json:"definition_id,omitempty"`
-	BlueprintName   string                 `json:"blueprint_name,omitempty"`
-	SchemaVersion   string                 `json:"schema_version,omitempty"`
-	BlueprintSHA256 string                 `json:"blueprint_sha256,omitempty"`
-	SafetyPreset    factoryv1.SafetyPreset `json:"safety_preset,omitempty"`
-	Stages          []string               `json:"stages,omitempty"`
+	OK                    bool                   `json:"ok"`
+	Changed               bool                   `json:"changed,omitempty"`
+	DefinitionID          string                 `json:"definition_id,omitempty"`
+	BlueprintName         string                 `json:"blueprint_name,omitempty"`
+	SchemaVersion         string                 `json:"schema_version,omitempty"`
+	BlueprintSHA256       string                 `json:"blueprint_sha256,omitempty"`
+	SafetyPreset          factoryv1.SafetyPreset `json:"safety_preset,omitempty"`
+	Stages                []string               `json:"stages,omitempty"`
+	BlueprintSnapshotJSON json.RawMessage        `json:"blueprint_snapshot_json,omitempty"`
 }
 
 // FactoryRunStartRequest starts a blueprint run against a registered factory.
@@ -47,6 +48,7 @@ type FactoryRunStartRequest struct {
 	WorkDir               string                 `json:"work_dir,omitempty"`
 	BaseRef               string                 `json:"base_ref,omitempty"`
 	FactorySafetyOverride factoryv1.SafetyPreset `json:"safety_preset_override,omitempty"`
+	InitialContext        map[string]any         `json:"initial_context,omitempty"`
 }
 
 // FactoryRunStartResult reports the created or deduplicated run identifier and status.
@@ -258,12 +260,15 @@ func (c *FactoryRPCClient) TailStageLogs(
 	factoryID, stageRunID string,
 	offset int64,
 	maxBytes int,
+	fromTail bool,
 ) (FactoryStageLogChunk, error) {
 	params := map[string]any{
 		"factory_id":   strings.TrimSpace(factoryID),
 		"stage_run_id": strings.TrimSpace(stageRunID),
 	}
-	if offset > 0 {
+	if fromTail {
+		params["from_tail"] = true
+	} else if offset > 0 {
 		params["offset"] = offset
 	}
 	if maxBytes > 0 {

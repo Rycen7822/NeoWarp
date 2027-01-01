@@ -208,6 +208,7 @@ type State struct {
 	FactoryBusy         *ui.Signal[bool]
 	FactoryFeedback     *ui.Signal[FactoryFeedback]
 	FactoryPricingPath  *ui.Signal[string]
+	FactoryAdvancedOpen *ui.Signal[bool]
 	channelDrafts       map[string]*ChannelCardDraft
 	factorySeq          atomic.Uint64
 	factorySyncMu       sync.Mutex
@@ -247,6 +248,7 @@ func NewState(initial config.Settings) *State {
 		FactoryBusy:         ui.NewSignal(false),
 		FactoryFeedback:     ui.NewSignal(FactoryFeedback{}),
 		FactoryPricingPath:  ui.NewSignal(initial.EffectiveFactoryPlugin().PricingTablePath),
+		FactoryAdvancedOpen: ui.NewSignal(false),
 		channelDrafts:       make(map[string]*ChannelCardDraft),
 		Scroll:              ui.NewScrollState(),
 	}

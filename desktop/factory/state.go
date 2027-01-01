@@ -30,17 +30,18 @@ const (
 
 // FactoryItem summarizes one registered software factory shown in the left rail and pane header.
 type FactoryItem struct {
-	ID                    string                 `json:"factory_id"`
-	Name                  string                 `json:"name"`
-	Status                string                 `json:"status"`
-	RootDir               string                 `json:"root_dir,omitempty"`
-	IssuePrefix           string                 `json:"issue_prefix,omitempty"`
-	SafetyPreset          factoryv1.SafetyPreset `json:"safety_preset,omitempty"`
-	EffectiveSafetyPreset factoryv1.SafetyPreset `json:"effective_safety_preset,omitempty"`
-	ActiveRuns            int                    `json:"active_runs,omitempty"`
-	PendingApprovals      int                    `json:"pending_approvals,omitempty"`
-	EmergencyStopped      bool                   `json:"emergency_stopped,omitempty"`
-	ControlEpoch          int64                  `json:"control_epoch,omitempty"`
+	ID                      string                 `json:"factory_id"`
+	Name                    string                 `json:"name"`
+	Status                  string                 `json:"status"`
+	RootDir                 string                 `json:"root_dir,omitempty"`
+	IssuePrefix             string                 `json:"issue_prefix,omitempty"`
+	SafetyPreset            factoryv1.SafetyPreset `json:"safety_preset,omitempty"`
+	EffectiveSafetyPreset   factoryv1.SafetyPreset `json:"effective_safety_preset,omitempty"`
+	ActiveRuns              int                    `json:"active_runs,omitempty"`
+	PendingApprovals        int                    `json:"pending_approvals,omitempty"`
+	EmergencyStopped        bool                   `json:"emergency_stopped,omitempty"`
+	ControlEpoch            int64                  `json:"control_epoch,omitempty"`
+	LatestBlueprintSnapshot json.RawMessage        `json:"latest_blueprint_snapshot_json,omitempty"`
 }
 
 // RunSummary summarizes one blueprint run in the factory run selector and status strip.
@@ -51,6 +52,7 @@ type RunSummary struct {
 	IssueID         string `json:"issue_id,omitempty"`
 	BlueprintName   string `json:"blueprint_name"`
 	BlueprintSHA256 string `json:"blueprint_sha256,omitempty"`
+	TaskSummary     string `json:"task_summary,omitempty"`
 	Status          string `json:"status"`
 	CurrentStageKey string `json:"current_stage_key,omitempty"`
 	ControlEpoch    int64  `json:"control_epoch,omitempty"`
@@ -143,6 +145,7 @@ type StageRunView struct {
 	StopReason         string          `json:"stop_reason,omitempty"`
 	Worker             string          `json:"worker,omitempty"`
 	WorkspaceIsolation string          `json:"workspace_isolation,omitempty"`
+	WorkspacePath      string          `json:"workspace_path,omitempty"`
 	ConversationID     string          `json:"conversation_id,omitempty"`
 	LastDurableSeq     int64           `json:"last_durable_seq,omitempty"`
 	GitCommitSHA       string          `json:"git_commit_sha,omitempty"`
@@ -206,32 +209,79 @@ type EmergencyStopModalState struct {
 	FactoryName string
 }
 
-// RegisterModalState tracks defaults for the Register Factory modal dialog.
+// ProjectOption describes one existing NeoWarp local project selectable when setting up a factory.
+type ProjectOption struct {
+	ID   string
+	Name string
+	Path string
+}
+
+// RegisterRequest carries validated form inputs for creating or updating a Software Factory.
+type RegisterRequest struct {
+	FactoryID   string
+	Name        string
+	RootDir     string
+	IssuePrefix string
+	InitStarter bool
+	TemplateID  string
+}
+
+// RegisterModalState tracks defaults and edit context for the Setup / Edit Factory dialog.
 type RegisterModalState struct {
-	DefaultRootDir string
+	EditFactoryID      string
+	DefaultName        string
+	DefaultRootDir     string
+	DefaultIssuePrefix string
+	Projects           []ProjectOption
+}
+
+// StartRunModalState tracks context for launching a pipeline run with a task objective.
+type StartRunModalState struct {
+	FactoryID    string
+	FactoryName  string
+	RootDir      string
+	SafetyPreset factoryv1.SafetyPreset
+	DefaultTask  string
+}
+
+// ConfirmModalState tracks one destructive or state-changing action awaiting operator confirmation.
+type ConfirmModalState struct {
+	Title       string
+	Body        string
+	ConfirmText string
+	Danger      bool
+	OnConfirm   func()
 }
 
 // Actions binds desktop shell and daemon RPC callbacks into the Factory sidebar and pane views.
 type Actions struct {
-	OnSelectFactory   func(factoryID string)
-	OnRegisterFactory func(name, rootDir, issuePrefix string)
-	OnCompileFactory  func(factoryID, rootDir string)
-	OnStartRun        func(factoryID string)
-	OnSelectRun       func(runID string)
-	OnPauseRun        func(runID string)
-	OnResumeRun       func(runID string)
-	OnCancelRun       func(runID string)
-	OnRefresh         func()
-	OnEmergencyStop   func(factoryID, reason string)
-	OnEmergencyResume func(factoryID string)
-	OnResetBrake      func(factoryID string)
-	OnPinToBoard      func(factoryID, title, subtitle, openUISource string)
-	OnOpenStageChat   func(stage StageRunView)
-	OnOpenStageDiff   func(stage StageRunView)
-	OnLoadStageLogs   func(factoryID, stageRunID string)
-	OnForkStage       func(runID, stageRunID, commitSHA string)
-	OnRewindStage     func(runID, stageRunID, commitSHA string)
-	OnOpenSettings    func()
+	OnSelectFactory     func(factoryID string)
+	OnOpenRegisterModal func(edit *FactoryItem)
+	OnRegisterFactory   func(name, rootDir, issuePrefix string)
+	OnSaveFactory       func(req RegisterRequest, done func(error))
+	OnDeleteFactory     func(factoryID string)
+	OnOpenConfig        func(factoryID, rootDir string)
+	OnBrowseFolder      func(currentDir string, onPicked func(path string))
+	OnInspectDir        func(dir string) DirInspection
+	OnCompileFactory    func(factoryID, rootDir string)
+	OnStartRun          func(factoryID string)
+	OnLaunchRun         func(factoryID, task, baseRef string, done func(error))
+	OnSelectRun         func(runID string)
+	OnPauseRun          func(runID string)
+	OnResumeRun         func(runID string)
+	OnCancelRun         func(runID string)
+	OnRefresh           func()
+	OnOpenApprovals     func(factoryID string)
+	OnEmergencyStop     func(factoryID, reason string)
+	OnEmergencyResume   func(factoryID string)
+	OnResetBrake        func(factoryID string)
+	OnPinToBoard        func(factoryID, title, subtitle, openUISource string)
+	OnOpenStageChat     func(stage StageRunView)
+	OnOpenStageDiff     func(stage StageRunView)
+	OnLoadStageLogs     func(factoryID, stageRunID string)
+	OnForkStage         func(runID, stageRunID, commitSHA string)
+	OnRewindStage       func(runID, stageRunID, commitSHA string)
+	OnOpenSettings      func()
 }
 
 // StateSnapshot captures an immutable copy of current Factory UI state for safe background use.
@@ -262,15 +312,19 @@ type State struct {
 	Runs              *ui.Signal[[]RunSummary]
 	SelectedRunID     *ui.Signal[string]
 	ActiveRun         *ui.Signal[*RunDetail]
+	PreviewBlueprint  *ui.Signal[*BlueprintSnapshot]
 	SelectedStageKey  *ui.Signal[string]
 	InspectorTab      *ui.Signal[InspectorTab]
 	Quotas            *ui.Signal[[]QuotaScopeView]
+	QuotaExpanded     *ui.Signal[bool]
 	Brake             *ui.Signal[BrakeView]
 	PRWatch           *ui.Signal[PRWatchSummary]
 	Notice            *ui.Signal[string]
 	ErrorBanner       *ui.Signal[string]
 	EmergencyModal    *ui.Signal[*EmergencyStopModalState]
 	RegisterModal     *ui.Signal[*RegisterModalState]
+	StartRunModal     *ui.Signal[*StartRunModalState]
+	ConfirmModal      *ui.Signal[*ConfirmModalState]
 	NowTick           *ui.Signal[int64]
 	ReduceMotion      *ui.Signal[bool]
 	StageLogsCache    *ui.Signal[map[string]string]
@@ -305,20 +359,24 @@ func NewState() *State {
 	return &State{
 		PluginConnected:   ui.NewSignal(false),
 		PluginState:       ui.NewSignal(factoryv1.StateDisconnected),
-		Factories:         ui.NewSignalFunc[[]FactoryItem](nil, slices.Equal),
+		Factories:         ui.NewSignalFunc[[]FactoryItem](nil, factoryItemsEqual),
 		SelectedFactoryID: ui.NewSignal(""),
 		Runs:              ui.NewSignalFunc[[]RunSummary](nil, slices.Equal),
 		SelectedRunID:     ui.NewSignal(""),
 		ActiveRun:         ui.NewSignal[*RunDetail](nil),
+		PreviewBlueprint:  ui.NewSignal[*BlueprintSnapshot](nil),
 		SelectedStageKey:  ui.NewSignal(""),
 		InspectorTab:      ui.NewSignal(TabChat),
 		Quotas:            ui.NewSignalFunc[[]QuotaScopeView](nil, slices.Equal),
+		QuotaExpanded:     ui.NewSignal(false),
 		Brake:             ui.NewSignal(BrakeView{State: "closed"}),
 		PRWatch:           ui.NewSignal(PRWatchSummary{}),
 		Notice:            ui.NewSignal(""),
 		ErrorBanner:       ui.NewSignal(""),
 		EmergencyModal:    ui.NewSignal[*EmergencyStopModalState](nil),
 		RegisterModal:     ui.NewSignal[*RegisterModalState](nil),
+		StartRunModal:     ui.NewSignal[*StartRunModalState](nil),
+		ConfirmModal:      ui.NewSignal[*ConfirmModalState](nil),
 		NowTick:           ui.NewSignal(time.Now().UnixMilli()),
 		ReduceMotion:      ui.NewSignal(false),
 		StageLogsCache:    ui.NewSignalFunc(map[string]string{}, nil),
@@ -546,13 +604,48 @@ func (st *State) ApplyFactoriesSnapshot(gen uint64, items []FactoryItem) bool {
 	if st == nil || !st.IsFactoryGenCurrent(gen) {
 		return false
 	}
-	cloned := slices.Clone(items)
+	cloned := make([]FactoryItem, len(items))
+	for i, it := range items {
+		it.LatestBlueprintSnapshot = slices.Clone(it.LatestBlueprintSnapshot)
+		cloned[i] = it
+	}
 	st.Factories.Set(cloned)
 	sel := st.SelectedFactoryID.Peek()
-	if sel == "" && len(cloned) > 0 {
-		st.SelectedFactoryID.Set(cloned[0].ID)
+	selExists := false
+	for _, it := range cloned {
+		if it.ID == sel {
+			selExists = true
+			break
+		}
+	}
+	if !selExists {
+		if len(cloned) > 0 {
+			st.SelectedFactoryID.Set(cloned[0].ID)
+		} else {
+			st.SelectedFactoryID.Set("")
+			st.Runs.Set(nil)
+			st.SelectedRunID.Set("")
+			st.ActiveRun.Set(nil)
+			st.PreviewBlueprint.Set(nil)
+			st.SelectedStageKey.Set("")
+		}
 	}
 	return true
+}
+
+// ApplyPreviewBlueprint parses raw frozen blueprint JSON for static DAG preview prior to running.
+func (st *State) ApplyPreviewBlueprint(raw []byte) {
+	if st == nil {
+		return
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		st.PreviewBlueprint.Set(nil)
+		return
+	}
+	if parsed, err := ParseBlueprintSnapshot(raw); err == nil && len(parsed.Stages) > 0 {
+		cp := parsed
+		st.PreviewBlueprint.Set(&cp)
+	}
 }
 
 // ApplyRunsSnapshot updates the run list on the UI thread if gen matches the factory generation.
@@ -562,8 +655,22 @@ func (st *State) ApplyRunsSnapshot(gen uint64, runs []RunSummary) bool {
 	}
 	cloned := slices.Clone(runs)
 	st.Runs.Set(cloned)
-	if st.SelectedRunID.Peek() == "" && len(cloned) > 0 {
-		st.SelectedRunID.Set(cloned[0].RunID)
+	cur := st.SelectedRunID.Peek()
+	curExists := false
+	for _, r := range cloned {
+		if r.RunID == cur {
+			curExists = true
+			break
+		}
+	}
+	if !curExists {
+		if len(cloned) > 0 {
+			st.SelectedRunID.Set(cloned[0].RunID)
+		} else {
+			st.SelectedRunID.Set("")
+			st.ActiveRun.Set(nil)
+			st.SelectedStageKey.Set("")
+		}
 	}
 	return true
 }
@@ -686,6 +793,23 @@ func runDetailsEqual(a, b *RunDetail) bool {
 	return slices.EqualFunc(a.Stages, b.Stages, stageRunViewsEqual)
 }
 
+func factoryItemsEqual(a, b []FactoryItem) bool {
+	return slices.EqualFunc(a, b, func(x, y FactoryItem) bool {
+		return x.ID == y.ID &&
+			x.Name == y.Name &&
+			x.Status == y.Status &&
+			x.RootDir == y.RootDir &&
+			x.IssuePrefix == y.IssuePrefix &&
+			x.SafetyPreset == y.SafetyPreset &&
+			x.EffectiveSafetyPreset == y.EffectiveSafetyPreset &&
+			x.ActiveRuns == y.ActiveRuns &&
+			x.PendingApprovals == y.PendingApprovals &&
+			x.EmergencyStopped == y.EmergencyStopped &&
+			x.ControlEpoch == y.ControlEpoch &&
+			bytes.Equal(x.LatestBlueprintSnapshot, y.LatestBlueprintSnapshot)
+	})
+}
+
 func stageRunViewsEqual(a, b StageRunView) bool {
 	return a.StageRunID == b.StageRunID &&
 		a.StageKey == b.StageKey &&
@@ -698,6 +822,7 @@ func stageRunViewsEqual(a, b StageRunView) bool {
 		a.StopReason == b.StopReason &&
 		a.Worker == b.Worker &&
 		a.WorkspaceIsolation == b.WorkspaceIsolation &&
+		a.WorkspacePath == b.WorkspacePath &&
 		a.ConversationID == b.ConversationID &&
 		a.LastDurableSeq == b.LastDurableSeq &&
 		a.GitCommitSHA == b.GitCommitSHA &&

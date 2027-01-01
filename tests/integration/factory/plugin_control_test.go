@@ -20,6 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/Rycen7822/NeoWarp/core/factoryhost"
+	factoryui "github.com/Rycen7822/NeoWarp/desktop/factory"
 	"github.com/Rycen7822/NeoWarp/protocol/factoryv1"
 )
 
@@ -1002,5 +1003,100 @@ func TestFactoryPluginEmergencyStopHotVacuumBackupAndUNCRejection(t *testing.T) 
 			!strings.Contains(strings.ToLower(err.Error()), "remote") {
 			t.Fatalf("expected network/remote filesystem rejection error for %q, got: %v", uncPath, err)
 		}
+	}
+}
+
+func TestFactoryRegisterRootDirStarterTemplatesAndArchiveLifecycle(t *testing.T) {
+	binPath := ensureSharedPluginBinary(t)
+	dataDir := t.TempDir()
+	writeFactoryManifestForBin(t, dataDir, binPath)
+
+	h := factoryhost.NewHost(factoryhost.HostOptions{
+		DataDir:         dataDir,
+		StartupTimeout:  10 * time.Second,
+		CallTimeout:     10 * time.Second,
+		ShutdownTimeout: 3 * time.Second,
+	})
+	if _, err := h.LoadManifests(dataDir); err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	ctx := context.Background()
+	if err := h.Configure(ctx, "factory", factoryv1.ConfigureParams{
+		Enabled:      true,
+		DataDir:      dataDir,
+		SafetyPreset: factoryv1.SafetyBalanced,
+	}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	defer func() { _ = h.Drain(context.Background()) }()
+
+	type regRes struct {
+		FactoryID               string          `json:"factory_id"`
+		Name                    string          `json:"name"`
+		RootDir                 string          `json:"root_dir"`
+		IssuePrefix             string          `json:"issue_prefix"`
+		LatestBlueprintSnapshot json.RawMessage `json:"latest_blueprint_snapshot_json"`
+	}
+	type compRes struct {
+		OK                    bool            `json:"ok"`
+		Stages                []string        `json:"stages"`
+		BlueprintSnapshotJSON json.RawMessage `json:"blueprint_snapshot_json"`
+	}
+
+	var firstID string
+	for idx, tpl := range []string{factoryui.StarterTemplateStandard, factoryui.StarterTemplateQuickFix} {
+		repoDir := t.TempDir()
+		if created, err := factoryui.WriteStarterFactoryFiles(repoDir, "Demo App", tpl); err != nil || !created {
+			t.Fatalf("WriteStarterFactoryFiles(%s): created=%v err=%v", tpl, created, err)
+		}
+		var reg regRes
+		if err := h.Call(ctx, "factory", factoryv1.MethodFactoryRegister, map[string]any{
+			"name":     "Demo App",
+			"root_dir": repoDir,
+		}, &reg); err != nil {
+			t.Fatalf("factory.register(%s): %v", tpl, err)
+		}
+		if reg.RootDir != repoDir || reg.IssuePrefix == "" {
+			t.Fatalf("expected persisted root_dir and auto issue_prefix, got %+v", reg)
+		}
+		if idx == 0 {
+			firstID = reg.FactoryID
+		}
+
+		var compiled compRes
+		if err := h.Call(ctx, "factory", factoryv1.MethodFactoryCompile, map[string]any{
+			"factory_id": reg.FactoryID,
+			"root_dir":   repoDir,
+		}, &compiled); err != nil {
+			t.Fatalf("factory.compile starter template %s failed: %v", tpl, err)
+		}
+		if !compiled.OK || len(compiled.Stages) < 2 || len(compiled.BlueprintSnapshotJSON) == 0 {
+			t.Fatalf("expected compiled starter stages and snapshot for %s, got %+v", tpl, compiled)
+		}
+
+		var fetched regRes
+		if err := h.Call(ctx, "factory", factoryv1.MethodFactoryGet, map[string]any{
+			"factory_id": reg.FactoryID,
+		}, &fetched); err != nil {
+			t.Fatalf("factory.get(%s): %v", tpl, err)
+		}
+		if fetched.RootDir != repoDir || len(fetched.LatestBlueprintSnapshot) == 0 {
+			t.Fatalf("factory.get missing root_dir or preview snapshot: %+v", fetched)
+		}
+	}
+
+	if err := h.Call(ctx, "factory", factoryv1.MethodFactoryDelete, map[string]any{
+		"factory_id": firstID,
+	}, nil); err != nil {
+		t.Fatalf("factory.delete: %v", err)
+	}
+	var listed struct {
+		Factories []regRes `json:"factories"`
+	}
+	if err := h.Call(ctx, "factory", factoryv1.MethodFactoryList, map[string]any{}, &listed); err != nil {
+		t.Fatalf("factory.list: %v", err)
+	}
+	if len(listed.Factories) != 1 || listed.Factories[0].FactoryID == firstID {
+		t.Fatalf("expected archived factory hidden from default list, got %+v", listed.Factories)
 	}
 }

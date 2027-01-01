@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // CASThresholdBytes is the 64 KiB payload threshold above which blobs are stored in CAS.
@@ -216,6 +217,34 @@ func (l *LogStore) Tail(factoryID, runID string, offset int64, maxBytes int) ([]
 	}
 	defer f.Close()
 	return readGzipSlice(f, offset, maxBytes)
+}
+
+// TailLast reads up to the final maxBytes from active or finalized run logs with UTF-8 alignment.
+func (l *LogStore) TailLast(factoryID, runID string, maxBytes int) ([]byte, int64, bool, error) {
+	if maxBytes <= 0 {
+		maxBytes = 8 * 1024
+	}
+	p, err := l.LogPath(factoryID, runID)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if f, err := os.Open(p); err == nil {
+		defer f.Close()
+		return readFileTail(f, maxBytes)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, 0, false, fmt.Errorf("open log: %w", err)
+	}
+
+	gzPath := p + ".gz"
+	f, err := os.Open(gzPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, true, ErrNotFound
+		}
+		return nil, 0, false, fmt.Errorf("open gzip log: %w", err)
+	}
+	defer f.Close()
+	return readGzipTail(f, maxBytes)
 }
 
 // Finalize compresses the active NDJSON log with stdlib gzip and removes the raw file.
@@ -427,6 +456,90 @@ func readGzipSlice(f *os.File, offset int64, maxBytes int) ([]byte, int64, bool,
 		n = maxBytes
 	}
 	return buf[:n], offset + int64(n), eof, nil
+}
+
+func trimLeadingPartialUTF8(data []byte) []byte {
+	start := 0
+	for start < len(data) && !utf8.RuneStart(data[start]) {
+		start++
+	}
+	return data[start:]
+}
+
+func readFileTail(f *os.File, maxBytes int) ([]byte, int64, bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	size := info.Size()
+	if size == 0 {
+		return nil, 0, true, nil
+	}
+	start := max(int64(0), size-int64(maxBytes))
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil, 0, false, err
+	}
+	buf := make([]byte, int(size-start))
+	n, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, 0, false, err
+	}
+	out := buf[:n]
+	if start > 0 {
+		out = trimLeadingPartialUTF8(out)
+	}
+	return out, size, true, nil
+}
+
+func readGzipTail(f *os.File, maxBytes int) ([]byte, int64, bool, error) {
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("open gzip stream: %w", err)
+	}
+	defer gz.Close()
+
+	ring := make([]byte, maxBytes)
+	var (
+		total int64
+		pos   int
+		full  bool
+		chunk [4096]byte
+	)
+	for {
+		n, rErr := gz.Read(chunk[:])
+		if n > 0 {
+			total += int64(n)
+			src := chunk[:n]
+			if len(src) >= maxBytes {
+				copy(ring, src[len(src)-maxBytes:])
+				pos = 0
+				full = true
+			} else {
+				first := min(len(src), maxBytes-pos)
+				copy(ring[pos:], src[:first])
+				if rem := len(src) - first; rem > 0 {
+					copy(ring, src[first:])
+				}
+				if pos+len(src) >= maxBytes {
+					full = true
+				}
+				pos = (pos + len(src)) % maxBytes
+			}
+		}
+		if errors.Is(rErr, io.EOF) {
+			break
+		}
+		if rErr != nil {
+			return nil, 0, false, rErr
+		}
+	}
+	if !full {
+		return append([]byte(nil), ring[:pos]...), total, true, nil
+	}
+	out := make([]byte, maxBytes)
+	copy(out, ring[pos:])
+	copy(out[maxBytes-pos:], ring[:pos])
+	return trimLeadingPartialUTF8(out), total, true, nil
 }
 
 func validatePathSegment(seg string) error {

@@ -554,6 +554,13 @@ func (s *Service) executeStageWithChecks(
 	worker, _ := run.bp.Worker(stage.Worker)
 	harness, modelName, systemPrompt := resolveStageModelAndPrompt(stage, worker)
 	promptText := stage.Prompt
+	if !reattaching && run.dag.LastStageKey == "" {
+		if rawTask, ok := run.dag.Context["task"].(string); ok {
+			if task := strings.TrimSpace(rawTask); task != "" {
+				promptText = "Task Objective:\n" + task + "\n\n" + promptText
+			}
+		}
+	}
 	if !reattaching && s.handoff != nil && (run.dag.LastStageKey != "" || run.dag.FirstHopFidelityOverride != "") {
 		if hText, hErr := s.handoff.BuildHandoff(ctx, HandoffContextRequest{
 			RunID:           run.id,

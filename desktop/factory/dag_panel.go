@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/Rycen7822/NeoWarp/desktop/declarative/diagram"
+	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
 	"github.com/Rycen7822/NeoWarp/platform/i18n"
 	s "github.com/egoist/mygo/style"
@@ -89,7 +90,9 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 	lastSignature := ""
 	tokensSynced := false
 
-	ui.Watch(st.ActiveRun.Get, func(cur, _ *RunDetail) {
+	ui.Watch(func() *RunDetail {
+		return effectiveDAGDetail(st.ActiveRun.Get(), st.PreviewBlueprint.Get(), t)
+	}, func(cur, _ *RunDetail) {
 		if !tokensSynced {
 			tokensSynced = true
 			diagState.SetTokens(t)
@@ -117,7 +120,10 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 	})
 
 	hasRun := ui.NewMemo(func() bool {
-		return runHasStages(st.ActiveRun.Get())
+		return runHasStages(effectiveDAGDetail(st.ActiveRun.Get(), st.PreviewBlueprint.Get(), t))
+	})
+	isPreviewOnly := ui.NewMemo(func() bool {
+		return !runHasStages(st.ActiveRun.Get()) && st.PreviewBlueprint.Get() != nil && len(st.PreviewBlueprint.Get().Stages) > 0
 	})
 
 	root := ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyFactoryDAGTitle)).Style(
@@ -131,6 +137,31 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 
 	root.Children(func() {
 		ui.Show(hasRun, func() {
+			ui.Show(isPreviewOnly, func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.NoShrink(true),
+					s.Align(s.Center),
+					s.Gap(8),
+					s.Padding(6, 10),
+					s.Margin(0, 0, 8, 0),
+					s.Radius(kit.RadiusMD),
+					s.Background(kit.ChatSurface(p)),
+				).Children(func() {
+					kit.Badge(kit.BadgeProps{
+						Tokens: t,
+						Text:   t.T(i18n.KeyFactoryBlueprintPreviewBadge),
+						Tone:   kit.BadgeAccent,
+					})
+					ui.Text(t.T(i18n.KeyFactoryBlueprintPreviewHint)).Style(
+						kit.ApplyUIFont(t.UIFont),
+						s.FontSize(kit.CompactFontSize(t.UIFont)),
+						s.TextColor(kit.Color(p.TextSub)),
+						s.Grow(1),
+						s.MinWidth(0),
+					)
+				})
+			})
 			diagram.View(diagram.DiagramViewProps{
 				State:          diagState,
 				Label:          t.T(i18n.KeyFactoryDAGTitle),
@@ -147,25 +178,65 @@ func RenderDAGPanel(props DAGPanelProps) ui.Element {
 				},
 				OnSelectNode: func(nodeID string) {
 					clean := strings.TrimSpace(nodeID)
-					if clean == "" {
+					if clean == "" || st.ActiveRun.Peek() == nil {
 						return
 					}
 					st.SelectedStageKey.Set(clean)
 				},
 			})
 		}, func() {
-			ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				kit.EmptyState(kit.EmptyStateProps{
-					Tokens:      t,
-					Title:       t.T(i18n.KeyFactoryDAGTitle),
-					Description: t.T(i18n.KeyFactoryDAGEmpty),
-					Centered:    true,
+			ui.Dynamic(func() {
+				sel := selectedFactoryItem(st.Factories.Get(), st.SelectedFactoryID.Get())
+				actionText := t.T(i18n.KeyFactorySidebarEmptyAction)
+				actionIcon := icons.Plus
+				onAction := func() {
+					openRegisterModal(st, props.Actions, nil)
+				}
+				if sel != nil {
+					actionText = t.T(i18n.KeyFactoryCompile)
+					actionIcon = icons.Refresh
+					target := *sel
+					onAction = func() {
+						if props.Actions.OnCompileFactory != nil {
+							props.Actions.OnCompileFactory(target.ID, target.RootDir)
+						}
+					}
+				}
+				ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					kit.EmptyState(kit.EmptyStateProps{
+						Tokens:      t,
+						Icon:        icons.Zap,
+						Title:       t.T(i18n.KeyFactoryDAGTitle),
+						Description: t.T(i18n.KeyFactoryDAGEmpty),
+						ActionText:  actionText,
+						ActionLabel: actionText,
+						ActionIcon:  actionIcon,
+						OnAction:    onAction,
+						Centered:    true,
+					})
 				})
 			})
 		})
 	})
 
 	return root
+}
+
+func effectiveDAGDetail(active *RunDetail, preview *BlueprintSnapshot, t kit.Tokens) *RunDetail {
+	if runHasStages(active) {
+		return active
+	}
+	if preview == nil || (len(preview.Stages) == 0 && len(preview.StageOrder) == 0) {
+		return nil
+	}
+	return &RunDetail{
+		RunSummary: RunSummary{
+			RunID:         "preview",
+			BlueprintName: firstNonEmpty(preview.FactoryName, t.T(i18n.KeyFactoryBlueprintPreviewBadge)),
+			Status:        "queued",
+		},
+		Blueprint: *preview,
+	}
 }
 
 func runHasStages(detail *RunDetail) bool {

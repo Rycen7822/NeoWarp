@@ -69,11 +69,12 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 	})
 	diffTabMemo := stageMemo(st, func(_ *RunDetail, _ string, stage StageRunView, _ BlueprintStageMeta) diffTabModel {
 		return diffTabModel{
-			stageRunID:   stage.StageRunID,
-			stageKey:     stage.StageKey,
-			diffFilePath: stage.DiffFilePath,
-			diffPatch:    stage.DiffPatch,
-			gitCommitSHA: stage.GitCommitSHA,
+			stageRunID:    stage.StageRunID,
+			stageKey:      stage.StageKey,
+			workspacePath: stage.WorkspacePath,
+			diffFilePath:  stage.DiffFilePath,
+			diffPatch:     stage.DiffPatch,
+			gitCommitSHA:  stage.GitCommitSHA,
 		}
 	})
 	chatTabMemo := stageMemo(st, func(_ *RunDetail, _ string, stage StageRunView, _ BlueprintStageMeta) chatTabModel {
@@ -93,6 +94,30 @@ func RenderStageInspector(props StageInspectorProps) ui.Element {
 	})
 	outputTabMemo := stageMemo(st, func(_ *RunDetail, _ string, stage StageRunView, _ BlueprintStageMeta) string {
 		return stage.FinalOutputJSON
+	})
+
+	type autoLogKey struct {
+		tab        InspectorTab
+		factoryID  string
+		stageRunID string
+	}
+	var lastRequestedStageLog string
+	ui.Watch(func() autoLogKey {
+		tab := st.InspectorTab.Get()
+		lm := l1TabMemo.Get()
+		return autoLogKey{tab: tab, factoryID: lm.factoryID, stageRunID: lm.stageRunID}
+	}, func(cur, _ autoLogKey) {
+		if cur.tab != TabL1Logs || cur.stageRunID == "" || props.Actions.OnLoadStageLogs == nil {
+			return
+		}
+		if cur.stageRunID == lastRequestedStageLog {
+			return
+		}
+		if strings.TrimSpace(st.StageLogsCache.Peek()[cur.stageRunID]) != "" {
+			return
+		}
+		lastRequestedStageLog = cur.stageRunID
+		props.Actions.OnLoadStageLogs(cur.factoryID, cur.stageRunID)
 	})
 
 	root.Children(func() {
@@ -173,11 +198,12 @@ type inspectorMetaModel struct {
 }
 
 type diffTabModel struct {
-	stageRunID   string
-	stageKey     string
-	diffFilePath string
-	diffPatch    string
-	gitCommitSHA string
+	stageRunID    string
+	stageKey      string
+	workspacePath string
+	diffFilePath  string
+	diffPatch     string
+	gitCommitSHA  string
 }
 
 type chatTabModel struct {
@@ -251,11 +277,19 @@ func renderInspectorHeader(t kit.Tokens, st *State, actions Actions, hm inspecto
 		hasCommit := strings.TrimSpace(hm.gitCommitSHA) != ""
 		canFork := hasCommit && hm.canFork
 		canRewind := hasCommit && hm.canRewind
+		forkTip := t.T(i18n.KeyFactoryForkTooltip)
+		if !canFork {
+			forkTip = t.T(i18n.KeyFactoryForkDisabledTip)
+		}
+		rewindTip := t.T(i18n.KeyFactoryRewindTooltip)
+		if !canRewind {
+			rewindTip = t.T(i18n.KeyFactoryRewindDisabledTip)
+		}
 		kit.Button(kit.ButtonProps{
 			Tokens:   t,
 			Text:     t.T(i18n.KeyFactoryFork),
 			Label:    t.T(i18n.KeyFactoryFork),
-			Tooltip:  t.T(i18n.KeyFactoryForkTooltip),
+			Tooltip:  forkTip,
 			Icon:     icons.GitFork,
 			Variant:  kit.ButtonSecondary,
 			Compact:  true,
@@ -270,15 +304,23 @@ func renderInspectorHeader(t kit.Tokens, st *State, actions Actions, hm inspecto
 			Tokens:   t,
 			Text:     t.T(i18n.KeyFactoryRewind),
 			Label:    t.T(i18n.KeyFactoryRewind),
-			Tooltip:  t.T(i18n.KeyFactoryRewindTooltip),
+			Tooltip:  rewindTip,
 			Icon:     icons.History,
 			Variant:  kit.ButtonSecondary,
 			Compact:  true,
 			Disabled: !canRewind,
 			OnClick: func() {
-				if actions.OnRewindStage != nil {
-					actions.OnRewindStage(hm.runID, hm.stageRunID, hm.gitCommitSHA)
-				}
+				st.ConfirmModal.Set(&ConfirmModalState{
+					Title:       t.T(i18n.KeyFactoryConfirmRewindTitle),
+					Body:        t.Tf(i18n.KeyFactoryConfirmRewindBody, hm.displayName, shortCommitSHA(hm.gitCommitSHA)),
+					ConfirmText: t.T(i18n.KeyFactoryRewind),
+					Danger:      true,
+					OnConfirm: func() {
+						if actions.OnRewindStage != nil {
+							actions.OnRewindStage(hm.runID, hm.stageRunID, hm.gitCommitSHA)
+						}
+					},
+				})
 			},
 		})
 		kit.CloseButton(t, t.T(i18n.KeyCommonClose), kit.IconButtonCompact, func() {
@@ -434,11 +476,12 @@ func renderStageDiffTab(t kit.Tokens, st *State, actions Actions, dm diffTabMode
 			OnClick: func() {
 				if actions.OnOpenStageDiff != nil {
 					actions.OnOpenStageDiff(StageRunView{
-						StageRunID:   dm.stageRunID,
-						StageKey:     dm.stageKey,
-						DiffFilePath: dm.diffFilePath,
-						DiffPatch:    dm.diffPatch,
-						GitCommitSHA: dm.gitCommitSHA,
+						StageRunID:    dm.stageRunID,
+						StageKey:      dm.stageKey,
+						WorkspacePath: dm.workspacePath,
+						DiffFilePath:  dm.diffFilePath,
+						DiffPatch:     dm.diffPatch,
+						GitCommitSHA:  dm.gitCommitSHA,
 					})
 				}
 			},

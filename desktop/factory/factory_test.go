@@ -387,23 +387,23 @@ func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
 		t.Fatalf("switch to Diff tab: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Open Option-C Diff"); err != nil {
-		t.Fatalf("click Open Option-C Diff: %v", err)
+	if err := tt.Click("Open in Diff Panel"); err != nil {
+		t.Fatalf("click Open in Diff Panel: %v", err)
 	}
 	if openedDiff != "pkg/worker.go" {
 		t.Fatalf("OnOpenStageDiff got %q, want pkg/worker.go", openedDiff)
 	}
 
-	if err := tt.Click("L1 Logs"); err != nil {
-		t.Fatalf("switch to L1 Logs tab: %v", err)
+	if err := tt.Click("Check Logs"); err != nil {
+		t.Fatalf("switch to Check Logs tab: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("8 KiB tail") || !tt.HasText("FAIL pkg/worker_test.go:14 expected ready=true\nPASS after retry") {
+	if !tt.HasText("Last 8 KiB") || !tt.HasText("FAIL pkg/worker_test.go:14 expected ready=true\nPASS after retry") {
 		t.Fatalf("expected L1 tail log in inspector, texts=%v", tt.Texts())
 	}
 
-	if err := tt.Click("L2 Findings"); err != nil {
-		t.Fatalf("switch to L2 Findings tab: %v", err)
+	if err := tt.Click("Review"); err != nil {
+		t.Fatalf("switch to Review tab: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("Quorum 1/2 · blocked") || !tt.HasText("guard concurrent ready mutation") {
@@ -424,6 +424,17 @@ func TestDAGNodeClickSelectionAndStageInspectorTabs(t *testing.T) {
 	if err := tt.Click("Rewind"); err != nil {
 		t.Fatalf("click Rewind: %v", err)
 	}
+	tt.Frame()
+	if rewoundRun != "" {
+		t.Fatalf("expected Rewind to await confirmation modal before firing, got %q", rewoundRun)
+	}
+	if st.ConfirmModal.Peek() == nil {
+		t.Fatal("expected confirmation modal open for Rewind")
+	}
+	if err := tt.Click("Rewind"); err != nil {
+		t.Fatalf("confirm Rewind in modal: %v", err)
+	}
+	tt.Frame()
 	if forkedRun != "run-0196abc001:sr-2:22222222" || rewoundRun != "run-0196abc001:sr-2:22222222" {
 		t.Fatalf("fork/rewind mismatch: fork=%q rewind=%q", forkedRun, rewoundRun)
 	}
@@ -653,5 +664,192 @@ func TestApplyStageLogsUTF8TailBoundary(t *testing.T) {
 	}
 	if !strings.HasSuffix(got, "中文日志测试行\n") {
 		t.Fatal("truncated stage log did not preserve tail suffix")
+	}
+}
+
+func TestSetupModalStarterInitAndAsyncErrorRetention(t *testing.T) {
+	toks := testFactoryTokens(true, config.LocaleEN)
+	st := NewState()
+	defer st.Close()
+	st.PluginConnected.Set(true)
+
+	repoDir := t.TempDir()
+	var savedReqs []RegisterRequest
+	failNext := true
+	actions := Actions{
+		OnSaveFactory: func(req RegisterRequest, done func(error)) {
+			savedReqs = append(savedReqs, req)
+			if failNext {
+				failNext = false
+				done(os.ErrPermission)
+				return
+			}
+			done(nil)
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPane(PaneProps{Tokens: toks, State: st, Actions: actions})
+	}, 1100, 760)
+	defer tt.Close()
+
+	st.RegisterModal.Set(&RegisterModalState{
+		Projects: []ProjectOption{{ID: "proj-1", Name: "my-app", Path: repoDir}},
+	})
+	tt.Frame()
+
+	if !tt.HasText("No factory.yaml found in this directory yet.") {
+		t.Fatalf("expected missing factory.yaml notice, texts=%v", tt.Texts())
+	}
+	if _, ok := tt.Find("Task Prefix (optional) input"); ok {
+		t.Fatal("expected optional task prefix collapsed under Advanced options by default")
+	}
+
+	if err := tt.Click("Connect & Compile"); err != nil {
+		t.Fatalf("click Connect & Compile (first attempt): %v", err)
+	}
+	tt.Frame()
+	if st.RegisterModal.Peek() == nil {
+		t.Fatal("expected modal to stay open on async save error")
+	}
+	if !tt.HasText(os.ErrPermission.Error()) {
+		t.Fatalf("expected inline error inside modal, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Connect & Compile"); err != nil {
+		t.Fatalf("click Connect & Compile (retry): %v", err)
+	}
+	tt.Frame()
+	if st.RegisterModal.Peek() != nil {
+		t.Fatal("expected modal to close after successful save")
+	}
+	if len(savedReqs) != 2 || !savedReqs[1].InitStarter || savedReqs[1].TemplateID != StarterTemplateStandard ||
+		savedReqs[1].Name != "my-app" || savedReqs[1].RootDir != repoDir {
+		t.Fatalf("unexpected saved request: %+v", savedReqs)
+	}
+	assertFactoryReactiveClean(t, tt)
+}
+
+func TestPanePreviewBlueprintStartRunModalAndConfirmations(t *testing.T) {
+	toks := testFactoryTokens(true, config.LocaleEN)
+	st := NewState()
+	defer st.Close()
+	st.PluginConnected.Set(true)
+	st.Factories.Set([]FactoryItem{{
+		ID:               "fac-demo",
+		Name:             "Demo App",
+		Status:           "active",
+		RootDir:          t.TempDir(),
+		PendingApprovals: 2,
+	}})
+	st.SelectedFactoryID.Set("fac-demo")
+	st.ApplyPreviewBlueprint([]byte(`{
+		"factory_name": "Demo App",
+		"stage_order": ["plan", "implement", "review"],
+		"stages": {
+			"plan": {"key":"plan","kind":"prompt","transitions":[{"stage":"implement"}]},
+			"implement": {"key":"implement","kind":"agent","transitions":[{"stage":"review"}]},
+			"review": {"key":"review","kind":"agent"}
+		}
+	}`))
+
+	var launchedTask, launchedRef, deletedFID, approvalsFID string
+	actions := Actions{
+		OnLaunchRun: func(_, task, baseRef string, done func(error)) {
+			launchedTask = task
+			launchedRef = baseRef
+			done(nil)
+		},
+		OnDeleteFactory: func(fid string) { deletedFID = fid },
+		OnOpenApprovals: func(fid string) { approvalsFID = fid },
+	}
+
+	tt := ui.NewTester(func() {
+		RenderPane(PaneProps{Tokens: toks, State: st, Actions: actions})
+	}, 1240, 820)
+	defer tt.Close()
+	tt.Frame()
+
+	if !tt.HasText("Blueprint Preview") {
+		t.Fatalf("expected static blueprint preview badge with zero runs, texts=%v", tt.Texts())
+	}
+	if tt.HasText("80% Warn") {
+		t.Fatalf("expected healthy quota chart collapsed by default, texts=%v", tt.Texts())
+	}
+	if err := tt.Click("Chart"); err != nil {
+		t.Fatalf("expand quota chart: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("80% Warn") {
+		t.Fatalf("expected quota chart visible after clicking Chart, texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Approvals (2)"); err != nil {
+		t.Fatalf("click Approvals shortcut: %v", err)
+	}
+	if approvalsFID != "fac-demo" {
+		t.Fatalf("OnOpenApprovals = %q, want fac-demo", approvalsFID)
+	}
+
+	if err := tt.Click("Start Run"); err != nil {
+		t.Fatalf("open Start Run modal: %v", err)
+	}
+	tt.Frame()
+	if st.StartRunModal.Peek() == nil {
+		t.Fatal("expected StartRunModal open")
+	}
+	if err := tt.Focus("Task Objective input"); err != nil {
+		t.Fatalf("focus task input: %v", err)
+	}
+	tt.Type("Add health check endpoint")
+	if err := tt.Focus("Base Branch / Ref (optional) input"); err != nil {
+		t.Fatalf("focus base ref input: %v", err)
+	}
+	tt.Type("main")
+	tt.Frame()
+	if err := tt.Click("Start Run"); err != nil {
+		t.Fatalf("submit Start Run modal: %v", err)
+	}
+	tt.Frame()
+	if launchedTask != "Add health check endpoint" || launchedRef != "main" {
+		t.Fatalf("unexpected launch payload: task=%q ref=%q", launchedTask, launchedRef)
+	}
+
+	if err := tt.Click("Remove"); err != nil {
+		t.Fatalf("click Remove factory: %v", err)
+	}
+	tt.Frame()
+	if deletedFID != "" {
+		t.Fatalf("expected Remove confirmation before deleting, got %q", deletedFID)
+	}
+	if err := tt.Click("Remove"); err != nil {
+		t.Fatalf("confirm Remove factory: %v", err)
+	}
+	tt.Frame()
+	if deletedFID != "fac-demo" {
+		t.Fatalf("OnDeleteFactory = %q, want fac-demo", deletedFID)
+	}
+	assertFactoryReactiveClean(t, tt)
+}
+
+func TestWriteStarterFactoryFilesTemplatesAndInspection(t *testing.T) {
+	for _, tpl := range []string{StarterTemplateStandard, StarterTemplateQuickFix} {
+		dir := t.TempDir()
+		before := InspectFactoryDir(dir)
+		if !before.Exists || !before.IsDir || before.HasFactoryYAML {
+			t.Fatalf("unexpected pre-init inspection for %s: %+v", tpl, before)
+		}
+		created, err := WriteStarterFactoryFiles(dir, "Demo Repo", tpl)
+		if err != nil || !created {
+			t.Fatalf("WriteStarterFactoryFiles(%s) = (%v, %v)", tpl, created, err)
+		}
+		after := InspectFactoryDir(dir)
+		if !after.HasFactoryYAML || after.FactoryNameHint != "Demo-Repo" {
+			t.Fatalf("unexpected post-init inspection for %s: %+v", tpl, after)
+		}
+		again, err := WriteStarterFactoryFiles(dir, "Other", tpl)
+		if err != nil || again {
+			t.Fatalf("second WriteStarterFactoryFiles must not overwrite existing yaml: (%v, %v)", again, err)
+		}
 	}
 }

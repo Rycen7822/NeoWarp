@@ -44,7 +44,7 @@ func (p *Plugin) dispatchRPC(ctx context.Context, method string, raw json.RawMes
 	case wire.MethodFactoryRegister:
 		return p.handleFactoryRegister(ctx, raw)
 	case wire.MethodFactoryList:
-		return p.handleFactoryList(ctx)
+		return p.handleFactoryList(ctx, raw)
 	case wire.MethodFactoryGet:
 		return p.handleFactoryGet(ctx, raw)
 	case wire.MethodFactoryDelete:
@@ -179,7 +179,7 @@ func withEngineReq[T any](
 	return res, nil
 }
 
-const factorySelectSQL = `SELECT f.id, f.name, f.status, f.issue_prefix, f.safety_preset_override,
+const factorySelectSQL = `SELECT f.id, f.name, f.root_dir, f.status, f.issue_prefix, f.safety_preset_override,
 	        f.allow_worker_approvals, f.control_epoch, COALESCE(f.pause_reason, ''),
 	        (SELECT COUNT(*) FROM blueprint_runs br
 	         WHERE br.factory_id = f.id AND br.status IN ('queued', 'running', 'waiting_human', 'waiting_gate')),
@@ -194,7 +194,7 @@ func scanFactoryRecord(scan func(...any) error, globalSafety model.SafetyPreset)
 		pauseReason string
 	)
 	if err := scan(
-		&rec.FactoryID, &rec.Name, &rec.Status, &rec.IssuePrefix,
+		&rec.FactoryID, &rec.Name, &rec.RootDir, &rec.Status, &rec.IssuePrefix,
 		&rec.SafetyPresetOverride, &allowInt, &rec.ControlEpoch,
 		&pauseReason, &rec.ActiveRuns, &rec.PendingApprovals,
 	); err != nil {
@@ -209,72 +209,142 @@ func scanFactoryRecord(scan func(...any) error, globalSafety model.SafetyPreset)
 type factoryRegisterParams struct {
 	FactoryID            string            `json:"factory_id"`
 	Name                 string            `json:"name,omitempty"`
+	RootDir              string            `json:"root_dir,omitempty"`
 	IssuePrefix          string            `json:"issue_prefix,omitempty"`
 	SafetyPresetOverride wire.SafetyPreset `json:"safety_preset_override,omitempty"`
 	AllowWorkerApprovals bool              `json:"allow_worker_approvals,omitempty"`
 }
 
 type factoryRecord struct {
-	FactoryID             string `json:"factory_id"`
-	Name                  string `json:"name"`
-	Status                string `json:"status"`
-	IssuePrefix           string `json:"issue_prefix"`
-	SafetyPresetOverride  string `json:"safety_preset_override,omitempty"`
-	EffectiveSafetyPreset string `json:"effective_safety_preset,omitempty"`
-	AllowWorkerApprovals  bool   `json:"allow_worker_approvals,omitempty"`
-	ActiveRuns            int    `json:"active_runs,omitempty"`
-	PendingApprovals      int    `json:"pending_approvals,omitempty"`
-	EmergencyStopped      bool   `json:"emergency_stopped,omitempty"`
-	ControlEpoch          int64  `json:"control_epoch"`
+	FactoryID               string          `json:"factory_id"`
+	Name                    string          `json:"name"`
+	RootDir                 string          `json:"root_dir,omitempty"`
+	Status                  string          `json:"status"`
+	IssuePrefix             string          `json:"issue_prefix"`
+	SafetyPresetOverride    string          `json:"safety_preset_override,omitempty"`
+	EffectiveSafetyPreset   string          `json:"effective_safety_preset,omitempty"`
+	AllowWorkerApprovals    bool            `json:"allow_worker_approvals,omitempty"`
+	ActiveRuns              int             `json:"active_runs,omitempty"`
+	PendingApprovals        int             `json:"pending_approvals,omitempty"`
+	EmergencyStopped        bool            `json:"emergency_stopped,omitempty"`
+	ControlEpoch            int64           `json:"control_epoch"`
+	LatestBlueprintSnapshot json.RawMessage `json:"latest_blueprint_snapshot_json,omitempty"`
+}
+
+func deriveIssuePrefixBase(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name) && b.Len() < 8; i++ {
+		ch := name[i]
+		switch {
+		case ch >= 'a' && ch <= 'z':
+			b.WriteByte(ch - ('a' - 'A'))
+		case ch >= 'A' && ch <= 'Z':
+			b.WriteByte(ch)
+		case ch >= '0' && ch <= '9' && b.Len() > 0:
+			b.WriteByte(ch)
+		}
+	}
+	if b.Len() < 2 {
+		return "FAC"
+	}
+	return b.String()
+}
+
+func resolveUniqueIssuePrefixTx(ctx context.Context, tx *store.WriteTx, fid, name, requested string) (string, error) {
+	cleanReq := strings.ToUpper(strings.TrimSpace(requested))
+	if cleanReq != "" {
+		return cleanReq, nil
+	}
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT issue_prefix FROM factories WHERE id = ?`, fid).Scan(&existing); err == nil && existing != "" {
+		return existing, nil
+	}
+	base := deriveIssuePrefixBase(name)
+	for n := 1; n <= 999; n++ {
+		candidate := base
+		if n > 1 {
+			candidate = fmt.Sprintf("%s%d", base, n)
+		}
+		var owner string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM factories WHERE issue_prefix = ?`, candidate).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) || owner == fid {
+			return candidate, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return fid, nil
 }
 
 func (p *Plugin) handleFactoryRegister(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
 	return withStoreReq(p, "factory.register", raw, false, func(st *store.Store, params factoryRegisterParams) (any, error) {
 		fid := firstString(params.FactoryID, model.NewUUIDv7())
 		name := firstString(params.Name, fid)
-		prefix := firstString(params.IssuePrefix, fid)
+		rootDir := strings.TrimSpace(params.RootDir)
 		safetyOverride := ""
 		if strings.TrimSpace(string(params.SafetyPresetOverride)) != "" {
 			safetyOverride = string(wire.TightenSafetyPreset(params.SafetyPresetOverride))
 		}
 		nowMS := model.NowMS()
+		var resolvedPrefix, resolvedRootDir string
 		err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
-			_, err := tx.ExecContext(
+			prefix, pErr := resolveUniqueIssuePrefixTx(wctx, tx, fid, name, params.IssuePrefix)
+			if pErr != nil {
+				return pErr
+			}
+			resolvedPrefix = prefix
+			if _, err := tx.ExecContext(
 				wctx,
 				`INSERT INTO factories (
-				     id, name, status, safety_preset_override, allow_worker_approvals,
+				     id, name, root_dir, status, safety_preset_override, allow_worker_approvals,
 				     issue_prefix, created_at_ms, updated_at_ms
-				 ) VALUES (?, ?, 'active', ?, ?, ?, ?, ?)
+				 ) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?)
 				 ON CONFLICT(id) DO UPDATE SET
 				     name = excluded.name,
+				     root_dir = CASE WHEN excluded.root_dir <> '' THEN excluded.root_dir ELSE factories.root_dir END,
+				     issue_prefix = excluded.issue_prefix,
 				     safety_preset_override = excluded.safety_preset_override,
 				     allow_worker_approvals = excluded.allow_worker_approvals,
 				     updated_at_ms = excluded.updated_at_ms`,
-				fid, name, safetyOverride, boolInt(params.AllowWorkerApprovals), prefix, nowMS, nowMS,
-			)
-			return err
+				fid, name, rootDir, safetyOverride, boolInt(params.AllowWorkerApprovals), prefix, nowMS, nowMS,
+			); err != nil {
+				return err
+			}
+			return tx.QueryRowContext(wctx, `SELECT root_dir FROM factories WHERE id = ?`, fid).Scan(&resolvedRootDir)
 		})
 		if err != nil {
 			return nil, err
 		}
 		eff := model.TightenSafetyPreset(p.currentSafetyPreset(), model.SafetyPreset(safetyOverride))
 		return factoryRecord{
-			FactoryID: fid, Name: name, Status: string(model.FactoryActive),
-			IssuePrefix: prefix, SafetyPresetOverride: safetyOverride,
+			FactoryID: fid, Name: name, RootDir: resolvedRootDir, Status: string(model.FactoryActive),
+			IssuePrefix: resolvedPrefix, SafetyPresetOverride: safetyOverride,
 			EffectiveSafetyPreset: string(eff), AllowWorkerApprovals: params.AllowWorkerApprovals,
 		}, nil
 	})
 }
 
-func (p *Plugin) handleFactoryList(ctx context.Context) (any, *wire.RPCError) {
+func (p *Plugin) handleFactoryList(ctx context.Context, raw json.RawMessage) (any, *wire.RPCError) {
+	type listReq struct {
+		IncludeArchived bool `json:"include_archived,omitempty"`
+	}
+	params, rpcErr := decodeReq[listReq]("factory.list", raw, true)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
 	st, rpcErr := p.requireStore()
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
 	globalSafety := p.currentSafetyPreset()
+	query := factorySelectSQL + ` WHERE f.status <> 'archived' ORDER BY f.created_at_ms ASC, f.id ASC`
+	if params.IncludeArchived {
+		query = factorySelectSQL + ` ORDER BY f.created_at_ms ASC, f.id ASC`
+	}
 	var items []factoryRecord
 	err := st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
-		rows, err := tx.QueryContext(rctx, factorySelectSQL+` ORDER BY f.created_at_ms ASC, f.id ASC`)
+		rows, err := tx.QueryContext(rctx, query)
 		if err != nil {
 			return err
 		}
@@ -311,7 +381,19 @@ func (p *Plugin) handleFactoryGet(ctx context.Context, raw json.RawMessage) (any
 			if errors.Is(qErr, sql.ErrNoRows) {
 				return store.ErrNotFound
 			}
-			return qErr
+			if qErr != nil {
+				return qErr
+			}
+			var snapRaw sql.NullString
+			if err := tx.QueryRowContext(
+				rctx,
+				`SELECT json(compiled_ir_jsonb) FROM blueprint_definitions
+				 WHERE factory_id = ? ORDER BY created_at_ms DESC, id DESC LIMIT 1`,
+				fid,
+			).Scan(&snapRaw); err == nil && strings.TrimSpace(snapRaw.String) != "" {
+				rec.LatestBlueprintSnapshot = json.RawMessage(snapRaw.String)
+			}
+			return nil
 		})
 		return rec, err
 	})
@@ -328,8 +410,18 @@ func (p *Plugin) handleFactoryDelete(ctx context.Context, raw json.RawMessage) (
 		}
 		nowMS := model.NowMS()
 		err := st.InWriteTx(ctx, func(wctx context.Context, tx *store.WriteTx) error {
+			suffix := "#archived-" + fid
+			if len(fid) > 8 {
+				suffix = "#archived-" + fid[:8]
+			}
 			res, err := tx.ExecContext(
-				wctx, `UPDATE factories SET status = 'archived', updated_at_ms = ? WHERE id = ?`, nowMS, fid,
+				wctx,
+				`UPDATE factories
+				 SET status = 'archived',
+				     issue_prefix = CASE WHEN instr(issue_prefix, '#archived-') > 0 THEN issue_prefix ELSE issue_prefix || ? END,
+				     updated_at_ms = ?
+				 WHERE id = ?`,
+				suffix, nowMS, fid,
 			)
 			if err != nil {
 				return err
@@ -347,17 +439,18 @@ func (p *Plugin) handleFactoryDelete(ctx context.Context, raw json.RawMessage) (
 }
 
 type compileResponse struct {
-	OK              bool                   `json:"ok"`
-	Changed         bool                   `json:"changed,omitempty"`
-	DefinitionID    string                 `json:"definition_id,omitempty"`
-	BlueprintName   string                 `json:"blueprint_name,omitempty"`
-	SchemaVersion   string                 `json:"schema_version,omitempty"`
-	BlueprintSHA256 string                 `json:"blueprint_sha256,omitempty"`
-	SafetyPreset    model.SafetyPreset     `json:"safety_preset,omitempty"`
-	Stages          []string               `json:"stages,omitempty"`
-	Workers         []string               `json:"workers,omitempty"`
-	Benchmarks      []string               `json:"benchmarks,omitempty"`
-	Diagnostics     []blueprint.Diagnostic `json:"diagnostics,omitempty"`
+	OK                    bool                   `json:"ok"`
+	Changed               bool                   `json:"changed,omitempty"`
+	DefinitionID          string                 `json:"definition_id,omitempty"`
+	BlueprintName         string                 `json:"blueprint_name,omitempty"`
+	SchemaVersion         string                 `json:"schema_version,omitempty"`
+	BlueprintSHA256       string                 `json:"blueprint_sha256,omitempty"`
+	SafetyPreset          model.SafetyPreset     `json:"safety_preset,omitempty"`
+	Stages                []string               `json:"stages,omitempty"`
+	Workers               []string               `json:"workers,omitempty"`
+	Benchmarks            []string               `json:"benchmarks,omitempty"`
+	Diagnostics           []blueprint.Diagnostic `json:"diagnostics,omitempty"`
+	BlueprintSnapshotJSON json.RawMessage        `json:"blueprint_snapshot_json,omitempty"`
 }
 
 func formatCompileResponse(res *blueprint.CompileResult, defID string, changed bool) compileResponse {
@@ -372,6 +465,9 @@ func formatCompileResponse(res *blueprint.CompileResult, defID string, changed b
 		out.BlueprintSHA256 = bp.SHA256
 		out.SafetyPreset = bp.SafetyPreset
 		out.Stages = append([]string(nil), bp.StageOrder...)
+		if len(bp.SnapshotJSON) > 0 {
+			out.BlueprintSnapshotJSON = append(json.RawMessage(nil), bp.SnapshotJSON...)
+		}
 		for name := range bp.Workers {
 			out.Workers = append(out.Workers, name)
 		}
@@ -826,14 +922,15 @@ func (p *Plugin) handleStageLogs(_ context.Context, raw json.RawMessage) (any, *
 		RunID      string `json:"run_id,omitempty"`
 		Offset     int64  `json:"offset,omitempty"`
 		MaxBytes   int    `json:"max_bytes,omitempty"`
+		FromTail   bool   `json:"from_tail,omitempty"`
 	}
 	return withEngineReq(p, "stage.logs", raw, false, func(eng *engine.Service, params logsReq) (any, error) {
-		return eng.TailStageLogs(
-			strings.TrimSpace(params.FactoryID),
-			firstString(params.StageRunID, params.RunID),
-			params.Offset,
-			params.MaxBytes,
-		)
+		fid := strings.TrimSpace(params.FactoryID)
+		sid := firstString(params.StageRunID, params.RunID)
+		if params.FromTail || params.Offset < 0 {
+			return eng.TailStageLogsLast(fid, sid, params.MaxBytes)
+		}
+		return eng.TailStageLogs(fid, sid, params.Offset, params.MaxBytes)
 	})
 }
 

@@ -114,6 +114,7 @@ type BlueprintRunSummary struct {
 	IssueID         string                   `json:"issue_id,omitempty"`
 	BlueprintName   string                   `json:"blueprint_name"`
 	BlueprintSHA256 string                   `json:"blueprint_sha256"`
+	TaskSummary     string                   `json:"task_summary,omitempty"`
 	Status          model.BlueprintRunStatus `json:"status"`
 	CurrentStageKey string                   `json:"current_stage_key,omitempty"`
 	ControlEpoch    int64                    `json:"control_epoch"`
@@ -123,22 +124,47 @@ type BlueprintRunSummary struct {
 	FinishedAtMS    int64                    `json:"finished_at_ms,omitempty"`
 }
 
+// StageReviewFinding captures one review finding projected onto stage details.
+type StageReviewFinding struct {
+	Reviewer string `json:"reviewer,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Severity string `json:"severity,omitempty"`
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Message  string `json:"message,omitempty"`
+	Passed   bool   `json:"passed,omitempty"`
+}
+
 // StageRunSummary describes one orthogonal stage execution row inside a blueprint run.
 type StageRunSummary struct {
-	StageRunID     string               `json:"stage_run_id"`
-	StageKey       string               `json:"stage_key"`
-	Ordinal        int                  `json:"ordinal"`
-	VisitNum       int                  `json:"visit_num"`
-	AttemptNum     int                  `json:"attempt_num"`
-	BranchIndex    int                  `json:"branch_index,omitempty"`
-	Status         model.StageRunStatus `json:"status"`
-	Outcome        string               `json:"outcome,omitempty"`
-	StopReason     string               `json:"stop_reason,omitempty"`
-	ConversationID string               `json:"conversation_id,omitempty"`
-	LastDurableSeq int64                `json:"last_durable_seq"`
-	GitCommitSHA   string               `json:"git_commit_sha,omitempty"`
-	ResultJSON     string               `json:"result_json,omitempty"`
-	ErrorMessage   string               `json:"error_message,omitempty"`
+	StageRunID         string               `json:"stage_run_id"`
+	StageKey           string               `json:"stage_key"`
+	Ordinal            int                  `json:"ordinal"`
+	VisitNum           int                  `json:"visit_num"`
+	AttemptNum         int                  `json:"attempt_num"`
+	BranchIndex        int                  `json:"branch_index,omitempty"`
+	Status             model.StageRunStatus `json:"status"`
+	Outcome            string               `json:"outcome,omitempty"`
+	StopReason         string               `json:"stop_reason,omitempty"`
+	Worker             string               `json:"worker,omitempty"`
+	WorkspaceIsolation string               `json:"workspace_isolation,omitempty"`
+	WorkspacePath      string               `json:"workspace_path,omitempty"`
+	ConversationID     string               `json:"conversation_id,omitempty"`
+	LastDurableSeq     int64                `json:"last_durable_seq"`
+	GitCommitSHA       string               `json:"git_commit_sha,omitempty"`
+	WeightedTokens     int64                `json:"weighted_tokens,omitempty"`
+	ElapsedMS          int64                `json:"elapsed_ms,omitempty"`
+	L1StderrTail       string               `json:"l1_stderr_tail,omitempty"`
+	DiffFilePath       string               `json:"diff_file_path,omitempty"`
+	DiffPatch          string               `json:"diff_patch,omitempty"`
+	L2PassedCount      int                  `json:"l2_passed_count,omitempty"`
+	L2TotalCount       int                  `json:"l2_total_count,omitempty"`
+	L2Verdict          string               `json:"l2_verdict,omitempty"`
+	L2Findings         []StageReviewFinding `json:"l2_findings,omitempty"`
+	ResultJSON         string               `json:"result_json,omitempty"`
+	ErrorMessage       string               `json:"error_message,omitempty"`
+	CanFork            bool                 `json:"can_fork,omitempty"`
+	CanRewind          bool                 `json:"can_rewind,omitempty"`
 }
 
 // BlueprintRunDetail returns a blueprint run together with all its stage_runs rows.
@@ -628,19 +654,21 @@ func (s *Service) GetRun(ctx context.Context, blueprintRunID string) (BlueprintR
 			curStage   sql.NullString
 			finishedMS sql.NullInt64
 			snapJSON   sql.NullString
+			taskRaw    sql.NullString
 		)
 		qErr := tx.QueryRowContext(
 			rctx,
 			`SELECT id, factory_id, project_id, issue_id, blueprint_name, blueprint_sha256,
 			        status, current_stage_key, control_epoch, total_visits,
-			        created_at_ms, updated_at_ms, finished_at_ms, json(blueprint_snapshot_jsonb)
+			        created_at_ms, updated_at_ms, finished_at_ms, json(blueprint_snapshot_jsonb),
+			        COALESCE(json_extract(dag_state_jsonb, '$.context.task'), '')
 			 FROM blueprint_runs WHERE id = ?`,
 			blueprintRunID,
 		).Scan(
 			&detail.RunID, &detail.FactoryID, &projID, &issueID,
 			&detail.BlueprintName, &detail.BlueprintSHA256,
 			&statusRaw, &curStage, &detail.ControlEpoch, &detail.TotalVisits,
-			&detail.CreatedAtMS, &detail.UpdatedAtMS, &finishedMS, &snapJSON,
+			&detail.CreatedAtMS, &detail.UpdatedAtMS, &finishedMS, &snapJSON, &taskRaw,
 		)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			return store.ErrNotFound
@@ -650,6 +678,7 @@ func (s *Service) GetRun(ctx context.Context, blueprintRunID string) (BlueprintR
 		}
 		detail.ProjectID = projID.String
 		detail.IssueID = issueID.String
+		detail.TaskSummary = trimTaskSummary(taskRaw.String)
 		detail.Status = model.BlueprintRunStatus(statusRaw)
 		detail.CurrentStageKey = curStage.String
 		detail.FinishedAtMS = finishedMS.Int64
@@ -657,35 +686,86 @@ func (s *Service) GetRun(ctx context.Context, blueprintRunID string) (BlueprintR
 			detail.BlueprintSnapshotJSON = json.RawMessage(trimmed)
 		}
 
+		tokensByStage := map[string]int64{}
+		if tokRows, err := tx.QueryContext(
+			rctx,
+			`SELECT stage_run_id, COALESCE(SUM(weighted_tokens), 0)
+			 FROM cost_events
+			 WHERE stage_run_id IN (SELECT id FROM stage_runs WHERE blueprint_run_id = ?)
+			 GROUP BY stage_run_id`,
+			blueprintRunID,
+		); err == nil {
+			for tokRows.Next() {
+				var sID string
+				var sumTok int64
+				if tokRows.Scan(&sID, &sumTok) == nil {
+					tokensByStage[sID] = sumTok
+				}
+			}
+			_ = tokRows.Close()
+		}
+
+		type cpMeta struct {
+			commitSHA  string
+			diffDigest string
+		}
+		cpByStage := map[string]cpMeta{}
+		if cpRows, err := tx.QueryContext(
+			rctx,
+			`SELECT stage_run_id, COALESCE(git_commit_sha, ''), COALESCE(diff_blob_sha256, '')
+			 FROM stage_checkpoints
+			 WHERE blueprint_run_id = ?
+			 ORDER BY created_at_ms ASC, id ASC`,
+			blueprintRunID,
+		); err == nil {
+			for cpRows.Next() {
+				var sID, sha, diffDigest string
+				if cpRows.Scan(&sID, &sha, &diffDigest) == nil {
+					cpByStage[sID] = cpMeta{commitSHA: strings.TrimSpace(sha), diffDigest: strings.TrimSpace(diffDigest)}
+				}
+			}
+			_ = cpRows.Close()
+		}
+
 		rows, err := tx.QueryContext(
 			rctx,
-			`SELECT id, stage_key, ordinal, visit_num, attempt_num, branch_index, status,
-			        outcome, stop_reason, openhands_conversation_id, last_durable_seq,
-			        git_commit_sha, json(result_jsonb), error_message
-			 FROM stage_runs
-			 WHERE blueprint_run_id = ?
-			 ORDER BY ordinal ASC, id ASC`,
+			`SELECT sr.id, sr.stage_key, sr.ordinal, sr.visit_num, sr.attempt_num, sr.branch_index, sr.status,
+			        sr.outcome, sr.stop_reason, COALESCE(a.name, sr.agent_id), sr.workspace_isolation, sr.workspace_path,
+			        sr.openhands_conversation_id, sr.last_durable_seq,
+			        sr.git_commit_sha, json(sr.result_jsonb), sr.error_message,
+			        sr.started_at_ms, sr.finished_at_ms
+			 FROM stage_runs sr
+			 LEFT JOIN agents a ON a.id = sr.agent_id
+			 WHERE sr.blueprint_run_id = ?
+			 ORDER BY sr.ordinal ASC, sr.id ASC`,
 			blueprintRunID,
 		)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
+		nowMS := s.nowMS()
 		for rows.Next() {
 			var (
-				sr      StageRunSummary
-				branch  sql.NullInt64
-				stRaw   string
-				outcome sql.NullString
-				stopR   sql.NullString
-				convID  sql.NullString
-				commit  sql.NullString
-				resJSON sql.NullString
-				errMsg  sql.NullString
+				sr         StageRunSummary
+				branch     sql.NullInt64
+				stRaw      string
+				outcome    sql.NullString
+				stopR      sql.NullString
+				worker     sql.NullString
+				isolation  sql.NullString
+				wsPath     sql.NullString
+				convID     sql.NullString
+				commit     sql.NullString
+				resJSON    sql.NullString
+				errMsg     sql.NullString
+				startedMS  sql.NullInt64
+				finishedMS sql.NullInt64
 			)
 			if err := rows.Scan(
 				&sr.StageRunID, &sr.StageKey, &sr.Ordinal, &sr.VisitNum, &sr.AttemptNum, &branch,
-				&stRaw, &outcome, &stopR, &convID, &sr.LastDurableSeq, &commit, &resJSON, &errMsg,
+				&stRaw, &outcome, &stopR, &worker, &isolation, &wsPath, &convID, &sr.LastDurableSeq,
+				&commit, &resJSON, &errMsg, &startedMS, &finishedMS,
 			); err != nil {
 				return err
 			}
@@ -693,15 +773,111 @@ func (s *Service) GetRun(ctx context.Context, blueprintRunID string) (BlueprintR
 			sr.Status = model.StageRunStatus(stRaw)
 			sr.Outcome = outcome.String
 			sr.StopReason = stopR.String
+			sr.Worker = strings.TrimSpace(worker.String)
+			sr.WorkspaceIsolation = strings.TrimSpace(isolation.String)
+			sr.WorkspacePath = strings.TrimSpace(wsPath.String)
 			sr.ConversationID = convID.String
-			sr.GitCommitSHA = commit.String
+			sr.GitCommitSHA = strings.TrimSpace(commit.String)
 			sr.ResultJSON = resJSON.String
 			sr.ErrorMessage = errMsg.String
+			sr.WeightedTokens = tokensByStage[sr.StageRunID]
+			if startedMS.Valid && startedMS.Int64 > 0 {
+				endMS := finishedMS.Int64
+				if !finishedMS.Valid || endMS <= 0 {
+					endMS = nowMS
+				}
+				if endMS > startedMS.Int64 {
+					sr.ElapsedMS = endMS - startedMS.Int64
+				}
+			}
+			if cp, ok := cpByStage[sr.StageRunID]; ok {
+				if sr.GitCommitSHA == "" && cp.commitSHA != "" {
+					sr.GitCommitSHA = cp.commitSHA
+				}
+				if sr.GitCommitSHA != "" {
+					sr.CanFork = true
+					sr.CanRewind = true
+				}
+				if cp.diffDigest != "" && s.cas != nil {
+					if rawDiff, err := s.cas.Get(cp.diffDigest); err == nil && len(rawDiff) > 0 {
+						const maxInlineDiff = 64 * 1024
+						if len(rawDiff) > maxInlineDiff {
+							rawDiff = rawDiff[:maxInlineDiff]
+						}
+						sr.DiffPatch = string(rawDiff)
+						sr.DiffFilePath = firstDiffFilePath(sr.DiffPatch)
+					}
+				}
+			}
+			enrichStageSummaryFromResultJSON(&sr)
 			detail.Stages = append(detail.Stages, sr)
 		}
 		return rows.Err()
 	})
 	return detail, err
+}
+
+func trimTaskSummary(raw string) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	runes := []rune(clean)
+	if len(runes) > 120 {
+		return string(runes[:117]) + "..."
+	}
+	return clean
+}
+
+func firstDiffFilePath(patch string) string {
+	for _, line := range strings.Split(patch, "\n") {
+		if strings.HasPrefix(line, "+++ b/") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "+++ b/"))
+		}
+		if strings.HasPrefix(line, "+++ ") && !strings.HasPrefix(line, "+++ /dev/null") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
+		}
+	}
+	return ""
+}
+
+func enrichStageSummaryFromResultJSON(sr *StageRunSummary) {
+	if sr == nil || strings.TrimSpace(sr.ResultJSON) == "" {
+		return
+	}
+	var payload struct {
+		StderrTail    string               `json:"stderr_tail"`
+		L1StderrTail  string               `json:"l1_stderr_tail"`
+		DiffFilePath  string               `json:"diff_file_path"`
+		DiffPatch     string               `json:"diff_patch"`
+		L2PassedCount int                  `json:"l2_passed_count"`
+		L2TotalCount  int                  `json:"l2_total_count"`
+		L2Verdict     string               `json:"l2_verdict"`
+		L2Findings    []StageReviewFinding `json:"l2_findings"`
+	}
+	if json.Unmarshal([]byte(sr.ResultJSON), &payload) != nil {
+		return
+	}
+	if sr.L1StderrTail == "" {
+		sr.L1StderrTail = strings.TrimSpace(payload.L1StderrTail)
+		if sr.L1StderrTail == "" {
+			sr.L1StderrTail = strings.TrimSpace(payload.StderrTail)
+		}
+	}
+	if sr.DiffPatch == "" && strings.TrimSpace(payload.DiffPatch) != "" {
+		sr.DiffPatch = payload.DiffPatch
+	}
+	if sr.DiffFilePath == "" {
+		sr.DiffFilePath = strings.TrimSpace(payload.DiffFilePath)
+		if sr.DiffFilePath == "" && sr.DiffPatch != "" {
+			sr.DiffFilePath = firstDiffFilePath(sr.DiffPatch)
+		}
+	}
+	if sr.L2TotalCount == 0 && payload.L2TotalCount > 0 {
+		sr.L2TotalCount = payload.L2TotalCount
+		sr.L2PassedCount = payload.L2PassedCount
+		sr.L2Verdict = payload.L2Verdict
+	}
+	if len(sr.L2Findings) == 0 && len(payload.L2Findings) > 0 {
+		sr.L2Findings = payload.L2Findings
+	}
 }
 
 // ListRuns lists blueprint runs for a factory with optional status filter via the read-only pool.
@@ -721,7 +897,8 @@ func (s *Service) ListRuns(
 	err := s.st.InReadTx(ctx, func(rctx context.Context, tx *store.ReadTx) error {
 		query := `SELECT id, factory_id, project_id, issue_id, blueprint_name, blueprint_sha256,
 		                 status, current_stage_key, control_epoch, total_visits,
-		                 created_at_ms, updated_at_ms, finished_at_ms
+		                 created_at_ms, updated_at_ms, finished_at_ms,
+		                 COALESCE(json_extract(dag_state_jsonb, '$.context.task'), '')
 		          FROM blueprint_runs WHERE 1=1`
 		var args []any
 		if fid := strings.TrimSpace(factoryID); fid != "" {
@@ -748,17 +925,19 @@ func (s *Service) ListRuns(
 				statusRaw  string
 				curStage   sql.NullString
 				finishedMS sql.NullInt64
+				taskRaw    sql.NullString
 			)
 			if err := rows.Scan(
 				&item.RunID, &item.FactoryID, &projID, &issueID,
 				&item.BlueprintName, &item.BlueprintSHA256,
 				&statusRaw, &curStage, &item.ControlEpoch, &item.TotalVisits,
-				&item.CreatedAtMS, &item.UpdatedAtMS, &finishedMS,
+				&item.CreatedAtMS, &item.UpdatedAtMS, &finishedMS, &taskRaw,
 			); err != nil {
 				return err
 			}
 			item.ProjectID = projID.String
 			item.IssueID = issueID.String
+			item.TaskSummary = trimTaskSummary(taskRaw.String)
 			item.Status = model.BlueprintRunStatus(statusRaw)
 			item.CurrentStageKey = curStage.String
 			item.FinishedAtMS = finishedMS.Int64
@@ -779,6 +958,25 @@ func (s *Service) TailStageLogs(
 		return StageLogChunk{}, fmt.Errorf("%w: log store not configured", store.ErrInvalidArgument)
 	}
 	data, nextOff, eof, err := s.logs.Tail(factoryID, stageRunID, offset, maxBytes)
+	if err != nil {
+		return StageLogChunk{}, err
+	}
+	return StageLogChunk{
+		Data:       string(data),
+		NextOffset: nextOff,
+		EOF:        eof,
+	}, nil
+}
+
+// TailStageLogsLast reads the final maxBytes of Tier 2 NDJSON stage logs with UTF-8 alignment.
+func (s *Service) TailStageLogsLast(
+	factoryID, stageRunID string,
+	maxBytes int,
+) (StageLogChunk, error) {
+	if s.logs == nil {
+		return StageLogChunk{}, fmt.Errorf("%w: log store not configured", store.ErrInvalidArgument)
+	}
+	data, nextOff, eof, err := s.logs.TailLast(factoryID, stageRunID, maxBytes)
 	if err != nil {
 		return StageLogChunk{}, err
 	}

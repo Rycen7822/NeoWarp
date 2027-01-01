@@ -22,7 +22,6 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
-	factoryui "github.com/Rycen7822/NeoWarp/desktop/factory"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -2056,7 +2055,6 @@ func (sh *Shell) renderCollapsibleBotsPane(tokens kit.Tokens) {
 
 func (sh *Shell) renderCollapsedFactoriesBar(tokens kit.Tokens) {
 	p := tokens.Palette
-	st := sh.ensureFactoryState()
 	ui.Row().Style(
 		s.Width(s.Fill),
 		s.Height(36),
@@ -2107,7 +2105,7 @@ func (sh *Shell) renderCollapsedFactoriesBar(tokens kit.Tokens) {
 			Icon:     icons.Plus,
 			IconSize: 15,
 			OnClick: func() {
-				st.RegisterModal.Set(&factoryui.RegisterModalState{})
+				sh.openFactoryRegisterModal(nil)
 			},
 		})
 	})

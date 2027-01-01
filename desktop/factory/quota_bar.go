@@ -103,6 +103,14 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 
 			tokCommitted := primary.WeightedTokensUsed + primary.WeightedTokensHeld
 			turnCommitted := primary.TurnsUsed + primary.TurnsHeld
+			chartOpen := shouldExpandQuotaChart(
+				st.QuotaExpanded.Get(),
+				tokCommitted,
+				primary.WeightedTokensLimit,
+				turnCommitted,
+				primary.TurnsLimit,
+				brake,
+			)
 
 			ui.Row().Style(
 				s.Width(s.Fill),
@@ -149,6 +157,24 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 
 				renderBrakeStatusControls(t, st, props.Actions, selFID, brake)
 
+				chartLabel := t.T(i18n.KeyFactoryQuotaShowChart)
+				chartIcon := icons.ChevronDown
+				if chartOpen {
+					chartLabel = t.T(i18n.KeyFactoryQuotaHideChart)
+					chartIcon = icons.ChevronUp
+				}
+				kit.Button(kit.ButtonProps{
+					Tokens:  t,
+					Text:    chartLabel,
+					Label:   chartLabel,
+					Icon:    chartIcon,
+					Variant: kit.ButtonGhost,
+					Compact: true,
+					OnClick: func() {
+						st.QuotaExpanded.Set(!st.QuotaExpanded.Peek())
+					},
+				})
+
 				kit.Button(kit.ButtonProps{
 					Tokens:  t,
 					Text:    t.T(i18n.KeyFactoryPinToBoard),
@@ -183,34 +209,54 @@ func RenderQuotaBar(props QuotaBarProps) ui.Element {
 					},
 				})
 			})
-		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.End), s.Gap(12)).Children(func() {
-			ui.Box().Style(s.Width(s.Fill), s.MaxWidth(520)).Children(func() {
-				chart.View(chart.Props{
-					State:     chartState,
-					Label:     t.T(i18n.KeyFactoryQuotaChartTitle),
-					Frameless: true,
+			if chartOpen {
+				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Align(s.End), s.Gap(12), s.Padding(4, 0, 0, 0)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.MaxWidth(520)).Children(func() {
+						chart.View(chart.Props{
+							State:     chartState,
+							Label:     t.T(i18n.KeyFactoryQuotaChartTitle),
+							Frameless: true,
+						})
+					})
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
+						kit.Badge(kit.BadgeProps{
+							Tokens:  t,
+							Text:    t.T(i18n.KeyFactoryQuotaWarn80),
+							Tone:    kit.BadgeWarning,
+							Tabular: true,
+						})
+						kit.Badge(kit.BadgeProps{
+							Tokens:  t,
+							Text:    t.T(i18n.KeyFactoryQuotaHard100),
+							Tone:    kit.BadgeError,
+							Tabular: true,
+						})
+					})
 				})
-			})
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 0, 6, 0), s.NoShrink(true)).Children(func() {
-				kit.Badge(kit.BadgeProps{
-					Tokens:  t,
-					Text:    t.T(i18n.KeyFactoryQuotaWarn80),
-					Tone:    kit.BadgeWarning,
-					Tabular: true,
-				})
-				kit.Badge(kit.BadgeProps{
-					Tokens:  t,
-					Text:    t.T(i18n.KeyFactoryQuotaHard100),
-					Tone:    kit.BadgeError,
-					Tabular: true,
-				})
-			})
+			}
 		})
 	})
 
 	return root
+}
+
+func shouldExpandQuotaChart(
+	manualOpen bool,
+	tokCommitted, tokLimit, turnCommitted, turnLimit int64,
+	brake BrakeView,
+) bool {
+	if manualOpen {
+		return true
+	}
+	if brake.EmergencyStopped {
+		return true
+	}
+	bs := strings.ToLower(strings.TrimSpace(brake.State))
+	if bs == "open" || bs == "half_open" {
+		return true
+	}
+	return utilizationPercent(tokCommitted, tokLimit) >= 80 || utilizationPercent(turnCommitted, turnLimit) >= 80
 }
 
 func renderQuotaMetricColumn(t kit.Tokens, label, readout string, pct float64) {
