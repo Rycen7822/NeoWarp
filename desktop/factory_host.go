@@ -360,18 +360,13 @@ func (sh *Shell) PinFactoryBoardSummary(factoryID, title, subtitle, openUISource
 	sh.SetRightBoardOpen(true)
 }
 
-func (sh *Shell) renderFactorySidebarPanel(tokens kit.Tokens) {
+func (sh *Shell) renderFactorySidebarPanel(tokens kit.Tokens, onCollapse func()) {
 	st := sh.ensureFactoryState()
 	factoryui.RenderSidebar(factoryui.SidebarProps{
-		Tokens:  tokens,
-		State:   st,
-		Actions: sh.factoryActions(),
-		OnCollapse: func() {
-			if sh.wb != nil && sh.wb.leftSidebar != nil {
-				sh.wb.leftSidebar.SetOpen(false)
-				sh.syncFilesAutoRefresh()
-			}
-		},
+		Tokens:     tokens,
+		State:      st,
+		Actions:    sh.factoryActions(),
+		OnCollapse: onCollapse,
 		ActiveSurface: func() bool {
 			return sh.mode != nil && sh.mode.Get() == ModeSplit &&
 				sh.inspector != nil && sh.inspector.Get() == PaneFactory
@@ -557,8 +552,13 @@ func (sh *Shell) isFactorySurfaceVisible() bool {
 		sh.inspector != nil && sh.inspector.Peek() == PaneFactory {
 		return true
 	}
-	return sh.wb != nil && sh.wb.leftSidebar != nil && sh.wb.leftSidebar.IsOpen() &&
-		sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftFactories
+	if !sh.FactoryVisible() || sh.wb == nil || sh.wb.leftSidebar == nil || !sh.wb.leftSidebar.IsOpen() {
+		return false
+	}
+	if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftFiles {
+		return false
+	}
+	return sh.wb.factoriesCollapsed == nil || !sh.wb.factoriesCollapsed.Peek()
 }
 
 func applyFactoryBrakeSnapshot(s *factoryui.State, gen uint64, fid string, brake factoryui.BrakeView) {

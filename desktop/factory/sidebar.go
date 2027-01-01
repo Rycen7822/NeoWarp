@@ -33,30 +33,28 @@ func sidebarActiveWash(p theme.DerivedPalette) s.Color {
 	return kit.Color(p.TextMain).Alpha(0.10)
 }
 
-// RenderSidebar renders the LeftFactories rail with factory status, quick actions, and Emergency STOP.
+// RenderSidebar renders the collapsible Software Factory section with status, quick actions, and Emergency STOP.
 func RenderSidebar(props SidebarProps) ui.Element {
 	t, st := bindState(props.Tokens, props.State)
 	p := t.Palette
-	sep := float32(t.Ruler.PanelSeparatorWidth)
 
 	root := ui.Column().Role(ui.RoleRegion).Label(t.T(i18n.KeyFactorySidebarLabel)).Style(
 		s.Width(s.Fill),
-		s.Height(s.Fill),
 		s.MinHeight(0),
+		s.Gap(2),
+		s.Padding(2, 6, 6, 6),
 		s.Background(kit.Color(p.Surface1)),
-		s.Overflow(s.Clip),
+		s.Overflow(s.Scroll),
 	)
 
 	root.Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill),
-			s.Height(36),
+			s.Height(32),
 			s.NoShrink(true),
 			s.Align(s.Center),
-			s.Padding(0, 6, 0, 8),
+			s.Padding(0, 0, 0, 2),
 			s.Gap(4),
-			s.BorderWidth(0, 0, sep, 0),
-			s.BorderColor(kit.Color(p.Outline)),
 		).Children(func() {
 			if props.OnCollapse != nil {
 				ui.ButtonBase().Label(t.T(i18n.KeyFactoryCollapseSidebar)).Expanded(true).OnClick(props.OnCollapse).Style(
@@ -106,72 +104,42 @@ func RenderSidebar(props SidebarProps) ui.Element {
 			})
 		})
 
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Grow(1),
-			s.MinHeight(0),
-			s.Padding(6, 6),
-			s.Gap(2),
-			s.Overflow(s.Scroll),
-		).Children(func() {
-			ui.Dynamic(func() {
-				items := st.Factories.Get()
-				selectedID := st.SelectedFactoryID.Get()
-				surfaceActive := true
-				if props.ActiveSurface != nil {
-					surfaceActive = props.ActiveSurface()
-				}
-				if len(items) == 0 {
-					kit.EmptyState(kit.EmptyStateProps{
-						Tokens:      t,
-						Icon:        icons.Zap,
-						Title:       t.T(i18n.KeyFactoryEmptyTitle),
-						Description: t.T(i18n.KeyFactoryEmptyDesc),
-						ActionText:  t.T(i18n.KeyFactoryRegister),
-						ActionLabel: t.T(i18n.KeyFactoryRegister),
-						ActionIcon:  icons.Plus,
-						OnAction: func() {
-							st.RegisterModal.Set(&RegisterModalState{})
-						},
-					})
-					return
-				}
-
-				var selectedItem *FactoryItem
-				for idx := range items {
-					it := items[idx]
-					isSelected := it.ID == selectedID
-					if isSelected {
-						cp := it
-						selectedItem = &cp
-					}
-					renderFactorySidebarRow(t, st, props.Actions, it, surfaceActive && isSelected)
-				}
-
-				if selectedItem != nil {
-					renderSidebarQuickActions(t, props.Actions, *selectedItem)
-				}
-			})
-		})
-
 		ui.Dynamic(func() {
 			items := st.Factories.Get()
 			selectedID := st.SelectedFactoryID.Get()
 			brake := st.Brake.Get()
-			var target *FactoryItem
-			for idx := range items {
-				if items[idx].ID == selectedID {
-					cp := items[idx]
-					target = &cp
-					break
-				}
+			surfaceActive := true
+			if props.ActiveSurface != nil {
+				surfaceActive = props.ActiveSurface()
 			}
-			if target == nil && len(items) > 0 {
+			if len(items) == 0 {
+				ui.Text(t.T(i18n.KeyFactoryEmptyTitle)).Style(
+					kit.ApplyUIFont(t.UIFont),
+					s.FontSize(kit.CompactFontSize(t.UIFont)),
+					s.TextColor(kit.Color(p.TextSub)),
+					s.Padding(2, 8, 4, 8),
+				)
+				return
+			}
+
+			var selectedItem *FactoryItem
+			for idx := range items {
+				it := items[idx]
+				isSelected := it.ID == selectedID
+				if isSelected {
+					cp := it
+					selectedItem = &cp
+				}
+				renderFactorySidebarRow(t, st, props.Actions, it, surfaceActive && isSelected)
+			}
+
+			if selectedItem != nil {
+				renderSidebarQuickActions(t, props.Actions, *selectedItem)
+			}
+			target := selectedItem
+			if target == nil {
 				cp := items[0]
 				target = &cp
-			}
-			if target == nil {
-				return
 			}
 			renderSidebarEmergencyFooter(t, st, props.Actions, *target, brake)
 		})
@@ -268,9 +236,9 @@ func renderSidebarQuickActions(t kit.Tokens, actions Actions, item FactoryItem) 
 
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Margin(8, 0, 0, 0),
-		s.Padding(8, 6, 4, 6),
-		s.Gap(8),
+		s.Margin(4, 0, 0, 0),
+		s.Padding(6, 6, 4, 6),
+		s.Gap(6),
 		s.BorderWidth(sep, 0, 0, 0),
 		s.BorderColor(kit.Color(p.Outline)),
 	).Children(func() {
@@ -322,7 +290,7 @@ func renderSidebarEmergencyFooter(t kit.Tokens, st *State, actions Actions, targ
 	ui.Column().Style(
 		s.Width(s.Fill),
 		s.NoShrink(true),
-		s.Padding(8, 8, 10, 8),
+		s.Padding(6, 6, 4, 6),
 		s.Gap(6),
 		s.BorderWidth(sep, 0, 0, 0),
 		s.BorderColor(kit.Color(p.Outline)),

@@ -22,6 +22,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/desktop/chat/openui"
 	swarmui "github.com/Rycen7822/NeoWarp/desktop/chat/swarm"
 	"github.com/Rycen7822/NeoWarp/desktop/declarative"
+	factoryui "github.com/Rycen7822/NeoWarp/desktop/factory"
 	"github.com/Rycen7822/NeoWarp/desktop/files"
 	"github.com/Rycen7822/NeoWarp/desktop/icons"
 	"github.com/Rycen7822/NeoWarp/desktop/kit"
@@ -150,6 +151,8 @@ type workbench struct {
 	rightPane              *ui.Signal[RightPane]
 	botsCollapsed          *ui.Signal[bool]
 	botsSplitPercent       *ui.Signal[float32]
+	factoriesCollapsed     *ui.Signal[bool]
+	factoriesSplitPercent  *ui.Signal[float32]
 	projectsLoaded         atomic.Bool
 	projectsRefreshPending atomic.Bool
 	projectsCatalogSeq     atomic.Uint64
@@ -265,22 +268,24 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 	}
 
 	wb := &workbench{
-		host:             host,
-		mapper:           mapper,
-		gitService:       gitSvc,
-		reviewHost:       host,
-		reviewGitSvc:     gitSvc,
-		lspMgr:           lspMgr,
-		ade:              adeHost,
-		leftSidebar:      kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
-		leftPane:         ui.NewSignal(LeftWorkspace),
-		rightPane:        ui.NewSignal(initialRightPane),
-		botsCollapsed:    ui.NewSignal(false),
-		botsSplitPercent: ui.NewSignal[float32](38),
-		projectsState:    projects.NewState(),
-		toolbeltState:    toolbelt.NewState(),
-		onExternalOpen:   sh.cfg.ExternalOpener,
-		onCopyText:       sh.cfg.ClipboardCopy,
+		host:                  host,
+		mapper:                mapper,
+		gitService:            gitSvc,
+		reviewHost:            host,
+		reviewGitSvc:          gitSvc,
+		lspMgr:                lspMgr,
+		ade:                   adeHost,
+		leftSidebar:           kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
+		leftPane:              ui.NewSignal(LeftWorkspace),
+		rightPane:             ui.NewSignal(initialRightPane),
+		botsCollapsed:         ui.NewSignal(false),
+		botsSplitPercent:      ui.NewSignal[float32](38),
+		factoriesCollapsed:    ui.NewSignal(false),
+		factoriesSplitPercent: ui.NewSignal[float32](34),
+		projectsState:         projects.NewState(),
+		toolbeltState:         toolbelt.NewState(),
+		onExternalOpen:        sh.cfg.ExternalOpener,
+		onCopyText:            sh.cfg.ClipboardCopy,
 	}
 	if wb.projectsState.DefaultAgent != nil {
 		wb.projectsState.DefaultAgent.Set(stCopy.EffectiveChatDefaultAgent())
@@ -915,8 +920,12 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 		if !sh.FactoryVisible() {
 			return false
 		}
-		sh.wb.leftPane.Set(LeftFactories)
+		if sh.wb.factoriesCollapsed != nil {
+			sh.wb.factoriesCollapsed.Set(false)
+		}
+		sh.wb.leftPane.Set(LeftWorkspace)
 		sh.syncFilesAutoRefresh()
+		sh.maybeLoadProjectsCatalogAsync(false)
 		sh.ensureFactoryState()
 		sh.refreshFactoriesIfConnectedAsync()
 		return true
@@ -1094,7 +1103,7 @@ func (sh *Shell) ToggleLeftPane(pane LeftPane) {
 		return
 	}
 	target := pane
-	if target == LeftProjects || target == LeftBots {
+	if target == LeftProjects || target == LeftBots || target == LeftFactories {
 		target = LeftWorkspace
 	}
 	if sh.wb.leftSidebar.IsOpen() && sh.wb.leftPane.Peek() == target {
@@ -1448,15 +1457,6 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 							icons.FileCopy,
 							LeftFiles,
 						)
-						ui.Show(sh.factoryVisibleTracked, func() {
-							sh.leftPaneSegTab(
-								tokens,
-								"Sidebar Factories",
-								sh.T(i18n.KeyFactoryTitle),
-								icons.Zap,
-								LeftFactories,
-							)
-						})
 					})
 					ui.Spacer()
 					kit.CloseButton(tokens, "Close sidebar", kit.IconButtonStandard, func() {
@@ -1475,12 +1475,10 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 						botsOn := sh.botsEnabledSig != nil && sh.botsEnabledSig.Get()
 						factoryVis := sh.factoryVisibleTracked()
 						ui.Untrack(func() struct{} {
-							if pane == LeftFactories && factoryVis {
-								sh.renderFactorySidebarPanel(tokens)
-							} else if pane == LeftFiles {
+							if pane == LeftFiles {
 								sh.renderFilesPanel(tokens)
 							} else {
-								sh.renderWorkspaceSidebarPanel(tokens, botsOn)
+								sh.renderWorkspaceSidebarPanel(tokens, botsOn, factoryVis)
 							}
 							return struct{}{}
 						})
@@ -1656,7 +1654,110 @@ func (sh *Shell) renderFilesPanel(tokens kit.Tokens) {
 	})
 }
 
-func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
+type workspaceSidebarSection struct {
+	id       string
+	flexible bool
+	render   func()
+}
+
+func renderWorkspaceSections(
+	sections []workspaceSidebarSection,
+	botsSplit, factoriesSplit *ui.Signal[float32],
+) {
+	flexIdx := make([]int, 0, len(sections))
+	for i := range sections {
+		if sections[i].flexible {
+			flexIdx = append(flexIdx, i)
+		}
+	}
+	switch len(flexIdx) {
+	case 0:
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+			for i := range sections {
+				sections[i].render()
+			}
+		})
+	case 1:
+		fi := flexIdx[0]
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+			for i := range sections {
+				if i == fi {
+					ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(sections[i].render)
+				} else {
+					sections[i].render()
+				}
+			}
+		})
+	case 2:
+		i0, i1 := flexIdx[0], flexIdx[1]
+		splitSig := botsSplit
+		if sections[i0].id == "factories" {
+			splitSig = factoriesSplit
+		}
+		renderSplit := func() {
+			ui.SplitVerticalPercent(
+				splitSig,
+				func() {
+					ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(sections[i0].render)
+				},
+				func() {
+					if i1 == i0+1 {
+						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(sections[i1].render)
+						return
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+						for k := i0 + 1; k < i1; k++ {
+							sections[k].render()
+						}
+						ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(sections[i1].render)
+					})
+				},
+			).Reset(28).Limits(ui.SplitLimits{
+				FirstMin:  88,
+				SecondMin: 140,
+			}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0))
+		}
+		if i0 == 0 && i1 == len(sections)-1 {
+			renderSplit()
+			return
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+			for k := 0; k < i0; k++ {
+				sections[k].render()
+			}
+			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(renderSplit)
+			for k := i1 + 1; k < len(sections); k++ {
+				sections[k].render()
+			}
+		})
+	default:
+		ui.SplitVerticalPercent(
+			botsSplit,
+			func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(sections[0].render)
+			},
+			func() {
+				ui.SplitVerticalPercent(
+					factoriesSplit,
+					func() {
+						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(sections[1].render)
+					},
+					func() {
+						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(sections[2].render)
+					},
+				).Reset(34).Limits(ui.SplitLimits{
+					FirstMin:  88,
+					SecondMin: 140,
+				}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0))
+			},
+		).Reset(28).Limits(ui.SplitLimits{
+			FirstMin:  88,
+			SecondMin: 228,
+		}).Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0))
+	}
+}
+
+func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn, factoryOn bool) {
 	p := tokens.Palette
 	sep := float32(tokens.Ruler.PanelSeparatorWidth)
 	searchBg := kit.Color(p.Raw.Background)
@@ -1718,7 +1819,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 			})
 		})
 
-		if !botsOn {
+		if !botsOn && !factoryOn {
 			ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 				sh.renderProjectsPanel(tokens, false)
 			})
@@ -1727,74 +1828,112 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn bool) {
 
 		ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
 			ui.Dynamic(func() {
-				botsCollapsed := sh.wb.botsCollapsed.Get()
+				botsCollapsed := botsOn && sh.wb.botsCollapsed.Get()
+				factoriesCollapsed := factoryOn && sh.wb.factoriesCollapsed.Get()
 				projCollapsed := sh.wb.projectsState.SectionCollapsed.Get()
 				botCount := 0
-				if sh.wb.ade != nil {
+				if botsOn && sh.wb.ade != nil {
 					if mod := sh.wb.ade.BotsModule(); mod != nil {
 						botCount = len(mod.State.Bots.Get())
 					}
 				}
+				factoryCount := 0
+				if factoryOn {
+					if fst := sh.ensureFactoryState(); fst != nil {
+						factoryCount = len(fst.Factories.Get())
+					}
+				}
 				ui.Untrack(func() struct{} {
-					switch {
-					case botsCollapsed && !projCollapsed:
-						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-							sh.renderCollapsedBotsBar(tokens)
-							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(14, 0, 0, 0)).Children(func() {
-								sh.renderProjectsPanel(tokens, true)
+					sections := make([]workspaceSidebarSection, 0, 3)
+					if botsOn {
+						switch {
+						case botsCollapsed:
+							sections = append(sections, workspaceSidebarSection{
+								id:     "bots",
+								render: func() { sh.renderCollapsedBotsBar(tokens) },
 							})
-						})
-					case !botsCollapsed && projCollapsed:
-						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0)).Children(func() {
-								sh.renderCollapsibleBotsPane(tokens)
+						case botCount == 0:
+							sections = append(sections, workspaceSidebarSection{
+								id: "bots",
+								render: func() {
+									ui.Box().Style(
+										s.Width(s.Fill),
+										s.NoShrink(true),
+										s.Padding(0, 0, 6, 0),
+										s.BorderWidth(0, 0, sep, 0),
+										s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+									).Children(func() {
+										sh.renderBotsSidebarPanel(tokens, func() {
+											sh.wb.botsCollapsed.Set(true)
+										})
+									})
+								},
 							})
-							ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(14, 0, 0, 0)).Children(func() {
-								sh.renderProjectsPanel(tokens, true)
+						default:
+							sections = append(sections, workspaceSidebarSection{
+								id:       "bots",
+								flexible: true,
+								render:   func() { sh.renderCollapsibleBotsPane(tokens) },
 							})
-						})
-					case botsCollapsed && projCollapsed:
-						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-							sh.renderCollapsedBotsBar(tokens)
-							ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(10, 0, 0, 0)).Children(func() {
-								sh.renderProjectsPanel(tokens, true)
+						}
+					}
+					if factoryOn {
+						switch {
+						case factoriesCollapsed:
+							sections = append(sections, workspaceSidebarSection{
+								id:     "factories",
+								render: func() { sh.renderCollapsedFactoriesBar(tokens) },
 							})
-						})
-					case botCount == 0:
-						ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-							ui.Box().Style(
-								s.Width(s.Fill),
-								s.NoShrink(true),
-								s.Padding(0, 0, 6, 0),
-								s.BorderWidth(0, 0, sep, 0),
-								s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
-							).Children(func() {
-								sh.renderBotsSidebarPanel(tokens, func() {
-									sh.wb.botsCollapsed.Set(true)
-								})
+						case factoryCount == 0:
+							sections = append(sections, workspaceSidebarSection{
+								id: "factories",
+								render: func() {
+									ui.Box().Style(
+										s.Width(s.Fill),
+										s.NoShrink(true),
+										s.Padding(0, 0, 6, 0),
+										s.BorderWidth(0, 0, sep, 0),
+										s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+									).Children(func() {
+										sh.renderFactorySidebarPanel(tokens, func() {
+											sh.wb.factoriesCollapsed.Set(true)
+										})
+									})
+								},
 							})
-							ui.Box().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.Padding(14, 0, 0, 0)).Children(func() {
-								sh.renderProjectsPanel(tokens, true)
+						default:
+							sections = append(sections, workspaceSidebarSection{
+								id:       "factories",
+								flexible: true,
+								render:   func() { sh.renderCollapsibleFactoriesPane(tokens) },
 							})
-						})
-					default:
-						ui.SplitVerticalPercent(
-							sh.wb.botsSplitPercent,
-							func() { sh.renderCollapsibleBotsPane(tokens) },
-							func() {
-								ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(14, 0, 0, 0)).Children(func() {
+						}
+					}
+					projTopPad := float32(14)
+					if projCollapsed && (botsCollapsed || !botsOn) && (factoriesCollapsed || !factoryOn) {
+						projTopPad = 10
+					}
+					if projCollapsed {
+						sections = append(sections, workspaceSidebarSection{
+							id: "projects",
+							render: func() {
+								ui.Box().Style(s.Width(s.Fill), s.NoShrink(true), s.Padding(projTopPad, 0, 0, 0)).Children(func() {
 									sh.renderProjectsPanel(tokens, true)
 								})
 							},
-						).Reset(28).Limits(ui.SplitLimits{
-							FirstMin:  88,
-							SecondMin: 140,
-						}).Style(
-							s.Width(s.Fill),
-							s.Height(s.Fill),
-							s.MinHeight(0),
-						)
+						})
+					} else {
+						sections = append(sections, workspaceSidebarSection{
+							id:       "projects",
+							flexible: true,
+							render: func() {
+								ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Padding(projTopPad, 0, 0, 0)).Children(func() {
+									sh.renderProjectsPanel(tokens, true)
+								})
+							},
+						})
 					}
+					renderWorkspaceSections(sections, sh.wb.botsSplitPercent, sh.wb.factoriesSplitPercent)
 					return struct{}{}
 				})
 			})
@@ -1909,6 +2048,81 @@ func (sh *Shell) renderCollapsibleBotsPane(tokens kit.Tokens) {
 	).Children(func() {
 		sh.renderBotsSidebarPanel(tokens, func() {
 			sh.wb.botsCollapsed.Set(true)
+		})
+	})
+}
+
+func (sh *Shell) renderCollapsedFactoriesBar(tokens kit.Tokens) {
+	p := tokens.Palette
+	st := sh.ensureFactoryState()
+	ui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(36),
+		s.NoShrink(true),
+		s.Padding(2, 6, 2, 8),
+		s.Align(s.Center),
+		s.Gap(4),
+		s.Background(kit.Color(p.Surface1)),
+		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+	).Children(func() {
+		ui.ButtonBase().Label(sh.T(i18n.KeyFactorySidebarLabel)).Expanded(false).OnClick(func() {
+			sh.wb.factoriesCollapsed.Set(false)
+		}).Style(
+			s.MinHeight(26),
+			s.Align(s.Center),
+			s.Gap(4),
+			s.Padding(4, 6),
+			s.Radius(kit.RadiusSM),
+			s.Background(s.Transparent),
+			s.BorderWidth(0),
+			s.Hover(s.Background(kit.Color(p.TextMain).Alpha(0.05))),
+			kit.FocusRingShadow(tokens),
+			s.Cursor(s.CursorPointer),
+		).Children(func() {
+			ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {
+				icons.Render(icons.ChevronRight, kit.IconSizeMicro)
+			})
+			kit.MicroLabel(tokens, sh.T(i18n.KeyFactoryTitle), s.SingleLine(true))
+		})
+		ui.Spacer()
+		kit.IconButton(kit.IconButtonProps{
+			Tokens:   tokens,
+			Label:    tokens.T(i18n.KeyFactoryRefresh),
+			Tooltip:  tokens.T(i18n.KeyFactoryRefresh),
+			Size:     kit.IconButtonCompact,
+			Icon:     icons.Refresh,
+			IconSize: 14,
+			OnClick: func() {
+				sh.refreshFactoriesIfConnectedAsync()
+			},
+		})
+		kit.IconButton(kit.IconButtonProps{
+			Tokens:   tokens,
+			Label:    tokens.T(i18n.KeyFactoryRegister),
+			Tooltip:  tokens.T(i18n.KeyFactoryRegisterTitle),
+			Size:     kit.IconButtonCompact,
+			Icon:     icons.Plus,
+			IconSize: 15,
+			OnClick: func() {
+				st.RegisterModal.Set(&factoryui.RegisterModalState{})
+			},
+		})
+	})
+}
+
+func (sh *Shell) renderCollapsibleFactoriesPane(tokens kit.Tokens) {
+	p := tokens.Palette
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.MinHeight(0),
+		s.Padding(0, 0, 6, 0),
+		s.BorderWidth(0, 0, float32(tokens.Ruler.PanelSeparatorWidth), 0),
+		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
+	).Children(func() {
+		sh.renderFactorySidebarPanel(tokens, func() {
+			sh.wb.factoriesCollapsed.Set(true)
 		})
 	})
 }

@@ -207,20 +207,22 @@ type HotSwapManifest struct {
 	Files         *swapFilesSnapshot          `json:"files,omitempty"`
 	Settings      *swapSettingsSnapshot       `json:"settings,omitempty"`
 
-	LeftOpen         bool                  `json:"left_open,omitempty"`
-	LeftWidth        float32               `json:"left_width,omitempty"`
-	LeftPane         LeftPane              `json:"left_pane,omitempty"`
-	BotsCollapsed    bool                  `json:"bots_collapsed,omitempty"`
-	BotsSplitPercent float32               `json:"bots_split_percent,omitempty"`
-	SelectedBotID    string                `json:"selected_bot_id,omitempty"`
-	Bots             []botsui.BotSummary   `json:"bots,omitempty"`
-	CollapsedBots    []string              `json:"collapsed_bots,omitempty"`
-	RightOpen        bool                  `json:"right_open,omitempty"`
-	RightWidth       float32               `json:"right_width,omitempty"`
-	RightExpanded    bool                  `json:"right_expanded,omitempty"`
-	RightPane        RightPane             `json:"right_pane,omitempty"`
-	BoardDock        boards.DockSnapshot   `json:"board_dock,omitempty"`
-	DeclarativeView  *viewsv1.ViewEnvelope `json:"declarative_view,omitempty"`
+	LeftOpen              bool                  `json:"left_open,omitempty"`
+	LeftWidth             float32               `json:"left_width,omitempty"`
+	LeftPane              LeftPane              `json:"left_pane,omitempty"`
+	BotsCollapsed         bool                  `json:"bots_collapsed,omitempty"`
+	BotsSplitPercent      float32               `json:"bots_split_percent,omitempty"`
+	FactoriesCollapsed    bool                  `json:"factories_collapsed,omitempty"`
+	FactoriesSplitPercent float32               `json:"factories_split_percent,omitempty"`
+	SelectedBotID         string                `json:"selected_bot_id,omitempty"`
+	Bots                  []botsui.BotSummary   `json:"bots,omitempty"`
+	CollapsedBots         []string              `json:"collapsed_bots,omitempty"`
+	RightOpen             bool                  `json:"right_open,omitempty"`
+	RightWidth            float32               `json:"right_width,omitempty"`
+	RightExpanded         bool                  `json:"right_expanded,omitempty"`
+	RightPane             RightPane             `json:"right_pane,omitempty"`
+	BoardDock             boards.DockSnapshot   `json:"board_dock,omitempty"`
+	DeclarativeView       *viewsv1.ViewEnvelope `json:"declarative_view,omitempty"`
 
 	DrainingDaemons    []DrainingDaemonInfo                     `json:"draining_daemons,omitempty"`
 	ChatSessions       map[string]chatui.SessionHandoffSnapshot `json:"chat_sessions,omitempty"`
@@ -2290,6 +2292,12 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 		if sh.wb.botsSplitPercent != nil {
 			m.BotsSplitPercent = sh.wb.botsSplitPercent.Peek()
 		}
+		if sh.wb.factoriesCollapsed != nil {
+			m.FactoriesCollapsed = sh.wb.factoriesCollapsed.Peek()
+		}
+		if sh.wb.factoriesSplitPercent != nil {
+			m.FactoriesSplitPercent = sh.wb.factoriesSplitPercent.Peek()
+		}
 		if sh.wb.rightPane != nil {
 			m.RightPane = sh.wb.rightPane.Peek()
 		}
@@ -2647,13 +2655,23 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 			}
 		}
 		if m.LeftPane != "" && sh.wb.leftPane != nil {
-			sh.wb.leftPane.Set(m.LeftPane)
+			lp := m.LeftPane
+			if lp == LeftFactories {
+				lp = LeftWorkspace
+			}
+			sh.wb.leftPane.Set(lp)
 		}
 		if sh.wb.botsCollapsed != nil {
 			sh.wb.botsCollapsed.Set(m.BotsCollapsed)
 		}
 		if m.BotsSplitPercent > 0 && sh.wb.botsSplitPercent != nil {
 			sh.wb.botsSplitPercent.Set(m.BotsSplitPercent)
+		}
+		if sh.wb.factoriesCollapsed != nil {
+			sh.wb.factoriesCollapsed.Set(m.FactoriesCollapsed)
+		}
+		if m.FactoriesSplitPercent > 0 && sh.wb.factoriesSplitPercent != nil {
+			sh.wb.factoriesSplitPercent.Set(m.FactoriesSplitPercent)
 		}
 		if sh.wb.rightPane != nil && m.RightPane != "" {
 			sh.wb.rightPane.Set(m.RightPane)

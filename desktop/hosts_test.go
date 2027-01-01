@@ -9619,29 +9619,46 @@ func TestFactoryShellHiddenBasicModeCleanAndConditionalVisibility(t *testing.T) 
 	}
 
 	sh.SetFactoryPluginEnabled(true)
+	sh.botsEnabledSig.Set(true)
 	tt.Frame()
 	if !sh.FactoryEnabled() || !sh.FactoryVisible() {
 		t.Fatal("expected FactoryEnabled and FactoryVisible true after SetFactoryPluginEnabled(true)")
 	}
-	if _, ok := tt.Find("Sidebar Factories"); !ok {
-		t.Fatal("expected Sidebar Factories tab to appear after enabling Factory")
+	if _, ok := tt.Find("Sidebar Factories"); ok {
+		t.Fatal("Sidebar Factories must not render as a top sidebar tab")
 	}
-	if err := tt.Click("Sidebar Factories"); err != nil {
-		t.Fatalf("click Sidebar Factories: %v", err)
+	botsBtn, okBots := tt.Find("Collapse Bots")
+	facBtn, okFac := tt.Find(sh.T(i18n.KeyFactoryCollapseSidebar))
+	projBtn, okProj := tt.Find("Toggle Projects")
+	if !okBots || !okFac || !okProj {
+		t.Fatalf("expected Bots/Factory/Projects collapsible headers: bots=%v fac=%v proj=%v", okBots, okFac, okProj)
+	}
+	if !(botsBtn.Y < facBtn.Y && facBtn.Y < projBtn.Y) {
+		t.Fatalf("expected vertical order Bots < Factory < Projects, got Y=%.1f / %.1f / %.1f",
+			botsBtn.Y, facBtn.Y, projBtn.Y)
+	}
+	if err := tt.Click(sh.T(i18n.KeyFactoryCollapseSidebar)); err != nil {
+		t.Fatalf("click collapse Factory section: %v", err)
 	}
 	tt.Frame()
-	if sh.LeftPane() != LeftFactories {
-		t.Fatalf("LeftPane = %q, want %q", sh.LeftPane(), LeftFactories)
+	if !sh.wb.factoriesCollapsed.Peek() {
+		t.Fatal("expected Factory section collapsed after clicking collapse")
+	}
+	sh.OpenLeftPane(LeftFactories)
+	tt.Frame()
+	if sh.LeftPane() != LeftWorkspace || sh.wb.factoriesCollapsed.Peek() {
+		t.Fatalf("OpenLeftPane(LeftFactories) must expand Factory inside Workspace: pane=%q collapsed=%v",
+			sh.LeftPane(), sh.wb.factoriesCollapsed.Peek())
 	}
 
 	sh.SetFactoryPluginEnabled(false)
 	tt.Frame()
 	if sh.FactoryVisible() || sh.LeftPane() == LeftFactories || sh.Inspector() == PaneFactory {
-		t.Fatalf("disabling Factory must dismiss LeftFactories/PaneFactory: vis=%v left=%q insp=%q",
+		t.Fatalf("disabling Factory must dismiss Factory section/PaneFactory: vis=%v left=%q insp=%q",
 			sh.FactoryVisible(), sh.LeftPane(), sh.Inspector())
 	}
-	if _, ok := tt.Find("Sidebar Factories"); ok {
-		t.Fatal("Sidebar Factories tab must disappear after disabling Factory")
+	if _, ok := tt.Find(sh.T(i18n.KeyFactoryCollapseSidebar)); ok {
+		t.Fatal("Factory section must disappear after disabling Factory")
 	}
 }
 
