@@ -3478,6 +3478,9 @@ func (sh *Shell) forkChatSessionDaemonAsync(
 		defer done()
 		client := sh.wb.ade.DaemonClientForSession(srcSessionID)
 		if client == nil {
+			client = sh.wb.ade.DaemonClient()
+		}
+		if client == nil {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

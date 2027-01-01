@@ -151,13 +151,17 @@ jobs:
             goarch: amd64
             binary_ext: ''
     steps:
-      - name: Configure Windows Defender exclusions for CI workspace and caches
+      - name: Configure Windows CI temp disk and Defender exclusions
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $fastTmp = Join-Path $env:RUNNER_TEMP 't'
+          New-Item -ItemType Directory -Force -Path $fastTmp | Out-Null
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "TEMP=$fastTmp"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "TMP=$fastTmp"
           try {
             $paths = @(
-              $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:RUNNER_TOOL_CACHE
+              $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $fastTmp, $env:TEMP, $env:RUNNER_TOOL_CACHE
             ) | Where-Object { $_ } | Select-Object -Unique
             Add-MpPreference -ExclusionPath $paths
           } catch {
@@ -257,9 +261,9 @@ jobs:
           out_dir="${RUNNER_TEMP}/neowarp-bin"
           mkdir -p "$out_dir"
           ext="${{ matrix.binary_ext }}"
-          go build -tags mygo_nowebview,mygo_noinspector \
+          go build -trimpath -tags mygo_nowebview,mygo_noinspector \
             -o "${out_dir}/neowarp${ext}" ./cmd/neowarp
-          go build -tags mygo_nowebview \
+          go build -trimpath -tags mygo_nowebview \
             -o "${out_dir}/neowarpd${ext}" ./cmd/neowarpd
           "${out_dir}/neowarp${ext}" -version
           "${out_dir}/neowarpd${ext}" -version
@@ -288,7 +292,7 @@ jobs:
         run: |
           set -euo pipefail
           static_bin="${RUNNER_TEMP}/neowarp-bin/neowarp-wsl-bridge-static"
-          go build -tags mygo_nowebview -o "$static_bin" ./cmd/neowarp-wsl-bridge
+          go build -trimpath -tags mygo_nowebview -o "$static_bin" ./cmd/neowarp-wsl-bridge
           bash scripts/ci/check_no_webview_unix.sh --platform linux "$static_bin"
 
       - name: Go test suite (no-WebView, includes arch & Windows WARP D3D11)

@@ -1496,6 +1496,12 @@ func TestBotMultiSessionLifecycleAndForkPreservesBot(t *testing.T) {
 	if forkSess == nil || !forkSess.EnableOpenUI || forkSess.BotHomeName.Peek() != "Ops" {
 		t.Fatalf("forked bot session lost bot properties: sess=%+v", forkSess)
 	}
+	if !waitUntil(func() bool {
+		return len(mod.State.Bots.Peek()) == 1 && len(mod.State.Bots.Peek()[0].Chats) == 3
+	}) {
+		t.Fatalf("forkChatFromRow did not register forked bot session in sidebar: bots=%+v",
+			mod.State.Bots.Peek())
+	}
 
 	mod.Actions.DeleteChat("bot-ops", "s-2")
 	if !waitUntil(func() bool {

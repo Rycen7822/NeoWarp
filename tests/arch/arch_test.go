@@ -293,6 +293,7 @@ func productionPlatformPolicies() []platformPolicy {
 }
 
 func TestImportGraphBoundaries(t *testing.T) {
+	t.Parallel()
 	repoRoot := findRepoRoot(t)
 	pkgs := listPackages(
 		t, repoRoot, []string{"mygo_nowebview"}, "", "", true,
@@ -315,10 +316,12 @@ func TestImportGraphBoundaries(t *testing.T) {
 }
 
 func TestProductionDesktopPlatformBoundaries(t *testing.T) {
+	t.Parallel()
 	repoRoot := findRepoRoot(t)
 	for _, policy := range productionPlatformPolicies() {
 		name := policy.GOOS + "/" + policy.GOARCH
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			pkgs := listPackages(
 				t, repoRoot, []string{"mygo_nowebview"},
 				policy.GOOS, policy.GOARCH, false, "./cmd/neowarp",
@@ -332,6 +335,7 @@ func TestProductionDesktopPlatformBoundaries(t *testing.T) {
 }
 
 func TestDesktopNativeViewOnlyAST(t *testing.T) {
+	t.Parallel()
 	repoRoot := findRepoRoot(t)
 	scanned, violations, err := scanNativeDesktopDirs(
 		filepath.Join(repoRoot, "cmd", "neowarp"),
@@ -349,6 +353,7 @@ func TestDesktopNativeViewOnlyAST(t *testing.T) {
 }
 
 func TestWriterDBNeverClosedOutsideStoreAST(t *testing.T) {
+	t.Parallel()
 	repoRoot := findRepoRoot(t)
 	scanned, violations, err := scanWriterDBCloseRepo(repoRoot)
 	if err != nil {
@@ -363,6 +368,7 @@ func TestWriterDBNeverClosedOutsideStoreAST(t *testing.T) {
 }
 
 func TestFactorySQLDBNeverClosedOutsideStoreAST(t *testing.T) {
+	t.Parallel()
 	repoRoot := findRepoRoot(t)
 	factoryRoot := filepath.Join(repoRoot, "plugins", "factory")
 	_, violations, err := scanFactorySQLDBCloseDir(factoryRoot)
@@ -375,6 +381,7 @@ func TestFactorySQLDBNeverClosedOutsideStoreAST(t *testing.T) {
 }
 
 func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
+	t.Parallel()
 	rules := architectureRules()
 
 	forbiddenCases := []struct {
@@ -718,6 +725,7 @@ func TestEvaluateImportRulesNegativeDiscrimination(t *testing.T) {
 }
 
 func TestProductionGuardsNegativeDiscriminationLive(t *testing.T) {
+	t.Parallel()
 	repoRoot := findRepoRoot(t)
 
 	t.Run("omitting mygo_nowebview triggers violation on all 3 platforms", func(t *testing.T) {
@@ -756,6 +764,7 @@ func TestProductionGuardsNegativeDiscriminationLive(t *testing.T) {
 }
 
 func TestNativeDesktopASTNegativeDiscrimination(t *testing.T) {
+	t.Parallel()
 	validSrc := []byte(`package desktop
 import (
 	"github.com/egoist/mygo"
@@ -814,6 +823,7 @@ func bad() {
 }
 
 func TestWriterDBCloseASTNegativeDiscrimination(t *testing.T) {
+	t.Parallel()
 	validSrc := []byte(`package daemon
 import "database/sql"
 type Store interface {
@@ -1000,6 +1010,7 @@ func stopDB() {
 }
 
 func TestFactorySQLDBCloseASTNegativeDiscrimination(t *testing.T) {
+	t.Parallel()
 	validSrc := []byte(`package control
 import (
 	"database/sql"
@@ -2116,6 +2127,7 @@ func findRepoRoot(t *testing.T) string {
 }
 
 func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(findRepoRoot(t), "desktop")
 	forbiddenMethods := map[string]bool{
 		"IsZH":   true,
@@ -2164,6 +2176,7 @@ func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
 }
 
 func TestDesktopMotionNoWindowSpaceDriftAST(t *testing.T) {
+	t.Parallel()
 	desktopRoot := filepath.Join(findRepoRoot(t), "desktop")
 	checked := 0
 	var violations []string
@@ -2195,6 +2208,7 @@ func TestDesktopMotionNoWindowSpaceDriftAST(t *testing.T) {
 }
 
 func TestDesktopMotionNoWindowSpaceDriftASTNegativeDiscrimination(t *testing.T) {
+	t.Parallel()
 	badCases := []struct {
 		name string
 		path string
