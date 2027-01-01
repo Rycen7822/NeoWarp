@@ -2910,7 +2910,7 @@ func renderModelPickerPopover(
 								s.Insets(0),
 								s.Radius(ChatRadiusSM),
 								s.Background(dynCT.ActiveBG),
-								kit.MatchedSlide(agentRailActiveMatch{}),
+								kit.MatchedSlideFor(agentRailActiveMatch{}, agentID, true),
 							)
 						}
 						icons.Render(agentIconName(agentID), 16)

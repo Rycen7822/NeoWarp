@@ -1762,11 +1762,11 @@ func TestMotionTokenBudgetsAndCurves(t *testing.T) {
 	if CopyConfirmDuration != 1500*time.Millisecond {
 		t.Fatalf("CopyConfirmDuration = %v, want 1500ms", CopyConfirmDuration)
 	}
-	if MatchedSlide("same") != MatchedSlide("same") {
-		t.Fatal("expected MatchedSlide to return cached attr for identical key")
+	if cachedMatchedSlide("same", true, false) != cachedMatchedSlide("same", true, false) {
+		t.Fatal("expected cachedMatchedSlide to return cached attr for identical key")
 	}
-	if ProjectsActiveSlide() == BotsActiveSlide() {
-		t.Fatal("expected ProjectsActiveSlide and BotsActiveSlide to use distinct Match keys")
+	if cachedMatchedSlide(projectsActiveMatch{}, true, false) == cachedMatchedSlide(botsActiveMatch{}, true, false) {
+		t.Fatal("expected Projects and Bots active slides to use distinct Match keys")
 	}
 	if MenuMotion(nil) != nil {
 		t.Fatal("expected MenuMotion(nil) to return nil")
@@ -1994,7 +1994,11 @@ func TestMotionStructuralEnterChevronAndSwapRules(t *testing.T) {
 					return s.Size(boxW.Get(), 32)
 				})).Children(func() {
 					ui.Show(func() bool { return active.Get() == idx }, func() {
-						ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), SlideMotionIf(testSlideKey{}, byPointer.Get()))
+						ui.Box().Style(
+							s.Width(s.Fill),
+							s.Height(s.Fill),
+							MatchedSlideFor(testSlideKey{}, fmt.Sprintf("item-%d", idx), byPointer.Get()),
+						)
 					})
 				})
 			}
@@ -2361,7 +2365,7 @@ func TestLocalAnimWeakContextCleanupAndMatchedSlideBound(t *testing.T) {
 
 	type dynSlideKey int
 	for i := 0; i < matchedSlideMaxEntries+20; i++ {
-		_ = MatchedSlide(dynSlideKey(i))
+		_ = cachedMatchedSlide(dynSlideKey(i), true, false)
 	}
 	n := matchedSlideCache.len()
 	if n > matchedSlideMaxEntries {

@@ -288,8 +288,9 @@ func Render(props ViewProps) {
 										s.Cursor(s.CursorPointer),
 									).Children(func() {
 										ui.Show(isUmbrellaActive, func() {
-											renderNavActiveBg(activeBg, slide)
-											renderNavActiveBar(p, controlHeight, slide)
+											itemID := string(sec) + ":umbrella"
+											renderNavActiveBg(activeBg, itemID, slide)
+											renderNavActiveBar(p, controlHeight, itemID, slide)
 										})
 										ui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.MinWidth(0)).Children(func() {
 											ui.Box().Style(
@@ -336,6 +337,7 @@ func Render(props ViewProps) {
 												navItem.subLabel,
 												v.T(navItem.subLabelKey),
 												"",
+												string(sec),
 												func() bool { return v.state.Section.Get() == sec },
 												slide,
 												32,
@@ -351,6 +353,7 @@ func Render(props ViewProps) {
 									navItem.label,
 									displayLabel,
 									navItem.icon,
+									string(sec),
 									func() bool { return v.state.Section.Get() == sec },
 									slide,
 									controlHeight,
@@ -477,17 +480,17 @@ type (
 	settingsNavBarMatch struct{}
 )
 
-func renderNavActiveBg(bg s.Color, slide bool) {
+func renderNavActiveBg(bg s.Color, itemID string, slide bool) {
 	ui.Box().IgnoreInput(true).Style(
 		s.Position(s.Absolute),
 		s.Insets(0),
 		s.Radius(kit.RadiusSM),
 		s.Background(bg),
-		kit.SlideMotionIf(settingsNavBgMatch{}, slide),
+		kit.MatchedSlideFor(settingsNavBgMatch{}, itemID, slide),
 	)
 }
 
-func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32, slide bool) {
+func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32, itemID string, slide bool) {
 	const barH float32 = 16
 	top := (itemHeight - barH) / 2
 	ui.Box().IgnoreInput(true).Style(
@@ -498,13 +501,13 @@ func renderNavActiveBar(p theme.DerivedPalette, itemHeight float32, slide bool) 
 		s.Height(barH),
 		s.Radius(0),
 		s.Background(kit.AccentFill(p)),
-		kit.SlideMotionIf(settingsNavBarMatch{}, slide),
+		kit.MatchedSlideFor(settingsNavBarMatch{}, itemID, slide),
 	)
 }
 
 func renderNavButton(
 	tokens kit.Tokens,
-	a11yLabel, display, iconName string,
+	a11yLabel, display, iconName, itemID string,
 	isActive func() bool,
 	slide bool,
 	height, padLeft float32,
@@ -536,8 +539,8 @@ func renderNavButton(
 		s.Cursor(s.CursorPointer),
 	).Children(func() {
 		ui.Show(isActive, func() {
-			renderNavActiveBg(activeBg, slide)
-			renderNavActiveBar(p, height, slide)
+			renderNavActiveBg(activeBg, itemID, slide)
+			renderNavActiveBar(p, height, itemID, slide)
 		})
 		if iconName != "" {
 			ui.Box().Style(

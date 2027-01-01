@@ -1506,6 +1506,7 @@ type sidebarSegTabSpec struct {
 	gap       float32
 	padH      float32
 	matchKey  any
+	itemID    string
 	isActive  func() bool
 	onClick   func()
 }
@@ -1560,7 +1561,7 @@ func renderSidebarSegTab(tokens kit.Tokens, spec sidebarSegTabSpec) {
 				s.Height(2),
 				s.Radius(0),
 				s.Background(kit.AccentFill(p)),
-				kit.MatchedSlide(spec.matchKey),
+				kit.MatchedSlideFor(spec.matchKey, spec.itemID, true),
 			)
 		})
 	})
@@ -1575,6 +1576,7 @@ func (sh *Shell) leftPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName st
 		gap:       5,
 		padH:      8,
 		matchKey:  leftPaneIndicatorMatch{},
+		itemID:    string(target),
 		isActive:  func() bool { return sh.wb.leftPane.Get() == target },
 		onClick:   func() { sh.selectLeftPane(target) },
 	})
@@ -2760,6 +2762,7 @@ func (sh *Shell) rightPaneSegTab(tokens kit.Tokens, a11yLabel, title, iconName s
 		gap:       4,
 		padH:      7,
 		matchKey:  rightPaneIndicatorMatch{},
+		itemID:    string(target),
 		isActive:  func() bool { return sh.wb.rightPane.Get() == target },
 		onClick:   func() { sh.SelectRightPane(target) },
 	})

@@ -342,7 +342,7 @@ func renderBotTreeSection(
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(botSidebarActiveWash(p)),
-					kit.BotsActiveSlideIf(mod.State.ConsumePointerNav("bot:"+botID)),
+					kit.BotsActiveSlideFor("bot:"+botID, mod.State.ConsumePointerNav("bot:"+botID)),
 				)
 			})
 			toggleBtn := ui.Row().
@@ -552,6 +552,7 @@ func renderBotTreeSection(
 						chatActive := activeChatKey != "" && activeChatKey == chatKey
 						renderBotBranchRow(
 							t, mod, bot.ID, "Chat "+chatNode.Title, "", chatDisplay,
+							"chat:"+chatKey,
 							chatActive,
 							chatActive && mod.State.ConsumePointerNav("chat:"+chatKey),
 							chatNode.NeedsYou, chatNode.Running, chatNode.Workers,
@@ -576,6 +577,7 @@ func renderBotTreeSection(
 						groupActive := activeChatKey != "" && activeChatKey == groupKey
 						renderBotBranchRow(
 							t, mod, bot.ID, "Group "+groupNode.Name, t.T(i18n.KeyBotsGroup), groupNode.Name,
+							"chat:"+groupKey,
 							groupActive,
 							groupActive && mod.State.ConsumePointerNav("chat:"+groupKey),
 							groupNode.NeedsYou, 0, groupNode.Workers,
@@ -627,7 +629,7 @@ func botRowHoverIconStyle(t kit.Tokens) []s.Attr {
 func renderBotBranchRow(
 	t kit.Tokens,
 	mod *Module,
-	botID, a11yLabel, prefixBadge, title string,
+	botID, a11yLabel, prefixBadge, title, itemKey string,
 	active, slide bool,
 	needsYou, running int,
 	workers []BotWorkerNode,
@@ -677,7 +679,7 @@ func renderBotBranchRow(
 					s.Insets(0),
 					s.Radius(kit.RadiusSM),
 					s.Background(rowBg),
-					kit.BotsActiveSlideIf(slide),
+					kit.BotsActiveSlideFor(itemKey, slide),
 				)
 			}
 			if prefixBadge != "" {

@@ -1509,7 +1509,7 @@ func (sh *Shell) renderBlankScopeTab(
 				s.Bottom(0),
 				s.Height(2),
 				s.Background(kit.Color(p.UIAccentFill())),
-				kit.MatchedSlide(blankScopeIndicatorMatch{}),
+				kit.MatchedSlideFor(blankScopeIndicatorMatch{}, label, true),
 			)
 		}
 	})

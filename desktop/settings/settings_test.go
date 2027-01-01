@@ -1130,6 +1130,37 @@ func TestSettingsScrolledToggleDoesNotJumpOnRebuild(t *testing.T) {
 	if tt.FrameRequested() {
 		t.Fatal("expected toggle animations to settle after collapse")
 	}
+
+	state.Search.Set("plugins")
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	navBefore, ok := tt.Find("ADE & Plugins")
+	if !ok {
+		t.Fatal("missing ADE & Plugins nav item while filtered")
+	}
+	state.Search.Set("")
+	tt.Frame()
+	navAfter, ok := tt.Find("ADE & Plugins")
+	if !ok {
+		t.Fatal("missing ADE & Plugins nav item after clearing search")
+	}
+	if navAfter.Y-navBefore.Y < 40 {
+		t.Fatalf("expected Plugins nav row to shift down after clearing search: before=%+v after=%+v",
+			navBefore, navAfter)
+	}
+	if tt.Animating() {
+		t.Fatal("clearing settings search must not detach or glide the active nav indicator")
+	}
+	navImg := tt.Image()
+	newBarPx := navImg.RGBAAt(int(navAfter.X+1), int(navAfter.Y+navAfter.H/2))
+	oldBarPx := navImg.RGBAAt(int(navBefore.X+1), int(navBefore.Y+navBefore.H/2))
+	if newBarPx.R != accent.R || newBarPx.G != accent.G || newBarPx.B != accent.B {
+		t.Fatalf("expected active nav accent bar immediately at shifted Plugins row %+v: pixel=%v want accent=%v",
+			navAfter, newBarPx, accent)
+	}
+	if oldBarPx.R == accent.R && oldBarPx.G == accent.G && oldBarPx.B == accent.B {
+		t.Fatalf("stale active nav accent bar remained at pre-reset Y=%v: pixel=%v", navBefore.Y, oldBarPx)
+	}
 }
 
 func TestSettingsRemoteChannelsSchemaRenderingAndCallbacks(t *testing.T) {

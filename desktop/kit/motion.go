@@ -277,21 +277,21 @@ type (
 		turned          bool
 		stamp           uint64
 	}
+	matchedItemEntry struct {
+		itemID string
+		stamp  uint64
+	}
 	segmentedPillKey string
 )
 
 var (
-	matchedSlideCache     = newBoundedCache[matchedCacheKey, s.Attr](matchedSlideMaxEntries, 32)
-	projectsActiveSlide   = cachedMatchedSlide(projectsActiveMatch{}, true, false)
-	projectsActiveInstant = cachedMatchedSlide(projectsActiveMatch{}, true, true)
-	botsActiveSlide       = cachedMatchedSlide(botsActiveMatch{}, true, false)
-	botsActiveInstant     = cachedMatchedSlide(botsActiveMatch{}, true, true)
-
+	matchedSlideCache   = newBoundedCache[matchedCacheKey, s.Attr](matchedSlideMaxEntries, 32)
 	localAnimMu         sync.Mutex
 	localAnimStamp      uint64
 	localAnimRegistered = map[weak.Pointer[ui.Context]]struct{}{}
 	localScalarAnims    = map[localAnimKey]*localScalarAnim{}
 	localRectAnims      = map[localAnimKey]*localRectAnim{}
+	matchedItemState    = map[localAnimKey]*matchedItemEntry{}
 )
 
 const (
@@ -299,28 +299,19 @@ const (
 	matchedSlideMaxEntries = 256
 )
 
-func ProjectsActiveSlide() s.Attr { return projectsActiveSlide }
-
-func ProjectsActiveSlideIf(byPointer bool) s.Attr {
-	if byPointer {
-		return projectsActiveSlide
-	}
-	return projectsActiveInstant
+func ProjectsActiveSlideFor(itemID string, byPointer bool) s.Attr {
+	return MatchedSlideFor(projectsActiveMatch{}, itemID, byPointer)
 }
 
-func BotsActiveSlide() s.Attr { return botsActiveSlide }
-
-func BotsActiveSlideIf(byPointer bool) s.Attr {
-	if byPointer {
-		return botsActiveSlide
-	}
-	return botsActiveInstant
+func BotsActiveSlideFor(itemID string, byPointer bool) s.Attr {
+	return MatchedSlideFor(botsActiveMatch{}, itemID, byPointer)
 }
 
-func MatchedSlide(key any) s.Attr { return cachedMatchedSlide(key, true, false) }
-
-func SlideMotionIf(key any, byPointer bool) s.Attr {
-	return cachedMatchedSlide(key, true, !byPointer)
+// MatchedSlideFor glides a matched indicator only when itemID changes within the
+// current ui.Context and allowSlide is true; same-item remounts always snap.
+func MatchedSlideFor(groupKey any, itemID string, allowSlide bool) s.Attr {
+	changed := recordMatchItem(ui.Current(), groupKey, itemID)
+	return cachedMatchedSlide(groupKey, true, !(allowSlide && changed))
 }
 
 func easeOutCubic(t float32) float32 {
@@ -340,6 +331,11 @@ func cleanupLocalAnimsForContext(wp weak.Pointer[ui.Context]) {
 	for k := range localRectAnims {
 		if k.ctx == wp {
 			delete(localRectAnims, k)
+		}
+	}
+	for k := range matchedItemState {
+		if k.ctx == wp {
+			delete(matchedItemState, k)
 		}
 	}
 	localAnimMu.Unlock()
@@ -384,8 +380,33 @@ func evictLocalAnimsLocked[V interface{ getStamp() uint64 }](m map[localAnimKey]
 	}
 }
 
-func (a *localScalarAnim) getStamp() uint64 { return a.stamp }
-func (a *localRectAnim) getStamp() uint64   { return a.stamp }
+func (a *localScalarAnim) getStamp() uint64  { return a.stamp }
+func (a *localRectAnim) getStamp() uint64    { return a.stamp }
+func (a *matchedItemEntry) getStamp() uint64 { return a.stamp }
+
+func recordMatchItem(ctx *ui.Context, groupKey any, itemID string) bool {
+	if groupKey == nil {
+		return false
+	}
+	localAnimMu.Lock()
+	defer localAnimMu.Unlock()
+	lk := makeLocalAnimKeyLocked(ctx, groupKey)
+	localAnimStamp++
+	if prev, ok := matchedItemState[lk]; ok {
+		prev.stamp = localAnimStamp
+		if prev.itemID == itemID {
+			return false
+		}
+		prev.itemID = itemID
+		return true
+	}
+	evictLocalAnimsLocked(matchedItemState)
+	matchedItemState[lk] = &matchedItemEntry{
+		itemID: itemID,
+		stamp:  localAnimStamp,
+	}
+	return false
+}
 
 func prepareLocalScalarAnim(ctx *ui.Context, key any, target float32) {
 	if key == nil {

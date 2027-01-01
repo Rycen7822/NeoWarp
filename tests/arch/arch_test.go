@@ -2163,6 +2163,268 @@ func TestNoInlineBilingualSwitchesInDesktop(t *testing.T) {
 	}
 }
 
+func TestDesktopMotionNoWindowSpaceDriftAST(t *testing.T) {
+	desktopRoot := filepath.Join(findRepoRoot(t), "desktop")
+	checked := 0
+	var violations []string
+	err := filepath.WalkDir(desktopRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return walkErr
+		}
+		rel, rerr := filepath.Rel(desktopRoot, path)
+		if rerr != nil {
+			return rerr
+		}
+		src, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		checked++
+		violations = append(violations, checkDesktopMotionDriftFile("desktop/"+filepath.ToSlash(rel), src)...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk desktop: %v", err)
+	}
+	if checked == 0 {
+		t.Fatal("checked zero production files under desktop")
+	}
+	for _, v := range violations {
+		t.Error(v)
+	}
+}
+
+func TestDesktopMotionNoWindowSpaceDriftASTNegativeDiscrimination(t *testing.T) {
+	badCases := []struct {
+		name string
+		path string
+		src  string
+	}{
+		{
+			name: "raw-position-transition-in-settings",
+			path: "desktop/settings/view.go",
+			src: `package settings
+import "github.com/egoist/mygo/ui"
+var bad = ui.Animate(&ui.Transition{Position: true})
+`,
+		},
+		{
+			name: "raw-size-transition-in-controls",
+			path: "desktop/kit/controls.go",
+			src: `package kit
+import myui "github.com/egoist/mygo/ui"
+var bad = myui.Animate(&myui.Transition{Size: true})
+`,
+		},
+		{
+			name: "raw-match-outside-kit-motion",
+			path: "desktop/projects/view.go",
+			src: `package projects
+import "github.com/egoist/mygo/ui"
+type k struct{}
+var bad = ui.Animate(&ui.Transition{Match: k{}})
+`,
+		},
+		{
+			name: "position-or-size-on-kit-match-slide",
+			path: "desktop/kit/motion.go",
+			src: `package kit
+import "github.com/egoist/mygo/ui"
+type k struct{}
+var bad = ui.Animate(&ui.Transition{Position: true, Match: k{}})
+`,
+		},
+		{
+			name: "unguarded-matched-slide-call",
+			path: "desktop/workbench.go",
+			src: `package desktop
+import "github.com/Rycen7822/NeoWarp/desktop/kit"
+type k struct{}
+func f() { _ = kit.MatchedSlide(k{}) }
+`,
+		},
+	}
+	for _, tc := range badCases {
+		if got := checkDesktopMotionDriftFile(tc.path, []byte(tc.src)); len(got) == 0 {
+			t.Errorf("%s: expected AST drift violation for %s, got none", tc.name, tc.path)
+		}
+	}
+
+	goodCases := []struct {
+		name string
+		path string
+		src  string
+	}{
+		{
+			name: "colors-and-pose-only",
+			path: "desktop/settings/view.go",
+			src: `package settings
+import "github.com/egoist/mygo/ui"
+var ok = ui.Animate(&ui.Transition{Colors: true, Pose: true})
+`,
+		},
+		{
+			name: "kit-motion-match-without-position-or-size",
+			path: "desktop/kit/motion.go",
+			src: `package kit
+import "github.com/egoist/mygo/ui"
+type k struct{}
+var ok = ui.Animate(&ui.Transition{Colors: true, Pose: true, Match: k{}})
+`,
+		},
+		{
+			name: "titlebar-drag-settle-position",
+			path: "desktop/kit/titlebar.go",
+			src: `package kit
+import "github.com/egoist/mygo/ui"
+var ok = ui.Animate(&ui.Transition{Position: true})
+`,
+		},
+		{
+			name: "chat-rail-tick-width",
+			path: "desktop/chat/rail.go",
+			src: `package chat
+import "github.com/egoist/mygo/ui"
+var ok = ui.Animate(&ui.Transition{Colors: true, Width: true})
+`,
+		},
+		{
+			name: "item-scoped-matched-slide-for",
+			path: "desktop/workbench.go",
+			src: `package desktop
+import "github.com/Rycen7822/NeoWarp/desktop/kit"
+type k struct{}
+func f() { _ = kit.MatchedSlideFor(k{}, "tab-1", true) }
+`,
+		},
+	}
+	for _, tc := range goodCases {
+		if got := checkDesktopMotionDriftFile(tc.path, []byte(tc.src)); len(got) > 0 {
+			t.Errorf("%s: unexpected violations for %s: %v", tc.name, tc.path, got)
+		}
+	}
+}
+
+func checkDesktopMotionDriftFile(relPath string, src []byte) []string {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, relPath, src, 0)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: parse error: %v", relPath, err)}
+	}
+	uiAliases := make(map[string]bool)
+	uiDot := false
+	for _, imp := range file.Imports {
+		if strings.Trim(imp.Path.Value, `"`) != mygoPrefix+"/ui" {
+			continue
+		}
+		if imp.Name == nil {
+			uiAliases["ui"] = true
+			continue
+		}
+		switch imp.Name.Name {
+		case "_":
+		case ".":
+			uiDot = true
+		default:
+			uiAliases[imp.Name.Name] = true
+		}
+	}
+	isUITransition := func(expr ast.Expr) bool {
+		switch t := unwrapParen(expr).(type) {
+		case *ast.SelectorExpr:
+			pkg, ok := t.X.(*ast.Ident)
+			return ok && uiAliases[pkg.Name] && t.Sel.Name == "Transition"
+		case *ast.Ident:
+			return uiDot && t.Name == "Transition"
+		default:
+			return false
+		}
+	}
+	allowField := func(field string) bool {
+		switch relPath {
+		case "desktop/kit/motion.go":
+			return field == "Match"
+		case "desktop/kit/titlebar.go":
+			return field == "Position"
+		case "desktop/chat/rail.go":
+			return field == "Width"
+		default:
+			return false
+		}
+	}
+	unguardedMatchHelpers := map[string]bool{
+		"MatchedSlide":          true,
+		"SlideMotionIf":         true,
+		"ProjectsActiveSlide":   true,
+		"ProjectsActiveSlideIf": true,
+		"BotsActiveSlide":       true,
+		"BotsActiveSlideIf":     true,
+	}
+
+	var violations []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.CompositeLit:
+			if !isUITransition(node.Type) {
+				return true
+			}
+			for _, elt := range node.Elts {
+				kv, ok := elt.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				switch key.Name {
+				case "Position", "Size", "Width", "Height":
+					if id, ok := unwrapParen(kv.Value).(*ast.Ident); ok && id.Name == "false" {
+						continue
+					}
+					if !allowField(key.Name) {
+						pos := fset.Position(kv.Pos())
+						violations = append(violations, fmt.Sprintf(
+							"%s:%d sets ui.Transition.%s outside allowlist "+
+								"(use local control-space canvas animation or kit.MatchedSlideFor)",
+							relPath, pos.Line, key.Name,
+						))
+					}
+				case "Match":
+					if id, ok := unwrapParen(kv.Value).(*ast.Ident); ok && id.Name == "nil" {
+						continue
+					}
+					if !allowField(key.Name) {
+						pos := fset.Position(kv.Pos())
+						violations = append(violations, fmt.Sprintf(
+							"%s:%d sets ui.Transition.Match outside desktop/kit/motion.go "+
+								"(use item-scoped kit.MatchedSlideFor)",
+							relPath, pos.Line,
+						))
+					}
+				}
+			}
+		case *ast.CallExpr:
+			var name string
+			switch fn := unwrapParen(node.Fun).(type) {
+			case *ast.SelectorExpr:
+				name = fn.Sel.Name
+			case *ast.Ident:
+				name = fn.Name
+			}
+			if unguardedMatchHelpers[name] {
+				pos := fset.Position(node.Pos())
+				violations = append(violations, fmt.Sprintf(
+					"%s:%d calls unguarded Match helper %s (use item-scoped MatchedSlideFor / *ActiveSlideFor)",
+					relPath, pos.Line, name,
+				))
+			}
+		}
+		return true
+	})
+	return violations
+}
+
 type sqlAliasSet struct {
 	names map[string]bool
 	dot   bool
