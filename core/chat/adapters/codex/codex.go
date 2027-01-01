@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters"
 	"github.com/Rycen7822/NeoWarp/core/chat/adapters/jsonlrpc"
@@ -2020,37 +2022,7 @@ func buildCodexInputWithSkills(
 			items = append(items, map[string]any{"type": "text", "text": p.Text})
 		}
 	}
-	text := req.Text
-	var matchedSkills []codexSkillRef
-	if text != "" && len(skills) > 0 {
-		seenSkill := make(map[string]bool)
-		trimmed := strings.TrimSpace(text)
-		fields := strings.Fields(trimmed)
-		if len(fields) > 0 && len(fields[0]) > 1 && fields[0][0] == '/' && !strings.ContainsRune(fields[0][1:], '/') {
-			key := strings.ToLower(fields[0][1:])
-			if ref, ok := skills[key]; ok {
-				idx := strings.Index(text, fields[0])
-				if idx >= 0 {
-					text = text[:idx] + "$" + ref.Name + text[idx+len(fields[0]):]
-				}
-				seenSkill[key] = true
-				matchedSkills = append(matchedSkills, ref)
-			}
-		}
-		for _, tok := range strings.Fields(text) {
-			if len(tok) <= 1 || tok[0] != '$' {
-				continue
-			}
-			key := strings.ToLower(strings.TrimRight(tok[1:], ".,;:!?)]}\""))
-			if seenSkill[key] {
-				continue
-			}
-			if ref, ok := skills[key]; ok {
-				seenSkill[key] = true
-				matchedSkills = append(matchedSkills, ref)
-			}
-		}
-	}
+	text, matchedSkills := rewriteCodexSkillTokens(req.Text, skills)
 	if text != "" {
 		items = append(items, map[string]any{"type": "text", "text": text})
 	}
@@ -2062,4 +2034,65 @@ func buildCodexInputWithSkills(
 		})
 	}
 	return items
+}
+
+func rewriteCodexSkillTokens(text string, skills map[string]codexSkillRef) (string, []codexSkillRef) {
+	if text == "" || len(skills) == 0 {
+		return text, nil
+	}
+	seenSkill := make(map[string]bool)
+	var matched []codexSkillRef
+	var b strings.Builder
+	rewrote := false
+	lastCopy := 0
+
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if unicode.IsSpace(r) {
+			i += size
+			continue
+		}
+		tokStart := i
+		for i < len(text) {
+			tr, tsize := utf8.DecodeRuneInString(text[i:])
+			if unicode.IsSpace(tr) {
+				break
+			}
+			i += tsize
+		}
+		tok := text[tokStart:i]
+		if len(tok) <= 1 || (tok[0] != '/' && tok[0] != '$') {
+			continue
+		}
+		body := strings.TrimRight(tok[1:], ".,;:!?)]}\"，。；：！？、）］】”’")
+		if body == "" || (tok[0] == '/' && strings.ContainsRune(body, '/')) {
+			continue
+		}
+		key := strings.ToLower(body)
+		ref, ok := skills[key]
+		if !ok {
+			continue
+		}
+		if !seenSkill[key] {
+			seenSkill[key] = true
+			matched = append(matched, ref)
+		}
+		if tok[0] == '/' {
+			if !rewrote {
+				b.Grow(len(text))
+				rewrote = true
+			}
+			suffix := tok[1+len(body):]
+			b.WriteString(text[lastCopy:tokStart])
+			b.WriteByte('$')
+			b.WriteString(ref.Name)
+			b.WriteString(suffix)
+			lastCopy = i
+		}
+	}
+	if rewrote {
+		b.WriteString(text[lastCopy:])
+		text = b.String()
+	}
+	return text, matched
 }

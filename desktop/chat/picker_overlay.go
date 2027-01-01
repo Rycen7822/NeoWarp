@@ -112,6 +112,7 @@ func (p *PickerState) ClearDismissed() {
 func DetectPickerTrigger(text string, caretRune int) (PickerMode, int, string, bool) {
 	runes := []rune(text)
 	caretRune = min(max(caretRune, 0), len(runes))
+	seenInnerSlash := false
 	for i := caretRune - 1; i >= 0; i-- {
 		r := runes[i]
 		if unicode.IsSpace(r) {
@@ -120,19 +121,25 @@ func DetectPickerTrigger(text string, caretRune int) (PickerMode, int, string, b
 		if r == '@' && (i == 0 || isMentionBoundary(runes[i-1])) {
 			return PickerAt, i, string(runes[i+1 : caretRune]), true
 		}
-		if r == '/' && isSlashTriggerBoundary(runes, i) {
-			return PickerSlash, i, string(runes[i+1 : caretRune]), true
+		if r == '/' {
+			if !seenInnerSlash && (i == 0 || unicode.IsSpace(runes[i-1])) {
+				return PickerSlash, i, string(runes[i+1 : caretRune]), true
+			}
+			seenInnerSlash = true
 		}
 	}
 	return PickerNone, 0, "", false
 }
 
-func isSlashTriggerBoundary(runes []rune, idx int) bool {
-	for j := idx - 1; j >= 0; j-- {
-		if runes[j] == '\n' {
-			return true
-		}
-		if runes[j] != ' ' && runes[j] != '\t' {
+func isLeadingSlashChain(text string, startRune int) bool {
+	runes := []rune(text)
+	startRune = min(max(startRune, 0), len(runes))
+	lineStart := startRune
+	for lineStart > 0 && runes[lineStart-1] != '\n' {
+		lineStart--
+	}
+	for _, tok := range strings.Fields(string(runes[lineStart:startRune])) {
+		if len(tok) <= 1 || tok[0] != '/' || strings.ContainsRune(tok[1:], '/') {
 			return false
 		}
 	}
@@ -245,6 +252,12 @@ func SyncPickerFromText(
 	var items []PickerItem
 	if provider != nil {
 		items = FilterPickerItems(mode, query, provider(mode, query))
+	}
+	if mode == PickerSlash && len(items) == 0 && strings.TrimSpace(query) != "" && !isLeadingSlashChain(text, start) {
+		if picker.Open.Peek() || picker.Mode.Peek() != PickerNone {
+			picker.Close()
+		}
+		return
 	}
 	picker.Mode.Set(mode)
 	picker.TriggerStart.Set(start)

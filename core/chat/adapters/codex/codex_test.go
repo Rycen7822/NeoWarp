@@ -1050,12 +1050,14 @@ func TestCodexSubagentUsageFilterCompactionLifecycleAndCacheWrite(t *testing.T) 
 		t.Fatalf("completed contextCompaction must retain post-compaction TotalTokens=4200 and detail, got %+v", events[3])
 	}
 
+	skillMap := map[string]codexSkillRef{
+		"code-review": {Name: "code-review", Path: "/repo/.agents/skills/code-review/SKILL.md"},
+		"debugging":   {Name: "debugging", Path: "/repo/.agents/skills/debugging/SKILL.md"},
+	}
 	skillItems := buildCodexInputWithSkills(
 		adapters.PromptRequest{Text: "/code-review check auth.go"},
 		"",
-		map[string]codexSkillRef{
-			"code-review": {Name: "code-review", Path: "/repo/.agents/skills/code-review/SKILL.md"},
-		},
+		skillMap,
 	)
 	if len(skillItems) != 2 ||
 		skillItems[0]["text"] != "$code-review check auth.go" ||
@@ -1063,6 +1065,33 @@ func TestCodexSubagentUsageFilterCompactionLifecycleAndCacheWrite(t *testing.T) 
 		skillItems[1]["name"] != "code-review" ||
 		skillItems[1]["path"] != "/repo/.agents/skills/code-review/SKILL.md" {
 		t.Fatalf("codex leading /skill must rewrite to $skill and attach structured skill item: %+v", skillItems)
+	}
+
+	multiItems := buildCodexInputWithSkills(
+		adapters.PromptRequest{
+			Text: "/code-review /debugging， 并用 /code-review 排查 /etc/hosts 与 /code-review/SKILL.md\n/unknown",
+		},
+		"",
+		skillMap,
+	)
+	wantMultiText := "$code-review $debugging， 并用 $code-review 排查 /etc/hosts 与 /code-review/SKILL.md\n/unknown"
+	if len(multiItems) != 3 ||
+		multiItems[0]["text"] != wantMultiText ||
+		multiItems[1]["type"] != "skill" || multiItems[1]["name"] != "code-review" ||
+		multiItems[2]["type"] != "skill" || multiItems[2]["name"] != "debugging" {
+		t.Fatalf("codex multi /skill must rewrite all known skills, deduplicate items, and preserve paths: %+v", multiItems)
+	}
+
+	mixedItems := buildCodexInputWithSkills(
+		adapters.PromptRequest{Text: "请先用 $debugging 再跑 /code-review."},
+		"",
+		skillMap,
+	)
+	if len(mixedItems) != 3 ||
+		mixedItems[0]["text"] != "请先用 $debugging 再跑 $code-review." ||
+		mixedItems[1]["name"] != "debugging" ||
+		mixedItems[2]["name"] != "code-review" {
+		t.Fatalf("codex mixed $skill and mid-sentence /skill must preserve order and punctuation: %+v", mixedItems)
 	}
 
 	sess.handleNotification("item/started", json.RawMessage(

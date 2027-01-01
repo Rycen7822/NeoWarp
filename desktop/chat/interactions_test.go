@@ -775,7 +775,11 @@ func TestChatPopoversDismissFindAutoFocusPickerAndLightContrast(t *testing.T) {
 	actions := &CallbackActions{
 		OnQueryPicker: func(mode PickerMode, _ string) []PickerItem {
 			if mode == PickerSlash {
-				return []PickerItem{{ID: "cmd-compact", Kind: "command", Label: "/compact", Detail: "Summarize", InsertText: "/compact"}}
+				return []PickerItem{
+					{ID: "cmd-compact", Kind: "command", Label: "/compact", Detail: "Summarize", InsertText: "/compact"},
+					{ID: "skill-review", Kind: "skill", Label: "/code-review", Detail: "Review code", InsertText: "/code-review"},
+					{ID: "skill-debug", Kind: "skill", Label: "/debugging", Detail: "Debug issue", InsertText: "/debugging"},
+				}
 			}
 			return []PickerItem{{ID: "file:main.go", Kind: "file", Label: "main.go", Detail: "File", InsertText: "@main.go"}}
 		},
@@ -832,6 +836,45 @@ func TestChatPopoversDismissFindAutoFocusPickerAndLightContrast(t *testing.T) {
 	tt.Frame()
 	if state.Picker.Open.Peek() {
 		t.Fatal("expected Escape to close slash picker")
+	}
+
+	state.Draft.Set("")
+	tt.Frame()
+	tt.Type("/code")
+	tt.Frame()
+	if !state.Picker.Open.Peek() || !tt.HasText("/code-review") {
+		t.Fatalf("expected first /skill picker open with /code-review, open=%v texts=%v", state.Picker.Open.Peek(), tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := state.Draft.String(); got != "/code-review " {
+		t.Fatalf("after accepting first skill draft = %q, want %q", got, "/code-review ")
+	}
+	tt.Type("/")
+	tt.Frame()
+	if !state.Picker.Open.Peek() || state.Picker.Mode.Peek() != PickerSlash || !tt.HasText("/debugging") {
+		t.Fatalf("second / after first skill must reopen slash picker, open=%v mode=%v texts=%v",
+			state.Picker.Open.Peek(), state.Picker.Mode.Peek(), tt.Texts())
+	}
+	tt.Type("deb")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := state.Draft.String(); got != "/code-review /debugging " {
+		t.Fatalf("after accepting second skill draft = %q, want %q", got, "/code-review /debugging ")
+	}
+	tt.Type("check /")
+	tt.Frame()
+	if !state.Picker.Open.Peek() || state.Picker.Mode.Peek() != PickerSlash {
+		t.Fatalf("mid-sentence space+/ must open slash picker, open=%v mode=%v",
+			state.Picker.Open.Peek(), state.Picker.Mode.Peek())
+	}
+	tt.Type("rev")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := state.Draft.String(); got != "/code-review /debugging check /code-review " {
+		t.Fatalf("after mid-sentence skill accept draft = %q", got)
 	}
 
 	tmpDir := t.TempDir()

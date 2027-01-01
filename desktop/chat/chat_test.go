@@ -1592,8 +1592,28 @@ func TestSlashPickerGroupingSkillPrefixLimitAndUnixPathPills(t *testing.T) {
 	if !ok || mode != PickerSlash || start != 2 || q != "ctx" {
 		t.Fatalf("leading spaces before / must trigger PickerSlash: ok=%v mode=%v start=%d q=%q", ok, mode, start, q)
 	}
-	if _, _, _, ok := DetectPickerTrigger("check /etc/hosts", 16); ok {
-		t.Fatal("mid-sentence Unix path must not trigger PickerSlash")
+	mode, start, q, ok = DetectPickerTrigger("/skill-a /", 10)
+	if !ok || mode != PickerSlash || start != 9 || q != "" {
+		t.Fatalf("chained / after skill must trigger PickerSlash: ok=%v mode=%v start=%d q=%q", ok, mode, start, q)
+	}
+	mode, start, q, ok = DetectPickerTrigger("/skill-a /deb", 13)
+	if !ok || mode != PickerSlash || start != 9 || q != "deb" {
+		t.Fatalf("chained /query after skill must trigger PickerSlash: ok=%v mode=%v start=%d q=%q", ok, mode, start, q)
+	}
+	midText := "请用 /code"
+	mode, start, q, ok = DetectPickerTrigger(midText, len([]rune(midText)))
+	if !ok || mode != PickerSlash || start != 3 || q != "code" {
+		t.Fatalf("mid-sentence space+/ must trigger PickerSlash: ok=%v mode=%v start=%d q=%q", ok, mode, start, q)
+	}
+	for _, nonSlash := range []string{"check /etc/hosts", "/etc/hosts", "src/main.go", "https://example.com", "是/否"} {
+		if m, _, _, trig := DetectPickerTrigger(nonSlash, len([]rune(nonSlash))); trig {
+			t.Fatalf("path/URL/non-boundary %q must not trigger picker, got mode=%v", nonSlash, m)
+		}
+	}
+	atPath := "open @src/main.go"
+	mode, start, q, ok = DetectPickerTrigger(atPath, len([]rune(atPath)))
+	if !ok || mode != PickerAt || start != 5 || q != "src/main.go" {
+		t.Fatalf("@ path containing / must still trigger PickerAt: ok=%v mode=%v start=%d q=%q", ok, mode, start, q)
 	}
 
 	cands := make([]PickerItem, 0, 62)
@@ -1614,6 +1634,28 @@ func TestSlashPickerGroupingSkillPrefixLimitAndUnixPathPills(t *testing.T) {
 	all := FilterPickerItems(PickerSlash, "", cands)
 	if len(all) != len(cands) {
 		t.Fatalf("empty slash query truncated at %d, want all %d items", len(all), len(cands))
+	}
+
+	p := NewPickerState()
+	prov := func(m PickerMode, _ string) []PickerItem {
+		if m == PickerSlash {
+			return cands[:6]
+		}
+		return nil
+	}
+	SyncPickerFromText(p, "check /", 7, prov)
+	if !p.Open.Peek() || p.Mode.Peek() != PickerSlash || len(p.Items.Peek()) != 6 {
+		t.Fatalf("mid-sentence space+/ must open slash picker: open=%v mode=%v items=%d",
+			p.Open.Peek(), p.Mode.Peek(), len(p.Items.Peek()))
+	}
+	SyncPickerFromText(p, "check /etc", 10, prov)
+	if p.Open.Peek() || p.Mode.Peek() != PickerNone {
+		t.Fatalf("unmatched mid-sentence /etc must close picker cleanly: open=%v mode=%v", p.Open.Peek(), p.Mode.Peek())
+	}
+	SyncPickerFromText(p, "/skill:code-review /zzz", 23, prov)
+	if !p.Open.Peek() || p.Mode.Peek() != PickerSlash || len(p.Items.Peek()) != 0 {
+		t.Fatalf("chained leading slash query with no match must keep empty-state open: open=%v mode=%v items=%d",
+			p.Open.Peek(), p.Mode.Peek(), len(p.Items.Peek()))
 	}
 
 	filtered := FilterPickerItems(PickerSlash, "co", cands)
