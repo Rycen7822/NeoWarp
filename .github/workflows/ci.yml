@@ -32,9 +32,6 @@ jobs:
     name: Lint, Format, TypeScript & Ghostty Manifest
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      GOMODCACHE: ${{ runner.temp }}/go-mod-cache
-      GOCACHE: ${{ runner.temp }}/go-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,7 +47,7 @@ jobs:
       - name: Cache Go build cache (lint)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.GOCACHE }}
+          path: ${{ runner.temp }}/go-build-cache
           key: go-lint-build-linux-amd64-${{ env.GO_VERSION }}-${{ github.sha }}
           restore-keys: |
             go-lint-build-linux-amd64-${{ env.GO_VERSION }}-
@@ -64,10 +61,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
 
-      - name: Verify pinned toolchain versions
+      - name: Verify pinned toolchain versions and configure Go cache
         shell: bash
         run: |
           set -euo pipefail
+          echo "GOCACHE=${RUNNER_TEMP}/go-build-cache" >> "$GITHUB_ENV"
           got_go="$(go version)"
           got_node="$(node --version)"
           got_pnpm="$(pnpm --version)"
@@ -133,9 +131,6 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      GOMODCACHE: ${{ runner.temp }}/go-mod-cache
-      GOCACHE: ${{ runner.temp }}/go-build-cache
     strategy:
       fail-fast: false
       matrix:
@@ -162,8 +157,7 @@ jobs:
         run: |
           try {
             $paths = @(
-              $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP,
-              $env:RUNNER_TOOL_CACHE, $env:GOMODCACHE, $env:GOCACHE
+              $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:RUNNER_TOOL_CACHE
             ) | Where-Object { $_ } | Select-Object -Unique
             Add-MpPreference -ExclusionPath $paths
           } catch {
@@ -184,7 +178,7 @@ jobs:
       - name: Cache Go modules (root + plugins + mygo)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.GOMODCACHE }}
+          path: ${{ runner.temp }}/go-mod-cache
           key: >-
             go-mod-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.GO_VERSION }}-${{
               hashFiles(
@@ -201,15 +195,17 @@ jobs:
       - name: Cache rolling Go build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.GOCACHE }}
+          path: ${{ runner.temp }}/go-build-cache
           key: go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.GO_VERSION }}-${{ github.sha }}
           restore-keys: |
             go-build-${{ matrix.goos }}-${{ matrix.goarch }}-${{ env.GO_VERSION }}-
 
-      - name: Verify pinned Go version
+      - name: Verify pinned Go version and configure Go caches
         shell: bash
         run: |
           set -euo pipefail
+          echo "GOMODCACHE=${RUNNER_TEMP}/go-mod-cache" >> "$GITHUB_ENV"
+          echo "GOCACHE=${RUNNER_TEMP}/go-build-cache" >> "$GITHUB_ENV"
           got_go="$(go version)"
           echo "Go: ${got_go}"
           [[ "$got_go" == *"go${GO_VERSION} "* ]] || {
