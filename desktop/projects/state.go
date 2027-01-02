@@ -105,16 +105,18 @@ type Actions struct {
 
 	ProbeModels func(envID, agent string, cb func(models []chatui.ModelChoice, defaultModel string, err error))
 
-	SelectProject       func(projectID string)
-	ActivateWorkspace   func(projectID, workspaceID string)
-	ActivateChatSession func(projectID, workspaceID, sessionID string)
-	OpenNewChat         func(projectID, workspaceID string)
-	OpenNewTerminal     func(projectID, workspaceID string)
-	OpenInFiles         func(projectID, workspaceID string)
-	OpenInGitReview     func(projectID, workspaceID string)
-	RenameChatSession   func(projectID, workspaceID, sessionID, title string, cb func(error))
-	CloseChatSession    func(projectID, workspaceID, sessionID string)
-	ContinueInTerminal  func(projectID, workspaceID, sessionID string)
+	SelectProject        func(projectID string)
+	ActivateWorkspace    func(projectID, workspaceID string)
+	ActivateChatSession  func(projectID, workspaceID, sessionID string)
+	OpenNewChat          func(projectID, workspaceID string)
+	ListHarnessSessions  func(projectID, workspaceID string, cb func([]rpcv1.HarnessSessionSummary, error))
+	ResumeHarnessSession func(projectID, workspaceID string, item rpcv1.HarnessSessionSummary, cb func(error))
+	OpenNewTerminal      func(projectID, workspaceID string)
+	OpenInFiles          func(projectID, workspaceID string)
+	OpenInGitReview      func(projectID, workspaceID string)
+	RenameChatSession    func(projectID, workspaceID, sessionID, title string, cb func(error))
+	CloseChatSession     func(projectID, workspaceID, sessionID string)
+	ContinueInTerminal   func(projectID, workspaceID, sessionID string)
 }
 
 type Props struct {
@@ -144,21 +146,24 @@ type State struct {
 	Error               *ui.Signal[string]
 	Notice              *ui.Signal[string]
 
-	AddProjectOpen         *ui.Signal[bool]
-	AddProjectEnvID        *ui.Signal[string]
-	AddProjectMode         *ui.Signal[string]
-	AddProjectBindID       *ui.Signal[string]
-	NewWorkspaceOpen       *ui.Signal[bool]
-	NewWorkspaceProjectID  *ui.Signal[string]
-	NewWorkspaceEnvID      *ui.Signal[string]
-	SSHHostDialogOpen      *ui.Signal[bool]
-	RenameChatOpen         *ui.Signal[bool]
-	RenameChatProjectID    *ui.Signal[string]
-	RenameChatWorkspaceID  *ui.Signal[string]
-	RenameChatSessionID    *ui.Signal[string]
-	RenameChatInitialTitle *ui.Signal[string]
-	RenameChatError        *ui.Signal[string]
-	returnDialog           *ui.Signal[string]
+	AddProjectOpen           *ui.Signal[bool]
+	AddProjectEnvID          *ui.Signal[string]
+	AddProjectMode           *ui.Signal[string]
+	AddProjectBindID         *ui.Signal[string]
+	NewWorkspaceOpen         *ui.Signal[bool]
+	NewWorkspaceProjectID    *ui.Signal[string]
+	NewWorkspaceEnvID        *ui.Signal[string]
+	SSHHostDialogOpen        *ui.Signal[bool]
+	RenameChatOpen           *ui.Signal[bool]
+	RenameChatProjectID      *ui.Signal[string]
+	RenameChatWorkspaceID    *ui.Signal[string]
+	RenameChatSessionID      *ui.Signal[string]
+	RenameChatInitialTitle   *ui.Signal[string]
+	RenameChatError          *ui.Signal[string]
+	ResumeHarnessOpen        *ui.Signal[bool]
+	ResumeHarnessProjectID   *ui.Signal[string]
+	ResumeHarnessWorkspaceID *ui.Signal[string]
+	returnDialog             *ui.Signal[string]
 
 	pointerNavMu     sync.Mutex
 	pointerNavTarget string
@@ -168,36 +173,39 @@ type State struct {
 
 func NewState() *State {
 	return &State{
-		Catalog:                ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
-		OpenChats:              ui.NewSignalFunc([]rpcv1.ChatSessionSummary(nil), slices.Equal),
-		SSHCandidates:          ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
-		DefaultAgent:           ui.NewSignal(""),
-		ActiveProjectID:        ui.NewSignal(""),
-		ActiveWorkspaceID:      ui.NewSignal(""),
-		ActiveChatSessionID:    ui.NewSignal(""),
-		ActivityOpen:           ui.NewSignal(false),
-		SectionCollapsed:       ui.NewSignal(false),
-		ShowHidden:             ui.NewSignal(false),
-		GroupMode:              ui.NewSignal(GroupByProject),
-		SortMode:               ui.NewSignal(SortByRecent),
-		CollapsedProjects:      ui.NewSet[string](),
-		Error:                  ui.NewSignal(""),
-		Notice:                 ui.NewSignal(""),
-		AddProjectOpen:         ui.NewSignal(false),
-		AddProjectEnvID:        ui.NewSignal(coreprojects.EnvLocalID),
-		AddProjectMode:         ui.NewSignal(AddModeBrowse),
-		AddProjectBindID:       ui.NewSignal(""),
-		NewWorkspaceOpen:       ui.NewSignal(false),
-		NewWorkspaceProjectID:  ui.NewSignal(""),
-		NewWorkspaceEnvID:      ui.NewSignal(""),
-		SSHHostDialogOpen:      ui.NewSignal(false),
-		RenameChatOpen:         ui.NewSignal(false),
-		RenameChatProjectID:    ui.NewSignal(""),
-		RenameChatWorkspaceID:  ui.NewSignal(""),
-		RenameChatSessionID:    ui.NewSignal(""),
-		RenameChatInitialTitle: ui.NewSignal(""),
-		RenameChatError:        ui.NewSignal(""),
-		returnDialog:           ui.NewSignal(""),
+		Catalog:                  ui.NewSignalFunc(rpcv1.CatalogSnapshot{}, nil),
+		OpenChats:                ui.NewSignalFunc([]rpcv1.ChatSessionSummary(nil), slices.Equal),
+		SSHCandidates:            ui.NewSignalFunc([]rpcv1.SSHConfigCandidate(nil), nil),
+		DefaultAgent:             ui.NewSignal(""),
+		ActiveProjectID:          ui.NewSignal(""),
+		ActiveWorkspaceID:        ui.NewSignal(""),
+		ActiveChatSessionID:      ui.NewSignal(""),
+		ActivityOpen:             ui.NewSignal(false),
+		SectionCollapsed:         ui.NewSignal(false),
+		ShowHidden:               ui.NewSignal(false),
+		GroupMode:                ui.NewSignal(GroupByProject),
+		SortMode:                 ui.NewSignal(SortByRecent),
+		CollapsedProjects:        ui.NewSet[string](),
+		Error:                    ui.NewSignal(""),
+		Notice:                   ui.NewSignal(""),
+		AddProjectOpen:           ui.NewSignal(false),
+		AddProjectEnvID:          ui.NewSignal(coreprojects.EnvLocalID),
+		AddProjectMode:           ui.NewSignal(AddModeBrowse),
+		AddProjectBindID:         ui.NewSignal(""),
+		NewWorkspaceOpen:         ui.NewSignal(false),
+		NewWorkspaceProjectID:    ui.NewSignal(""),
+		NewWorkspaceEnvID:        ui.NewSignal(""),
+		SSHHostDialogOpen:        ui.NewSignal(false),
+		RenameChatOpen:           ui.NewSignal(false),
+		RenameChatProjectID:      ui.NewSignal(""),
+		RenameChatWorkspaceID:    ui.NewSignal(""),
+		RenameChatSessionID:      ui.NewSignal(""),
+		RenameChatInitialTitle:   ui.NewSignal(""),
+		RenameChatError:          ui.NewSignal(""),
+		ResumeHarnessOpen:        ui.NewSignal(false),
+		ResumeHarnessProjectID:   ui.NewSignal(""),
+		ResumeHarnessWorkspaceID: ui.NewSignal(""),
+		returnDialog:             ui.NewSignal(""),
 	}
 }
 
@@ -573,6 +581,30 @@ func (st *State) CloseRenameChat() {
 	if st.RenameChatError != nil {
 		st.RenameChatError.Set("")
 	}
+}
+
+func (st *State) OpenResumeHarness(projectID, workspaceID string) {
+	if st == nil || st.ResumeHarnessOpen == nil {
+		return
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return
+	}
+	if st.ResumeHarnessProjectID != nil {
+		st.ResumeHarnessProjectID.Set(strings.TrimSpace(projectID))
+	}
+	if st.ResumeHarnessWorkspaceID != nil {
+		st.ResumeHarnessWorkspaceID.Set(wsID)
+	}
+	st.ResumeHarnessOpen.Set(true)
+}
+
+func (st *State) CloseResumeHarness() {
+	if st == nil || st.ResumeHarnessOpen == nil {
+		return
+	}
+	st.ResumeHarnessOpen.Set(false)
 }
 
 // UpdateChatSessionTitle updates a session's cached title in Catalog and OpenChats without changing selection.

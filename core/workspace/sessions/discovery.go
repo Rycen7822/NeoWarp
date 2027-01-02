@@ -573,3 +573,328 @@ func isExistingDir(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
 }
+
+type SessionMeta struct {
+	ID         string
+	Transcript string
+	NativePath string
+	CWD        string
+	Title      string
+	Preview    string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+func DiscoverSessionMetas(q Query, limit int) ([]SessionMeta, error) {
+	if q.Provider != domain.ProviderCodex &&
+		q.Provider != domain.ProviderClaude &&
+		q.Provider != domain.ProviderPi {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q.Resuming = true
+	q.StartedAt = time.Time{}
+
+	root := q.StoreRoot()
+	nativeRoot, err := q.nativePath(root)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidStoreRoot, err)
+	}
+
+	type rawCandidate struct {
+		nativePath string
+		modTime    time.Time
+	}
+	var files []rawCandidate
+	visited := 0
+	for _, scope := range discoveryScopes(q, nativeRoot) {
+		if _, err := os.Stat(scope); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			continue
+		}
+		maxDepth := 1
+		switch q.Provider {
+		case domain.ProviderCodex:
+			maxDepth = 4
+		case domain.ProviderPi:
+			maxDepth = 2
+		}
+		_ = filepath.WalkDir(scope, func(entryPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			visited++
+			if visited > MaxDiscoveryEntries {
+				return ErrDiscoveryLimitExceeded
+			}
+			rel, relErr := filepath.Rel(scope, entryPath)
+			if relErr != nil {
+				return nil
+			}
+			depth := 0
+			if rel != "." {
+				depth = strings.Count(filepath.ToSlash(rel), "/") + 1
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				if depth >= maxDepth {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() || !strings.EqualFold(filepath.Ext(entryPath), ".jsonl") {
+				return nil
+			}
+			info, infoErr := d.Info()
+			if infoErr != nil {
+				return nil
+			}
+			files = append(files, rawCandidate{nativePath: entryPath, modTime: info.ModTime().UTC()})
+			return nil
+		})
+	}
+
+	slices.SortFunc(files, func(a, b rawCandidate) int {
+		if !a.modTime.Equal(b.modTime) {
+			if a.modTime.After(b.modTime) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.nativePath, b.nativePath)
+	})
+
+	out := make([]SessionMeta, 0, min(len(files), limit))
+	seen := make(map[string]struct{}, min(len(files), limit))
+	for _, cand := range files {
+		if len(out) >= limit {
+			break
+		}
+		hdr, found, hdrErr := readBoundedHeader(cand.nativePath, q.Provider)
+		if hdrErr != nil || !found || !q.Host.SamePath(hdr.cwd, q.Directory) {
+			continue
+		}
+		relRoot, relErr := filepath.Rel(nativeRoot, cand.nativePath)
+		if relErr != nil {
+			continue
+		}
+		transcript := joinSlash(root, filepath.ToSlash(relRoot))
+		dedupKey := hdr.id
+		if q.Provider == domain.ProviderPi {
+			dedupKey = strings.ToLower(transcript)
+		}
+		if _, dup := seen[dedupKey]; dup {
+			continue
+		}
+		seen[dedupKey] = struct{}{}
+
+		title, preview := readSessionSnippet(cand.nativePath, q.Provider)
+		updated := cand.modTime
+		if updated.IsZero() {
+			updated = hdr.created
+		}
+		out = append(out, SessionMeta{
+			ID:         hdr.id,
+			Transcript: transcript,
+			NativePath: cand.nativePath,
+			CWD:        hdr.cwd,
+			Title:      title,
+			Preview:    preview,
+			CreatedAt:  hdr.created,
+			UpdatedAt:  updated,
+		})
+	}
+	return out, nil
+}
+
+func readSessionSnippet(filePath string, prov domain.Provider) (title, preview string) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", ""
+	}
+	defer func() { _ = f.Close() }()
+
+	var decode LineDecoder
+	switch prov {
+	case domain.ProviderCodex:
+		decode = DecodeCodexLine
+	case domain.ProviderClaude:
+		decode = DecodeClaudeLine
+	case domain.ProviderPi:
+		decode = DecodePiLine
+	}
+
+	const headLimit = 256 << 10
+	const maxScanLines = 160
+	reader := bufio.NewReaderSize(&io.LimitedReader{R: f, N: headLimit}, 32<<10)
+	var firstUser, customTitle, summaryTitle string
+
+	for i := 0; i < maxScanLines; i++ {
+		line, rerr := reader.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			cTitle, sTitle := extractInlineSessionTitle(trimmed, prov)
+			if cTitle != "" {
+				customTitle = cTitle
+			}
+			if sTitle != "" {
+				summaryTitle = sTitle
+			}
+			if firstUser == "" && decode != nil {
+				if msg := decode(string(trimmed), "scan"); msg != nil && msg.Role == ChatRoleUser {
+					if txt := firstTextBlock(msg.Blocks); txt != "" && !isBoilerplatePrompt(txt) {
+						firstUser = txt
+					}
+				}
+			}
+		}
+		if errors.Is(rerr, io.EOF) || (firstUser != "" && prov == domain.ProviderCodex) {
+			break
+		}
+		if rerr != nil {
+			break
+		}
+	}
+
+	if prov == domain.ProviderClaude || prov == domain.ProviderPi {
+		if tailCustom, tailSummary := readTailSessionTitle(f, prov); tailCustom != "" {
+			customTitle = tailCustom
+		} else if tailSummary != "" && summaryTitle == "" {
+			summaryTitle = tailSummary
+		}
+	}
+
+	preview = cleanSnippetText(firstUser, 180)
+	switch {
+	case customTitle != "":
+		title = cleanSnippetText(customTitle, 100)
+	case summaryTitle != "":
+		title = cleanSnippetText(summaryTitle, 100)
+	case preview != "":
+		title = cleanSnippetText(preview, 80)
+	}
+	if title == preview {
+		preview = ""
+	}
+	return title, preview
+}
+
+func extractInlineSessionTitle(trimmed []byte, prov domain.Provider) (custom, summary string) {
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", ""
+	}
+	switch prov {
+	case domain.ProviderClaude:
+		var rec struct {
+			Type        string `json:"type"`
+			CustomTitle string `json:"customTitle"`
+			CustomSnake string `json:"custom_title"`
+			Summary     string `json:"summary"`
+			Title       string `json:"title"`
+		}
+		if json.Unmarshal(trimmed, &rec) != nil {
+			return "", ""
+		}
+		switch rec.Type {
+		case "custom-title":
+			for _, v := range []string{rec.CustomTitle, rec.CustomSnake, rec.Title} {
+				if s := strings.TrimSpace(v); s != "" {
+					return s, ""
+				}
+			}
+		case "summary":
+			for _, v := range []string{rec.Summary, rec.Title} {
+				if s := strings.TrimSpace(v); s != "" {
+					return "", s
+				}
+			}
+		}
+	case domain.ProviderPi:
+		var rec struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(trimmed, &rec) == nil && rec.Type == "session_info" {
+			return strings.TrimSpace(rec.Name), ""
+		}
+	}
+	return "", ""
+}
+
+func readTailSessionTitle(f *os.File, prov domain.Provider) (custom, summary string) {
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return "", ""
+	}
+	const tailWindow = 64 << 10
+	start := st.Size() - tailWindow
+	if start < 0 {
+		start = 0
+	}
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return "", ""
+	}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 16<<10), 256<<10)
+	if start > 0 {
+		scanner.Scan()
+	}
+	for scanner.Scan() {
+		c, s := extractInlineSessionTitle(bytes.TrimSpace(scanner.Bytes()), prov)
+		if c != "" {
+			custom = c
+		}
+		if s != "" {
+			summary = s
+		}
+	}
+	return custom, summary
+}
+
+func firstTextBlock(blocks []ChatBlock) string {
+	for _, b := range blocks {
+		if b.Type == ChatBlockText && b.Presentation == "" {
+			if txt := strings.TrimSpace(b.Text); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+func isBoilerplatePrompt(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	for _, prefix := range []string{
+		"<environment_context",
+		"<user_instructions",
+		"<permissions instructions",
+		"<turn_aborted",
+		"# agents.md instructions",
+	} {
+		if strings.HasPrefix(low, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanSnippetText(raw string, maxRunes int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if maxRunes > 0 && len(runes) > maxRunes {
+		return strings.TrimSpace(string(runes[:maxRunes-1])) + "\u2026"
+	}
+	return s
+}

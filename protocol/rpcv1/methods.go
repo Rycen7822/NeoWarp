@@ -42,6 +42,7 @@ const (
 const (
 	MethodChatSessionCreate         = "chat.session.create"
 	MethodChatSessionList           = "chat.session.list"
+	MethodChatHarnessSessionsList   = "chat.harness.sessions.list"
 	MethodChatSessionGet            = "chat.session.get"
 	MethodChatSessionUpdate         = "chat.session.update"
 	MethodChatSessionClose          = "chat.session.close"

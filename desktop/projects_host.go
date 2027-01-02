@@ -604,6 +604,12 @@ func (sh *Shell) projectsActions() projects.Actions {
 		OpenNewChat: func(projectID, workspaceID string) {
 			sh.openNewChatForWorkspaceID(projectID, workspaceID)
 		},
+		ListHarnessSessions: func(projectID, workspaceID string, cb func([]rpcv1.HarnessSessionSummary, error)) {
+			sh.listHarnessSessionsForWorkspaceAsync(projectID, workspaceID, cb)
+		},
+		ResumeHarnessSession: func(projectID, workspaceID string, item rpcv1.HarnessSessionSummary, cb func(error)) {
+			sh.resumeHarnessSessionForWorkspaceAsync(projectID, workspaceID, item, cb)
+		},
 		OpenNewTerminal: func(projectID, workspaceID string) {
 			sh.openNewTerminalForWorkspaceID(projectID, workspaceID, "")
 		},
@@ -925,6 +931,141 @@ func (sh *Shell) openNewChatForWorkspaceID(projectID, workspaceID string) {
 	}
 	agent := sh.Settings().EffectiveChatDefaultAgent()
 	sh.OpenChatTabForWorkspace(proj, ws, env, agent, "", "", "")
+}
+
+func (sh *Shell) listHarnessSessionsForWorkspaceAsync(
+	_, workspaceID string,
+	cb func([]rpcv1.HarnessSessionSummary, error),
+) {
+	ws, env, ok := sh.lookupWorkspaceEnv(workspaceID)
+	if !ok {
+		if cb != nil {
+			cb(nil, nil)
+		}
+		return
+	}
+	if env.Kind == coreprojects.EnvKindSSH {
+		if cb != nil {
+			cb(nil, errors.New(sh.T(i18n.KeyShellSshWorkspacesUseTerminalCli)))
+		}
+		return
+	}
+	envID := firstNonEmptyString(ws.EnvID, env.ID, coreprojects.EnvLocalID)
+	wslDistro := ""
+	if distro, isWSL := coreprojects.ParseWSLEnvID(envID); isWSL {
+		wslDistro = distro
+	} else if env.Kind == coreprojects.EnvKindWSL {
+		wslDistro = strings.TrimSpace(env.WSLDistro)
+	}
+	params := rpcv1.HarnessSessionsListParams{
+		WorkspaceID:  ws.ID,
+		WorkspaceDir: ws.Path,
+		EnvID:        envID,
+		WSLDistro:    wslDistro,
+		Limit:        80,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 15*time.Second)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(ctx)
+		if err != nil {
+			sh.postUI(func() {
+				if cb != nil {
+					cb(nil, errors.New(sh.T(i18n.KeyShellNeowarpdUnavailable)))
+				}
+			})
+			return
+		}
+		var res rpcv1.HarnessSessionsListResult
+		callErr := client.Call(ctx, rpcv1.MethodChatHarnessSessionsList, params, &res)
+		sh.postUI(func() {
+			if cb != nil {
+				cb(res.Sessions, callErr)
+			}
+		})
+	}()
+}
+
+func (sh *Shell) resumeHarnessSessionForWorkspaceAsync(
+	projectID, workspaceID string,
+	item rpcv1.HarnessSessionSummary,
+	cb func(error),
+) {
+	if existing := strings.TrimSpace(item.ExistingSessionID); existing != "" {
+		sh.activateWorkspaceChatSession(projectID, workspaceID, existing)
+		if cb != nil {
+			cb(nil)
+		}
+		return
+	}
+	ws, env, ok := sh.lookupWorkspaceEnv(workspaceID)
+	if !ok {
+		if cb != nil {
+			cb(errors.New("workspace not found"))
+		}
+		return
+	}
+	proj, _ := sh.wb.projectsState.ProjectByID(firstNonEmptyString(projectID, ws.ProjectID))
+	if env.Kind == coreprojects.EnvKindSSH {
+		err := errors.New(sh.T(i18n.KeyShellSshWorkspacesUseTerminalCli))
+		if cb != nil {
+			cb(err)
+		}
+		return
+	}
+	envID := firstNonEmptyString(ws.EnvID, env.ID, coreprojects.EnvLocalID)
+	agent := normalizeChatAgentID(item.Agent)
+	if agent == "" {
+		agent = sh.Settings().EffectiveChatDefaultAgent()
+	}
+	sessID := newDesktopChatSessionID("chat")
+	title := firstNonEmptyString(strings.TrimSpace(item.Title), workspaceChatTitle(proj, ws, agent))
+	createParams := map[string]any{
+		"id":                    sessID,
+		"workspace_id":          ws.ID,
+		"env_id":                envID,
+		"workspace_dir":         ws.Path,
+		"provider_kind":         agent,
+		"provider_session_id":   strings.TrimSpace(item.ProviderSessionID),
+		"title":                 title,
+		"sync_external_history": true,
+	}
+	if ah := strings.TrimSpace(item.AccountHome); ah != "" {
+		createParams["account_home"] = ah
+	}
+	if distro, isWSL := coreprojects.ParseWSLEnvID(envID); isWSL {
+		createParams["wsl_distro"] = distro
+	} else if env.Kind == coreprojects.EnvKindWSL && strings.TrimSpace(env.WSLDistro) != "" {
+		createParams["wsl_distro"] = strings.TrimSpace(env.WSLDistro)
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 15*time.Second)
+		defer cancel()
+		client, err := sh.ensureProjectsDaemon(ctx)
+		if err != nil {
+			sh.postUI(func() {
+				if cb != nil {
+					cb(errors.New(sh.T(i18n.KeyShellNeowarpdUnavailable)))
+				}
+			})
+			return
+		}
+		if err := client.Call(ctx, rpcv1.MethodChatSessionCreate, createParams, nil); err != nil {
+			sh.postUI(func() {
+				if cb != nil {
+					cb(err)
+				}
+			})
+			return
+		}
+		sh.postUI(func() {
+			sh.openBoundChatTab(sessID, title, proj, ws, env, agent, "", "", "", true)
+			sh.refreshProjectsCatalogCurrent()
+			if cb != nil {
+				cb(nil)
+			}
+		})
+	}()
 }
 
 func (sh *Shell) openNewTerminalForWorkspaceID(projectID, workspaceID, cliCmd string) {

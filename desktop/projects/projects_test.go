@@ -1375,3 +1375,99 @@ func TestRunningSpinnerPausesAndResumesOnWindowPaused(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestWorkspaceContextMenuAndResumeHarnessDialogFlow(t *testing.T) {
+	st := NewState()
+	st.Now = func() time.Time { return time.Date(2027, 1, 2, 2, 0, 0, 0, time.UTC) }
+	st.SetCatalog(rpcv1.CatalogSnapshot{
+		Environments: []rpcv1.Environment{{ID: coreprojects.EnvLocalID, Kind: coreprojects.EnvKindLocal, Label: "Local"}},
+		Projects: []rpcv1.Project{
+			{ID: "p-nw", DisplayName: "NeoWarp", Kind: coreprojects.ProjectKindGit},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-main", ProjectID: "p-nw", EnvID: coreprojects.EnvLocalID, Branch: "main", IsMain: true, Path: `D:\dev\NeoWarp`},
+		},
+	})
+
+	var (
+		listCalls   int
+		resumedProj string
+		resumedWS   string
+		resumedItem rpcv1.HarnessSessionSummary
+	)
+	mockItems := []rpcv1.HarnessSessionSummary{
+		{
+			Agent:             "antigravity",
+			ProviderSessionID: "agy-1",
+			Title:             "Fix sidebar collapse",
+			Preview:           "Persist sidebar state across restarts",
+			UpdatedAt:         "2027-01-02T01:45:00Z",
+			ExistingSessionID: "chat-existing-1",
+		},
+		{
+			Agent:             "codex",
+			ProviderSessionID: "codex-1",
+			Title:             "Audit git watcher",
+			Preview:           "Tighten poll interval",
+			UpdatedAt:         "2027-01-02T01:10:00Z",
+		},
+	}
+
+	toks := testTokens()
+	tt := ui.NewTester(func() {
+		Panel(Props{
+			Tokens: toks,
+			State:  st,
+			Actions: Actions{
+				ListHarnessSessions: func(projectID, workspaceID string, cb func([]rpcv1.HarnessSessionSummary, error)) {
+					listCalls++
+					cb(mockItems, nil)
+				},
+				ResumeHarnessSession: func(projectID, workspaceID string, item rpcv1.HarnessSessionSummary, cb func(error)) {
+					resumedProj = projectID
+					resumedWS = workspaceID
+					resumedItem = item
+					cb(nil)
+				},
+			},
+		})
+	}, 960, 720)
+	defer tt.Close()
+	tt.Frame()
+
+	if err := tt.RightClick("Workspace main"); err != nil {
+		t.Fatalf("right click workspace: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Resume from Harness History..."); err != nil {
+		t.Fatalf("click Resume from Harness History menu item: %v", err)
+	}
+	tt.Frame()
+
+	if !st.ResumeHarnessOpen.Peek() || listCalls != 1 {
+		t.Fatalf("expected resume dialog open with 1 list call, open=%v calls=%d", st.ResumeHarnessOpen.Peek(), listCalls)
+	}
+	if !tt.HasText("Fix sidebar collapse") || !tt.HasText("Audit git watcher") || !tt.HasText("Open Existing Session") {
+		t.Fatalf("expected both harness items and existing-session primary label; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Filter harness Codex"); err != nil {
+		t.Fatalf("click Codex filter chip: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("Fix sidebar collapse") || !tt.HasText("Audit git watcher") || !tt.HasText("Resume Session") {
+		t.Fatalf("Codex filter did not isolate codex item; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Resume selected harness session"); err != nil {
+		t.Fatalf("click Resume button: %v", err)
+	}
+	tt.Frame()
+	if st.ResumeHarnessOpen.Peek() {
+		t.Fatal("expected resume dialog closed after successful resume")
+	}
+	if resumedProj != "p-nw" || resumedWS != "ws-main" || resumedItem.ProviderSessionID != "codex-1" {
+		t.Fatalf("unexpected resume callback args: proj=%q ws=%q item=%+v", resumedProj, resumedWS, resumedItem)
+	}
+	assertReactiveClean(t, tt)
+}

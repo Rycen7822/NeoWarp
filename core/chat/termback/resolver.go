@@ -353,10 +353,15 @@ func lookupEnvFoldResolver(env map[string]string, key string) string {
 }
 
 func locateSessionTranscriptNative(q sessions.Query, sessionID string) (string, error) {
-	if strings.TrimSpace(sessionID) == "" {
+	cleanID := strings.TrimSpace(sessionID)
+	if cleanID == "" {
 		return "", nil
 	}
-	hostPath, err := sessions.LocateTranscript(q, domain.Identity{ID: sessionID})
+	ident := domain.Identity{ID: cleanID}
+	if q.Provider == domain.ProviderPi && isLikelySessionFilePath(cleanID) {
+		ident = domain.Identity{Transcript: cleanID}
+	}
+	hostPath, err := sessions.LocateTranscript(q, ident)
 	if err != nil {
 		if errors.Is(err, domain.ErrIdentityMissing) || errors.Is(err, sessions.ErrUnsupportedProvider) {
 			return "", nil
@@ -370,6 +375,10 @@ func locateSessionTranscriptNative(q sessions.Query, sessionID string) (string, 
 		return mapWSLPosixToNative(hostPath, q.Host.Distro, q.PathMapper)
 	}
 	return filepath.FromSlash(hostPath), nil
+}
+
+func isLikelySessionFilePath(raw string) bool {
+	return strings.ContainsAny(raw, `/\`) || strings.HasSuffix(strings.ToLower(raw), ".jsonl")
 }
 
 func domainProviderForFamily(family string) (domain.Provider, bool) {

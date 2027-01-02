@@ -803,3 +803,31 @@ func TestWatcherReconciliationBackoffResetsOnAppend(t *testing.T) {
 		t.Fatal("timed out waiting for reconciled append after backoff")
 	}
 }
+
+func TestResolveTranscriptPathAcceptsPiSessionFilePath(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(t.TempDir(), "proj")
+	piDir := filepath.Join(home, ".pi", "agent", "sessions", "proj")
+	if err := os.MkdirAll(piDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionFile := filepath.Join(piDir, "2027-01-02-pi.jsonl")
+	hdr := fmt.Sprintf(`{"type":"session","id":"pi-uuid-1","cwd":%q,"timestamp":"2027-01-02T01:00:00Z"}`+"\n", ws)
+	if err := os.WriteFile(sessionFile, []byte(hdr), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ResolveTranscriptPath(context.Background(), ResolveOptions{
+		Agent:     "pi",
+		SessionID: filepath.ToSlash(sessionFile),
+		CWD:       ws,
+		Home:      home,
+		HostOnly:  true,
+	})
+	if err != nil {
+		t.Fatalf("ResolveTranscriptPath(pi file path): %v", err)
+	}
+	if !strings.EqualFold(filepath.Clean(got), filepath.Clean(sessionFile)) {
+		t.Fatalf("ResolveTranscriptPath = %q, want %q", got, sessionFile)
+	}
+}

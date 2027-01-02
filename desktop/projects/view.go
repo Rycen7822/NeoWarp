@@ -70,6 +70,7 @@ func Panel(props Props) {
 		renderNewWorkspaceDialog(t, props)
 		renderSSHHostDialog(t, props)
 		renderRenameChatDialog(t, props)
+		renderResumeHarnessDialog(t, props)
 	})
 }
 
@@ -799,6 +800,17 @@ func renderWorktreeRow(t kit.Tokens, state *State, row Row, props Props) {
 			if props.Actions.OpenNewChat != nil {
 				props.Actions.OpenNewChat(row.ProjectID, row.WorkspaceID)
 			}
+		})
+		m.Item(t.T(i18n.KeyProjectsResumeHarnessSession)).OnClick(func() {
+			if ws, ok := state.WorkspaceByID(row.WorkspaceID); ok {
+				if env, ok := state.EnvironmentByID(ws.EnvID); ok && env.Kind == coreprojects.EnvKindSSH {
+					if props.Actions.OpenNewChat != nil {
+						props.Actions.OpenNewChat(row.ProjectID, row.WorkspaceID)
+					}
+					return
+				}
+			}
+			state.OpenResumeHarness(row.ProjectID, row.WorkspaceID)
 		})
 		m.Item(t.T(i18n.KeyProjectsNewTerminal)).OnClick(func() {
 			if props.Actions.OpenNewTerminal != nil {

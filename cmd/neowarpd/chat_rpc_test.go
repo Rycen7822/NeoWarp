@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -3933,5 +3934,177 @@ func TestChatSessionTitleChangedDaemonEvent(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for chat.session.title_changed event.notify")
+	}
+}
+
+func TestHarnessSessionsListAndResumeSyncsExternalHistory(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	wsDir := filepath.Join(t.TempDir(), "NeoWarp")
+	otherDir := filepath.Join(t.TempDir(), "Other")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	geminiDir := filepath.Join(t.TempDir(), ".gemini")
+	agyRoot := filepath.Join(geminiDir, "antigravity-cli")
+	if err := os.MkdirAll(agyRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexHome := filepath.Join(t.TempDir(), ".codex")
+	claudeHome := filepath.Join(t.TempDir(), ".claude")
+	piHome := filepath.Join(t.TempDir(), ".pi", "agent")
+	t.Setenv("GEMINI_DIR", geminiDir)
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
+	t.Setenv("PI_CODING_AGENT_DIR", piHome)
+
+	agyDBPath := filepath.Join(agyRoot, "conversation_summaries.db")
+	agyDB, err := sql.Open("sqlite", agyDBPath)
+	if err != nil {
+		t.Fatalf("open agy summary db: %v", err)
+	}
+	_, err = agyDB.Exec(`
+		CREATE TABLE conversation_summaries (
+			conversation_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL DEFAULT '',
+			preview TEXT NOT NULL DEFAULT '',
+			step_count INTEGER NOT NULL DEFAULT 0,
+			last_modified_time DATETIME NOT NULL,
+			workspace_uris TEXT NOT NULL,
+			parent_conversation_id TEXT NOT NULL DEFAULT '',
+			non_top_level NUMERIC NOT NULL DEFAULT 0,
+			killed NUMERIC NOT NULL DEFAULT 0
+		)`)
+	if err != nil {
+		t.Fatalf("create agy table: %v", err)
+	}
+	wsSlash := filepath.ToSlash(wsDir)
+	if !strings.HasPrefix(wsSlash, "/") {
+		wsSlash = "/" + wsSlash
+	}
+	otherSlash := filepath.ToSlash(otherDir)
+	if !strings.HasPrefix(otherSlash, "/") {
+		otherSlash = "/" + otherSlash
+	}
+	wsURI := fmt.Sprintf(`["file://%s"]`, wsSlash)
+	otherURI := fmt.Sprintf(`["file://%s"]`, otherSlash)
+	if _, err := agyDB.Exec(`
+		INSERT INTO conversation_summaries
+			(conversation_id, title, preview, step_count, last_modified_time, workspace_uris, parent_conversation_id, non_top_level, killed)
+		VALUES
+			('agy-top-1', 'AGY Top Title', 'AGY first prompt', 12, '2027-01-02 01:30:00+00:00', ?, '', 0, 0),
+			('agy-sub-1', 'Subagent Row', 'Hidden', 4, '2027-01-02 01:40:00+00:00', ?, 'agy-top-1', 1, 0),
+			('agy-other-1', 'Other Workspace', 'Ignore me', 5, '2027-01-02 01:50:00+00:00', ?, '', 0, 0)`,
+		wsURI, wsURI, otherURI,
+	); err != nil {
+		t.Fatalf("insert agy rows: %v", err)
+	}
+	_ = agyDB.Close()
+
+	codexDir := filepath.Join(codexHome, "sessions", "2027", "01", "02")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexFile := filepath.Join(codexDir, "rollout-codex.jsonl")
+	codexLines := strings.Join([]string{
+		fmt.Sprintf(`{"type":"session_meta","payload":{"id":"codex-sess-1","cwd":%q,"timestamp":"2027-01-02T01:00:00Z"}}`, wsDir),
+		`{"type":"response_item","payload":{"id":"u1","type":"message","role":"user",` +
+			`"content":[{"type":"input_text","text":"Debug resume flow"}]}}`,
+		`{"type":"response_item","payload":{"id":"a1","type":"message","role":"assistant",` +
+			`"content":[{"type":"output_text","text":"Checked resume flow."}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(codexFile, []byte(codexLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexMod := time.Date(2027, 1, 2, 1, 20, 0, 0, time.UTC)
+	_ = os.Chtimes(codexFile, codexMod, codexMod)
+
+	piDir := filepath.Join(piHome, "sessions", "proj")
+	if err := os.MkdirAll(piDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	piFile := filepath.Join(piDir, "2027-pi-sess.jsonl")
+	piLines := strings.Join([]string{
+		fmt.Sprintf(`{"type":"session","id":"pi-uuid-1","cwd":%q,"timestamp":"2027-01-02T01:10:00Z"}`, wsDir),
+		`{"type":"message","id":"pm1","timestamp":"2027-01-02T01:10:01Z",` +
+			`"message":{"role":"user","content":[{"type":"text","text":"Pi resume check"}]}}`,
+		`{"type":"message","id":"pm2","parentId":"pm1","timestamp":"2027-01-02T01:10:02Z",` +
+			`"message":{"role":"assistant","content":[{"type":"text","text":"Pi reply ok"}]}}`,
+		`{"type":"session_info","id":"psi1","parentId":"pm2","timestamp":"2027-01-02T01:10:03Z","name":"Pi Named History"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(piFile, []byte(piLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	piMod := time.Date(2027, 1, 2, 1, 15, 0, 0, time.UTC)
+	_ = os.Chtimes(piFile, piMod, piMod)
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	var listed rpcv1.HarnessSessionsListResult
+	if err := cli.Call(ctx, rpcv1.MethodChatHarnessSessionsList, rpcv1.HarnessSessionsListParams{
+		WorkspaceDir: wsDir,
+		Limit:        50,
+	}, &listed); err != nil {
+		t.Fatalf("chat.harness.sessions.list: %v", err)
+	}
+	if len(listed.Sessions) != 3 {
+		t.Fatalf("got %d sessions, want 3 (agy-top-1, codex-sess-1, pi): %+v", len(listed.Sessions), listed.Sessions)
+	}
+	if listed.Sessions[0].Agent != "antigravity" || listed.Sessions[0].ProviderSessionID != "agy-top-1" ||
+		listed.Sessions[0].Title != "AGY Top Title" {
+		t.Fatalf("unexpected top session[0]: %+v", listed.Sessions[0])
+	}
+	if listed.Sessions[1].Agent != "codex" || listed.Sessions[1].ProviderSessionID != "codex-sess-1" ||
+		listed.Sessions[1].Title != "Debug resume flow" {
+		t.Fatalf("unexpected session[1]: %+v", listed.Sessions[1])
+	}
+	if listed.Sessions[2].Agent != "pi" || listed.Sessions[2].Title != "Pi Named History" ||
+		!strings.HasSuffix(listed.Sessions[2].ProviderSessionID, "2027-pi-sess.jsonl") {
+		t.Fatalf("unexpected session[2]: %+v", listed.Sessions[2])
+	}
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":                    "chat-resumed-pi",
+		"workspace_dir":         wsDir,
+		"provider_kind":         "pi",
+		"provider_session_id":   listed.Sessions[2].ProviderSessionID,
+		"title":                 listed.Sessions[2].Title,
+		"sync_external_history": true,
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create(pi resume): %v", err)
+	}
+
+	var page chatjournal.HistoryPage
+	if err := cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+		"session_id": "chat-resumed-pi",
+		"limit":      50,
+	}, &page); err != nil {
+		t.Fatalf("chat.history.page: %v", err)
+	}
+	if len(page.Items) < 2 {
+		t.Fatalf("expected synced Pi history items in journal, got %d: %+v", len(page.Items), page.Items)
+	}
+
+	var listedAfter rpcv1.HarnessSessionsListResult
+	if err := cli.Call(ctx, rpcv1.MethodChatHarnessSessionsList, rpcv1.HarnessSessionsListParams{
+		WorkspaceDir: wsDir,
+		Agent:        "pi",
+	}, &listedAfter); err != nil {
+		t.Fatalf("chat.harness.sessions.list(after resume): %v", err)
+	}
+	if len(listedAfter.Sessions) != 1 || listedAfter.Sessions[0].ExistingSessionID != "chat-resumed-pi" {
+		t.Fatalf("expected ExistingSessionID=chat-resumed-pi, got %+v", listedAfter.Sessions)
 	}
 }

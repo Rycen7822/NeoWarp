@@ -31,17 +31,18 @@ import (
 )
 
 type CreateSessionRequest struct {
-	ID                string                  `json:"id,omitempty"`
-	WorkspaceID       string                  `json:"workspace_id,omitempty"`
-	EnvID             string                  `json:"env_id,omitempty"`
-	WSLDistro         string                  `json:"wsl_distro,omitempty"`
-	WorkspaceDir      string                  `json:"workspace_dir"`
-	ProviderKind      string                  `json:"provider_kind"`
-	ProviderSessionID string                  `json:"provider_session_id,omitempty"`
-	AccountHome       string                  `json:"account_home,omitempty"`
-	PermissionMode    delivery.PermissionMode `json:"permission_mode,omitempty"`
-	Title             string                  `json:"title,omitempty"`
-	Epoch             string                  `json:"epoch,omitempty"`
+	ID                  string                  `json:"id,omitempty"`
+	WorkspaceID         string                  `json:"workspace_id,omitempty"`
+	EnvID               string                  `json:"env_id,omitempty"`
+	WSLDistro           string                  `json:"wsl_distro,omitempty"`
+	WorkspaceDir        string                  `json:"workspace_dir"`
+	ProviderKind        string                  `json:"provider_kind"`
+	ProviderSessionID   string                  `json:"provider_session_id,omitempty"`
+	AccountHome         string                  `json:"account_home,omitempty"`
+	PermissionMode      delivery.PermissionMode `json:"permission_mode,omitempty"`
+	Title               string                  `json:"title,omitempty"`
+	Epoch               string                  `json:"epoch,omitempty"`
+	SyncExternalHistory bool                    `json:"sync_external_history,omitempty"`
 }
 
 type SessionSnapshot struct {
@@ -316,6 +317,9 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 	s.liveMu.Unlock()
 	if s.prompts != nil {
 		s.prompts.ReopenSession(sess.ID)
+	}
+	if req.SyncExternalHistory && sess.ProviderSessionID != "" {
+		s.syncExternalTranscriptBounded(ctx, sess.ID, false, false, 4*time.Second)
 	}
 	return s.loadSessionSnapshot(ctx, sess.ID)
 }
@@ -2489,15 +2493,19 @@ func resolveWSLDistro(envID, wslDistro string) string {
 }
 
 func (s *Service) lookupWorkspaceEnvID(ctx context.Context, workspaceID string) string {
+	envID, _ := s.lookupWorkspaceMeta(ctx, workspaceID)
+	return envID
+}
+
+func (s *Service) lookupWorkspaceMeta(ctx context.Context, workspaceID string) (envID, dir string) {
 	rdb := s.readDB()
-	if rdb == nil || workspaceID == "" {
-		return ""
+	if rdb == nil || strings.TrimSpace(workspaceID) == "" {
+		return "", ""
 	}
-	var envID string
-	if err := rdb.QueryRowContext(ctx, `SELECT env_id FROM workspaces WHERE id = ?`, workspaceID).Scan(&envID); err != nil {
-		return ""
+	if err := rdb.QueryRowContext(ctx, `SELECT env_id, path FROM workspaces WHERE id = ?`, workspaceID).Scan(&envID, &dir); err != nil {
+		return "", ""
 	}
-	return strings.TrimSpace(envID)
+	return strings.TrimSpace(envID), strings.TrimSpace(dir)
 }
 
 type sessionOptionsRecord struct {

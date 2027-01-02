@@ -266,3 +266,29 @@ type WorkspaceRemoveResult struct {
 	OK          bool   `json:"ok"`
 	WorkspaceID string `json:"workspace_id"`
 }
+
+type HarnessSessionsListParams struct {
+	WorkspaceID  string `json:"workspace_id,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
+	EnvID        string `json:"env_id,omitempty"`
+	WSLDistro    string `json:"wsl_distro,omitempty"`
+	Agent        string `json:"agent,omitempty"`
+	Limit        int    `json:"limit,omitempty"`
+}
+
+type HarnessSessionSummary struct {
+	Agent             string `json:"agent"`
+	ProviderSessionID string `json:"provider_session_id"`
+	Title             string `json:"title,omitempty"`
+	Preview           string `json:"preview,omitempty"`
+	CreatedAt         string `json:"created_at,omitempty"`
+	UpdatedAt         string `json:"updated_at,omitempty"`
+	MessageCount      int    `json:"message_count,omitempty"`
+	ExistingSessionID string `json:"existing_session_id,omitempty"`
+	WorkspaceDir      string `json:"workspace_dir,omitempty"`
+	AccountHome       string `json:"account_home,omitempty"`
+}
+
+type HarnessSessionsListResult struct {
+	Sessions []HarnessSessionSummary `json:"sessions"`
+}

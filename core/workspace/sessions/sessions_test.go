@@ -1102,3 +1102,162 @@ func TestUserRequestClearsPendingAndInPlaceSameSizeRewriteResets(t *testing.T) {
 		t.Fatalf("same-size rewrite obs = %+v, want [Reset, Request]", obs)
 	}
 }
+
+func TestDiscoverSessionMetasExtractsTitlesSkipsCorruptAndScopesWorkspace(t *testing.T) {
+	home := t.TempDir()
+	ws := filepath.Join(t.TempDir(), "NeoWarp")
+	otherWS := filepath.Join(t.TempDir(), "OtherRepo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	codexDayDir := filepath.Join(home, ".codex", "sessions", "2027", "01", "02")
+	if err := os.MkdirAll(codexDayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexBody := strings.Join([]string{
+		mustJSONLine(t, map[string]any{
+			"type": "session_meta",
+			"payload": map[string]any{
+				"id":        "codex-1",
+				"cwd":       ws,
+				"timestamp": "2027-01-02T01:00:00Z",
+			},
+		}),
+		mustJSONLine(t, map[string]any{
+			"type": "response_item",
+			"payload": map[string]any{
+				"type": "message",
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "input_text", "text": "<environment_context><cwd>x</cwd></environment_context>"},
+				},
+			},
+		}),
+		mustJSONLine(t, map[string]any{
+			"type": "response_item",
+			"payload": map[string]any{
+				"type": "message",
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "input_text", "text": "Fix sidebar collapse state"},
+				},
+			},
+		}),
+	}, "")
+	codexOther := mustJSONLine(t, map[string]any{
+		"type": "session_meta",
+		"payload": map[string]any{
+			"id":        "codex-other",
+			"cwd":       otherWS,
+			"timestamp": "2027-01-02T01:05:00Z",
+		},
+	})
+	if err := os.WriteFile(filepath.Join(codexDayDir, "rollout-1.jsonl"), []byte(codexBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDayDir, "rollout-other.jsonl"), []byte(codexOther), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexDayDir, "corrupt.jsonl"), []byte("{not-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	codexMetas, err := DiscoverSessionMetas(Query{
+		Host:      domain.Host{},
+		Directory: ws,
+		Home:      home,
+		Provider:  domain.ProviderCodex,
+	}, 20)
+	if err != nil {
+		t.Fatalf("DiscoverSessionMetas(codex): %v", err)
+	}
+	if len(codexMetas) != 1 || codexMetas[0].ID != "codex-1" || codexMetas[0].Title != "Fix sidebar collapse state" {
+		t.Fatalf("unexpected codex metas: %+v", codexMetas)
+	}
+
+	claudeScope := discoveryScopes(Query{
+		Host:      domain.Host{},
+		Directory: ws,
+		Home:      home,
+		Provider:  domain.ProviderClaude,
+	}, filepath.Join(home, ".claude", "projects"))[0]
+	if err := os.MkdirAll(claudeScope, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeBody := strings.Join([]string{
+		mustJSONLine(t, map[string]any{
+			"type":      "user",
+			"sessionId": "claude-1",
+			"cwd":       ws,
+			"timestamp": "2027-01-02T01:10:00Z",
+			"message":   map[string]any{"role": "user", "content": "Refactor worktree menu"},
+		}),
+		mustJSONLine(t, map[string]any{
+			"type":        "custom-title",
+			"sessionId":   "claude-1",
+			"customTitle": "Worktree Context Menu",
+		}),
+	}, "")
+	if err := os.WriteFile(filepath.Join(claudeScope, "claude-1.jsonl"), []byte(claudeBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeMetas, err := DiscoverSessionMetas(Query{
+		Host:      domain.Host{},
+		Directory: ws,
+		Home:      home,
+		Provider:  domain.ProviderClaude,
+	}, 20)
+	if err != nil {
+		t.Fatalf("DiscoverSessionMetas(claude): %v", err)
+	}
+	if len(claudeMetas) != 1 || claudeMetas[0].ID != "claude-1" ||
+		claudeMetas[0].Title != "Worktree Context Menu" || claudeMetas[0].Preview != "Refactor worktree menu" {
+		t.Fatalf("unexpected claude metas: %+v", claudeMetas)
+	}
+
+	piDir := filepath.Join(home, ".pi", "agent", "sessions", "proj")
+	if err := os.MkdirAll(piDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	piBody := strings.Join([]string{
+		mustJSONLine(t, map[string]any{
+			"type":      "session",
+			"id":        "pi-1",
+			"cwd":       ws,
+			"timestamp": "2027-01-02T01:15:00Z",
+		}),
+		mustJSONLine(t, map[string]any{
+			"type":      "message",
+			"id":        "m1",
+			"timestamp": "2027-01-02T01:15:01Z",
+			"message": map[string]any{
+				"role":    "user",
+				"content": []map[string]any{{"type": "text", "text": "Inspect pi transcript"}},
+			},
+		}),
+		mustJSONLine(t, map[string]any{
+			"type":      "session_info",
+			"id":        "si1",
+			"timestamp": "2027-01-02T01:16:00Z",
+			"name":      "Pi Audit Session",
+		}),
+	}, "")
+	if err := os.WriteFile(filepath.Join(piDir, "2027-pi-1.jsonl"), []byte(piBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	piMetas, err := DiscoverSessionMetas(Query{
+		Host:      domain.Host{},
+		Directory: ws,
+		Home:      home,
+		Provider:  domain.ProviderPi,
+	}, 20)
+	if err != nil {
+		t.Fatalf("DiscoverSessionMetas(pi): %v", err)
+	}
+	if len(piMetas) != 1 || piMetas[0].ID != "pi-1" ||
+		piMetas[0].Title != "Pi Audit Session" || piMetas[0].Preview != "Inspect pi transcript" ||
+		!strings.HasSuffix(piMetas[0].Transcript, "2027-pi-1.jsonl") {
+		t.Fatalf("unexpected pi metas: %+v", piMetas)
+	}
+}

@@ -187,6 +187,7 @@ func (d *Daemon) registerChatMethods() {
 	withChat := d.withChatService
 	d.server.Register(rpcv1.MethodChatSessionCreate, d.handleChatSessionCreate)
 	d.server.Register(rpcv1.MethodChatSessionList, rpcOptWrapHandler(withChat, "sessions", (*chat.Service).ListSessions))
+	d.server.Register(rpcv1.MethodChatHarnessSessionsList, rpcHandler(withChat, (*chat.Service).ListHarnessSessions))
 	d.server.Register(rpcv1.MethodChatSessionGet, d.handleChatSessionGet)
 	d.server.Register(
 		rpcv1.MethodChatSessionUpdate,

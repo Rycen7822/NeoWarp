@@ -125,6 +125,19 @@ const (
 	KeyProjectsRemoveWorkspace                      Key = "projects.remove_workspace"
 	KeyProjectsRenameSession                        Key = "projects.rename_session"
 	KeyProjectsRenameSessionFailed                  Key = "projects.rename_session_failed"
+	KeyProjectsResumeHarnessAction                  Key = "projects.resume_harness_action"
+	KeyProjectsResumeHarnessAll                     Key = "projects.resume_harness_all"
+	KeyProjectsResumeHarnessAlreadyOpen             Key = "projects.resume_harness_already_open"
+	KeyProjectsResumeHarnessEmpty                   Key = "projects.resume_harness_empty"
+	KeyProjectsResumeHarnessFailed                  Key = "projects.resume_harness_failed"
+	KeyProjectsResumeHarnessLoadFailed              Key = "projects.resume_harness_load_failed"
+	KeyProjectsResumeHarnessLoading                 Key = "projects.resume_harness_loading"
+	KeyProjectsResumeHarnessNoMatch                 Key = "projects.resume_harness_no_match"
+	KeyProjectsResumeHarnessOpenExisting            Key = "projects.resume_harness_open_existing"
+	KeyProjectsResumeHarnessSearchPlaceholder       Key = "projects.resume_harness_search_placeholder"
+	KeyProjectsResumeHarnessSession                 Key = "projects.resume_harness_session"
+	KeyProjectsResumeHarnessTitle                   Key = "projects.resume_harness_title"
+	KeyProjectsResumeHarnessUntitled                Key = "projects.resume_harness_untitled"
 	KeyProjectsSIsNotConfiguredOn                   Key = "projects.s_is_not_configured_on"
 	KeyProjectsSaveSshHost                          Key = "projects.save_ssh_host"
 	KeyProjectsSavedHosts                           Key = "projects.saved_hosts"
@@ -304,6 +317,19 @@ func init() {
 		KeyProjectsRemoveWorkspace:                      {en: "Remove workspace", zh: "移除工作区"},
 		KeyProjectsRenameSession:                        {en: "Rename session", zh: "重命名会话"},
 		KeyProjectsRenameSessionFailed:                  {en: "Failed to rename session: %s", zh: "重命名会话失败：%s"},
+		KeyProjectsResumeHarnessAction:                  {en: "Resume Session", zh: "继续会话"},
+		KeyProjectsResumeHarnessAll:                     {en: "All", zh: "全部"},
+		KeyProjectsResumeHarnessAlreadyOpen:             {en: "Open", zh: "已打开"},
+		KeyProjectsResumeHarnessEmpty:                   {en: "No harness history sessions found for this workspace.", zh: "未在该工作区找到可继续的 Harness 历史会话。"},
+		KeyProjectsResumeHarnessFailed:                  {en: "Failed to resume session: %s", zh: "恢复会话失败：%s"},
+		KeyProjectsResumeHarnessLoadFailed:              {en: "Failed to load harness history: %s", zh: "加载 Harness 历史会话失败：%s"},
+		KeyProjectsResumeHarnessLoading:                 {en: "Scanning harness history...", zh: "正在扫描 Harness 历史会话..."},
+		KeyProjectsResumeHarnessNoMatch:                 {en: "No sessions match the current filter.", zh: "没有符合当前筛选条件的历史会话。"},
+		KeyProjectsResumeHarnessOpenExisting:            {en: "Open Existing Session", zh: "打开已有会话"},
+		KeyProjectsResumeHarnessSearchPlaceholder:       {en: "Filter by title, message, or ID...", zh: "按标题、消息内容或 ID 搜索..."},
+		KeyProjectsResumeHarnessSession:                 {en: "Resume from Harness History...", zh: "从 Harness 历史会话继续..."},
+		KeyProjectsResumeHarnessTitle:                   {en: "Resume from Harness History", zh: "从 Harness 历史会话继续"},
+		KeyProjectsResumeHarnessUntitled:                {en: "(untitled)", zh: "（无标题）"},
 		KeyProjectsSIsNotConfiguredOn:                   {en: "%s is not configured on %s yet.", zh: "%s 尚未在 %s 上配置路径。"},
 		KeyProjectsSaveSshHost:                          {en: "Save SSH host", zh: "保存 SSH 主机"},
 		KeyProjectsSavedHosts:                           {en: "Saved hosts", zh: "已保存的主机"},
