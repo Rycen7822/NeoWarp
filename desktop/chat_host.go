@@ -94,15 +94,16 @@ func (sh *Shell) ChatSessionForTab(tabID string) *chatui.SessionState {
 }
 
 type chatOpenOptions struct {
-	Binding    *tabWorkspaceBinding
-	AgentID    string
-	ModelID    string
-	ModelLabel string
-	Effort     string
-	FastMode   *bool
-	PermMode   string
-	PlanMode   *bool
-	SkipProbe  bool
+	Binding             *tabWorkspaceBinding
+	AgentID             string
+	ModelID             string
+	ModelLabel          string
+	Effort              string
+	FastMode            *bool
+	PermMode            string
+	PlanMode            *bool
+	SkipProbe           bool
+	InitialTailMessages int
 }
 
 func newDesktopChatSessionID(prefix string) string {

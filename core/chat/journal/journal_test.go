@@ -1184,3 +1184,91 @@ func TestReadHistoryPageOutlineCacheHitAndInvalidation(t *testing.T) {
 		t.Fatalf("post-delete ReadHistoryPage outline = (%+v, %v)", page4.Outline, err)
 	}
 }
+
+func TestReadHistoryPageTailMessagesCapsInitialAndPaginatesNormally(t *testing.T) {
+	ctx := context.Background()
+	db := openJournalTestDB(t)
+	st, err := NewStore(StoreOptions{Writer: db})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := st.CreateSession(ctx, Session{ID: "s-tail", WorkspaceDir: "/tmp", ProviderKind: "codex"}, "ep-1"); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	var items []Item
+	seq := int64(0)
+	for turn := 1; turn <= 4; turn++ {
+		turnID := fmt.Sprintf("turn-%d", turn)
+		seq++
+		items = append(items, Item{
+			SessionID: "s-tail", Epoch: "ep-1", ItemID: fmt.Sprintf("u-%d", turn),
+			Ordinal: seq, Sequence: seq, TurnItemID: turnID,
+			Kind: ItemKindMessage, Role: "user", LifecycleState: "completed",
+			PayloadJSON: fmt.Sprintf(`{"text":"user %d"}`, turn),
+		})
+		seq++
+		items = append(items, Item{
+			SessionID: "s-tail", Epoch: "ep-1", ItemID: fmt.Sprintf("t-%d", turn),
+			Ordinal: seq, Sequence: seq, TurnItemID: turnID,
+			Kind: ItemKindToolCall, Role: "tool", LifecycleState: "completed",
+			PayloadJSON: `{"tool_name":"read_file","text":"read_file"}`,
+		})
+		seq++
+		items = append(items, Item{
+			SessionID: "s-tail", Epoch: "ep-1", ItemID: fmt.Sprintf("a-%d", turn),
+			Ordinal: seq, Sequence: seq, TurnItemID: turnID,
+			Kind: ItemKindMessage, Role: "assistant", LifecycleState: "completed",
+			PayloadJSON: fmt.Sprintf(`{"text":"assistant %d"}`, turn),
+		})
+		seq++
+		items = append(items, Item{
+			SessionID: "s-tail", Epoch: "ep-1", ItemID: turnID,
+			Ordinal: seq, Sequence: seq, TurnItemID: turnID,
+			Kind: ItemKindTurn, LifecycleState: "completed",
+			PayloadJSON: fmt.Sprintf(`{"turnID":%q,"outcome":"completed"}`, turnID),
+		})
+	}
+	if err := st.UpsertItems(ctx, items); err != nil {
+		t.Fatalf("UpsertItems: %v", err)
+	}
+
+	page1, err := st.ReadHistoryPage(ctx, "s-tail", HistoryPageRequest{Limit: 160, TailMessages: 5})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage(tail=5): %v", err)
+	}
+	if !page1.HasMoreBefore || page1.BeforeSequence <= 0 {
+		t.Fatalf("expected HasMoreBefore=true and positive cursor, got %+v", page1)
+	}
+	msgIDs1 := make([]string, 0, 5)
+	for _, it := range page1.Items {
+		if it.Kind == ItemKindMessage && (it.Role == "user" || it.Role == "assistant") {
+			msgIDs1 = append(msgIDs1, it.ItemID)
+		}
+	}
+	want1 := []string{"a-2", "u-3", "a-3", "u-4", "a-4"}
+	if strings.Join(msgIDs1, ",") != strings.Join(want1, ",") {
+		t.Fatalf("initial tail=5 messages = %v, want %v", msgIDs1, want1)
+	}
+
+	page2, err := st.ReadHistoryPage(ctx, "s-tail", HistoryPageRequest{
+		BeforeSequence: page1.BeforeSequence,
+		Limit:          160,
+	})
+	if err != nil {
+		t.Fatalf("ReadHistoryPage(older): %v", err)
+	}
+	if page2.HasMoreBefore {
+		t.Fatalf("expected remaining older page exhausted, got %+v", page2)
+	}
+	msgIDs2 := make([]string, 0, 3)
+	for _, it := range page2.Items {
+		if it.Kind == ItemKindMessage && (it.Role == "user" || it.Role == "assistant") {
+			msgIDs2 = append(msgIDs2, it.ItemID)
+		}
+	}
+	want2 := []string{"u-1", "a-1", "u-2"}
+	if strings.Join(msgIDs2, ",") != strings.Join(want2, ",") {
+		t.Fatalf("older page messages = %v, want %v", msgIDs2, want2)
+	}
+}

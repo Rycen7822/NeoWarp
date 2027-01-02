@@ -4108,3 +4108,123 @@ func TestHarnessSessionsListAndResumeSyncsExternalHistory(t *testing.T) {
 		t.Fatalf("expected ExistingSessionID=chat-resumed-pi, got %+v", listedAfter.Sessions)
 	}
 }
+
+func TestAntigravityExternalResumeNormalizesToolsDiffsTailAndSettlesTrailing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	wsDir := filepath.Join(t.TempDir(), "NeoWarp")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	geminiDir := filepath.Join(t.TempDir(), ".gemini")
+	convID := "11111111-2222-3333-4444-555555555555"
+	logsDir := filepath.Join(geminiDir, "antigravity-cli", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GEMINI_DIR", geminiDir)
+
+	targetFile := filepath.Join(wsDir, "app.go")
+	lines := []string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2027-01-02T01:00:00Z",` +
+			`"content":"<USER_REQUEST>Turn 1</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2027-01-02T01:00:01Z",` +
+			`"content":"Reply 1"}`,
+		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2027-01-02T01:01:00Z",` +
+			`"content":"<USER_REQUEST>Turn 2</USER_REQUEST>"}`,
+		`{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2027-01-02T01:01:01Z",` +
+			`"content":"Reply 2"}`,
+		`{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2027-01-02T01:02:00Z",` +
+			`"content":"<USER_REQUEST>Turn 3 edit</USER_REQUEST>"}`,
+		fmt.Sprintf(`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2027-01-02T01:02:01Z",`+
+			`"thinking":"Checking app.go","tool_calls":[{"name":"edit_file","args":{"Path":%q,`+
+			`"Target":"oldLine","Replacement":"newLineA\nnewLineB"}},`+
+			`{"name":"run_command","args":{"CommandLine":"go test ./..."}}]}`, targetFile),
+		`{"step_index":6,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2027-01-02T01:02:02Z",` +
+			`"content":"Updated app.go"}`,
+		`{"step_index":7,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2027-01-02T01:02:03Z",` +
+			`"content":"Reply 3"}`,
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := newDaemonWithOptions(
+		ctx,
+		Config{Stdio: true, DataDir: t.TempDir(), IdleTimeout: 0},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cancel,
+		daemonOptions{},
+	)
+	if err != nil {
+		t.Fatalf("newDaemonWithOptions: %v", err)
+	}
+	defer d.Close()
+	cli := attachTestIPCClient(t, ctx, d, nil)
+
+	if err := cli.Call(ctx, rpcv1.MethodChatSessionCreate, map[string]any{
+		"id":                    "chat-agy-resumed",
+		"workspace_dir":         wsDir,
+		"provider_kind":         "antigravity",
+		"provider_session_id":   convID,
+		"title":                 "AGY History",
+		"sync_external_history": true,
+	}, nil); err != nil {
+		t.Fatalf("chat.session.create: %v", err)
+	}
+
+	var tailPage chatjournal.HistoryPage
+	if err := cli.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+		"session_id":    "chat-agy-resumed",
+		"limit":         160,
+		"tail_messages": 5,
+	}, &tailPage); err != nil {
+		t.Fatalf("chat.history.page(tail=5): %v", err)
+	}
+	if !tailPage.HasMoreBefore {
+		t.Fatalf("expected HasMoreBefore=true for 6 messages with tail_messages=5: %+v", tailPage)
+	}
+
+	var (
+		msgCount     int
+		foundEdit    bool
+		foundCommand bool
+	)
+	for _, it := range tailPage.Items {
+		if it.Kind == chatjournal.ItemKindMessage && (it.Role == "user" || it.Role == "assistant") {
+			msgCount++
+		}
+		if it.Kind == chatjournal.ItemKindToolCall {
+			if it.LifecycleState != "completed" {
+				t.Fatalf("historical tool %s stuck in lifecycle %q", it.ItemID, it.LifecycleState)
+			}
+			var p struct {
+				ToolName  string         `json:"tool_name"`
+				FilePath  string         `json:"file_path"`
+				DiffPatch string         `json:"diff_patch"`
+				Added     int            `json:"added"`
+				Removed   int            `json:"removed"`
+				RawInput  map[string]any `json:"raw_input"`
+			}
+			if err := json.Unmarshal([]byte(it.PayloadJSON), &p); err != nil {
+				t.Fatalf("unmarshal tool payload: %v", err)
+			}
+			if p.ToolName == "edit_file" {
+				foundEdit = true
+				if p.FilePath != targetFile || p.DiffPatch == "" || p.Added != 2 || p.Removed != 1 {
+					t.Fatalf("expected normalized edit_file diff, got %+v", p)
+				}
+			}
+			if p.ToolName == "run_command" {
+				foundCommand = true
+				if cmd, _ := p.RawInput["command"].(string); cmd != "go test ./..." {
+					t.Fatalf("expected normalized command arg, got %+v", p.RawInput)
+				}
+			}
+		}
+	}
+	if msgCount != 5 || !foundEdit || !foundCommand {
+		t.Fatalf("tailPage checks failed: msgCount=%d foundEdit=%v foundCommand=%v", msgCount, foundEdit, foundCommand)
+	}
+}

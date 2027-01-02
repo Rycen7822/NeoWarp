@@ -7051,3 +7051,50 @@ func TestStepDiffCountsClickOpensDiffWithoutTriggeringPreview(t *testing.T) {
 	}
 	assertReactiveClean(t, tt)
 }
+
+func TestDeferOlderAutoLoadShowsManualButtonAndResumesNormalPaging(t *testing.T) {
+	state := NewSessionState("s-defer-tail", "Resumed")
+	state.DeferOlderAutoLoad.Set(true)
+	rows := []*MessageRow{
+		NewMessageRow("m1", "t1", RoleAssistant, "Msg 1", false),
+		NewMessageRow("m2", "t2", RoleUser, "Msg 2", false),
+		NewMessageRow("m3", "t2", RoleAssistant, "Msg 3", false),
+		NewMessageRow("m4", "t3", RoleUser, "Msg 4", false),
+		NewMessageRow("m5", "t3", RoleAssistant, "Msg 5", false),
+	}
+	state.PrependHistory(rows, true, "42")
+
+	var calls []string
+	actions := &CallbackActions{
+		OnLoadOlderHistory: func(cursor string, limit int) {
+			calls = append(calls, fmt.Sprintf("%s:%d", cursor, limit))
+		},
+	}
+
+	tt := ui.NewTester(func() {
+		ChatView(ChatViewProps{Tokens: testChatTokens(), State: state, Actions: actions})
+	}, 900, 680)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+
+	if len(calls) != 0 {
+		t.Fatalf("DeferOlderAutoLoad must suppress initial auto backfill, got calls=%v", calls)
+	}
+	if _, ok := tt.Find("Load earlier messages"); !ok {
+		t.Fatalf("expected manual Load earlier messages button while deferred; texts=%v", tt.Texts())
+	}
+
+	if err := tt.Click("Load earlier messages"); err != nil {
+		t.Fatalf("click Load earlier messages: %v", err)
+	}
+	tt.Frame()
+	if state.DeferOlderAutoLoad.Peek() {
+		t.Fatal("expected DeferOlderAutoLoad cleared after clicking Load earlier messages")
+	}
+	wantCall := fmt.Sprintf("42:%d", DefaultHistoryPageItems)
+	if len(calls) != 1 || calls[0] != wantCall {
+		t.Fatalf("older load calls = %v, want [%s]", calls, wantCall)
+	}
+	assertReactiveClean(t, tt)
+}

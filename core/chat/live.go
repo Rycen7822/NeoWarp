@@ -192,18 +192,19 @@ type liveDispatchInput struct {
 }
 
 type toolPayloadInput struct {
-	toolName   string
-	rawInput   json.RawMessage
-	rawOutput  json.RawMessage
-	output     string
-	filePath   string
-	diffPatch  string
-	added      int
-	removed    int
-	exitCode   *int
-	isError    bool
-	lifecycle  string
-	durationMs int64
+	toolName    string
+	rawInput    json.RawMessage
+	rawOutput   json.RawMessage
+	output      string
+	filePath    string
+	diffPatch   string
+	added       int
+	removed     int
+	exitCode    *int
+	isError     bool
+	lifecycle   string
+	durationMs  int64
+	extRecordID string
 }
 
 // CanonicalProvider normalizes a provider kind identifier, defaulting empty values to "codex".
@@ -4556,6 +4557,7 @@ func encodeToolPayloadCommon(in toolPayloadInput, compressBlob bool) encodedTool
 		Status          string          `json:"status,omitempty"`
 		Lifecycle       string          `json:"lifecycle_state,omitempty"`
 		DurationMs      int64           `json:"duration_ms,omitempty"`
+		ExtRecordID     string          `json:"ext_record_id,omitempty"`
 	}{
 		Text:            body,
 		ToolName:        name,
@@ -4572,6 +4574,7 @@ func encodeToolPayloadCommon(in toolPayloadInput, compressBlob bool) encodedTool
 		Status:          in.lifecycle,
 		Lifecycle:       in.lifecycle,
 		DurationMs:      in.durationMs,
+		ExtRecordID:     in.extRecordID,
 	}
 	b, _ := json.Marshal(payload)
 	return encodedToolPayload{

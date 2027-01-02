@@ -351,6 +351,7 @@ func (sh *Shell) openBoundChatTabWithOptions(
 	sh.ActivateChatTab(tabID)
 
 	if hydrateHistory {
+		tailMsgs := opts.InitialTailMessages
 		go func() {
 			ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 8*time.Second)
 			defer cancel()
@@ -359,7 +360,7 @@ func (sh *Shell) openBoundChatTabWithOptions(
 				return
 			}
 			_ = client.Call(ctx, rpcv1.MethodChatSubscribe, map[string]any{"session_id": sessID}, nil)
-			sh.hydrateChatHistoryAsync(sess)
+			sh.hydrateChatHistoryWithTailAsync(sess, tailMsgs)
 		}()
 	}
 	return tabID
@@ -986,6 +987,8 @@ func (sh *Shell) listHarnessSessionsForWorkspaceAsync(
 	}()
 }
 
+const resumedHarnessInitialTailMessages = 5
+
 func (sh *Shell) resumeHarnessSessionForWorkspaceAsync(
 	projectID, workspaceID string,
 	item rpcv1.HarnessSessionSummary,
@@ -1039,7 +1042,7 @@ func (sh *Shell) resumeHarnessSessionForWorkspaceAsync(
 		createParams["wsl_distro"] = strings.TrimSpace(env.WSLDistro)
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(sh.lifecycleCtx(), 25*time.Second)
 		defer cancel()
 		client, err := sh.ensureProjectsDaemon(ctx)
 		if err != nil {
@@ -1059,7 +1062,10 @@ func (sh *Shell) resumeHarnessSessionForWorkspaceAsync(
 			return
 		}
 		sh.postUI(func() {
-			sh.openBoundChatTab(sessID, title, proj, ws, env, agent, "", "", "", true)
+			sh.openBoundChatTabWithOptions(sessID, title, proj, ws, env, chatOpenOptions{
+				AgentID:             agent,
+				InitialTailMessages: resumedHarnessInitialTailMessages,
+			}, true)
 			sh.refreshProjectsCatalogCurrent()
 			if cb != nil {
 				cb(nil)

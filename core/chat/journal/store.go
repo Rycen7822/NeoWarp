@@ -873,8 +873,12 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, req Histo
 		return HistoryPage{}, err
 	}
 
+	tailMessages := 0
+	if req.BeforeSequence <= 0 && req.TailMessages > 0 {
+		tailMessages = req.TailMessages
+	}
 	selected, totalBytes, hasMore, err := queryPaginatedWindow(
-		ctx, tx, sessionID, epoch, req.BeforeSequence, limit, budgetBytes,
+		ctx, tx, sessionID, epoch, req.BeforeSequence, limit, budgetBytes, tailMessages,
 	)
 	if err != nil {
 		return HistoryPage{}, err
@@ -1196,7 +1200,7 @@ func queryPaginatedWindow(
 	tx *sql.Tx,
 	sessionID, epoch string,
 	beforeSeq int64,
-	limit, budgetBytes int,
+	limit, budgetBytes, tailMessages int,
 ) ([]Item, int, bool, error) {
 	var (
 		rows *sql.Rows
@@ -1221,12 +1225,17 @@ func queryPaginatedWindow(
 	var curSeq int64
 	hasCur := false
 	keptGroups := 0
+	keptMessages := 0
 	totalBytes := 0
 	hasMore := false
 
 	commitGroup := func() bool {
 		if !hasCur || len(curGroup) == 0 {
 			return true
+		}
+		if tailMessages > 0 && keptMessages >= tailMessages {
+			hasMore = true
+			return false
 		}
 		gb := groupBytes(curGroup)
 		if keptGroups > 0 && (len(keptRev)+len(curGroup) > limit || totalBytes+gb > budgetBytes) {
@@ -1236,6 +1245,13 @@ func queryPaginatedWindow(
 		keptRev = append(keptRev, curGroup...)
 		keptGroups++
 		totalBytes += gb
+		for _, item := range curGroup {
+			if item.Kind == ItemKindMessage &&
+				(item.Role == "user" || item.Role == "assistant") &&
+				item.ProducerAgentID == "" {
+				keptMessages++
+			}
+		}
 		curGroup = curGroup[:0]
 		hasCur = false
 		return true

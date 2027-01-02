@@ -145,16 +145,17 @@ func (l *TopLoader) ResetBackfill() {
 }
 
 type topLoaderSnapshot struct {
-	hasOlder     bool
-	loading      bool
-	cursor       string
-	y            float32
-	maxY         float32
-	atEnd        bool
-	rowCount     int
-	visibleCount int
-	prependSeq   uint64
-	releaseSeq   uint64
+	hasOlder      bool
+	loading       bool
+	deferAutoLoad bool
+	cursor        string
+	y             float32
+	maxY          float32
+	atEnd         bool
+	rowCount      int
+	visibleCount  int
+	prependSeq    uint64
+	releaseSeq    uint64
 }
 
 type topLoaderSignals struct {
@@ -276,17 +277,19 @@ func bindTopLoaderEffect(
 		if visibleCount != nil {
 			visCount = visibleCount()
 		}
+		deferAuto := state.DeferOlderAutoLoad != nil && state.DeferOlderAutoLoad.Get()
 		return topLoaderSnapshot{
-			hasOlder:     state.HasOlderHistory.Get(),
-			loading:      state.LoadingOlder.Get(),
-			cursor:       state.OlderCursor.Get(),
-			y:            state.Scroll.Y(),
-			maxY:         state.Scroll.MaxY(),
-			atEnd:        list.AtEnd(),
-			rowCount:     len(state.Rows.Get()),
-			visibleCount: visCount,
-			prependSeq:   pSeq,
-			releaseSeq:   prependReleaseSeq.Get(),
+			hasOlder:      state.HasOlderHistory.Get(),
+			loading:       state.LoadingOlder.Get(),
+			deferAutoLoad: deferAuto,
+			cursor:        state.OlderCursor.Get(),
+			y:             state.Scroll.Y(),
+			maxY:          state.Scroll.MaxY(),
+			atEnd:         list.AtEnd(),
+			rowCount:      len(state.Rows.Get()),
+			visibleCount:  visCount,
+			prependSeq:    pSeq,
+			releaseSeq:    prependReleaseSeq.Get(),
 		}
 	}, func(snap, _ topLoaderSnapshot) {
 		if !snap.loading {
@@ -350,6 +353,17 @@ func bindTopLoaderEffect(
 			}
 			return
 		}
+		if snap.deferAutoLoad {
+			if snap.maxY <= 0 || snap.atEnd {
+				if sigs.manualFallback != nil {
+					sigs.manualFallback.Set(true)
+				}
+				return
+			}
+			if state.DeferOlderAutoLoad != nil {
+				state.DeferOlderAutoLoad.Set(false)
+			}
+		}
 		if loader == nil || loader.onLoad == nil {
 			return
 		}
@@ -380,6 +394,9 @@ func bindTopLoaderEffect(
 	return func() {
 		if loader == nil || loader.onLoad == nil {
 			return
+		}
+		if state.DeferOlderAutoLoad != nil && state.DeferOlderAutoLoad.Peek() {
+			state.DeferOlderAutoLoad.Set(false)
 		}
 		if !state.HasOlderHistory.Peek() || state.LoadingOlder.Peek() {
 			return

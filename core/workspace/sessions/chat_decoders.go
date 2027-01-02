@@ -328,26 +328,107 @@ func decodeAntigravityGenericRecord(rec map[string]any, step, recordID string, m
 	return recordID, meta.msg(ChatRoleTool, blk)
 }
 
+var (
+	agyTranscriptKeyAliases = map[string]string{
+		"Path":               "file_path",
+		"AbsolutePath":       "file_path",
+		"TargetFile":         "file_path",
+		"Content":            "content",
+		"CodeContent":        "content",
+		"CommandLine":        "command",
+		"Url":                "url",
+		"Query":              "query",
+		"Pattern":            "pattern",
+		"SearchDirectory":    "directory",
+		"DirectoryPath":      "directory",
+		"StartLine":          "start_line",
+		"EndLine":            "end_line",
+		"Edits":              "edits",
+		"TargetContent":      "old_string",
+		"ReplacementContent": "new_string",
+		"ReplacementChunks":  "edits",
+		"ToolSummary":        "toolSummary",
+		"tool_summary":       "toolSummary",
+	}
+	agyTranscriptEditKeyAliases = map[string]string{
+		"Target":             "old_string",
+		"Replacement":        "new_string",
+		"TargetContent":      "old_string",
+		"ReplacementContent": "new_string",
+		"StartLine":          "start_line",
+		"EndLine":            "end_line",
+	}
+)
+
 func normalizeAntigravityToolArgs(raw any) any {
 	m, ok := raw.(map[string]any)
 	if !ok {
 		return raw
 	}
-	out := make(map[string]any, len(m))
+	decoded := make(map[string]any, len(m))
 	for k, v := range m {
 		if s, ok := v.(string); ok {
-			var decoded any
+			var parsed any
 			trimmed := strings.TrimSpace(s)
 			if len(trimmed) >= 2 && ((trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"') ||
 				(trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}') ||
 				(trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']')) {
-				if json.Unmarshal([]byte(trimmed), &decoded) == nil {
-					out[k] = decoded
+				if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+					decoded[k] = parsed
 					continue
 				}
 			}
 		}
-		out[k] = v
+		decoded[k] = v
+	}
+	_, hasReplacement := decoded["Replacement"]
+	out := make(map[string]any, len(decoded))
+	for k, v := range decoded {
+		next, mapped := agyTranscriptKeyAliases[k]
+		if !mapped && hasReplacement {
+			next, mapped = agyTranscriptEditKeyAliases[k]
+		}
+		if mapped {
+			if _, exists := decoded[next]; exists || (next == "file_path" && decoded["path"] != nil) {
+				mapped = false
+			}
+		}
+		targetKey := k
+		if mapped {
+			targetKey = next
+		}
+		if targetKey == "edits" {
+			out[targetKey] = normalizeAntigravityEditList(v)
+		} else {
+			out[targetKey] = v
+		}
+	}
+	return out
+}
+
+func normalizeAntigravityEditList(v any) any {
+	list, ok := v.([]any)
+	if !ok {
+		return v
+	}
+	out := make([]any, len(list))
+	for i, item := range list {
+		em, ok := item.(map[string]any)
+		if !ok {
+			out[i] = item
+			continue
+		}
+		aliased := make(map[string]any, len(em))
+		for k, val := range em {
+			if next, mapped := agyTranscriptEditKeyAliases[k]; mapped {
+				if _, exists := em[next]; !exists {
+					aliased[next] = val
+					continue
+				}
+			}
+			aliased[k] = val
+		}
+		out[i] = aliased
 	}
 	return out
 }

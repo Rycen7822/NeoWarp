@@ -823,13 +823,21 @@ func (sh *Shell) subscribeChatSessionAsync(sess *chatui.SessionState) {
 }
 
 func (sh *Shell) hydrateChatHistoryAsync(sess *chatui.SessionState) {
+	sh.hydrateChatHistoryWithTailAsync(sess, 0)
+}
+
+func (sh *Shell) hydrateChatHistoryWithTailAsync(sess *chatui.SessionState, initialTailMessages int) {
 	if sess == nil {
 		return
 	}
-	sh.hydrateChatHistoryForBotAsync(sess, sh.cachedBotIDForSession(sess.SessionID))
+	sh.hydrateChatHistoryForBotWithTailAsync(sess, sh.cachedBotIDForSession(sess.SessionID), initialTailMessages)
 }
 
 func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID string) {
+	sh.hydrateChatHistoryForBotWithTailAsync(sess, botID, 0)
+}
+
+func (sh *Shell) hydrateChatHistoryForBotWithTailAsync(sess *chatui.SessionState, botID string, initialTailMessages int) {
 	if sess == nil || sh.wb == nil || sh.wb.ade == nil {
 		return
 	}
@@ -894,10 +902,14 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 	}()
 	go func() {
 		defer wg.Done()
-		hasPage = client.Call(ctx, rpcv1.MethodChatHistoryPage, map[string]any{
+		pageParams := map[string]any{
 			"session_id": sess.SessionID,
 			"limit":      defaultChatHistoryPageLimit,
-		}, &page) == nil
+		}
+		if initialTailMessages > 0 {
+			pageParams["tail_messages"] = initialTailMessages
+		}
+		hasPage = client.Call(ctx, rpcv1.MethodChatHistoryPage, pageParams, &page) == nil
 		if hasPage && (len(page.Items) > 0 || page.LatestTurn != nil) {
 			batch = mapHistoryPageToBatch(page, false)
 		}
@@ -1057,6 +1069,9 @@ func (sh *Shell) hydrateChatHistoryForBotAsync(sess *chatui.SessionState, botID 
 			}
 		}
 		if hasPage {
+			if sess.DeferOlderAutoLoad != nil {
+				sess.DeferOlderAutoLoad.Set(initialTailMessages > 0 && page.HasMoreBefore)
+			}
 			for _, tid := range batch.settledTurns {
 				sess.SettledTurns.Add(tid)
 			}

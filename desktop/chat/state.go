@@ -1233,6 +1233,7 @@ type SessionState struct {
 	Hydrating            *ui.Signal[bool]
 	HasOlderHistory      *ui.Signal[bool]
 	LoadingOlder         *ui.Signal[bool]
+	DeferOlderAutoLoad   *ui.Signal[bool]
 	OlderCursor          *ui.Signal[string]
 	prependSeq           *ui.Signal[uint64]
 	ExpandedToolRuns     *ui.Set[string]
@@ -1395,6 +1396,7 @@ func NewSessionState(sessionID, title string) *SessionState {
 		Hydrating:               ui.NewSignal(false),
 		HasOlderHistory:         ui.NewSignal(false),
 		LoadingOlder:            ui.NewSignal(false),
+		DeferOlderAutoLoad:      ui.NewSignal(false),
 		OlderCursor:             ui.NewSignal(""),
 		prependSeq:              ui.NewSignal(uint64(0)),
 		ExpandedToolRuns:        ui.NewSet[string](),

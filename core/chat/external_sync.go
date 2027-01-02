@@ -25,6 +25,7 @@ import (
 	"github.com/Rycen7822/NeoWarp/core/workspace"
 	wspath "github.com/Rycen7822/NeoWarp/core/workspace/path"
 	"github.com/Rycen7822/NeoWarp/core/workspace/sessions"
+	"github.com/Rycen7822/NeoWarp/protocol/rpcv1"
 )
 
 const (
@@ -131,11 +132,20 @@ func (s *Service) syncExternalTranscriptBounded(
 	emitWire, skipWSL bool,
 	timeout time.Duration,
 ) int {
+	return s.syncExternalTranscriptWithOptions(ctx, sessionID, emitWire, skipWSL, false, timeout)
+}
+
+func (s *Service) syncExternalTranscriptWithOptions(
+	ctx context.Context,
+	sessionID string,
+	emitWire, skipWSL, forceSettle bool,
+	timeout time.Duration,
+) int {
 	if s == nil || strings.TrimSpace(sessionID) == "" || s.IsSessionLiveRunning(sessionID) {
 		return 0
 	}
 	syncCtx, syncCancel := context.WithTimeout(ctx, timeout)
-	n, _ := s.syncExternalTranscript(syncCtx, sessionID, emitWire, skipWSL)
+	n, _ := s.syncExternalTranscript(syncCtx, sessionID, emitWire, skipWSL, forceSettle)
 	syncCancel()
 	return n
 }
@@ -321,8 +331,7 @@ func filterChangedExternalItems(
 func (s *Service) syncExternalTranscript(
 	ctx context.Context,
 	sessionID string,
-	emitWire bool,
-	skipWSL bool,
+	emitWire, skipWSL, forceSettle bool,
 ) (int, error) {
 	sid := strings.TrimSpace(sessionID)
 	if s == nil || sid == "" || s.journal == nil || s.db == nil {
@@ -449,7 +458,11 @@ func (s *Service) syncExternalTranscript(
 		toBuild = decoded[startIdx:]
 	}
 
-	candidates, pendingTools := buildExternalJournalItems(sid, state.Epoch, provSID, toBuild)
+	settleTrailing := forceSettle
+	if !settleTrailing && curVer.ModTimeUnixNano > 0 && time.Since(time.Unix(0, curVer.ModTimeUnixNano)) > 15*time.Second {
+		settleTrailing = true
+	}
+	candidates, pendingTools := buildExternalJournalItems(sid, state.Epoch, provSID, toBuild, settleTrailing)
 	changed := filterChangedExternalItems(candidates, anchor.existingExtItems)
 
 	countedIDs := make(map[string]struct{}, len(prevCopy.countedUsageIDs)+len(anchor.existingExtRecordIDs))
@@ -1242,12 +1255,27 @@ type externalTurnBuilder struct {
 func buildExternalJournalItems(
 	sessionID, epoch, providerSessionID string,
 	decoded []externalDecodedMsg,
+	settleTrailing bool,
 ) ([]externalBuiltItem, int) {
 	if len(decoded) == 0 {
 		return nil, 0
 	}
 	var built []externalBuiltItem
 	var curTurn *externalTurnBuilder
+
+	recordTurnDiff := func(filePath string, added, removed int) {
+		if curTurn == nil {
+			return
+		}
+		if filePath != "" {
+			if _, seen := curTurn.fileSet[filePath]; !seen {
+				curTurn.fileSet[filePath] = struct{}{}
+				curTurn.files = append(curTurn.files, filePath)
+			}
+		}
+		curTurn.added += added
+		curTurn.removed += removed
+	}
 
 	finalizeTurn := func(forceComplete bool) {
 		if curTurn == nil || !curTurn.hasContent {
@@ -1258,9 +1286,13 @@ func buildExternalJournalItems(
 		}
 		for _, pt := range curTurn.pendingFIFO {
 			if !pt.completed {
+				pt.completed = true
+				recordTurnDiff(pt.filePath, pt.added, pt.removed)
 				updateBuiltToolItem(&built[pt.itemIdx], pt, "completed")
 			}
 		}
+		curTurn.pendingFIFO = nil
+		clear(curTurn.toolByCallID)
 		completedAt := curTurn.completedAt
 		if completedAt.IsZero() {
 			completedAt = curTurn.startedAt
@@ -1321,8 +1353,8 @@ func buildExternalJournalItems(
 		}
 
 		if msg.Role == sessions.ChatRoleUser {
-			text := extractChatMsgText(msg)
-			if strings.TrimSpace(text) == "" {
+			text, atts := extractExternalUserContent(msg)
+			if strings.TrimSpace(text) == "" && len(atts) == 0 {
 				continue
 			}
 			finalizeTurn(true)
@@ -1336,7 +1368,7 @@ func buildExternalJournalItems(
 				fileSet:      make(map[string]struct{}),
 				toolByCallID: make(map[string]*externalPendingTool),
 			}
-			built = append(built, makeBuiltTextItem(sessionID, epoch, tid, uid, "user", text, recID, ts))
+			built = append(built, makeBuiltTextItem(sessionID, epoch, tid, uid, "user", text, recID, atts, ts))
 			continue
 		}
 
@@ -1370,13 +1402,13 @@ func buildExternalJournalItems(
 		for idx, blk := range thinkingBlocks {
 			id := externalItemID("ext-think", providerSessionID, recID, idx)
 			curTurn.hasContent = true
-			built = append(built, makeBuiltTextItem(sessionID, epoch, curTurn.turnID, id, "reasoning", blk.Text, recID, ts))
+			built = append(built, makeBuiltTextItem(sessionID, epoch, curTurn.turnID, id, "reasoning", blk.Text, recID, nil, ts))
 		}
 
 		for idx, blk := range textBlocks {
 			id := externalItemID("ext-asst", providerSessionID, recID, idx)
 			curTurn.hasContent = true
-			built = append(built, makeBuiltTextItem(sessionID, epoch, curTurn.turnID, id, "assistant", blk.Text, recID, ts))
+			built = append(built, makeBuiltTextItem(sessionID, epoch, curTurn.turnID, id, "assistant", blk.Text, recID, nil, ts))
 		}
 
 		for idx, blk := range toolCalls {
@@ -1387,15 +1419,24 @@ func buildExternalJournalItems(
 					rawIn = b
 				}
 			}
+			toolName := strings.TrimSpace(blk.Name)
+			inPath, inPatch, inAdded, inRemoved := adapters.ExtractToolInputDiff(toolName, "", rawIn)
+			if inPath == "" {
+				inPath = adapters.ExtractToolInputFilePath(rawIn)
+			}
 			pt := &externalPendingTool{
 				itemIdx:   len(built),
 				itemID:    id,
 				turnID:    curTurn.turnID,
 				recordID:  recID,
 				callID:    strings.TrimSpace(blk.CallID),
-				toolName:  strings.TrimSpace(blk.Name),
+				toolName:  toolName,
 				rawInput:  rawIn,
 				startedAt: ts,
+				filePath:  inPath,
+				diffPatch: inPatch,
+				added:     inAdded,
+				removed:   inRemoved,
 			}
 			curTurn.hasContent = true
 			curTurn.toolCount++
@@ -1430,24 +1471,21 @@ func buildExternalJournalItems(
 				matched.completed = true
 				matched.output = blk.Output
 				matched.isError = blk.IsError
-				matched.filePath = filePath
-				matched.diffPatch = diffPatch
-				matched.added = added
-				matched.removed = removed
+				if filePath != "" {
+					matched.filePath = filePath
+				}
+				if diffPatch != "" {
+					matched.diffPatch = diffPatch
+					matched.added = added
+					matched.removed = removed
+				}
 				matched.durationMs = durationMillis(matched.startedAt, ts)
 				lifecycle := "completed"
 				if blk.IsError {
 					lifecycle = "failed"
 					curTurn.errorCount++
 				}
-				if filePath != "" {
-					if _, seen := curTurn.fileSet[filePath]; !seen {
-						curTurn.fileSet[filePath] = struct{}{}
-						curTurn.files = append(curTurn.files, filePath)
-					}
-				}
-				curTurn.added += added
-				curTurn.removed += removed
+				recordTurnDiff(matched.filePath, matched.added, matched.removed)
 				updateBuiltToolItem(&built[matched.itemIdx], matched, lifecycle)
 				built[matched.itemIdx].item.UpdatedAt = ts
 				built[matched.itemIdx].wire.UpdatedAt = chatjournal.FormatTime(ts)
@@ -1481,8 +1519,12 @@ func buildExternalJournalItems(
 
 	pendingCount := 0
 	if curTurn != nil {
-		pendingCount = len(curTurn.pendingFIFO)
-		finalizeTurn(false)
+		if settleTrailing {
+			finalizeTurn(true)
+		} else {
+			pendingCount = len(curTurn.pendingFIFO)
+			finalizeTurn(false)
+		}
 	}
 	return built, pendingCount
 }
@@ -1498,9 +1540,10 @@ func removePendingTool(list []*externalPendingTool, target *externalPendingTool)
 
 func makeBuiltTextItem(
 	sessionID, epoch, turnID, itemID, role, text, recordID string,
+	atts []rpcv1.ChatAttachmentRef,
 	ts time.Time,
 ) externalBuiltItem {
-	payload := encodeExternalTextPayload(text, recordID, ts, ts, 0)
+	payload := encodeExternalTextPayload(text, recordID, atts, ts, ts, 0)
 	tsStr := chatjournal.FormatTime(ts)
 	return externalBuiltItem{
 		item: chatjournal.Item{
@@ -1578,28 +1621,19 @@ func updateBuiltToolItem(dst *externalBuiltItem, pt *externalPendingTool, lifecy
 }
 
 func encodeExternalToolPayload(pt *externalPendingTool, lifecycle string) encodedToolPayload {
-	enc := encodeToolPayloadForStorage(toolPayloadInput{
-		toolName:   pt.toolName,
-		rawInput:   pt.rawInput,
-		output:     pt.output,
-		filePath:   pt.filePath,
-		diffPatch:  pt.diffPatch,
-		added:      pt.added,
-		removed:    pt.removed,
-		isError:    pt.isError,
-		lifecycle:  lifecycle,
-		durationMs: pt.durationMs,
+	return encodeToolPayloadForStorage(toolPayloadInput{
+		toolName:    pt.toolName,
+		rawInput:    pt.rawInput,
+		output:      pt.output,
+		filePath:    pt.filePath,
+		diffPatch:   pt.diffPatch,
+		added:       pt.added,
+		removed:     pt.removed,
+		isError:     pt.isError,
+		lifecycle:   lifecycle,
+		durationMs:  pt.durationMs,
+		extRecordID: pt.recordID,
 	})
-	if pt.recordID != "" {
-		var m map[string]any
-		if json.Unmarshal([]byte(enc.payloadJSON), &m) == nil && m != nil {
-			m["ext_record_id"] = pt.recordID
-			if b, err := json.Marshal(m); err == nil {
-				enc.payloadJSON = string(b)
-			}
-		}
-	}
-	return enc
 }
 
 func formatExternalEditPatch(ep *sessions.ChatEditPatch) (filePath, patch string, added, removed int) {
@@ -1937,15 +1971,22 @@ func externalItemID(prefix, providerSessionID, recordID string, subIdx int) stri
 	return prefix + "-" + hex.EncodeToString(sum[:8])
 }
 
-func encodeExternalTextPayload(text, recordID string, startedAt, completedAt time.Time, durationMs int64) string {
+func encodeExternalTextPayload(
+	text, recordID string,
+	atts []rpcv1.ChatAttachmentRef,
+	startedAt, completedAt time.Time,
+	durationMs int64,
+) string {
 	payload := struct {
-		Text        string `json:"text"`
-		StartedAt   string `json:"startedAt,omitempty"`
-		CompletedAt string `json:"completedAt,omitempty"`
-		DurationMs  int64  `json:"durationMs,omitempty"`
-		ExtRecordID string `json:"ext_record_id,omitempty"`
+		Text        string                    `json:"text"`
+		Attachments []rpcv1.ChatAttachmentRef `json:"attachments,omitempty"`
+		StartedAt   string                    `json:"startedAt,omitempty"`
+		CompletedAt string                    `json:"completedAt,omitempty"`
+		DurationMs  int64                     `json:"durationMs,omitempty"`
+		ExtRecordID string                    `json:"ext_record_id,omitempty"`
 	}{
 		Text:        text,
+		Attachments: atts,
 		StartedAt:   chatjournal.FormatTime(startedAt),
 		CompletedAt: chatjournal.FormatTime(completedAt),
 		DurationMs:  durationMs,
@@ -1953,6 +1994,66 @@ func encodeExternalTextPayload(text, recordID string, startedAt, completedAt tim
 	}
 	b, _ := json.Marshal(payload)
 	return string(b)
+}
+
+func extractExternalUserContent(msg sessions.ChatMessage) (string, []rpcv1.ChatAttachmentRef) {
+	var textParts []string
+	var atts []rpcv1.ChatAttachmentRef
+	for _, blk := range msg.Blocks {
+		switch blk.Type {
+		case sessions.ChatBlockText:
+			if blk.Presentation != "thinking" && strings.TrimSpace(blk.Text) != "" {
+				textParts = append(textParts, blk.Text)
+			}
+		case sessions.ChatBlockImageRef:
+			if p := strings.TrimSpace(blk.Path); p != "" {
+				if info, err := os.Stat(p); err == nil && !info.IsDir() {
+					name := strings.TrimSpace(blk.Alt)
+					if name == "" {
+						name = filepath.Base(p)
+					}
+					atts = append(atts, rpcv1.ChatAttachmentRef{
+						Name:      name,
+						Path:      p,
+						MimeType:  externalImageMIME(p),
+						SizeBytes: info.Size(),
+					})
+					continue
+				}
+			}
+			label := strings.TrimSpace(blk.Alt)
+			if label == "" {
+				if p := strings.TrimSpace(blk.Path); p != "" {
+					label = filepath.Base(p)
+				} else {
+					label = strings.TrimSpace(blk.URL)
+				}
+			}
+			if label != "" {
+				textParts = append(textParts, "[Image: "+label+"]")
+			} else {
+				textParts = append(textParts, "[Image]")
+			}
+		}
+	}
+	return strings.Join(textParts, "\n"), atts
+}
+
+func externalImageMIME(filePath string) string {
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".bmp":
+		return "image/bmp"
+	default:
+		return "image/png"
+	}
 }
 
 func parseExternalPayloadMeta(payloadJSON string) (text, extRecordID string) {
@@ -2062,7 +2163,7 @@ func (s *Service) applyLiveHistoryReplay(
 		if aerr == nil {
 			startIdx := alignExternalTranscriptStart(anchor, decoded, state.ContextBoundary)
 			if startIdx >= 0 && startIdx < len(decoded) {
-				candidates, _ := buildExternalJournalItems(sid, epoch, provSID, decoded[startIdx:])
+				candidates, _ := buildExternalJournalItems(sid, epoch, provSID, decoded[startIdx:], true)
 				changed = filterChangedExternalItems(candidates, anchor.existingExtItems)
 			}
 		}

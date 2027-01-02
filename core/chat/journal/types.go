@@ -151,6 +151,7 @@ type HistoryPageRequest struct {
 	BeforeSequence int64
 	Limit          int
 	BudgetBytes    int
+	TailMessages   int
 }
 
 type SubagentRosterEntry struct {

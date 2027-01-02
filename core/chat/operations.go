@@ -170,6 +170,7 @@ type HistoryPageRequest struct {
 	BeforeSequence int64  `json:"before_sequence,omitempty"`
 	Limit          int    `json:"limit,omitempty"`
 	BudgetBytes    int    `json:"budget_bytes,omitempty"`
+	TailMessages   int    `json:"tail_messages,omitempty"`
 }
 
 type QueueListResult struct {
@@ -319,7 +320,7 @@ func (s *Service) CreateSession(ctx context.Context, req CreateSessionRequest) (
 		s.prompts.ReopenSession(sess.ID)
 	}
 	if req.SyncExternalHistory && sess.ProviderSessionID != "" {
-		s.syncExternalTranscriptBounded(ctx, sess.ID, false, false, 4*time.Second)
+		s.syncExternalTranscriptWithOptions(ctx, sess.ID, false, false, true, 15*time.Second)
 	}
 	return s.loadSessionSnapshot(ctx, sess.ID)
 }
@@ -1409,13 +1410,18 @@ func (s *Service) HistoryPage(ctx context.Context, req HistoryPageRequest) (chat
 		return chatjournal.HistoryPage{}, fmt.Errorf("%w: session_id is required", ErrInvalidArgument)
 	}
 	if req.BeforeSequence == 0 && strings.TrimSpace(req.Epoch) == "" {
-		s.syncExternalTranscriptBounded(ctx, req.SessionID, false, false, 1500*time.Millisecond)
+		syncTimeout := 1500 * time.Millisecond
+		if st, err := s.journal.GetState(ctx, req.SessionID); err == nil && st.LastSequence == 0 {
+			syncTimeout = 5 * time.Second
+		}
+		s.syncExternalTranscriptBounded(ctx, req.SessionID, false, false, syncTimeout)
 	}
 	return s.journal.ReadHistoryPage(ctx, req.SessionID, chatjournal.HistoryPageRequest{
 		Epoch:          req.Epoch,
 		BeforeSequence: req.BeforeSequence,
 		Limit:          req.Limit,
 		BudgetBytes:    req.BudgetBytes,
+		TailMessages:   req.TailMessages,
 	})
 }
 
