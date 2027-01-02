@@ -556,7 +556,12 @@ func (sh *Shell) handleFactoryDaemonNotification(method string, params json.RawM
 		return
 	}
 	if ev.Kind == factoryv1.EventPluginStatus && ev.State != "" {
-		sh.SyncFactoryOnline(ev.State == factoryv1.StateConnected)
+		online := ev.State == factoryv1.StateConnected
+		sh.SyncFactoryOnline(online)
+		if online && sh.FactoryVisible() {
+			sh.refreshFactoriesIfConnectedAsync()
+			sh.SyncFactoryApprovalsAsync()
+		}
 	}
 	if st := sh.existingFactoryState(); st != nil {
 		st.EnqueueEvent(ev)
@@ -578,8 +583,8 @@ func (sh *Shell) handleFactoryDaemonNotification(method string, params json.RawM
 	}
 }
 
-func (sh *Shell) handleFactoryDaemonReconnect(client *ipc.Client) {
-	if sh == nil || sh.closed.Load() || !sh.FactoryEnabled() {
+func (sh *Shell) refreshFactoriesOnConnect(client *ipc.Client) {
+	if sh == nil || sh.closed.Load() || !sh.FactoryVisible() {
 		return
 	}
 	if client == nil || client.Closed() {
@@ -587,6 +592,16 @@ func (sh *Shell) handleFactoryDaemonReconnect(client *ipc.Client) {
 	}
 	sh.refreshFactoriesWithClientAsync(NewFactoryRPCClient(client))
 	sh.SyncFactoryApprovalsAsync()
+}
+
+func (sh *Shell) handleFactoryDaemonReconnect(client *ipc.Client) {
+	if sh == nil || sh.closed.Load() || !sh.FactoryEnabled() {
+		return
+	}
+	if sh.bridge != nil && sh.bridge.Registered() {
+		return
+	}
+	sh.refreshFactoriesOnConnect(client)
 }
 
 // SyncFactoryApprovalsAsync refreshes the unified approvals panel (including SourceFactoryGate) from neowarpd.

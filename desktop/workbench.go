@@ -1122,6 +1122,7 @@ func (sh *Shell) ToggleSidebar() {
 	if next {
 		if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() != LeftFiles {
 			sh.maybeLoadProjectsCatalogAsync(false)
+			sh.maybeLoadFactoriesAsync()
 		} else if sh.wb.filesModel != nil && sh.wb.filesModel.HasPendingRoot() {
 			_ = sh.wb.filesModel.EnsureRootLoaded(context.Background())
 		} else {
@@ -1417,6 +1418,7 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 		Content: func() {
 			if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() != LeftFiles {
 				sh.maybeLoadProjectsCatalogAsync(false)
+				sh.maybeLoadFactoriesAsync()
 			}
 			ui.Column().Style(
 				s.Width(s.Fill),

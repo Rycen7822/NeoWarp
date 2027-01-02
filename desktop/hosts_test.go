@@ -9951,6 +9951,168 @@ func TestFactoryShellWorktreeProvisionRollbackAndProjectOptions(t *testing.T) {
 	}
 }
 
+func TestFactoryShellLoadsPersistedFactoriesOnFirstConnectAndPluginOnline(t *testing.T) {
+	ctx := context.Background()
+	wsDir := t.TempDir()
+	wtDir := filepath.Join(t.TempDir(), "factory-neowarp")
+
+	var (
+		mu              sync.Mutex
+		subscribedTopic []string
+		failListOnce    = true
+		listCalls       int
+		srv             = ipc.NewServer(ipc.ServerConfig{ServerName: "factory-first-connect-test"})
+	)
+	defer srv.CloseConnections()
+
+	srv.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			Topic string `json:"topic"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		mu.Lock()
+		subscribedTopic = append(subscribedTopic, p.Topic)
+		mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodBoardList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"boards": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodWarehouseList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"items": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChannelList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"channels": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"approvals": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryApprovalList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return factoryv1.ApprovalListResult{}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		booting := failListOnce
+		mu.Unlock()
+		if booting {
+			return rpcv1.FactoryStatusResult{
+				Installed: true, Enabled: true, Running: false,
+				PluginID: "factory", State: string(factoryv1.StateDisconnected),
+			}, nil
+		}
+		return rpcv1.FactoryStatusResult{
+			Installed: true, Enabled: true, Running: true,
+			PluginID: "factory", State: string(factoryv1.StateConnected),
+		}, nil
+	})
+	srv.Register(rpcv1.MethodFactoryList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		listCalls++
+		shouldFail := failListOnce
+		mu.Unlock()
+		if shouldFail {
+			return nil, errors.New("factory plugin booting")
+		}
+		return map[string]any{
+			"factories": []factoryui.FactoryItem{{
+				ID:      "fac-persisted",
+				Name:    "NeoWarp-Persisted",
+				Status:  "active",
+				RootDir: wtDir,
+			}},
+		}, nil
+	})
+
+	settings := config.DefaultSettings()
+	settings.FactoryPlugin.Enabled = true
+	leftClosed := false
+	sh, err := NewShell(ShellConfig{
+		DataDir:         t.TempDir(),
+		TerminalDir:     wsDir,
+		Settings:        &settings,
+		LeftSidebarOpen: &leftClosed,
+		ConnFactory:     pipeConnFactory,
+		InitialMode:     ModeTerminal,
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(ctx, c1) }()
+			return ipc.NewClient(c2, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-factory-first-connect"}
+	if _, err := sh.ADE().ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	waitFrame := func(pred func() bool) bool {
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			tt.Frame()
+			if pred() {
+				return true
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		tt.Frame()
+		return pred()
+	}
+
+	if !waitFrame(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		hasFactoryTopic := false
+		for _, top := range subscribedTopic {
+			if top == "factory" {
+				hasFactoryTopic = true
+				break
+			}
+		}
+		return hasFactoryTopic && listCalls >= 1
+	}) {
+		mu.Lock()
+		t.Fatalf("expected first daemon connect to subscribe 'factory' and call factory.list: topics=%v listCalls=%d",
+			subscribedTopic, listCalls)
+		mu.Unlock()
+	}
+
+	mu.Lock()
+	failListOnce = false
+	mu.Unlock()
+
+	rawStatus, _ := json.Marshal(factoryv1.FactoryEventNotification{
+		Kind:  factoryv1.EventPluginStatus,
+		State: factoryv1.StateConnected,
+	})
+	sh.handleFactoryDaemonNotification(rpcv1.MethodFactoryEvent, rawStatus)
+
+	if !waitFrame(func() bool {
+		st := sh.existingFactoryState()
+		return st != nil && len(st.Factories.Peek()) == 1 && st.Factories.Peek()[0].ID == "fac-persisted" &&
+			st.ErrorBanner.Peek() == ""
+	}) {
+		st := sh.existingFactoryState()
+		t.Fatalf("expected plugin connected event to load persisted factory: st=%v", st)
+	}
+
+	sh.ToggleSidebar()
+	tt.Frame()
+	if !tt.HasText("NeoWarp-Persisted") {
+		t.Fatalf("expected persisted factory visible in sidebar after opening, texts=%v", tt.Texts())
+	}
+}
+
 func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 	ctx := context.Background()
 	wsDir := t.TempDir()

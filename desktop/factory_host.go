@@ -163,6 +163,7 @@ func (sh *Shell) closeFactoryHost() {
 	if sh == nil {
 		return
 	}
+	sh.factoryLoadedOnce.Store(false)
 	sh.factoryMu.Lock()
 	st := sh.factoryState
 	sh.factoryState = nil
@@ -612,6 +613,44 @@ func (sh *Shell) factoryActions() factoryui.Actions {
 	}
 }
 
+func (sh *Shell) hasPersistedFactoryDataOnDisk() bool {
+	dir := strings.TrimSpace(sh.cfg.DataDir)
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "factory", "control.db"))
+	return err == nil && !info.IsDir()
+}
+
+func (sh *Shell) maybeLoadFactoriesAsync() {
+	if sh == nil || sh.closed.Load() || !sh.FactoryEnabled() || sh.factoryLoadedOnce.Load() {
+		return
+	}
+	if cli := sh.factoryRPCClient(); cli != nil {
+		sh.refreshFactoriesWithClientAsync(cli)
+		return
+	}
+	if !sh.hasPersistedFactoryDataOnDisk() {
+		return
+	}
+	if sh.wb != nil && sh.wb.ade != nil && sh.wb.ade.BotsEnabled() {
+		return
+	}
+	if !sh.factoryLoadInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer sh.factoryLoadInFlight.Store(false)
+		ctx, cancel := sh.surfaceRPCCtx(8 * time.Second)
+		defer cancel()
+		cli, err := sh.ensureFactoryRPCClient(ctx)
+		if err != nil {
+			return
+		}
+		sh.refreshFactoriesWithClientAsync(cli)
+	}()
+}
+
 func (sh *Shell) refreshFactoriesIfConnectedAsync() {
 	cli := sh.factoryRPCClient()
 	if cli == nil {
@@ -639,6 +678,7 @@ func (sh *Shell) refreshFactoriesWithClientAsync(cli *FactoryRPCClient) {
 		}
 		items, err := cli.ListFactories(ctx)
 		if err != nil {
+			sh.factoryLoadedOnce.Store(false)
 			if !isFactoryRPCUnavailable(err) {
 				st.PostUpdate(func(s *factoryui.State) {
 					if s.IsFactoryGenCurrent(gen) {
@@ -648,6 +688,7 @@ func (sh *Shell) refreshFactoriesWithClientAsync(cli *FactoryRPCClient) {
 			}
 			return
 		}
+		sh.factoryLoadedOnce.Store(true)
 		st.PostUpdate(func(s *factoryui.State) {
 			if !s.ApplyFactoriesSnapshot(gen, items) {
 				return

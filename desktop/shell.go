@@ -191,6 +191,8 @@ type Shell struct {
 	factoryOnline       atomic.Bool
 	factoryDeactivated  atomic.Bool
 	factoryRefreshDirty atomic.Bool
+	factoryLoadedOnce   atomic.Bool
+	factoryLoadInFlight atomic.Bool
 	factoryMu           sync.Mutex
 	factoryState        *factoryui.State
 	blankSeq            atomic.Uint64

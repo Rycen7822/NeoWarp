@@ -161,6 +161,7 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil)
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "chat"}, nil)
 		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": ChannelEventTopic}, nil)
+		_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "factory"}, nil)
 		b.mu.Lock()
 		stillActive := b.client == client && !b.closed
 		if stillActive {
@@ -171,6 +172,7 @@ func (b *DesktopBridge) onDaemonConnect(client *ipc.Client) {
 			b.sh.refreshBoardsAndWarehouseOnConnect(client)
 			b.sh.rewatchOpenChatSwarmsOnConnect()
 			b.sh.refreshChannelsOnConnect(client)
+			b.sh.refreshFactoriesOnConnect(client)
 			if b.sh.hasPersistedProjectsDataOnDisk() {
 				b.sh.postSurfaceUI(func() {
 					if b.sh.wb != nil && b.sh.wb.projectsState != nil &&
@@ -209,6 +211,7 @@ func (b *DesktopBridge) registerDrainingClient(ctx context.Context, client *ipc.
 	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "swarm"}, nil)
 	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "chat"}, nil)
 	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": ChannelEventTopic}, nil)
+	_ = client.Call(regCtx, rpcv1.MethodEventSubscribe, map[string]any{"topic": "factory"}, nil)
 }
 
 func (b *DesktopBridge) onDaemonDisconnect() {
@@ -223,6 +226,7 @@ func (b *DesktopBridge) onDaemonDisconnect() {
 	}
 	if b.sh != nil {
 		b.sh.clearSwarmWatched()
+		b.sh.factoryLoadedOnce.Store(false)
 	}
 }
 
