@@ -10574,3 +10574,246 @@ func TestBuildWireToolBlockPreservesTrailingBlankDiffContextLine(t *testing.T) {
 		t.Fatalf("buildWireToolBlock stripped trailing blank context line: got %q, want %q", tb.DiffPatch, rawPatch)
 	}
 }
+
+func TestPrepareWireEventDetectsMutatingToolsPayloadAndSubagents(t *testing.T) {
+	ade, err := NewADEHost(ADEHostConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(context.Background()) }()
+
+	cases := []struct {
+		name string
+		item journal.WireItem
+		want bool
+	}{
+		{
+			name: "codex file_change",
+			item: journal.WireItem{
+				ItemID: "c1", Kind: journal.ItemKindToolCall, Role: "tool",
+				ToolName: "file_change", LifecycleState: "completed",
+			},
+			want: true,
+		},
+		{
+			name: "antigravity replace_file_content",
+			item: journal.WireItem{
+				ItemID: "c2", Kind: journal.ItemKindToolCall, Role: "tool",
+				ToolName: "replace_file_content", LifecycleState: "completed",
+			},
+			want: true,
+		},
+		{
+			name: "payload-only tool_name",
+			item: journal.WireItem{
+				ItemID: "c3", Kind: journal.ItemKindToolCall, Role: "tool",
+				LifecycleState: "completed",
+				PayloadJSON:    `{"tool_name":"edit_file","file_path":"main.go"}`,
+			},
+			want: true,
+		},
+		{
+			name: "subagent edit via payload",
+			item: journal.WireItem{
+				ItemID: "c4", Kind: journal.ItemKindToolCall, Role: "tool",
+				ProducerAgentID: "sub-1", LifecycleState: "completed",
+				PayloadJSON: `{"toolName":"multi_replace_file_content"}`,
+			},
+			want: true,
+		},
+		{
+			name: "running tool with streamed diff",
+			item: journal.WireItem{
+				ItemID: "c5", Kind: journal.ItemKindToolCall, Role: "tool",
+				ToolName: "edit_file", LifecycleState: "running",
+				DiffPatch: "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n",
+			},
+			want: true,
+		},
+		{
+			name: "read-only read_file",
+			item: journal.WireItem{
+				ItemID: "r1", Kind: journal.ItemKindToolCall, Role: "tool",
+				ToolName: "read_file", LifecycleState: "completed",
+			},
+			want: false,
+		},
+		{
+			name: "read-only command_status",
+			item: journal.WireItem{
+				ItemID: "r2", Kind: journal.ItemKindToolCall, Role: "tool",
+				ToolName: "command_status", LifecycleState: "completed",
+			},
+			want: false,
+		},
+		{
+			name: "read-only read_terminal",
+			item: journal.WireItem{
+				ItemID: "r3", Kind: journal.ItemKindToolCall, Role: "tool",
+				ToolName: "read_terminal", LifecycleState: "completed",
+			},
+			want: false,
+		},
+		{
+			name: "read-only list_branches",
+			item: journal.WireItem{
+				ItemID: "r4", Kind: journal.ItemKindToolCall, Role: "tool",
+				ToolName: "list_branches", LifecycleState: "completed",
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		p := ade.prepareWireEvent(journal.WireEvent{
+			Type:        journal.WireEventBatch,
+			TurnRunning: true,
+			Items:       []journal.WireItem{tc.item},
+		})
+		if p.worktreeDirty != tc.want {
+			t.Fatalf("%s: worktreeDirty=%v, want %v", tc.name, p.worktreeDirty, tc.want)
+		}
+	}
+}
+
+func TestGitReviewPendingStatusOnlyTimerDoesNotWipeVisibleDiffOrBranchComparison(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{
+			Branch:  "feat/live",
+			Entries: []wscontract.StatusEntry{{Path: "a.go", Worktree: 'M'}},
+		},
+		diffs: []wscontract.FileDiff{{
+			Path: "a.go", Additions: 2, Deletions: 1,
+			Patch: "--- a/a.go\n+++ b/a.go\n@@ -1 +1,2 @@\n-old\n+new1\n+new2\n",
+		}},
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		TerminalDir: t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		GitService:  gitSvc,
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	sh.wb.gitPollInterval = 10 * time.Second
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	sh.scheduleGitReviewRefresh(40 * time.Millisecond)
+	sh.OpenRightSidebar(RightDiff)
+	tt.Frame()
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		cards := sh.ReviewState().WorktreeCards()
+		return len(cards) == 1 && cards[0].Path == "a.go"
+	}) {
+		t.Fatalf("visible RightDiff did not load initial cards: cards=%+v", sh.ReviewState().WorktreeCards())
+	}
+
+	time.Sleep(80 * time.Millisecond)
+	tt.Frame()
+	if cards := sh.ReviewState().WorktreeCards(); len(cards) != 1 || cards[0].Path != "a.go" {
+		t.Fatalf("pending status-only timer wiped visible diff cards: cards=%+v", cards)
+	}
+
+	sh.ReviewState().SetComparisonMode(review.CompareMergeBase, "main")
+	gitSvc.setState(
+		wscontract.RepoStatus{
+			Branch:  "feat/live",
+			Entries: []wscontract.StatusEntry{{Path: "b.go", Worktree: 'M'}},
+		},
+		[]wscontract.FileDiff{{
+			Path: "b.go", Additions: 4, Deletions: 0,
+			Patch: "--- a/b.go\n+++ b/b.go\n@@ -0,0 +1,4 @@\n+1\n+2\n+3\n+4\n",
+		}},
+	)
+	tabID := sh.OpenChatTab("Agent")
+	sess := sh.ChatSessionForTab(tabID)
+	sh.ADE().applyWireEventToChatSession(sess, journal.WireEvent{
+		TurnRunning: true,
+		Items: []journal.WireItem{{
+			ItemID:         "tc-branch-edit",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			ToolName:       "replace_file_content",
+			LifecycleState: "completed",
+		}},
+	})
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		cards := sh.ReviewState().WorktreeCards()
+		return len(cards) == 1 && cards[0].Path == "b.go" &&
+			sh.ReviewState().ComparisonMode() == review.CompareMergeBase &&
+			sh.ReviewState().BaseRef() == "main"
+	}) {
+		t.Fatalf("branch comparison did not refresh after replace_file_content: mode=%q base=%q cards=%+v",
+			sh.ReviewState().ComparisonMode(), sh.ReviewState().BaseRef(), sh.ReviewState().WorktreeCards())
+	}
+	assertReactiveClean(t, tt)
+}
+
+func TestHotSwapRestoresBranchComparisonAfterActiveChatTabSetsRepoRoot(t *testing.T) {
+	loadGhosttyForTest(t)
+
+	repoDir := t.TempDir()
+	gitSvc := &scriptedGitService{
+		status: wscontract.RepoStatus{
+			Branch:  "feat/hot",
+			Entries: []wscontract.StatusEntry{{Path: "hot.go", Worktree: 'M'}},
+		},
+		diffs: []wscontract.FileDiff{{
+			Path: "hot.go", Additions: 3, Deletions: 1,
+			Patch: "--- a/hot.go\n+++ b/hot.go\n@@ -1 +1,3 @@\n-old\n+a\n+b\n+c\n",
+		}},
+	}
+	manifest := HotSwapManifest{
+		SchemaVersion: 1,
+		ChatTabs: []swapChatTabEntry{{
+			ID:           "chat:s-hot",
+			SessionID:    "s-hot",
+			Title:        "Agent",
+			ProjectID:    "proj-1",
+			WorkspaceID:  "ws-1",
+			EnvID:        "local",
+			WorkspaceDir: repoDir,
+		}},
+		ActiveChatTab: "chat:s-hot",
+		RightOpen:     true,
+		RightPane:     RightDiff,
+		DiffCompare:   review.CompareMergeBase,
+		DiffBaseRef:   "origin/main",
+	}
+	sh, err := NewShell(ShellConfig{
+		DataDir:      t.TempDir(),
+		ConnFactory:  pipeConnFactory,
+		GitService:   gitSvc,
+		incomingSwap: &incomingHotSwap{manifest: manifest},
+	})
+	if err != nil {
+		t.Fatalf("NewShell(incomingSwap): %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	tt := ui.NewTester(sh.View, 1280, 760)
+	defer tt.Close()
+	tt.Frame()
+
+	if sh.ReviewState().RepoRoot() != repoDir {
+		t.Fatalf("RepoRoot() = %q, want %q", sh.ReviewState().RepoRoot(), repoDir)
+	}
+	if sh.ReviewState().ComparisonMode() != review.CompareMergeBase || sh.ReviewState().BaseRef() != "origin/main" {
+		t.Fatalf("comparison = (%q, %q), want (%q, %q)",
+			sh.ReviewState().ComparisonMode(), sh.ReviewState().BaseRef(), review.CompareMergeBase, "origin/main")
+	}
+	if !waitUntilFrame(tt, 2*time.Second, func() bool {
+		cards := sh.ReviewState().WorktreeCards()
+		return len(cards) == 1 && cards[0].Path == "hot.go"
+	}) {
+		t.Fatalf("hot-swapped visible branch diff did not hydrate: cards=%+v", sh.ReviewState().WorktreeCards())
+	}
+	assertReactiveClean(t, tt)
+}

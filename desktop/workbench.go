@@ -64,7 +64,7 @@ const (
 	filesPollLocalBase                   = 2 * time.Second
 	filesPollRemoteBase                  = 3 * time.Second
 	filesPollMaxInterval                 = 15 * time.Second
-	gitPollMaxInterval                   = 60 * time.Second
+	gitPollMaxInterval                   = 6 * time.Second
 )
 
 func nextAdaptiveInterval(cur, base, maxInterval time.Duration) time.Duration {
@@ -355,9 +355,9 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 			sh.refreshBotSummariesWithClient(ctx, client)
 		}()
 	})
-	adeHost.SetChatFileChangeHook(func(_ string) {
+	adeHost.SetChatFileChangeHook(func(sessionID string) {
 		sh.postUI(func() {
-			sh.scheduleGitReviewRefresh(100 * time.Millisecond)
+			sh.handleChatFileChange(sessionID)
 		})
 	})
 	adeHost.SetChatToolChangesHook(func(sess *chatui.SessionState) {
@@ -518,6 +518,21 @@ func (sh *Shell) setReviewTarget(host workspace.Host, repoRoot string) {
 	}
 }
 
+func (sh *Shell) handleChatFileChange(sessionID string) {
+	if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil {
+		return
+	}
+	if strings.TrimSpace(sh.wb.reviewState.RepoRoot()) == "" && strings.TrimSpace(sessionID) != "" {
+		if active := sh.activeChatSessionForReview(); active != nil && active.SessionID == strings.TrimSpace(sessionID) {
+			if root, host, _ := sh.resolveChatPreviewContext(active, ""); strings.TrimSpace(root) != "" {
+				sh.setReviewTarget(host, root)
+			}
+		}
+	}
+	sh.notifyGitPollActivity()
+	sh.scheduleGitReviewRefresh(100 * time.Millisecond)
+}
+
 func (sh *Shell) scheduleGitReviewRefresh(delay time.Duration) {
 	if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState == nil {
 		return
@@ -556,6 +571,25 @@ func (sh *Shell) refreshGitWithDelay(targetDir, paneID string, delay time.Durati
 		wb.gitRefreshTimer.Stop()
 	}
 	wb.gitRefreshTimer = time.AfterFunc(delay, func() {
+		if sh.closed.Load() || sh.wb != wb || wb.gitRefreshSeq.Load() != expectedSeq {
+			return
+		}
+		if sh.uiCtx.Post(func() {
+			if sh.closed.Load() || sh.wb != wb || wb.gitRefreshSeq.Load() != expectedSeq {
+				return
+			}
+			curComp, curBaseRef, curFullDiff := sh.snapshotGitRefreshParams(false)
+			_, curGitSvc := sh.activeReviewGitService()
+			curRoot := targetDir
+			if sh.wb.reviewState != nil {
+				if r := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); r != "" {
+					curRoot = r
+				}
+			}
+			sh.startGitRefresh(curRoot, paneID, expectedSeq, curGitSvc, curComp, curBaseRef, curFullDiff)
+		}) {
+			return
+		}
 		sh.startGitRefresh(targetDir, paneID, expectedSeq, gitSvc, comp, baseRef, fullDiff)
 	})
 	wb.gitRefreshMu.Unlock()
@@ -565,8 +599,15 @@ func (sh *Shell) runGitRefresh(targetDir, paneID string, forceFull bool) {
 	if sh.closed.Load() || sh.wb == nil || strings.TrimSpace(targetDir) == "" {
 		return
 	}
+	wb := sh.wb
+	wb.gitRefreshMu.Lock()
+	if wb.gitRefreshTimer != nil {
+		wb.gitRefreshTimer.Stop()
+		wb.gitRefreshTimer = nil
+	}
+	wb.gitRefreshMu.Unlock()
 	comp, baseRef, fullDiff := sh.snapshotGitRefreshParams(forceFull)
-	expectedSeq := sh.wb.gitRefreshSeq.Load()
+	expectedSeq := wb.gitRefreshSeq.Load()
 	_, gitSvc := sh.activeReviewGitService()
 	sh.startGitRefresh(targetDir, paneID, expectedSeq, gitSvc, comp, baseRef, fullDiff)
 }
@@ -628,11 +669,13 @@ func (sh *Shell) startGitRefresh(
 	wb.gitRefreshMu.Unlock()
 
 	revState := wb.reviewState
-	ctx := sh.lifeCtx
-	if ctx == nil {
-		ctx = context.Background()
+	parentCtx := sh.lifeCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
 	go func() {
+		ctx, cancel := context.WithTimeout(parentCtx, workspace.ReviewReadTimeout)
+		defer cancel()
 		defer func() {
 			wb.gitRefreshMu.Lock()
 			wb.gitRefreshInFlight = false
@@ -671,6 +714,16 @@ func (sh *Shell) startGitRefresh(
 		}
 		sh.postUI(func() {
 			if sh.closed.Load() || sh.wb == nil || sh.wb.reviewState != revState || wb.gitRefreshSeq.Load() != expectedSeq {
+				return
+			}
+			if snap.StatusOnly && snap.Err == nil && sh.isGitReviewVisible() {
+				if revState.ApplyWorktreeSnapshot(snap) {
+					sh.notifyGitPollActivity()
+					sh.syncGitStatusUI(paneID)
+				}
+				if root := strings.TrimSpace(revState.RepoRoot()); root != "" {
+					sh.runGitRefresh(root, paneID, true)
+				}
 				return
 			}
 			if !revState.ApplyWorktreeSnapshot(snap) {
@@ -2185,6 +2238,7 @@ func (sh *Shell) renderReviewPane(embedded bool) {
 				return
 			}
 			if mode == review.ViewWorktreeTruth {
+				sh.notifyGitPollActivity()
 				if root := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); root != "" {
 					sh.runGitRefresh(root, "", true)
 				} else {

@@ -898,6 +898,20 @@ func TestApplyWorktreeSnapshotStatusOnlyClearsStaleCardsOnCleanOrChangedEntries(
 	if st.ApplyWorktreeSnapshot(WorktreeSnapshot{RepoRoot: root, Status: cleanStatus, StatusOnly: true}) {
 		t.Fatal("repeated clean status-only snapshot should be a no-op")
 	}
+
+	revBeforeDirty := st.revision.Peek()
+	if !st.ApplyWorktreeSnapshot(WorktreeSnapshot{
+		RepoRoot:   root,
+		Status:     changedStatus,
+		Stats:      git.WorktreeDiffStats{Files: 1, Additions: 4, Deletions: 1},
+		HasStats:   true,
+		StatusOnly: true,
+	}) {
+		t.Fatal("clean-to-dirty status-only snapshot should apply")
+	}
+	if st.revision.Peek() <= revBeforeDirty {
+		t.Fatal("expected revision bump on clean-to-dirty status-only transition")
+	}
 }
 
 func TestLoadWorktreeClearsStaleStateOnErrorAndSyncsAppliedMetadata(t *testing.T) {

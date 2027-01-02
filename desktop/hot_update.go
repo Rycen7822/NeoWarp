@@ -2911,13 +2911,9 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 	if sh.rightBoardExpanded != nil {
 		sh.rightBoardExpanded.Set(m.RightExpanded)
 	}
-	if m.RightOpen {
+	if m.RightOpen && sh.RightPane() != RightDiff {
 		sh.activateRightPaneEffects(sh.RightPane())
 	}
-	if !sh.isGitReviewVisible() {
-		sh.scheduleGitReviewRefresh(100 * time.Millisecond)
-	}
-	sh.syncGitReviewAutoRefresh()
 
 	if sh.findState != nil && m.Find != nil {
 		sh.findState.CaseSensitive.Set(m.Find.CaseSensitive)
@@ -2959,6 +2955,20 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 		if liveID, ok := origToLiveTab[m.ActiveTerminalTabID]; ok {
 			_ = sh.SelectTab(liveID)
 		}
+	}
+
+	if sh.wb != nil && sh.wb.reviewState != nil {
+		if m.DiffCompare != "" || m.DiffBaseRef != "" {
+			sh.wb.reviewState.SetComparisonMode(m.DiffCompare, m.DiffBaseRef)
+		}
+		if m.RightOpen && sh.RightPane() == RightDiff {
+			sh.activateRightPaneEffects(RightDiff)
+		} else if !sh.isGitReviewVisible() {
+			sh.scheduleGitReviewRefresh(100 * time.Millisecond)
+		} else if root := strings.TrimSpace(sh.wb.reviewState.RepoRoot()); root != "" {
+			sh.runGitRefresh(root, "", true)
+		}
+		sh.syncGitReviewAutoRefresh()
 	}
 
 	sh.bumpTabs()

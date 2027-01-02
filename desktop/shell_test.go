@@ -4074,8 +4074,10 @@ func TestAdaptiveBackoffSchedules(t *testing.T) {
 		6 * time.Second, 12 * time.Second, 15 * time.Second, 15 * time.Second,
 	})
 	checkSeq("git-local", 1500*time.Millisecond, gitPollMaxInterval, []time.Duration{
-		3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second,
-		48 * time.Second, 60 * time.Second, 60 * time.Second,
+		3 * time.Second, 6 * time.Second, 6 * time.Second,
+	})
+	checkSeq("git-wsl", 2*time.Second, gitPollMaxInterval, []time.Duration{
+		4 * time.Second, 6 * time.Second, 6 * time.Second,
 	})
 	checkSeq("config-watch", defaultConfigWatchPeriod, defaultConfigWatchMaxPeriod, []time.Duration{
 		5 * time.Second, 10 * time.Second, 10 * time.Second,

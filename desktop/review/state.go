@@ -476,10 +476,10 @@ func (st *PanelState) ApplyWorktreeSnapshot(snap WorktreeSnapshot) bool {
 			st.worktree.lastDiffs = nil
 			if staleCards {
 				st.bumpCards()
-			} else if branchesChanged {
+			} else {
 				st.bump()
 			}
-		} else if branchesChanged {
+		} else {
 			st.bump()
 		}
 		return true

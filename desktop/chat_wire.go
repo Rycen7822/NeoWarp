@@ -3135,14 +3135,56 @@ func parseWireEventSessionTitle(ev journal.WireEvent) (string, string, bool) {
 
 func isMutatingWireTool(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" {
+	if low == "" || isReadLikeToolName(low) {
 		return false
 	}
-	return strings.Contains(low, "edit") || strings.Contains(low, "write") ||
-		strings.Contains(low, "patch") || strings.Contains(low, "create") ||
-		strings.Contains(low, "delete") || strings.Contains(low, "bash") ||
-		strings.Contains(low, "shell") || strings.Contains(low, "exec") ||
-		strings.Contains(low, "run") || strings.Contains(low, "cmd")
+	for _, kw := range [...]string{
+		"edit", "write", "patch", "create", "delete", "replace",
+		"file_change", "update_file", "modify_file", "save_file",
+		"remove", "move", "rename", "mkdir", "touch", "format", "refactor",
+		"bash", "shell", "exec", "run", "cmd",
+		"git", "commit", "checkout", "switch", "merge", "rebase", "reset", "stash", "revert",
+		"notebook",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func wireToolItemMutatesWorktree(it journal.WireItem, blk chatui.ToolBlock, hasBlk bool) bool {
+	if it.DiffPatch != "" || it.Added > 0 || it.Removed > 0 {
+		return true
+	}
+	if hasBlk {
+		if blk.DiffPatch != "" || blk.Additions > 0 || blk.Deletions > 0 {
+			return true
+		}
+		if blk.Status != chatui.ToolStatusRunning {
+			return isMutatingWireTool(blk.Name) || isMutatingWireTool(it.ToolName)
+		}
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(it.LifecycleState), "running") {
+		return false
+	}
+	if isMutatingWireTool(it.ToolName) {
+		return true
+	}
+	if raw := strings.TrimSpace(it.PayloadJSON); raw != "" {
+		var tp wireToolPayload
+		if json.Unmarshal([]byte(raw), &tp) == nil {
+			if tp.DiffPatch != "" || tp.DiffCC != "" || tp.Added > 0 || tp.Removed > 0 {
+				return true
+			}
+			status := strings.ToLower(strings.TrimSpace(firstNonEmptyString(it.LifecycleState, tp.Lifecycle, tp.Status)))
+			if status != "running" && isMutatingWireTool(firstNonEmptyString(tp.ToolName, tp.ToolNameCC)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
@@ -3161,6 +3203,10 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 		toolChangesDirty: !ev.TurnRunning,
 	}
 	for i, it := range ev.Items {
+		var (
+			parsedBlk    chatui.ToolBlock
+			hasParsedBlk bool
+		)
 		if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
 			if strings.TrimSpace(it.ProducerAgentID) == "" {
 				blk, inv, ok := buildWireToolBlockWithSubagent(it)
@@ -3169,6 +3215,8 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 						p.tools = make(map[int]preparedToolItem, 2)
 					}
 					p.tools[i] = preparedToolItem{blk: blk, inv: inv, ok: true}
+					parsedBlk = blk
+					hasParsedBlk = true
 					if blk.DiffPatch != "" || blk.Additions > 0 || blk.Deletions > 0 ||
 						blk.Status == chatui.ToolStatusFailed || blk.Status == chatui.ToolStatusInterrupted {
 						p.toolChangesDirty = true
@@ -3186,8 +3234,8 @@ func (h *ADEHost) prepareWireEvent(ev journal.WireEvent) preparedWireEvent {
 				p.worktreeDirty = true
 				p.toolChangesDirty = true
 			}
-		} else if it.Kind == journal.ItemKindToolCall && it.LifecycleState != "running" {
-			if isMutatingWireTool(it.ToolName) || it.DiffPatch != "" || it.Added > 0 || it.Removed > 0 {
+		} else if it.Kind == journal.ItemKindToolCall || it.Role == "tool" {
+			if wireToolItemMutatesWorktree(it, parsedBlk, hasParsedBlk) {
 				p.worktreeDirty = true
 				p.toolChangesDirty = true
 			}
