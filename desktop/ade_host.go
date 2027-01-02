@@ -106,16 +106,18 @@ type drainingSessionBusyState struct {
 
 // ADEHost manages optional ADE modules lazily with zero basic-mode startup overhead.
 type ADEHost struct {
-	mu            sync.Mutex
-	cfg           ADEHostConfig
-	clientID      string
-	dataDir       string
-	workspaceRoot string
-	tokens        kit.Tokens
-	closed        bool
-	deactivateGen uint64
-	daemonGen     uint64
-	drainingSwap  atomic.Bool
+	mu                        sync.Mutex
+	cfg                       ADEHostConfig
+	clientID                  string
+	dataDir                   string
+	workspaceRoot             string
+	tokens                    kit.Tokens
+	closed                    bool
+	deactivateGen             uint64
+	daemonGen                 uint64
+	drainingSwap              atomic.Bool
+	daemonHandoffDepth        int
+	daemonHandoffDisconnected bool
 
 	declHost *declarative.DeclarativeHost
 

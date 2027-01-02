@@ -616,6 +616,43 @@ func (h *ADEHost) UnpinDrainingSession(sessionID string) {
 	}
 }
 
+// BeginDaemonHandoff suppresses disconnect-time chat settlement during a planned neowarpd swap.
+func (h *ADEHost) BeginDaemonHandoff() func(succeeded bool) {
+	if h == nil {
+		return func(bool) {}
+	}
+	h.mu.Lock()
+	hadClient := h.liveDaemonClientLocked() != nil
+	h.daemonHandoffDepth++
+	h.mu.Unlock()
+	var once sync.Once
+	return func(succeeded bool) {
+		once.Do(func() {
+			h.mu.Lock()
+			if h.daemonHandoffDepth > 0 {
+				h.daemonHandoffDepth--
+			}
+			if h.daemonHandoffDepth > 0 {
+				h.mu.Unlock()
+				return
+			}
+			disconnected := h.daemonHandoffDisconnected
+			h.daemonHandoffDisconnected = false
+			stillConnected := h.liveDaemonClientLocked() != nil
+			finalizeDisconnect := !stillConnected && (disconnected || (hadClient && !succeeded))
+			shouldReconnect := finalizeDisconnect && !h.closed &&
+				!h.drainingSwap.Load() && h.daemonDemandActiveLocked()
+			h.mu.Unlock()
+			if finalizeDisconnect {
+				h.settleAllChatSessionsOnDisconnect()
+				if shouldReconnect {
+					h.startDaemonReconnect()
+				}
+			}
+		})
+	}
+}
+
 func (h *ADEHost) DetachPrimaryClientForHandoff(oldClient *ipc.Client) {
 	if h == nil || oldClient == nil {
 		return
@@ -742,15 +779,21 @@ func (h *ADEHost) watchDaemonClient(client *ipc.Client) {
 			h.clearDaemonClientStateLocked()
 		}
 		stillConnected := h.liveDaemonClientLocked() != nil
+		inHandoff := h.daemonHandoffDepth > 0
+		if !stillConnected && inHandoff {
+			h.daemonHandoffDisconnected = true
+		}
 		shouldReconnect := wasCurrent && !stillConnected && !h.closed &&
-			!h.drainingSwap.Load() && h.daemonDemandActiveLocked()
+			!h.drainingSwap.Load() && !inHandoff && h.daemonDemandActiveLocked()
 		appState := h.approvalsState
 		h.mu.Unlock()
 		if !stillConnected {
 			if appState != nil {
 				appState.SetDaemonClient(nil, "")
 			}
-			h.settleAllChatSessionsOnDisconnect()
+			if !inHandoff {
+				h.settleAllChatSessionsOnDisconnect()
+			}
 			h.notifyDaemonDisconnected()
 			if shouldReconnect {
 				h.startDaemonReconnect()
@@ -1341,8 +1384,12 @@ func (h *ADEHost) watchSpawnedDaemonLocked(proc io.Closer) {
 			appState = h.approvalsState
 		}
 		stillConnected := h.liveDaemonClientLocked() != nil
+		inHandoff := h.daemonHandoffDepth > 0
+		if !stillConnected && inHandoff {
+			h.daemonHandoffDisconnected = true
+		}
 		shouldReconnect := wasCurrent && !stillConnected && !h.closed &&
-			!h.drainingSwap.Load() && h.daemonDemandActiveLocked()
+			!h.drainingSwap.Load() && !inHandoff && h.daemonDemandActiveLocked()
 		h.mu.Unlock()
 		if staleClient != nil {
 			_ = staleClient.Close()
@@ -1350,7 +1397,9 @@ func (h *ADEHost) watchSpawnedDaemonLocked(proc io.Closer) {
 				if appState != nil {
 					appState.SetDaemonClient(nil, "")
 				}
-				h.settleAllChatSessionsOnDisconnect()
+				if !inHandoff {
+					h.settleAllChatSessionsOnDisconnect()
+				}
 				h.notifyDaemonDisconnected()
 				if shouldReconnect {
 					h.startDaemonReconnect()

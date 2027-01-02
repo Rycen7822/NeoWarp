@@ -2163,7 +2163,8 @@ func mergeExistingToolBlocks(existing, incoming []chatui.ToolBlock) []chatui.Too
 			inc.Additions = prev.Additions
 			inc.Deletions = prev.Deletions
 		}
-		if inc.DurationMs <= 0 && prev.DurationMs > 0 {
+		if inc.DurationMs <= 0 && prev.DurationMs > 0 &&
+			(inc.Status != chatui.ToolStatusRunning || prev.Status == chatui.ToolStatusRunning) {
 			inc.DurationMs = prev.DurationMs
 		}
 		if (isFallbackToolSummary(inc.Summary, inc.Name, inc.Command, inc.Path) ||
@@ -2201,20 +2202,23 @@ func updateExistingChatRowFromWire(
 			if it.Kind == journal.ItemKindToolCall && inv != nil {
 				syncSubagentFromInvocation(sess, *inv)
 			}
-			if blk.DurationMs <= 0 && durMs > 0 {
-				blk.DurationMs = durMs
-			}
-			if durMs > 0 {
-				existing.DurationMs = durMs
+			if streaming {
+				existing.CompletedAt = time.Time{}
+				existing.DurationMs = 0
+				sess.MarkPatchFenceLive(existing.ID)
+			} else {
+				if blk.DurationMs <= 0 && durMs > 0 {
+					blk.DurationMs = durMs
+				}
+				if durMs > 0 {
+					existing.DurationMs = durMs
+				}
+				if !completedAt.IsZero() {
+					existing.CompletedAt = completedAt
+				}
 			}
 			if !createdAt.IsZero() {
 				existing.CreatedAt = createdAt
-			}
-			if !completedAt.IsZero() {
-				existing.CompletedAt = completedAt
-			}
-			if streaming {
-				sess.MarkPatchFenceLive(existing.ID)
 			}
 			if qa, ok := sess.LookupQuestionQA(blk.ID); ok {
 				applyQuestionQAToToolBlock(&blk, qa)
@@ -2268,14 +2272,19 @@ func updateExistingChatRowFromWire(
 	if it.LifecycleState == "failed" && (it.Kind == journal.ItemKindStatus || role == chatui.RoleSystem) {
 		existing.ReportsFailure = true
 	}
-	if durMs > 0 {
-		existing.DurationMs = durMs
+	if streaming {
+		existing.CompletedAt = time.Time{}
+		existing.DurationMs = 0
+	} else {
+		if durMs > 0 {
+			existing.DurationMs = durMs
+		}
+		if !completedAt.IsZero() {
+			existing.CompletedAt = completedAt
+		}
 	}
 	if !createdAt.IsZero() {
 		existing.CreatedAt = createdAt
-	}
-	if !completedAt.IsZero() {
-		existing.CompletedAt = completedAt
 	}
 	if len(meta.Attachments) > 0 {
 		mapped := mapWireAttachments(meta.Attachments, false)

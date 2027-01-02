@@ -3244,3 +3244,189 @@ func TestHotSwapAndReconnectPreserveCompactingStartTimestamp(t *testing.T) {
 			finishedSess.Compacting.Peek(), finishedSess.CompactingStartedAt.Peek())
 	}
 }
+
+func TestHandoffDaemonFastDetachPreservesRunningToolsWithoutFalseInterrupt(t *testing.T) {
+	loadGhosttyForTest(t)
+	t.Setenv(EnvAppRoot, "")
+	t.Setenv(EnvActiveVersion, "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	oldHash := strings.Repeat("1", 64)
+	newHash := strings.Repeat("2", 64)
+	var (
+		phase          atomic.Int32
+		srvConnMu      sync.Mutex
+		activeSrvConn  net.Conn
+		v2LiveReplayed atomic.Bool
+	)
+	phase.Store(1)
+	v2SubEntered := make(chan struct{}, 1)
+	releaseV2Sub := make(chan struct{})
+
+	newSrv := func(ver int32) *ipc.Server {
+		hash := oldHash
+		if ver >= 2 {
+			hash = newHash
+		}
+		s := ipc.NewServer(ipc.ServerConfig{
+			ServerName: "neowarpd-fast-detach",
+			BinaryHash: hash,
+			Features:   []string{"side-by-side-handoff"},
+		})
+		s.Register(rpcv1.MethodDesktopRegister, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodEventSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return map[string]any{"ok": true}, nil
+		})
+		s.Register(rpcv1.MethodDaemonStatus, func(_ context.Context, _ json.RawMessage) (any, error) {
+			return rpcv1.DaemonStatusResult{BinaryHash: hash, ActiveChatTurns: 1}, nil
+		})
+		s.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+			if ver >= 2 {
+				select {
+				case v2SubEntered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseV2Sub:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				v2LiveReplayed.Store(true)
+			}
+			return map[string]any{
+				"ok": true,
+				"live_snapshot": journal.WireEvent{
+					Type:        journal.WireEventSnapshot,
+					TurnRunning: true,
+					Items: []journal.WireItem{{
+						ItemID:         "call-wf-fast",
+						Kind:           journal.ItemKindToolCall,
+						Role:           "tool",
+						TurnItemID:     "turn-fast-1",
+						LifecycleState: "running",
+						ToolName:       "run_workflow",
+						RawInput:       json.RawMessage(`{"Description":"Delphi Idea-Spark"}`),
+					}},
+				},
+			}, nil
+		})
+		s.Register(rpcv1.MethodDaemonDrain, func(_ context.Context, _ json.RawMessage) (any, error) {
+			phase.Store(2)
+			go func() {
+				time.Sleep(10 * time.Millisecond)
+				srvConnMu.Lock()
+				if activeSrvConn != nil {
+					_ = activeSrvConn.Close()
+				}
+				srvConnMu.Unlock()
+			}()
+			return rpcv1.DaemonDrainResult{DrainedCleanly: true, WriterLockReleased: true}, nil
+		})
+		return s
+	}
+
+	sh, err := NewShell(ShellConfig{
+		AppVersion:  "1.0.0",
+		DataDir:     t.TempDir(),
+		ConnFactory: pipeConnFactory,
+		DaemonSpawner: func(_ context.Context, _ string, _ ipc.Endpoint) (io.Closer, error) {
+			return newFakeDaemonProc(nil), nil
+		},
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			cSide, sSide := net.Pipe()
+			srvConnMu.Lock()
+			activeSrvConn = sSide
+			srvConnMu.Unlock()
+			srvInst := newSrv(phase.Load())
+			go func() { _ = srvInst.ServeConn(ctx, sSide) }()
+			return ipc.NewClient(cSide, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewShell: %v", err)
+	}
+	defer func() { _ = sh.Close() }()
+
+	ade := sh.ADE()
+	ade.ActivateProjects()
+	sess := ade.OpenChatSession("sess-fast-detach", "FastDetach")
+	runRow := chatui.NewMessageRow("call-wf-fast", "turn-fast-1", chatui.RoleTool, "", true)
+	runRow.SetTools([]chatui.ToolBlock{{
+		ID:      "call-wf-fast",
+		Name:    "run_workflow",
+		Summary: "Delphi Idea-Spark",
+		Status:  chatui.ToolStatusRunning,
+	}})
+	sess.AppendRow(runRow)
+	sess.Busy.Set(true)
+
+	ep := ipc.Endpoint{Kind: ipc.TransportNamedPipe, Address: `\\.\pipe\neowarp-fast-detach-handoff`}
+	if _, err := ade.ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+
+	hc := sh.HotUpdate()
+	hc.mu.Lock()
+	hc.stagedDaemonHash = func() (string, error) { return newHash, nil }
+	hc.mu.Unlock()
+
+	if !hc.handoffAndUpgradeDaemon() {
+		t.Fatal("expected handoffAndUpgradeDaemon to succeed on fast-detach DrainedCleanly path")
+	}
+	select {
+	case <-v2SubEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected v2 daemon resubscribe after fast-detach handoff")
+	}
+	sh.flushPendingChatUI(sess)
+	if !sess.Busy.Peek() || !runRow.Streaming.Peek() || !runRow.CompletedAt.IsZero() ||
+		runRow.Tools.Peek()[0].Status != chatui.ToolStatusRunning {
+		t.Fatalf("fast-detach handoff falsely interrupted running tool before v2 snapshot: busy=%v stream=%v completed=%v tools=%+v",
+			sess.Busy.Peek(), runRow.Streaming.Peek(), runRow.CompletedAt, runRow.Tools.Peek())
+	}
+	close(releaseV2Sub)
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) && !v2LiveReplayed.Load() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !v2LiveReplayed.Load() {
+		t.Fatal("expected v2 daemon resubscribe snapshot after fast-detach handoff")
+	}
+	sh.flushPendingChatUI(sess)
+	if !sess.Busy.Peek() {
+		t.Fatal("session Busy must stay true across fast-detach daemon handoff")
+	}
+	gotTools := runRow.Tools.Peek()
+	if len(gotTools) != 1 || gotTools[0].Status != chatui.ToolStatusRunning {
+		t.Fatalf("running workflow tool must not flip to interrupted during fast-detach handoff: %+v", gotTools)
+	}
+	if !runRow.Streaming.Peek() || !runRow.CompletedAt.IsZero() {
+		t.Fatalf("running workflow row must stay streaming with zero CompletedAt: stream=%v completedAt=%v",
+			runRow.Streaming.Peek(), runRow.CompletedAt)
+	}
+
+	endFail := ade.BeginDaemonHandoff()
+	srvConnMu.Lock()
+	if activeSrvConn != nil {
+		_ = activeSrvConn.Close()
+	}
+	srvConnMu.Unlock()
+	discDL := time.Now().Add(2 * time.Second)
+	for time.Now().Before(discDL) && ade.DaemonConnected() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sh.flushPendingChatUI(sess)
+	if !sess.Busy.Peek() || runRow.Tools.Peek()[0].Status != chatui.ToolStatusRunning {
+		t.Fatal("disconnect while handoff is active must defer settlement until handoff ends")
+	}
+	endFail(false)
+	sh.flushPendingChatUI(sess)
+	if sess.Busy.Peek() || runRow.Tools.Peek()[0].Status != chatui.ToolStatusInterrupted {
+		t.Fatalf("failed handoff after disconnect must settle session as interrupted: busy=%v tools=%+v",
+			sess.Busy.Peek(), runRow.Tools.Peek())
+	}
+}

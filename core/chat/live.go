@@ -4862,6 +4862,29 @@ type agentHandoffSegment struct {
 	ProducerParentRef string `json:"producer_parent_ref,omitempty"`
 	Role              string `json:"role"`
 	Text              string `json:"text"`
+	Lifecycle         string `json:"lifecycle,omitempty"`
+	StartedAt         string `json:"started_at,omitempty"`
+}
+
+type agentHandoffTool struct {
+	ItemID            string          `json:"item_id"`
+	ProducerAgentID   string          `json:"producer_agent_id,omitempty"`
+	ProducerParentRef string          `json:"producer_parent_ref,omitempty"`
+	ToolName          string          `json:"tool_name,omitempty"`
+	RawInput          json.RawMessage `json:"raw_input,omitempty"`
+	RawOutput         json.RawMessage `json:"raw_output,omitempty"`
+	FilePath          string          `json:"file_path,omitempty"`
+	DiffPatch         string          `json:"diff_patch,omitempty"`
+	HasDiff           bool            `json:"has_diff,omitempty"`
+	Added             int             `json:"added,omitempty"`
+	Removed           int             `json:"removed,omitempty"`
+	ExitCode          *int            `json:"exit_code,omitempty"`
+	IsError           bool            `json:"is_error,omitempty"`
+	Output            string          `json:"output,omitempty"`
+	OutputReplaced    bool            `json:"output_replaced,omitempty"`
+	Lifecycle         string          `json:"lifecycle,omitempty"`
+	StartedAt         string          `json:"started_at,omitempty"`
+	CompletedAt       string          `json:"completed_at,omitempty"`
 }
 
 type agentHandoffSession struct {
@@ -4869,11 +4892,14 @@ type agentHandoffSession struct {
 	Epoch               string                `json:"epoch"`
 	TurnID              string                `json:"turn_id,omitempty"`
 	UserMessageID       string                `json:"user_message_id,omitempty"`
+	TurnStartedAt       string                `json:"turn_started_at,omitempty"`
 	TurnRunning         bool                  `json:"turn_running,omitempty"`
 	TurnStartedEmitted  bool                  `json:"turn_started_emitted,omitempty"`
 	Compacting          bool                  `json:"compacting,omitempty"`
 	CompactingStartedAt string                `json:"compacting_started_at,omitempty"`
 	ActiveSegments      []agentHandoffSegment `json:"active_segments,omitempty"`
+	ActiveTools         []agentHandoffTool    `json:"active_tools,omitempty"`
+	ActiveOrder         []string              `json:"active_order,omitempty"`
 	ProviderKind        string                `json:"provider_kind"`
 	WSLDistro           string                `json:"wsl_distro,omitempty"`
 	Permission          string                `json:"permission,omitempty"`
@@ -5122,32 +5148,17 @@ func (s *Service) DetachHostedSessionsForHotSwap(ctx context.Context) (int, erro
 			rec.Epoch = it.turn.epoch
 			rec.TurnID = it.turn.turnID
 			rec.UserMessageID = it.turn.userMessageID
+			if !it.turn.startedAt.IsZero() {
+				rec.TurnStartedAt = chatjournal.FormatTime(it.turn.startedAt)
+			}
 			rec.TurnRunning = it.turn.active && !it.turn.finished
 			rec.TurnStartedEmitted = it.turn.turnStartedEmitted
 			rec.Compacting = it.turn.compacting
 			if it.turn.compacting && !it.turn.compactingStartedAt.IsZero() {
 				rec.CompactingStartedAt = chatjournal.FormatTime(it.turn.compactingStartedAt)
 			}
-			if rec.TurnRunning && len(it.turn.activeText) > 0 {
-				keys := make([]string, 0, len(it.turn.activeText))
-				for k := range it.turn.activeText {
-					keys = append(keys, k)
-				}
-				slices.Sort(keys)
-				for _, k := range keys {
-					seg := it.turn.activeText[k]
-					if seg == nil || seg.persisted {
-						continue
-					}
-					rec.ActiveSegments = append(rec.ActiveSegments, agentHandoffSegment{
-						ItemID:            seg.itemID,
-						ProviderItemID:    seg.providerItemID,
-						ProducerAgentID:   seg.producerAgentID,
-						ProducerParentRef: seg.producerParentRef,
-						Role:              seg.role,
-						Text:              seg.buf.String(),
-					})
-				}
+			if rec.TurnRunning {
+				snapshotActiveTurnItemsForHandoff(it.turn, &rec)
 			}
 			it.turn.mu.Unlock()
 		}
@@ -5379,6 +5390,10 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 		if turnID == "" {
 			turnID = newChatID("turn")
 		}
+		turnStartedAt := chatjournal.ParseTime(rec.TurnStartedAt)
+		if turnStartedAt.IsZero() {
+			turnStartedAt = time.Now().UTC()
+		}
 		compactingStartedAt := chatjournal.ParseTime(rec.CompactingStartedAt)
 		if rec.Compacting && compactingStartedAt.IsZero() {
 			compactingStartedAt = time.Now().UTC()
@@ -5388,36 +5403,15 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 			epoch:               epoch,
 			turnID:              turnID,
 			userMessageID:       strings.TrimSpace(rec.UserMessageID),
-			startedAt:           time.Now().UTC(),
+			startedAt:           turnStartedAt,
 			turnStartedEmitted:  rec.TurnStartedEmitted,
 			active:              rec.TurnRunning,
 			compacting:          rec.Compacting,
 			compactingStartedAt: compactingStartedAt,
 			activeText:          make(map[string]*liveTextSegment, len(rec.ActiveSegments)),
-			tools:               make(map[string]*liveToolState),
+			tools:               make(map[string]*liveToolState, len(rec.ActiveTools)),
 		}
-		for _, seg := range rec.ActiveSegments {
-			ls := &liveTextSegment{
-				itemID:            seg.ItemID,
-				providerItemID:    seg.ProviderItemID,
-				producerAgentID:   seg.ProducerAgentID,
-				producerParentRef: seg.ProducerParentRef,
-				role:              seg.Role,
-				startedAt:         turn.startedAt,
-				lifecycle:         "running",
-			}
-			ls.buf.WriteString(seg.Text)
-			turn.activeText[strings.TrimSpace(seg.ProducerAgentID)] = ls
-			kind := liveItemAssistant
-			if seg.Role == "reasoning" {
-				kind = liveItemReasoning
-			}
-			turn.order = append(turn.order, liveTurnOrderEntry{
-				kind:    kind,
-				itemID:  seg.ItemID,
-				segment: ls,
-			})
-		}
+		s.restoreActiveTurnItemsFromHandoff(sid, epoch, turn, rec)
 	}
 	if _, ok := s.getOrCreateSessionLiveCtx(sid); !ok {
 		return nil
@@ -5453,6 +5447,15 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 			delete(s.liveTurns, sid)
 		}
 		s.liveMu.Unlock()
+		if turn != nil {
+			var ids []string
+			for _, ent := range turn.order {
+				if ent.itemID != "" {
+					ids = append(ids, ent.itemID)
+				}
+			}
+			s.forgetStreamItems(sid, ids...)
+		}
 		return err
 	}
 
@@ -5482,6 +5485,247 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 		s.maybeRolloverStaleHostedSession(sid)
 	}
 	return nil
+}
+
+func snapshotActiveTurnItemsForHandoff(turn *liveTurnState, rec *agentHandoffSession) {
+	seenSeg := make(map[string]struct{}, len(turn.activeText))
+	seenTool := make(map[string]struct{}, len(turn.tools))
+	appendSeg := func(seg *liveTextSegment) {
+		if seg == nil || seg.persisted || seg.itemID == "" {
+			return
+		}
+		if _, dup := seenSeg[seg.itemID]; dup {
+			return
+		}
+		seenSeg[seg.itemID] = struct{}{}
+		rec.ActiveOrder = append(rec.ActiveOrder, seg.itemID)
+		rec.ActiveSegments = append(rec.ActiveSegments, agentHandoffSegment{
+			ItemID:            seg.itemID,
+			ProviderItemID:    seg.providerItemID,
+			ProducerAgentID:   seg.producerAgentID,
+			ProducerParentRef: seg.producerParentRef,
+			Role:              seg.role,
+			Text:              seg.buf.String(),
+			Lifecycle:         seg.lifecycle,
+			StartedAt:         chatjournal.FormatTime(seg.startedAt),
+		})
+	}
+	appendTool := func(ts *liveToolState) {
+		if ts == nil || ts.persisted || ts.itemID == "" {
+			return
+		}
+		if _, dup := seenTool[ts.itemID]; dup {
+			return
+		}
+		seenTool[ts.itemID] = struct{}{}
+		var exitCode *int
+		if ts.exitCode != nil {
+			c := *ts.exitCode
+			exitCode = &c
+		}
+		rec.ActiveOrder = append(rec.ActiveOrder, ts.itemID)
+		rec.ActiveTools = append(rec.ActiveTools, agentHandoffTool{
+			ItemID:            ts.itemID,
+			ProducerAgentID:   ts.producerAgentID,
+			ProducerParentRef: ts.producerParentRef,
+			ToolName:          ts.toolName,
+			RawInput:          bytes.Clone(ts.rawInput),
+			RawOutput:         bytes.Clone(ts.rawOutput),
+			FilePath:          ts.filePath,
+			DiffPatch:         ts.diffPatch,
+			HasDiff:           ts.hasDiff,
+			Added:             ts.added,
+			Removed:           ts.removed,
+			ExitCode:          exitCode,
+			IsError:           ts.isError,
+			Output:            ts.output.String(),
+			OutputReplaced:    ts.outputReplaced,
+			Lifecycle:         ts.lifecycle,
+			StartedAt:         chatjournal.FormatTime(ts.startedAt),
+			CompletedAt:       chatjournal.FormatTime(ts.completedAt),
+		})
+	}
+	for _, ent := range turn.order {
+		if ent.segment != nil {
+			appendSeg(ent.segment)
+		} else if ent.tool != nil {
+			appendTool(ent.tool)
+		}
+	}
+	if len(turn.activeText) > 0 {
+		keys := make([]string, 0, len(turn.activeText))
+		for k := range turn.activeText {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			appendSeg(turn.activeText[k])
+		}
+	}
+	if len(turn.tools) > 0 {
+		keys := make([]string, 0, len(turn.tools))
+		for k := range turn.tools {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			appendTool(turn.tools[k])
+		}
+	}
+}
+
+func (s *Service) restoreActiveTurnItemsFromHandoff(
+	sid, epoch string,
+	turn *liveTurnState,
+	rec agentHandoffSession,
+) {
+	segByID := make(map[string]*liveTextSegment, len(rec.ActiveSegments))
+	for _, seg := range rec.ActiveSegments {
+		if seg.ItemID == "" {
+			continue
+		}
+		startedAt := chatjournal.ParseTime(seg.StartedAt)
+		if startedAt.IsZero() {
+			startedAt = turn.startedAt
+		}
+		lc := strings.TrimSpace(seg.Lifecycle)
+		if lc == "" {
+			lc = "running"
+		}
+		ls := &liveTextSegment{
+			itemID:            seg.ItemID,
+			providerItemID:    seg.ProviderItemID,
+			producerAgentID:   seg.ProducerAgentID,
+			producerParentRef: seg.ProducerParentRef,
+			role:              seg.Role,
+			startedAt:         startedAt,
+			lifecycle:         lc,
+		}
+		ls.buf.WriteString(seg.Text)
+		turn.activeText[strings.TrimSpace(seg.ProducerAgentID)] = ls
+		segByID[ls.itemID] = ls
+		s.seedRestoredStreamItem(sid, epoch, ls.itemID, streamItemMeta{
+			kind:              chatjournal.ItemKindMessage,
+			role:              ls.role,
+			producerAgentID:   ls.producerAgentID,
+			producerParentRef: ls.producerParentRef,
+			turnItemID:        turn.turnID,
+			lifecycle:         ls.lifecycle,
+			createdAt:         chatjournal.FormatTime(ls.startedAt),
+		}, seg.Text)
+	}
+	toolByID := make(map[string]*liveToolState, len(rec.ActiveTools))
+	for _, ht := range rec.ActiveTools {
+		if ht.ItemID == "" {
+			continue
+		}
+		startedAt := chatjournal.ParseTime(ht.StartedAt)
+		if startedAt.IsZero() {
+			startedAt = turn.startedAt
+		}
+		completedAt := chatjournal.ParseTime(ht.CompletedAt)
+		lc := strings.TrimSpace(ht.Lifecycle)
+		if lc == "" {
+			lc = "running"
+		}
+		var exitCode *int
+		if ht.ExitCode != nil {
+			c := *ht.ExitCode
+			exitCode = &c
+		}
+		ts := &liveToolState{
+			itemID:            ht.ItemID,
+			producerAgentID:   ht.ProducerAgentID,
+			producerParentRef: ht.ProducerParentRef,
+			toolName:          ht.ToolName,
+			rawInput:          bytes.Clone(ht.RawInput),
+			rawOutput:         bytes.Clone(ht.RawOutput),
+			filePath:          ht.FilePath,
+			diffPatch:         ht.DiffPatch,
+			hasDiff:           ht.HasDiff,
+			added:             ht.Added,
+			removed:           ht.Removed,
+			exitCode:          exitCode,
+			isError:           ht.IsError,
+			outputReplaced:    ht.OutputReplaced,
+			lifecycle:         lc,
+			startedAt:         startedAt,
+			completedAt:       completedAt,
+		}
+		if ht.Output != "" {
+			ts.output.WriteString(ht.Output)
+		}
+		turn.tools[ts.itemID] = ts
+		toolByID[ts.itemID] = ts
+		streamPayload := encodeToolPayloadForWire(toolPayloadInput{
+			toolName:   ts.toolName,
+			rawInput:   ts.rawInput,
+			filePath:   ts.filePath,
+			diffPatch:  ts.diffPatch,
+			added:      ts.added,
+			removed:    ts.removed,
+			exitCode:   ts.exitCode,
+			isError:    ts.isError,
+			lifecycle:  ts.lifecycle,
+			durationMs: durationMillis(ts.startedAt, ts.completedAt),
+		}).payloadJSON
+		s.seedRestoredStreamItem(sid, epoch, ts.itemID, streamItemMeta{
+			kind:              chatjournal.ItemKindToolCall,
+			role:              "tool",
+			producerAgentID:   ts.producerAgentID,
+			producerParentRef: ts.producerParentRef,
+			turnItemID:        turn.turnID,
+			toolName:          ts.toolName,
+			rawInput:          ts.rawInput,
+			filePath:          ts.filePath,
+			diffPatch:         ts.diffPatch,
+			added:             ts.added,
+			removed:           ts.removed,
+			exitCode:          ts.exitCode,
+			isError:           ts.isError,
+			lifecycle:         ts.lifecycle,
+			payloadJSON:       streamPayload,
+			createdAt:         chatjournal.FormatTime(ts.startedAt),
+		}, ht.Output)
+	}
+	ordered := make(map[string]struct{}, len(segByID)+len(toolByID))
+	addSegOrder := func(ls *liveTextSegment) {
+		if ls == nil {
+			return
+		}
+		if _, dup := ordered[ls.itemID]; dup {
+			return
+		}
+		ordered[ls.itemID] = struct{}{}
+		kind := liveItemAssistant
+		if ls.role == "reasoning" {
+			kind = liveItemReasoning
+		}
+		turn.order = append(turn.order, liveTurnOrderEntry{kind: kind, itemID: ls.itemID, segment: ls})
+	}
+	addToolOrder := func(ts *liveToolState) {
+		if ts == nil {
+			return
+		}
+		if _, dup := ordered[ts.itemID]; dup {
+			return
+		}
+		ordered[ts.itemID] = struct{}{}
+		turn.order = append(turn.order, liveTurnOrderEntry{kind: liveItemTool, itemID: ts.itemID, tool: ts})
+	}
+	for _, id := range rec.ActiveOrder {
+		if ls, ok := segByID[id]; ok {
+			addSegOrder(ls)
+		} else if ts, ok := toolByID[id]; ok {
+			addToolOrder(ts)
+		}
+	}
+	for _, seg := range rec.ActiveSegments {
+		addSegOrder(segByID[seg.ItemID])
+	}
+	for _, ht := range rec.ActiveTools {
+		addToolOrder(toolByID[ht.ItemID])
+	}
 }
 
 func liveSessionEndpointConfig(providerKind, accountHome string) (string, map[string]string) {

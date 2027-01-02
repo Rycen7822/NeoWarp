@@ -173,6 +173,15 @@ func (c *DeltaCoalescer) Append(key, delta string) bool {
 
 // Replace resets buffered text for key to text (used when a tool updates output in place).
 func (c *DeltaCoalescer) Replace(key, text string) bool {
+	return c.setText(key, text, true)
+}
+
+// Seed primes buffered text for key without scheduling an emit (used when restoring in-flight items after handoff).
+func (c *DeltaCoalescer) Seed(key, text string) bool {
+	return c.setText(key, text, false)
+}
+
+func (c *DeltaCoalescer) setText(key, text string, emit bool) bool {
 	c.mu.Lock()
 	if c.disposed {
 		c.mu.Unlock()
@@ -207,16 +216,22 @@ func (c *DeltaCoalescer) Replace(key, text string) bool {
 	}
 	appendWithinUTF8Limit(&st.buf, text, limit, &st.truncated)
 	c.totalBytes += st.buf.Len()
-	step := len(text)
-	if step < 1 {
-		step = 1
+	if emit {
+		step := len(text)
+		if step < 1 {
+			step = 1
+		}
+		if st.emittedBytes > st.observedBytes {
+			st.observedBytes = st.emittedBytes
+		}
+		st.observedBytes += step
+		st.dirty = true
+		c.scheduleLocked(false)
+	} else {
+		st.observedBytes = len(text)
+		st.emittedBytes = len(text)
+		st.dirty = false
 	}
-	if st.emittedBytes > st.observedBytes {
-		st.observedBytes = st.emittedBytes
-	}
-	st.observedBytes += step
-	st.dirty = true
-	c.scheduleLocked(false)
 	c.mu.Unlock()
 	return true
 }

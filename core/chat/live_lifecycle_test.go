@@ -6752,3 +6752,258 @@ func TestLiveSubagentStatusPreservesAliasAndNameOnCompletion(t *testing.T) {
 		t.Fatalf("unexpected persisted sub-status payload: %+v", parsed)
 	}
 }
+
+func TestHostedSessionHandoffPreservesInFlightToolsOrderAndTiming(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dataDir := t.TempDir()
+	db := openChatTestDB(t)
+	ep, err := ipc.NamedEndpoint(dataDir, "agent-tool-handoff")
+	if err != nil {
+		t.Fatalf("NamedEndpoint: %v", err)
+	}
+	ln, err := ipc.Listen(ep)
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	var (
+		mu      sync.Mutex
+		onEvent func(adapters.SessionEvent)
+	)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	rawWorkflowIn := json.RawMessage(`{"Description":"Delphi Idea-Spark","ScriptPath":"wf.py"}`)
+
+	srv := agenthost.NewServer(agenthost.ServerConfig{
+		Version:      "1.0.0",
+		BinaryHash:   strings.Repeat("a", 64),
+		Endpoint:     ep,
+		GraceTimeout: 15 * time.Second,
+		IdleTimeout:  15 * time.Second,
+		AdapterFactory: func(_ string) (adapters.Adapter, error) {
+			return &hostedRolloverAdapter{
+				openFn: func(_ context.Context, cfg adapters.SessionConfig) (adapters.LiveSession, error) {
+					mu.Lock()
+					onEvent = cfg.OnEvent
+					mu.Unlock()
+					return &hostedRolloverSession{
+						id:  "prov-tool-handoff",
+						cfg: cfg,
+						sendFn: func(_ context.Context, _ adapters.PromptRequest) error {
+							cfg.OnEvent(adapters.SessionEvent{Kind: adapters.EventTurnStarted, TurnID: "t-wf-1"})
+							cfg.OnEvent(adapters.SessionEvent{
+								Kind:     adapters.EventToolStart,
+								TurnID:   "t-wf-1",
+								ItemID:   "call-wf-1",
+								ToolName: "run_workflow",
+								RawInput: rawWorkflowIn,
+							})
+							cfg.OnEvent(adapters.SessionEvent{
+								Kind:   adapters.EventToolUpdate,
+								TurnID: "t-wf-1",
+								ItemID: "call-wf-1",
+								Delta:  "step 1\n",
+							})
+							cfg.OnEvent(adapters.SessionEvent{
+								Kind:   adapters.EventTextDelta,
+								TurnID: "t-wf-1",
+								Delta:  "progress note",
+							})
+							select {
+							case started <- struct{}{}:
+							default:
+							}
+							<-release
+							return nil
+						},
+					}, nil
+				},
+			}, nil
+		},
+	})
+	defer srv.Close()
+	go func() { _ = srv.IPCServer().Serve(ctx, ln) }()
+
+	mgr1 := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &ep})
+	svc1, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(dataDir, "att"),
+		EnableLiveAdapters: true,
+		AgentHost:          mgr1,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService v1: %v", err)
+	}
+
+	wsDir := filepath.Join(dataDir, "ws-wf")
+	_ = os.MkdirAll(wsDir, 0o755)
+	if _, err := svc1.CreateSession(ctx, CreateSessionRequest{ID: "s-wf", WorkspaceDir: wsDir, ProviderKind: "agy"}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := svc1.Send(ctx, SendRequest{SessionID: "s-wf", MessageID: "m-wf-1", Text: "run wf"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for workflow turn start")
+	}
+
+	dl := time.Now().Add(3 * time.Second)
+	var preTurnStart, preToolStart time.Time
+	for time.Now().Before(dl) {
+		if turn := svc1.currentLiveTurn("s-wf"); turn != nil {
+			turn.mu.Lock()
+			ts := turn.tools["call-wf-1"]
+			seg := turn.activeText[""]
+			if ts != nil && seg != nil && seg.buf.String() == "progress note" {
+				preTurnStart = turn.startedAt
+				preToolStart = ts.startedAt
+				turn.mu.Unlock()
+				break
+			}
+			turn.mu.Unlock()
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if preTurnStart.IsZero() || preToolStart.IsZero() {
+		t.Fatal("in-flight tool and text segment were not live before hot-swap detach")
+	}
+	time.Sleep(25 * time.Millisecond)
+
+	detached, err := svc1.DetachHostedSessionsForHotSwap(ctx)
+	if err != nil || detached != 1 {
+		t.Fatalf("DetachHostedSessionsForHotSwap = (%d, %v), want (1, nil)", detached, err)
+	}
+	svc1.Close()
+	mgr1.Close()
+
+	mgr2 := agenthost.NewManager(agenthost.ManagerConfig{DataDir: dataDir, DefaultEndpoint: &ep})
+	defer mgr2.Close()
+	svc2, err := NewService(ServiceOptions{
+		DB:                 db,
+		AttachmentsDir:     filepath.Join(dataDir, "att"),
+		EnableLiveAdapters: true,
+		AgentHost:          mgr2,
+		HandoffDataDir:     dataDir,
+	})
+	if err != nil {
+		t.Fatalf("NewService v2: %v", err)
+	}
+	defer svc2.Close()
+
+	wireCh := make(chan chatjournal.WireEvent, 32)
+	unsub, snap := svc2.SubscribeWireWithSnapshot("s-wf", "sub-v2", func(ev chatjournal.WireEvent) {
+		select {
+		case wireCh <- ev:
+		default:
+		}
+	})
+	defer unsub()
+	if snap == nil || !snap.TurnRunning {
+		t.Fatalf("expected running LiveSnapshot after handoff, got %+v", snap)
+	}
+	if len(snap.Items) != 2 {
+		t.Fatalf("expected 2 live items [tool, assistant], got %d: %+v", len(snap.Items), snap.Items)
+	}
+	toolItem := snap.Items[0]
+	asstItem := snap.Items[1]
+	if toolItem.Kind != chatjournal.ItemKindToolCall || toolItem.ItemID != "call-wf-1" ||
+		toolItem.ToolName != "run_workflow" || toolItem.LifecycleState != "running" ||
+		toolItem.OutputHead != "step 1\n" || !strings.Contains(string(toolItem.RawInput), "Delphi Idea-Spark") {
+		t.Fatalf("restored tool snapshot mismatch: %+v", toolItem)
+	}
+	if gotToolStart := chatjournal.ParseTime(toolItem.CreatedAt); !gotToolStart.Equal(preToolStart) {
+		t.Fatalf("restored tool CreatedAt = %v, want %v", gotToolStart, preToolStart)
+	}
+	if asstItem.Kind != chatjournal.ItemKindMessage || asstItem.Role != "assistant" || asstItem.Text != "progress note" {
+		t.Fatalf("restored assistant snapshot mismatch: %+v", asstItem)
+	}
+
+	dec := chatjournal.NewTextAppendDecoder(chatjournal.TextAppendCaps{
+		TextAppend:       true,
+		ToolOutputAppend: true,
+	})
+	mu.Lock()
+	emit := onEvent
+	mu.Unlock()
+	emit(adapters.SessionEvent{
+		Kind:   adapters.EventToolUpdate,
+		TurnID: "t-wf-1",
+		ItemID: "call-wf-1",
+		Delta:  "step 2\n",
+	})
+	updateDL := time.After(3 * time.Second)
+	gotToolDelta := false
+	for !gotToolDelta {
+		select {
+		case ev := <-wireCh:
+			decoded, derr := dec.Decode(ev)
+			if derr != nil {
+				t.Fatalf("Decode wire event: %v", derr)
+			}
+			for _, it := range decoded.Items {
+				if it.ItemID == "call-wf-1" && it.OutputHead == "step 1\nstep 2\n" {
+					if it.ToolName != "run_workflow" {
+						t.Fatalf("post-handoff tool delta lost ToolName: %+v", it)
+					}
+					gotToolDelta = true
+				}
+			}
+		case <-updateDL:
+			t.Fatal("timed out waiting for post-handoff incremental tool update")
+		}
+	}
+
+	emit(adapters.SessionEvent{
+		Kind:   adapters.EventToolEnd,
+		TurnID: "t-wf-1",
+		ItemID: "call-wf-1",
+	})
+	emit(adapters.SessionEvent{Kind: adapters.EventTurnCompleted, TurnID: "t-wf-1"})
+	close(release)
+
+	histDL := time.Now().Add(4 * time.Second)
+	var toolRow, turnRow *chatjournal.Item
+	for time.Now().Before(histDL) {
+		page, perr := svc2.HistoryPage(ctx, HistoryPageRequest{SessionID: "s-wf", Limit: 50})
+		if perr == nil {
+			for i := range page.Items {
+				it := &page.Items[i]
+				if it.ItemID == "call-wf-1" && it.LifecycleState == "completed" {
+					toolRow = it
+				}
+				if it.Kind == chatjournal.ItemKindTurn && it.LifecycleState == "completed" {
+					turnRow = it
+				}
+			}
+			if toolRow != nil && turnRow != nil {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if toolRow == nil || turnRow == nil {
+		t.Fatalf("persisted tool/turn not completed after handoff: tool=%v turn=%v", toolRow != nil, turnRow != nil)
+	}
+	if !strings.Contains(toolRow.PayloadJSON, "Delphi Idea-Spark") || !strings.Contains(toolRow.PayloadJSON, `step 1\nstep 2\n`) {
+		t.Fatalf("persisted tool lost pre-handoff input or output: %s", toolRow.PayloadJSON)
+	}
+	var turnPayload struct {
+		StartedAt  string `json:"startedAt"`
+		DurationMs int64  `json:"durationMs"`
+	}
+	if err := json.Unmarshal([]byte(turnRow.PayloadJSON), &turnPayload); err != nil {
+		t.Fatalf("unmarshal turn payload: %v", err)
+	}
+	if gotStart := chatjournal.ParseTime(turnPayload.StartedAt); !gotStart.Equal(preTurnStart) {
+		t.Fatalf("persisted turn startedAt = %v, want pre-handoff %v", gotStart, preTurnStart)
+	}
+	if turnPayload.DurationMs < 20 {
+		t.Fatalf("persisted turn durationMs = %d, want >= 20", turnPayload.DurationMs)
+	}
+}

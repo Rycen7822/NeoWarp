@@ -487,6 +487,37 @@ func (s *Service) setStreamToolMeta(sessionID, epoch, itemID string, next stream
 	stream.mu.Unlock()
 }
 
+func (s *Service) seedRestoredStreamItem(sessionID, epoch, itemID string, meta streamItemMeta, text string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(itemID) == "" {
+		return
+	}
+	st := s.getOrCreateStream(sessionID, epoch)
+	st.mu.Lock()
+	if epoch != "" {
+		st.epoch = epoch
+	}
+	meta.rawInput = bytes.Clone(meta.rawInput)
+	if meta.exitCode != nil {
+		code := *meta.exitCode
+		meta.exitCode = &code
+	}
+	meta.protected = true
+	st.metaSeq++
+	meta.metaSeq = st.metaSeq
+	st.meta[itemID] = meta
+	if text != "" {
+		st.lastEmittedText[itemID] = text
+		st.lastEmittedSeq[itemID] = meta.metaSeq
+	}
+	st.mu.Unlock()
+	st.protectedMu.Lock()
+	st.protected[itemID] = struct{}{}
+	st.protectedMu.Unlock()
+	if text != "" {
+		st.coalescer.Seed(itemID, text)
+	}
+}
+
 func (s *Service) updateStreamTurnID(sessionID, turnItemID string, itemIDs ...string) {
 	if s == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnItemID) == "" || len(itemIDs) == 0 {
 		return

@@ -2000,6 +2000,10 @@ func (hc *HotUpdateController) handoffAndUpgradeDaemon() bool {
 		return false
 	}
 
+	endHandoff := ade.BeginDaemonHandoff()
+	handoffOK := false
+	defer func() { endHandoff(handoffOK) }()
+
 	ctx, cancel := context.WithTimeout(hc.sh.lifecycleCtx(), 6*time.Second)
 	defer cancel()
 
@@ -2022,6 +2026,7 @@ func (hc *HotUpdateController) handoffAndUpgradeDaemon() bool {
 		reconnCtx, reconnCancel := context.WithTimeout(hc.sh.lifecycleCtx(), 8*time.Second)
 		defer reconnCancel()
 		if _, rerr := ade.ReconnectDaemon(reconnCtx); rerr == nil {
+			handoffOK = true
 			hc.clearDaemonUpgradePending()
 			return true
 		}
@@ -2062,6 +2067,7 @@ func (hc *HotUpdateController) handoffAndUpgradeDaemon() bool {
 	reconnCtx, reconnCancel := context.WithTimeout(hc.sh.lifecycleCtx(), 8*time.Second)
 	defer reconnCancel()
 	if _, rerr := ade.ReconnectDaemon(reconnCtx); rerr == nil {
+		handoffOK = true
 		hc.clearDaemonUpgradePending()
 		return true
 	}

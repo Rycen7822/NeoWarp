@@ -824,13 +824,37 @@ func TestADEUnifiedMapperTurnSettlementDisconnectAndHydration(t *testing.T) {
 	}
 
 	runRow := chatui.NewMessageRow("run-disc", "t2", chatui.RoleTool, "", true)
-	runRow.SetTools([]chatui.ToolBlock{{ID: "run-disc", Name: "bash", Status: chatui.ToolStatusRunning}})
+	runRow.CreatedAt = time.Now().Add(-30 * time.Second)
+	runRow.SetTools([]chatui.ToolBlock{{ID: "run-disc", Name: "run_workflow", Status: chatui.ToolStatusRunning}})
 	sess.AppendRow(runRow)
 	sess.Busy.Set(true)
 	ade.settleAllChatSessionsOnDisconnect()
 	if sess.Busy.Peek() || runRow.Streaming.Peek() || runRow.Tools.Peek()[0].Status != chatui.ToolStatusInterrupted {
 		t.Fatalf("disconnect must settle streaming row & running tool: busy=%v stream=%v tools=%+v",
 			sess.Busy.Peek(), runRow.Streaming.Peek(), runRow.Tools.Peek())
+	}
+	if runRow.CompletedAt.IsZero() || runRow.DurationMs <= 0 {
+		t.Fatalf("expected disconnect settle to stamp CompletedAt/DurationMs, got %v / %d", runRow.CompletedAt, runRow.DurationMs)
+	}
+	ade.applyWireEventToChatSession(sess, journal.WireEvent{
+		Type:        journal.WireEventSnapshot,
+		TurnRunning: true,
+		Items: []journal.WireItem{{
+			ItemID:         "run-disc",
+			Kind:           journal.ItemKindToolCall,
+			Role:           "tool",
+			TurnItemID:     "t2",
+			LifecycleState: "running",
+			ToolName:       "run_workflow",
+		}},
+	})
+	if !sess.Busy.Peek() || !runRow.Streaming.Peek() || runRow.Tools.Peek()[0].Status != chatui.ToolStatusRunning {
+		t.Fatalf("running snapshot must recover interrupted tool row: busy=%v stream=%v tools=%+v",
+			sess.Busy.Peek(), runRow.Streaming.Peek(), runRow.Tools.Peek())
+	}
+	if !runRow.CompletedAt.IsZero() || runRow.DurationMs != 0 || runRow.Tools.Peek()[0].DurationMs != 0 {
+		t.Fatalf("running snapshot must clear stale CompletedAt/DurationMs: completedAt=%v rowDur=%d toolDur=%d",
+			runRow.CompletedAt, runRow.DurationMs, runRow.Tools.Peek()[0].DurationMs)
 	}
 }
 
