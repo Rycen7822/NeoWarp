@@ -183,6 +183,9 @@ type HotSwapManifest struct {
 	BlankTabs           []swapBlankTabEntry              `json:"blank_tabs,omitempty"`
 	ActiveChatTab       string                           `json:"active_chat_tab,omitempty"`
 	ActiveBlankTab      string                           `json:"active_blank_tab,omitempty"`
+	FactoryTabOpen      bool                             `json:"factory_tab_open,omitempty"`
+	FactoryTabActive    bool                             `json:"factory_tab_active,omitempty"`
+	FactorySelectedID   string                           `json:"factory_selected_id,omitempty"`
 	ActiveTerminalTabID string                           `json:"active_terminal_tab_id,omitempty"`
 	NewTabScope         string                           `json:"new_tab_scope,omitempty"`
 	TabWorkspace        map[string]tabWorkspaceBinding   `json:"tab_workspace,omitempty"`
@@ -2403,6 +2406,11 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 	if sh.activeBlankTab != nil {
 		m.ActiveBlankTab = sh.activeBlankTab.Peek()
 	}
+	m.FactoryTabOpen = sh.FactoryTabOpen()
+	m.FactoryTabActive = sh.FactoryTabActive()
+	if st := sh.existingFactoryState(); st != nil {
+		m.FactorySelectedID = strings.TrimSpace(st.SelectedFactoryID.Peek())
+	}
 	if sh.chatTabs != nil {
 		entries := sh.chatTabs.Peek()
 		m.ChatTabs = make([]swapChatTabEntry, len(entries))
@@ -2795,11 +2803,29 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 	if sh.splitSwapped != nil {
 		sh.splitSwapped.Set(m.SplitSwapped)
 	}
+	legacyFactorySplit := m.InspectorPane == PaneFactory
 	if m.InspectorPane != "" && sh.inspector != nil {
-		sh.inspector.Set(m.InspectorPane)
+		if legacyFactorySplit {
+			sh.inspector.Set(PaneEditor)
+		} else {
+			sh.inspector.Set(m.InspectorPane)
+		}
 	}
 	if m.ViewMode != "" && sh.mode != nil {
-		sh.mode.Set(m.ViewMode)
+		if legacyFactorySplit && m.ViewMode == ModeSplit {
+			sh.mode.Set(ModeTerminal)
+		} else {
+			sh.mode.Set(m.ViewMode)
+		}
+	}
+	if (m.FactoryTabOpen || legacyFactorySplit) && sh.FactoryVisible() {
+		if st := sh.ensureFactoryState(); st != nil && strings.TrimSpace(m.FactorySelectedID) != "" {
+			st.SelectedFactoryID.Set(strings.TrimSpace(m.FactorySelectedID))
+		}
+		if sh.factoryTabOpen != nil {
+			sh.factoryTabOpen.Set(true)
+		}
+		sh.insertTabInOrder(factoryTabID, "")
 	}
 	if m.Window.UIZoom > 0 && sh.uiZoomSig != nil {
 		sh.uiZoomSig.Set(m.Window.UIZoom)
@@ -2968,6 +2994,8 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 
 	if (m.Window.SettingsActive || (m.Settings != nil && m.Settings.Active)) && sh.settingsState != nil {
 		sh.OpenSettings()
+	} else if (m.FactoryTabActive || m.InspectorPane == PaneFactory) && sh.FactoryVisible() {
+		sh.OpenFactoryPane(m.FactorySelectedID)
 	} else if m.ActiveChatTab != "" {
 		sh.ActivateChatTab(m.ActiveChatTab)
 	} else if m.ActiveBlankTab != "" {

@@ -893,9 +893,10 @@ func (sh *Shell) isBotSurfacePaused(sessionID string) ui.Reader[bool] {
 		}
 		winPaused := readSignal(sh.windowPaused, false, track)
 		settingsVis := sh.readSettingsVisible(track)
+		factoryActive := readSignal(sh.factoryTabOpen, false, track) && readSignal(sh.factoryTabActive, false, track)
 		activeBlank := readSignal(sh.activeBlankTab, "", track)
 		activeChat := readSignal(sh.activeChatTab, "", track)
-		return winPaused || settingsVis || activeBlank != "" || activeChat != targetTab
+		return winPaused || settingsVis || factoryActive || activeBlank != "" || activeChat != targetTab
 	}
 	return boolReader{
 		get:  func() bool { return eval(true) },

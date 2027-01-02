@@ -243,6 +243,14 @@ func (b *DesktopBridge) execTabList(ctx context.Context) (any, error) {
 				out.Tabs = append(out.Tabs, desktopTabInfo{TabID: bl.ID, Kind: "blank", Title: bl.Title, CWD: bl.WorkspaceDir, Active: bl.ID == activeID})
 			}
 		}
+		if b.sh.FactoryTabOpen() {
+			out.Tabs = append(out.Tabs, desktopTabInfo{
+				TabID:  factoryTabID,
+				Kind:   "factory",
+				Title:  b.sh.factoryTabTitle(),
+				Active: factoryTabID == activeID,
+			})
+		}
 		return out, nil
 	})
 }
@@ -304,6 +312,11 @@ func (b *DesktopBridge) execTabClose(ctx context.Context, tabID string) (control
 	}
 	return postUIResult(b, ctx, func() (control.UIActionReceipt, error) {
 		switch {
+		case tabID == factoryTabID:
+			if !b.sh.FactoryTabOpen() {
+				return control.UIActionReceipt{}, notFoundErr("factory tab %q not found", tabID)
+			}
+			b.sh.CloseFactoryPane()
 		case strings.HasPrefix(tabID, chatTabPrefix):
 			if !b.sh.CloseChatTab(tabID) {
 				return control.UIActionReceipt{}, notFoundErr("chat tab %q not found", tabID)

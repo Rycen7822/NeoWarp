@@ -259,6 +259,7 @@ func (sh *Shell) OpenTerminalTabForWorkspace(
 		return "", err
 	}
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -1628,7 +1629,7 @@ func sameFilesTarget(curHost wscontract.Host, curRoot string, targetHost wscontr
 }
 
 func (sh *Shell) activeTabWorkspaceBinding() (tabWorkspaceBinding, string, bool) {
-	if sh.SettingsActive() {
+	if sh.SettingsActive() || sh.FactoryTabActive() {
 		return tabWorkspaceBinding{}, "", false
 	}
 	if blankID := sh.ActiveBlankTabID(); blankID != "" {
@@ -1693,7 +1694,7 @@ func (sh *Shell) syncActiveContextFromCurrentTab(byPointer bool) {
 	if sh.wb.projectsState != nil {
 		sh.wb.projectsState.ClearActiveSelection()
 	}
-	if !sh.SettingsActive() && sh.ActiveBlankTabID() == "" && sh.ActiveChatTabID() == "" && sh.workspace != nil {
+	if !sh.SettingsActive() && !sh.FactoryTabActive() && sh.ActiveBlankTabID() == "" && sh.ActiveChatTabID() == "" && sh.workspace != nil {
 		if activeID := sh.workspace.ActiveTabID(); activeID != "" {
 			sh.syncUnboundActiveTerminalFiles(activeID)
 		}

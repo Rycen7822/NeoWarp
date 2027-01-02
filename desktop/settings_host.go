@@ -57,7 +57,7 @@ func (sh *Shell) CloseSettings() {
 	sh.settingsState.Open.Set(false)
 	sh.settingsState.Active.Set(false)
 	hasTermTabs := sh.workspace != nil && len(sh.workspace.Tabs()) > 0
-	if !hasTermTabs && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+	if !hasTermTabs && !sh.FactoryTabActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
 			sh.ActivateChatTab(sh.chatTabs.Peek()[0].ID)
 			return
@@ -66,13 +66,17 @@ func (sh *Shell) CloseSettings() {
 			sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
 			return
 		}
+		if sh.FactoryTabOpen() {
+			sh.ActivateFactoryTab()
+			return
+		}
 		if sh.ensureBlankTabIfEmpty() {
 			return
 		}
 	}
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
-	if hasTermTabs && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+	if hasTermTabs && !sh.FactoryTabActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		sh.postUI(sh.focusActiveTerminal)
 	}
 }

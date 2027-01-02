@@ -117,6 +117,7 @@ func (sh *Shell) SetNewTabScope(scope string) {
 
 func (sh *Shell) activateBlankTabView(tabID string) {
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -213,7 +214,11 @@ func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
 			pick = len(order) - 1
 		}
 		target := order[pick]
-		if strings.HasPrefix(target, blankTabPrefix) {
+		if target == factoryTabID {
+			if sh.ActivateFactoryTab() {
+				return
+			}
+		} else if strings.HasPrefix(target, blankTabPrefix) {
 			if sh.ActivateBlankTab(target) {
 				return
 			}
@@ -245,6 +250,10 @@ func (sh *Shell) activateAdjacentAfterClose(removedIdx int) {
 			sh.ActivateBlankTab(blanks[0].ID)
 			return
 		}
+	}
+	if sh.FactoryTabOpen() {
+		sh.ActivateFactoryTab()
+		return
 	}
 	if sh.SettingsOpen() {
 		sh.settingsState.Active.Set(true)
@@ -453,6 +462,7 @@ func (sh *Shell) openAndActivateTerminalTab(
 	}
 	sh.dismissSplitTerminal()
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -1260,6 +1270,9 @@ func (sh *Shell) collectPresentNonSettingsIDs() []string {
 		for _, b := range sh.blankTabs.Peek() {
 			present = append(present, b.ID)
 		}
+	}
+	if sh.FactoryTabOpen() {
+		present = append(present, factoryTabID)
 	}
 	return present
 }

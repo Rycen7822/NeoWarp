@@ -188,6 +188,8 @@ type Shell struct {
 	botsRev             *ui.Signal[uint64]
 	factoryEnabledSig   *ui.Signal[bool]
 	factoryOnlineSig    *ui.Signal[bool]
+	factoryTabOpen      *ui.Signal[bool]
+	factoryTabActive    *ui.Signal[bool]
 	factoryOnline       atomic.Bool
 	factoryDeactivated  atomic.Bool
 	factoryRefreshDirty atomic.Bool
@@ -570,6 +572,8 @@ func NewShell(cfg ShellConfig) (*Shell, error) {
 		botsRev:                  ui.NewSignal[uint64](0),
 		factoryEnabledSig:        ui.NewSignal(settings.FactoryPlugin.Enabled),
 		factoryOnlineSig:         ui.NewSignal(false),
+		factoryTabOpen:           ui.NewSignal(false),
+		factoryTabActive:         ui.NewSignal(false),
 		toasts:                   kit.NewToastHost(kit.ToastHostConfig{DefaultTTL: kit.DefaultToastTTL}),
 		statusPills:              kit.NewStatusPillStore(),
 		liveUIPolicy:             ui.NewSignal(livePolicyFromSettings(settings)),
@@ -1794,6 +1798,7 @@ func (sh *Shell) NewTab(ctx context.Context) (termcontract.TabState, error) {
 		return termcontract.TabState{}, err
 	}
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -1817,6 +1822,7 @@ func (sh *Shell) SelectTab(tabID string) error {
 		return err
 	}
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -1849,17 +1855,19 @@ func (sh *Shell) finishRemovedTerminalTab(tabID string, focusTerminal bool) {
 	sh.syncFindActivePane()
 	if len(sh.workspace.Tabs()) == 0 {
 		if sh.isSplitTerminalVisible() {
-			if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" {
+			if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" || sh.FactoryTabActive() {
 				sh.inspector.Set(PaneBlank)
 			} else {
 				sh.dismissSplitTerminal()
 			}
 		}
-		if !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+		if !sh.SettingsActive() && !sh.FactoryTabActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 			if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
 				sh.ActivateChatTab(sh.chatTabs.Peek()[0].ID)
 			} else if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
 				sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
+			} else if sh.FactoryTabOpen() {
+				sh.ActivateFactoryTab()
 			} else if sh.SettingsOpen() {
 				sh.settingsState.Active.Set(true)
 			} else if sh.ensureBlankTabIfEmpty() {
@@ -1872,7 +1880,7 @@ func (sh *Shell) finishRemovedTerminalTab(tabID string, focusTerminal bool) {
 	}
 	sh.syncActiveContextFromCurrentTab(false)
 	sh.bumpTabs()
-	if focusTerminal && !sh.SettingsActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
+	if focusTerminal && !sh.SettingsActive() && !sh.FactoryTabActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" {
 		sh.postUI(sh.focusActiveTerminal)
 	}
 }
@@ -1911,6 +1919,7 @@ func (sh *Shell) UndoCloseTab(ctx context.Context) (termcontract.TabState, error
 		return termcontract.TabState{}, err
 	}
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -2167,6 +2176,8 @@ func (sh *Shell) CycleTab(delta int) {
 	switch {
 	case target == settingsui.TabID:
 		sh.OpenSettings()
+	case target == factoryTabID:
+		sh.ActivateFactoryTab()
 	case strings.HasPrefix(target, chatTabPrefix):
 		sh.ActivateChatTab(target)
 	case strings.HasPrefix(target, blankTabPrefix):
@@ -2180,6 +2191,9 @@ func (sh *Shell) CycleTab(delta int) {
 func (sh *Shell) activeTabIDPeek() string {
 	if sh.SettingsActive() {
 		return settingsui.TabID
+	}
+	if sh.FactoryTabActive() {
+		return factoryTabID
 	}
 	if chatID := sh.ActiveChatTabID(); chatID != "" {
 		return chatID
@@ -2262,7 +2276,7 @@ func (sh *Shell) hasTerminalVisible() bool {
 	if sh.isSplitTerminalVisible() {
 		return sh.workspace != nil && len(sh.workspace.Tabs()) > 0
 	}
-	if sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" {
+	if sh.FactoryTabActive() || sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" {
 		return false
 	}
 	m := sh.mode.Peek()
@@ -2301,6 +2315,9 @@ func (sh *Shell) totalOpenTabs() int {
 	if sh.blankTabs != nil {
 		total += len(sh.blankTabs.Peek())
 	}
+	if sh.FactoryTabOpen() {
+		total++
+	}
 	if sh.settingsState != nil && sh.settingsState.IsOpen() {
 		total++
 	}
@@ -2317,6 +2334,10 @@ func (sh *Shell) ensureBlankTabIfEmpty() bool {
 func (sh *Shell) closeActiveTabOrSettings() {
 	if sh.SettingsActive() {
 		sh.CloseSettings()
+		return
+	}
+	if sh.FactoryTabActive() {
+		sh.CloseFactoryPane()
 		return
 	}
 	if blankID := sh.ActiveBlankTabID(); blankID != "" {

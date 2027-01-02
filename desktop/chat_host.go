@@ -169,6 +169,7 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 		return false
 	}
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.wb != nil && sh.wb.ade != nil {
 		if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil && mod.State.WizardOpen != nil {
 			mod.State.WizardOpen.Set(false)
@@ -193,8 +194,9 @@ func (sh *Shell) ActivateChatTab(tabID string) bool {
 }
 
 func (sh *Shell) leaveActiveChatTab() {
-	wasNonTerm := sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != ""
+	wasNonTerm := sh.ActiveChatTabID() != "" || sh.ActiveBlankTabID() != "" || sh.FactoryTabActive()
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}

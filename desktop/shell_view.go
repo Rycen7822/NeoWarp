@@ -239,6 +239,7 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 			).Children(func() {
 				ui.Dynamic(func() {
 					mode := sh.mode.Get()
+					factoryActive := sh.isFactoryTabVisibleTracked()
 					activeChat := sh.activeChatTab.Get()
 					activeBlank := sh.activeBlankTab.Get()
 					var splitDir termcontract.SplitDirection
@@ -248,6 +249,16 @@ func (sh *Shell) renderWorkspaceBody(tokens kit.Tokens) {
 						splitSwapped = sh.splitSwapped.Get()
 					}
 					ui.Untrack(func() struct{} {
+						if factoryActive {
+							if mode == ModeSplit {
+								sh.renderMainSplit(tokens, splitDir, splitSwapped, func() {
+									sh.renderFactoryPane(tokens)
+								})
+								return struct{}{}
+							}
+							sh.renderFactoryPane(tokens)
+							return struct{}{}
+						}
 						if activeBlank != "" {
 							if mode == ModeSplit {
 								sh.renderMainSplit(tokens, splitDir, splitSwapped, func() {
@@ -344,6 +355,9 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 			if sh.settingsState.IsVisible() {
 				return settingsui.TabID
 			}
+			if sh.isFactoryTabVisibleTracked() {
+				return factoryTabID
+			}
 			if blankID := sh.activeBlankTab.Get(); blankID != "" {
 				return blankID
 			}
@@ -375,6 +389,10 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		},
 		RenderTabIcon: func(tab kit.TabItem) {
 			if tab.ID == settingsui.TabID {
+				return
+			}
+			if tab.ID == factoryTabID {
+				icons.Render(icons.Zap, tabIcon)
 				return
 			}
 			if strings.HasPrefix(tab.ID, blankTabPrefix) {
@@ -428,6 +446,10 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				sh.OpenSettings()
 				return
 			}
+			if id == factoryTabID {
+				sh.ActivateFactoryTab()
+				return
+			}
 			if strings.HasPrefix(id, blankTabPrefix) {
 				sh.ActivateBlankTab(id)
 				return
@@ -437,6 +459,7 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 				return
 			}
 			sh.settingsState.Active.Set(false)
+			sh.clearFactoryTabActive()
 			sh.activeChatTab.Set("")
 			sh.activeBlankTab.Set("")
 			_ = sh.SelectTab(id)
@@ -444,6 +467,10 @@ func (sh *Shell) renderTitleBar(tokens kit.Tokens) {
 		OnClose: func(id string) {
 			if id == settingsui.TabID {
 				sh.CloseSettings()
+				return
+			}
+			if id == factoryTabID {
+				sh.CloseFactoryPane()
 				return
 			}
 			if strings.HasPrefix(id, blankTabPrefix) {
@@ -923,7 +950,11 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 		raw = sh.workspace.Tabs()
 		termCount = len(raw)
 	}
+	factoryOpen := sh.factoryTabOpen != nil && sh.factoryTabOpen.Get() && sh.factoryVisibleTracked()
 	totalTabs := termCount + len(chatEntries) + len(blankEntries)
+	if factoryOpen {
+		totalTabs++
+	}
 	if settingsOpen {
 		totalTabs++
 	}
@@ -1008,6 +1039,14 @@ func (sh *Shell) titleBarTabs() []kit.TabItem {
 			GroupID:    gid,
 			GroupLabel: glabel,
 			GroupColor: gcolor,
+		})
+	}
+	if factoryOpen {
+		addItem(kit.TabItem{
+			ID:       factoryTabID,
+			Title:    sh.factoryTabTitle(),
+			Icon:     icons.Zap,
+			Closable: true,
 		})
 	}
 
@@ -1218,17 +1257,6 @@ func (sh *Shell) renderInspectorPane(
 				case PaneBotHome:
 					if sh.wb != nil && sh.BotsEnabled() {
 						sh.renderBotHomePane(tokens)
-						return struct{}{}
-					}
-				case PaneFactory:
-					if sh.wb != nil && sh.FactoryVisible() {
-						sh.renderClosableInspectorWithClose(
-							tokens,
-							sh.T(i18n.KeyFactoryTitle),
-							icons.Zap,
-							sh.CloseFactoryPane,
-							func() { sh.renderFactoryPane(tokens) },
-						)
 						return struct{}{}
 					}
 				case PaneDiff:

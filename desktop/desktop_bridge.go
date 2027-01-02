@@ -487,10 +487,16 @@ func (sh *Shell) wrapDeclarativeCallbacks(orig declarative.HostCallbacks) declar
 type shellFocusSnapshot struct {
 	tabID, paneID, chatID, blankID string
 	settings                       bool
+	factory                        bool
 }
 
 func (sh *Shell) captureFocusState() shellFocusSnapshot {
-	snap := shellFocusSnapshot{chatID: sh.ActiveChatTabID(), blankID: sh.ActiveBlankTabID(), settings: sh.SettingsActive()}
+	snap := shellFocusSnapshot{
+		chatID:   sh.ActiveChatTabID(),
+		blankID:  sh.ActiveBlankTabID(),
+		settings: sh.SettingsActive(),
+		factory:  sh.FactoryTabActive(),
+	}
 	if sh.workspace != nil {
 		snap.tabID, snap.paneID = sh.workspace.ActiveTabID(), sh.workspace.ActivePaneID()
 	}
@@ -500,6 +506,16 @@ func (sh *Shell) captureFocusState() shellFocusSnapshot {
 func (sh *Shell) restoreFocusState(snap shellFocusSnapshot) {
 	if sh.workspace != nil && snap.tabID != "" && snap.tabID != sh.workspace.ActiveTabID() {
 		_ = sh.workspace.SelectTab(snap.tabID)
+	}
+	if snap.factory && sh.FactoryTabOpen() {
+		if sh.factoryTabActive != nil {
+			sh.factoryTabActive.Set(true)
+		}
+		if sh.workspace != nil {
+			sh.workspace.DetachActiveTab()
+		}
+	} else {
+		sh.clearFactoryTabActive()
 	}
 	if snap.chatID != "" {
 		if sh.activeChatTab != nil {
@@ -528,6 +544,7 @@ func (sh *Shell) restoreFocusState(snap shellFocusSnapshot) {
 
 func (sh *Shell) clearOverlaysForTerminal() {
 	sh.settingsState.Active.Set(false)
+	sh.clearFactoryTabActive()
 	if sh.activeChatTab != nil {
 		sh.activeChatTab.Set("")
 	}
@@ -543,18 +560,23 @@ func (sh *Shell) hasPrimaryTab() bool {
 	if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
 		return true
 	}
+	if sh.FactoryTabOpen() {
+		return true
+	}
 	return sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0
 }
 
 func (sh *Shell) focusInspectorPane(pane InspectorPane) {
 	if sh.hasPrimaryTab() {
 		sh.settingsState.Active.Set(false)
-		if sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" &&
+		if !sh.FactoryTabActive() && sh.ActiveChatTabID() == "" && sh.ActiveBlankTabID() == "" &&
 			(sh.workspace == nil || sh.workspace.ActiveTabID() == "") {
 			if sh.chatTabs != nil && len(sh.chatTabs.Peek()) > 0 {
 				sh.ActivateChatTab(sh.chatTabs.Peek()[0].ID)
 			} else if sh.blankTabs != nil && len(sh.blankTabs.Peek()) > 0 {
 				sh.ActivateBlankTab(sh.blankTabs.Peek()[0].ID)
+			} else if sh.FactoryTabOpen() {
+				sh.ActivateFactoryTab()
 			}
 		}
 	}
@@ -564,6 +586,9 @@ func (sh *Shell) focusInspectorPane(pane InspectorPane) {
 func (sh *Shell) currentActiveTabID() string {
 	if sh.settingsState != nil && sh.settingsState.IsVisible() {
 		return "settings"
+	}
+	if sh.FactoryTabActive() {
+		return factoryTabID
 	}
 	if id := firstNonEmptyString(sh.ActiveBlankTabID(), sh.ActiveChatTabID()); id != "" {
 		return id
@@ -578,6 +603,9 @@ func (sh *Shell) jumpToTab(tabID string) bool {
 	clean := strings.TrimSpace(tabID)
 	if clean == "" {
 		return false
+	}
+	if clean == factoryTabID {
+		return sh.ActivateFactoryTab()
 	}
 	if strings.HasPrefix(clean, chatTabPrefix) {
 		return sh.ActivateChatTab(clean)

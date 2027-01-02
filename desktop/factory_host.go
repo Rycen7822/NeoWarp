@@ -25,6 +25,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const factoryTabID = "factory"
+
 // FactoryEnabled reports whether Settings.FactoryPlugin.Enabled is currently active.
 func (sh *Shell) FactoryEnabled() bool {
 	if sh == nil || sh.factoryDeactivated.Load() {
@@ -113,12 +115,7 @@ func (sh *Shell) dismissFactorySurfaceUI() {
 	if sh.wb != nil && sh.wb.leftPane != nil && sh.wb.leftPane.Peek() == LeftFactories {
 		sh.wb.leftPane.Set(LeftWorkspace)
 	}
-	if sh.inspector != nil && sh.inspector.Peek() == PaneFactory {
-		sh.inspector.Set(PaneEditor)
-		if sh.mode != nil && sh.mode.Peek() == ModeSplit {
-			sh.SetMode(ModeTerminal)
-		}
-	}
+	sh.CloseFactoryPane()
 }
 
 func (sh *Shell) existingFactoryState() *factoryui.State {
@@ -189,13 +186,59 @@ func (sh *Shell) resetFactoryHostState() {
 	sh.closeFactoryHost()
 }
 
-// OpenFactoryPane opens PaneFactory in split mode and selects factoryID when non-empty.
-func (sh *Shell) OpenFactoryPane(factoryID string) *factoryui.State {
-	return sh.OpenFactoryPaneWithDir(factoryID, sh.SplitDirection())
+// FactoryTabOpen reports whether the Software Factory main page tab is open.
+func (sh *Shell) FactoryTabOpen() bool {
+	return sh != nil && sh.FactoryVisible() && sh.factoryTabOpen != nil && sh.factoryTabOpen.Peek()
 }
 
-// OpenFactoryPaneWithDir opens PaneFactory using the specified horizontal or vertical split direction.
-func (sh *Shell) OpenFactoryPaneWithDir(factoryID string, dir termcontract.SplitDirection) *factoryui.State {
+// FactoryTabActive reports whether the Software Factory main page is currently focused.
+func (sh *Shell) FactoryTabActive() bool {
+	return sh.FactoryTabOpen() && sh.factoryTabActive != nil && sh.factoryTabActive.Peek()
+}
+
+func (sh *Shell) isFactoryTabVisibleTracked() bool {
+	if sh == nil || !sh.factoryVisibleTracked() {
+		return false
+	}
+	open := sh.factoryTabOpen != nil && sh.factoryTabOpen.Get()
+	active := sh.factoryTabActive != nil && sh.factoryTabActive.Get()
+	return open && active
+}
+
+func (sh *Shell) clearFactoryTabActive() {
+	if sh != nil && sh.factoryTabActive != nil && sh.factoryTabActive.Peek() {
+		sh.factoryTabActive.Set(false)
+	}
+}
+
+func (sh *Shell) factoryTabTitle() string {
+	fallback := sh.T(i18n.KeyFactoryTitle)
+	st := sh.existingFactoryState()
+	if st == nil {
+		return fallback
+	}
+	selID := strings.TrimSpace(st.SelectedFactoryID.Get())
+	if selID == "" {
+		return fallback
+	}
+	for _, it := range st.Factories.Get() {
+		if it.ID == selID {
+			return firstNonEmptyString(it.Name, fallback)
+		}
+	}
+	return fallback
+}
+
+// ActivateFactoryTab focuses the Software Factory main page when its tab is open.
+func (sh *Shell) ActivateFactoryTab() bool {
+	if !sh.FactoryTabOpen() {
+		return false
+	}
+	return sh.OpenFactoryPane("") != nil
+}
+
+// OpenFactoryPane opens the Software Factory as a main workspace page and selects factoryID when non-empty.
+func (sh *Shell) OpenFactoryPane(factoryID string) *factoryui.State {
 	if sh == nil || !sh.FactoryVisible() {
 		return nil
 	}
@@ -204,25 +247,76 @@ func (sh *Shell) OpenFactoryPaneWithDir(factoryID string, dir termcontract.Split
 		st.SelectedFactoryID.Set(fid)
 	}
 	sh.settingsState.Active.Set(false)
-	sh.clearProjectSidebarSelection()
-	if sh.splitDir != nil && isValidSplitDir(dir) {
-		sh.splitDir.Set(dir)
+	if sh.activeChatTab != nil {
+		sh.activeChatTab.Set("")
 	}
-	sh.openInspectorPane(PaneFactory)
+	if sh.activeBlankTab != nil {
+		sh.activeBlankTab.Set("")
+	}
+	sh.clearProjectSidebarSelection()
+	if sh.inspector != nil && (sh.inspector.Peek() == PaneFactory || sh.inspector.Peek() == PaneBotHome) {
+		sh.inspector.Set(PaneEditor)
+		if sh.mode != nil && sh.mode.Peek() == ModeSplit {
+			sh.SetMode(ModeTerminal)
+		}
+	}
+	if sh.factoryTabOpen != nil {
+		sh.factoryTabOpen.Set(true)
+	}
+	if sh.factoryTabActive != nil {
+		sh.factoryTabActive.Set(true)
+	}
+	sh.insertTabInOrder(factoryTabID, "")
+	if sh.workspace != nil && !sh.isSplitTerminalVisible() {
+		sh.workspace.DetachActiveTab()
+	}
+	sh.syncActiveContextFromCurrentTab(false)
+	sh.syncFindActivePane()
+	sh.syncBotHomeOpenIndicators()
+	sh.bumpTabs()
 	sh.refreshFactoriesIfConnectedAsync()
 	return st
 }
 
-// CloseFactoryPane closes PaneFactory back to terminal/primary mode.
+// OpenFactoryPaneWithDir opens the Software Factory main page and stores the preferred split direction.
+func (sh *Shell) OpenFactoryPaneWithDir(factoryID string, dir termcontract.SplitDirection) *factoryui.State {
+	if sh == nil || !sh.FactoryVisible() {
+		return nil
+	}
+	if sh.splitDir != nil && isValidSplitDir(dir) {
+		sh.splitDir.Set(dir)
+	}
+	return sh.OpenFactoryPane(factoryID)
+}
+
+// CloseFactoryPane closes the Software Factory main page tab and focuses an adjacent tab.
 func (sh *Shell) CloseFactoryPane() {
 	if sh == nil {
 		return
 	}
+	wasOpen := sh.factoryTabOpen != nil && sh.factoryTabOpen.Peek()
+	wasActive := sh.factoryTabActive != nil && sh.factoryTabActive.Peek()
+	if sh.factoryTabActive != nil {
+		sh.factoryTabActive.Set(false)
+	}
+	if sh.factoryTabOpen != nil {
+		sh.factoryTabOpen.Set(false)
+	}
+	removedIdx := sh.removeTabFromOrder(factoryTabID)
 	if sh.inspector != nil && sh.inspector.Peek() == PaneFactory {
 		sh.inspector.Set(PaneEditor)
+		if sh.mode != nil && sh.mode.Peek() == ModeSplit {
+			sh.SetMode(ModeTerminal)
+		}
 	}
-	if sh.mode != nil && sh.mode.Peek() == ModeSplit {
-		sh.SetMode(ModeTerminal)
+	if wasActive {
+		sh.activateAdjacentAfterClose(removedIdx)
+		sh.ensureBlankTabIfEmpty()
+	}
+	if wasOpen || wasActive {
+		sh.syncActiveContextFromCurrentTab(false)
+		sh.syncBotHomeOpenIndicators()
+		sh.bumpTabs()
 	}
 }
 
@@ -375,8 +469,7 @@ func (sh *Shell) renderFactorySidebarPanel(tokens kit.Tokens, onCollapse func())
 		Actions:    sh.factoryActions(),
 		OnCollapse: onCollapse,
 		ActiveSurface: func() bool {
-			return sh.mode != nil && sh.mode.Get() == ModeSplit &&
-				sh.inspector != nil && sh.inspector.Get() == PaneFactory
+			return sh.isFactoryTabVisibleTracked() && !sh.settingsState.IsVisible()
 		},
 	})
 }
@@ -395,9 +488,7 @@ func (sh *Shell) renderFactoryOverlays(tokens kit.Tokens) {
 		if !sh.factoryVisibleTracked() {
 			return false
 		}
-		paneMounted := sh.mode != nil && sh.mode.Get() == ModeSplit &&
-			sh.inspector != nil && sh.inspector.Get() == PaneFactory &&
-			!sh.settingsState.IsVisible()
+		paneMounted := sh.isFactoryTabVisibleTracked() && !sh.settingsState.IsVisible()
 		return !paneMounted
 	}, func() {
 		st := sh.ensureFactoryState()
@@ -607,9 +698,6 @@ func (sh *Shell) factoryActions() factoryui.Actions {
 		OnOpenSettings: func() {
 			sh.OpenSettings()
 		},
-		OnClosePane: func() {
-			sh.CloseFactoryPane()
-		},
 	}
 }
 
@@ -715,8 +803,7 @@ func (sh *Shell) isFactorySurfaceVisible() bool {
 	if sh == nil || sh.closed.Load() {
 		return false
 	}
-	if sh.mode != nil && sh.mode.Peek() == ModeSplit &&
-		sh.inspector != nil && sh.inspector.Peek() == PaneFactory {
+	if sh.FactoryTabActive() {
 		return true
 	}
 	if !sh.FactoryVisible() || sh.wb == nil || sh.wb.leftSidebar == nil || !sh.wb.leftSidebar.IsOpen() {

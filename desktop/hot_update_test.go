@@ -3009,6 +3009,77 @@ func TestHotSwapManifestPreservesBotsListAndCollapsedState(t *testing.T) {
 	}
 }
 
+func TestHotSwapManifestRestoresFactoryMainTabAndMigratesLegacySplit(t *testing.T) {
+	t.Setenv(EnvAppRoot, "")
+	t.Setenv(EnvActiveVersion, "")
+
+	mkSettings := func() *config.Settings {
+		cfg := config.DefaultSettings()
+		cfg.FactoryPlugin.Enabled = true
+		return &cfg
+	}
+	sh1, err := NewShell(ShellConfig{
+		AppVersion: "1.0.0",
+		DataDir:    t.TempDir(),
+		Settings:   mkSettings(),
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh1: %v", err)
+	}
+	t.Cleanup(func() { _ = sh1.Close() })
+
+	sh1.OpenFactoryPane("fac-main")
+	raw, err := json.Marshal(sh1.captureHotSwapManifest())
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	var m HotSwapManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if !m.FactoryTabOpen || !m.FactoryTabActive || m.FactorySelectedID != "fac-main" {
+		t.Fatalf("manifest factory fields = open:%v active:%v id:%q",
+			m.FactoryTabOpen, m.FactoryTabActive, m.FactorySelectedID)
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		AppVersion: "1.1.0",
+		DataDir:    t.TempDir(),
+		Settings:   mkSettings(),
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh2: %v", err)
+	}
+	t.Cleanup(func() { _ = sh2.Close() })
+	sh2.applyHotSwapManifest(context.Background(), m)
+	if !sh2.FactoryTabOpen() || !sh2.FactoryTabActive() || sh2.Mode() == ModeSplit || sh2.Inspector() == PaneFactory {
+		t.Fatalf("restored factory main tab mismatch: open=%v active=%v mode=%q insp=%q",
+			sh2.FactoryTabOpen(), sh2.FactoryTabActive(), sh2.Mode(), sh2.Inspector())
+	}
+	if got := sh2.FactoryState().SelectedFactoryID.Peek(); got != "fac-main" {
+		t.Fatalf("restored SelectedFactoryID = %q, want fac-main", got)
+	}
+
+	sh3, err := NewShell(ShellConfig{
+		AppVersion: "1.1.0",
+		DataDir:    t.TempDir(),
+		Settings:   mkSettings(),
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh3: %v", err)
+	}
+	t.Cleanup(func() { _ = sh3.Close() })
+	sh3.applyHotSwapManifest(context.Background(), HotSwapManifest{
+		SchemaVersion: 1,
+		ViewMode:      ModeSplit,
+		InspectorPane: PaneFactory,
+	})
+	if !sh3.FactoryTabOpen() || !sh3.FactoryTabActive() || sh3.Mode() == ModeSplit || sh3.Inspector() == PaneFactory {
+		t.Fatalf("legacy PaneFactory migration failed: open=%v active=%v mode=%q insp=%q",
+			sh3.FactoryTabOpen(), sh3.FactoryTabActive(), sh3.Mode(), sh3.Inspector())
+	}
+}
+
 func TestDesktopBridgeHotSwapTriggerAndSchedule(t *testing.T) {
 	appRoot := t.TempDir()
 	stageFakeSxSVersionWithProto(t, appRoot, "1.0.0", ptyhost.ProtocolVersion, 1)

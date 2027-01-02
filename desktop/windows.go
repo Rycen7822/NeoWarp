@@ -534,14 +534,15 @@ func (wm *WindowManager) MergeTabIntoWindow(
 }
 
 func (sh *Shell) CanTearOutTab(tabID string) bool {
-	if sh == nil || sh.winMgr == nil || strings.TrimSpace(tabID) == "" || tabID == settingsui.TabID {
+	if sh == nil || sh.winMgr == nil || strings.TrimSpace(tabID) == "" ||
+		tabID == settingsui.TabID || tabID == factoryTabID {
 		return false
 	}
 	return sh.totalOpenTabs() > 1
 }
 
 func (sh *Shell) activeDetachableTabID() string {
-	if sh.SettingsActive() {
+	if sh.SettingsActive() || sh.FactoryTabActive() {
 		return ""
 	}
 	if blankID := sh.ActiveBlankTabID(); blankID != "" {
@@ -560,7 +561,7 @@ func (sh *Shell) soleDetachableTabID() string {
 	if sh == nil || sh.totalOpenTabs() != 1 {
 		return ""
 	}
-	if sh.settingsState != nil && sh.settingsState.IsOpen() {
+	if (sh.settingsState != nil && sh.settingsState.IsOpen()) || sh.FactoryTabOpen() {
 		return ""
 	}
 	if sh.blankTabs != nil {
@@ -582,7 +583,7 @@ func (sh *Shell) soleDetachableTabID() string {
 }
 
 func (sh *Shell) extractTransferTab(tabID string, allowEmpty bool) (*transferredTab, error) {
-	if strings.TrimSpace(tabID) == "" || tabID == settingsui.TabID {
+	if strings.TrimSpace(tabID) == "" || tabID == settingsui.TabID || tabID == factoryTabID {
 		return nil, fmt.Errorf("desktop: tab %q is not transferable", tabID)
 	}
 	if !allowEmpty && sh.totalOpenTabs() <= 1 {

@@ -9669,8 +9669,9 @@ func TestFactoryShellHiddenBasicModeCleanAndConditionalVisibility(t *testing.T) 
 	if sh.LeftPane() == LeftFactories {
 		t.Fatal("OpenLeftPane(LeftFactories) must be ignored when Factory is disabled")
 	}
-	if got := sh.OpenFactoryPane("fac-1"); got != nil || sh.Inspector() == PaneFactory {
-		t.Fatalf("OpenFactoryPane must be ignored when Factory is disabled: got=%v insp=%q", got != nil, sh.Inspector())
+	if got := sh.OpenFactoryPane("fac-1"); got != nil || sh.FactoryTabOpen() || sh.Inspector() == PaneFactory {
+		t.Fatalf("OpenFactoryPane must be ignored when Factory is disabled: got=%v open=%v insp=%q",
+			got != nil, sh.FactoryTabOpen(), sh.Inspector())
 	}
 
 	tt := ui.NewTester(sh.View, 1280, 760)
@@ -9719,9 +9720,10 @@ func TestFactoryShellHiddenBasicModeCleanAndConditionalVisibility(t *testing.T) 
 
 	sh.SetFactoryPluginEnabled(false)
 	tt.Frame()
-	if sh.FactoryVisible() || sh.LeftPane() == LeftFactories || sh.Inspector() == PaneFactory {
-		t.Fatalf("disabling Factory must dismiss Factory section/PaneFactory: vis=%v left=%q insp=%q",
-			sh.FactoryVisible(), sh.LeftPane(), sh.Inspector())
+	if sh.FactoryVisible() || sh.FactoryTabOpen() || sh.FactoryTabActive() ||
+		sh.LeftPane() == LeftFactories || sh.Inspector() == PaneFactory {
+		t.Fatalf("disabling Factory must dismiss Factory section/tab: vis=%v open=%v active=%v left=%q insp=%q",
+			sh.FactoryVisible(), sh.FactoryTabOpen(), sh.FactoryTabActive(), sh.LeftPane(), sh.Inspector())
 	}
 	if _, ok := tt.Find(sh.T(i18n.KeyFactoryCollapseSidebar)); ok {
 		t.Fatal("Factory section must disappear after disabling Factory")
@@ -10382,11 +10384,15 @@ func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 	}
 
 	st := sh.OpenFactoryPaneWithDir("fac-core", termcontract.SplitHorizontal)
-	if st == nil || sh.Mode() != ModeSplit || sh.Inspector() != PaneFactory {
-		t.Fatalf("OpenFactoryPaneWithDir failed: st=%v mode=%q insp=%q", st != nil, sh.Mode(), sh.Inspector())
+	if st == nil || !sh.FactoryTabOpen() || !sh.FactoryTabActive() || sh.Mode() == ModeSplit || sh.Inspector() == PaneFactory {
+		t.Fatalf("OpenFactoryPaneWithDir must open Factory as main page: st=%v open=%v active=%v mode=%q insp=%q",
+			st != nil, sh.FactoryTabOpen(), sh.FactoryTabActive(), sh.Mode(), sh.Inspector())
 	}
 	if sh.SplitDirection() != termcontract.SplitHorizontal {
 		t.Fatalf("SplitDirection = %q, want horizontal", sh.SplitDirection())
+	}
+	if got := sh.activeTabIDPeek(); got != factoryTabID {
+		t.Fatalf("activeTabIDPeek = %q, want %q", got, factoryTabID)
 	}
 
 	waitFrame := func(pred func() bool) bool {
@@ -10409,9 +10415,30 @@ func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 		t.Fatalf("timed out waiting for factory daemon sync: factories=%+v activeRun=%+v",
 			st.Factories.Peek(), st.ActiveRun.Peek())
 	}
+	tt.Frame()
+	if _, ok := tt.Find(sh.T(i18n.KeyFactoryClosePane)); ok {
+		t.Fatal("Factory main page header must not render side-panel close button")
+	}
+	if _, ok := tt.Find("Close panel"); ok {
+		t.Fatal("Factory main page must not render inside closable inspector wrapper")
+	}
+	mainRegion, okMain := tt.Find("Factory Header")
+	if !okMain || mainRegion.W < 700 {
+		t.Fatalf("Factory main page header expected full workspace width, got found=%v rect=%+v", okMain, mainRegion)
+	}
+	dagRegion, okDAG := tt.Find(sh.T(i18n.KeyFactoryDAGTitle))
+	if !okDAG || dagRegion.W < 700 {
+		t.Fatalf("Factory main page DAG expected full workspace width, got found=%v rect=%+v", okDAG, dagRegion)
+	}
 
+	sh.OpenApprovalsPane()
+	tt.Frame()
+	if !sh.FactoryTabActive() || sh.Mode() != ModeSplit || sh.Inspector() != PaneApprovals {
+		t.Fatalf("OpenApprovalsPane must keep Factory primary in split: active=%v mode=%q insp=%q",
+			sh.FactoryTabActive(), sh.Mode(), sh.Inspector())
+	}
 	if !sh.SwapSplitPanes() || !sh.SplitSwapped() {
-		t.Fatal("SwapSplitPanes must swap PaneFactory horizontally")
+		t.Fatal("SwapSplitPanes must swap split alongside Factory horizontally")
 	}
 	sh.OpenFactoryPaneWithDir("fac-core", termcontract.SplitVertical)
 	if sh.SplitDirection() != termcontract.SplitVertical {
@@ -10421,7 +10448,12 @@ func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 	if !sh.SwapSplitPanes() || sh.SplitSwapped() == prevSwap {
 		t.Fatal("SwapSplitPanes must toggle swap in vertical split mode")
 	}
+	sh.SetMode(ModeTerminal)
 	tt.Frame()
+	if !sh.FactoryTabActive() || sh.Mode() != ModeTerminal {
+		t.Fatalf("closing inspector split must return to full Factory main page: active=%v mode=%q",
+			sh.FactoryTabActive(), sh.Mode())
+	}
 
 	actions := sh.factoryActions()
 	stage := st.ActiveRun.Peek().Stages[1]
@@ -10430,9 +10462,22 @@ func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 	if got := sh.ActiveChatTabID(); got != chatTabPrefix+"stage-sess-42" {
 		t.Fatalf("OnOpenStageChat ActiveChatTabID = %q, want %q", got, chatTabPrefix+"stage-sess-42")
 	}
-	if sh.Mode() != ModeSplit || sh.Inspector() != PaneFactory {
-		t.Fatalf("OnOpenStageChat must keep PaneFactory open side-by-side: mode=%q insp=%q", sh.Mode(), sh.Inspector())
+	if !sh.FactoryTabOpen() || sh.FactoryTabActive() {
+		t.Fatalf("OnOpenStageChat must focus chat tab while keeping Factory tab open: open=%v active=%v",
+			sh.FactoryTabOpen(), sh.FactoryTabActive())
 	}
+	if !sh.ActivateFactoryTab() || !sh.FactoryTabActive() || sh.ActiveChatTabID() != "" {
+		t.Fatalf("ActivateFactoryTab must switch back to Factory main page: active=%v chat=%q",
+			sh.FactoryTabActive(), sh.ActiveChatTabID())
+	}
+	sh.CloseFactoryPane()
+	tt.Frame()
+	if sh.FactoryTabOpen() || sh.FactoryTabActive() {
+		t.Fatalf("CloseFactoryPane must close Factory tab: open=%v active=%v",
+			sh.FactoryTabOpen(), sh.FactoryTabActive())
+	}
+	sh.OpenFactoryPane("fac-core")
+	tt.Frame()
 
 	actions.OnOpenStageDiff(stage)
 	tt.Frame()
@@ -10546,9 +10591,9 @@ func TestFactoryShellSplitPaneSwapSiblingDaemonAndStageCallbacks(t *testing.T) {
 	if d := sh.ADEDiagnostics(); !d.BasicModeClean {
 		t.Fatalf("expected BasicModeClean=true after DeactivateAllOptional, got %+v", d)
 	}
-	if sh.Inspector() == PaneFactory || sh.FactoryVisible() {
-		t.Fatalf("DeactivateAllOptional must close PaneFactory and hide Factory: insp=%q vis=%v",
-			sh.Inspector(), sh.FactoryVisible())
+	if sh.FactoryTabOpen() || sh.FactoryTabActive() || sh.Inspector() == PaneFactory || sh.FactoryVisible() {
+		t.Fatalf("DeactivateAllOptional must close Factory tab and hide Factory: open=%v active=%v insp=%q vis=%v",
+			sh.FactoryTabOpen(), sh.FactoryTabActive(), sh.Inspector(), sh.FactoryVisible())
 	}
 }
 
