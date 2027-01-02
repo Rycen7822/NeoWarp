@@ -8951,6 +8951,46 @@ func TestWireTodoStepsAndManageTaskFormatting(t *testing.T) {
 		t.Fatalf("manage_task summary = %q (ok=%v), want %q", mtBlk.Summary, ok, "status \u00b7 task-4300")
 	}
 
+	wfBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID: "tc-wf", Kind: journal.ItemKindToolCall, Role: "tool",
+		ToolName:       "Run run_workflow",
+		LifecycleState: "running",
+		RawInput:       json.RawMessage(`{"Description":"Delphi Idea-Spark breadth","ScriptPath":"/repo/ideaspark_workflow.wf"}`),
+	})
+	if !ok || wfBlk.Name != "run_workflow" || wfBlk.Summary != "Delphi Idea-Spark breadth" {
+		t.Fatalf("run_workflow wire block = %+v (ok=%v)", wfBlk, ok)
+	}
+	wfFallbackBlk, ok := buildWireToolBlock(journal.WireItem{
+		ItemID: "tc-wf-script", Kind: journal.ItemKindToolCall, Role: "tool",
+		ToolName:       "run_workflow",
+		LifecycleState: "completed",
+		RawInput:       json.RawMessage(`{"ScriptPath":"/repo/delphi/ideaspark_workflow.wf"}`),
+	})
+	if !ok || wfFallbackBlk.Summary != "ideaspark_workflow.wf" {
+		t.Fatalf("run_workflow script fallback = %+v (ok=%v)", wfFallbackBlk, ok)
+	}
+	wfSess := chatui.NewSessionState("s-wf", "Workflow")
+	applyWireItemToChatSession(wfSess, journal.WireItem{
+		ItemID: "tc-wf", Kind: journal.ItemKindToolCall, Role: "tool",
+		ToolName:       "run_workflow",
+		LifecycleState: "running",
+		RawInput:       json.RawMessage(`{"Description":"Delphi Idea-Spark"}`),
+	})
+	if got := len(wfSess.Workers.Peek()); got != 0 {
+		t.Fatalf("run_workflow tool call must not create synthetic worker, got %d", got)
+	}
+	applyWireItemToChatSession(wfSess, journal.WireItem{
+		ItemID:          "sub-status:de1af0ee-8fab-4eda-8a49-d04d95e7912d",
+		Kind:            journal.ItemKindStatus,
+		Role:            "system",
+		ProducerAgentID: "de1af0ee-8fab-4eda-8a49-d04d95e7912d",
+		LifecycleState:  "running",
+		PayloadJSON:     `{"subagent_status":"running","name":"Ideator 1 (Track A)"}`,
+	})
+	if workers := wfSess.Workers.Peek(); len(workers) != 1 || workers[0].Name != "Ideator 1 (Track A)" || workers[0].Status != "running" {
+		t.Fatalf("workflow subagent worker = %+v", workers)
+	}
+
 	plan, planOK := parseWirePlanSteps(`[{"content":"Step A","status":"done"},{"content":"Step B","status":"inProgress"}]`)
 	if !planOK || len(plan) != 2 || plan[0].Status != "completed" || plan[1].Status != "in_progress" {
 		t.Fatalf("parseWirePlanSteps normalization = %+v (ok=%v)", plan, planOK)

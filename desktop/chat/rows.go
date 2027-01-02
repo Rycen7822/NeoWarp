@@ -2637,7 +2637,7 @@ func renderSubagentRunRow(ct chatTokens, state *SessionState, actions ChatAction
 }
 
 var rawToolPrefixes = []string{
-	"read_file", "edit_file", "write_file", "run_command", "execute",
+	"read_file", "edit_file", "write_file", "run_command", "run_workflow", "execute",
 	"search_web", "grep_search", "find_by_name", "list_dir",
 	"update_focus", "update_steps", "manage_task", "bash", "shell", "grep", "read", "edit", "write",
 }

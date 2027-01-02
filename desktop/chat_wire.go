@@ -626,7 +626,7 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 			}
 			summary = firstJSONString(
 				inMap, "toolSummary", "tool_summary", "ToolSummary",
-				"description", "focus", "Focus",
+				"Description", "description", "focus", "Focus",
 				"title", "Title", "pattern", "Pattern", "query", "Query",
 				"url", "Url", "action", "Action", "prompt", "Prompt",
 			)
@@ -696,6 +696,8 @@ func buildWireToolBlockWithSubagent(it journal.WireItem) (chatui.ToolBlock, *sub
 		}
 	} else if taskSum := formatWireManageTaskSummary(name, inMap); taskSum != "" {
 		summary = taskSum
+	} else if wfSum := formatWireWorkflowSummary(name, inMap); wfSum != "" {
+		summary = wfSum
 	} else if qCount, qSum, qOut, isAsk := extractWireAskQuestionDisplay(name, inMap, output); isAsk {
 		questionCount = qCount
 		if qSum != "" {
@@ -1584,6 +1586,8 @@ func normalizeWireToolName(name string) string {
 			return "update_steps"
 		case "manage_task":
 			return "manage_task"
+		case "run_workflow":
+			return "run_workflow"
 		case "todowrite", "todo_write":
 			return "todowrite"
 		case "update_plan":
@@ -1727,6 +1731,20 @@ func formatWireManageTaskSummary(name string, inMap map[string]any) string {
 		return action + " \u00b7 " + taskID
 	}
 	return firstNonEmptyString(taskID, action)
+}
+
+func formatWireWorkflowSummary(name string, inMap map[string]any) string {
+	if !adapters.IsWorkflowToolName(name) || inMap == nil {
+		return ""
+	}
+	if desc := firstJSONString(inMap, "Description", "description", "toolSummary", "tool_summary", "ToolSummary"); desc != "" {
+		return collapseInlineText(desc)
+	}
+	script := firstJSONString(inMap, "ScriptPath", "script_path", "scriptPath")
+	if idx := strings.LastIndexAny(script, `/\`); idx >= 0 && idx+1 < len(script) {
+		script = strings.TrimSpace(script[idx+1:])
+	}
+	return script
 }
 
 func collapseInlineText(raw string) string {

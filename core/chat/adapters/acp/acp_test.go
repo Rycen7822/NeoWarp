@@ -4347,3 +4347,349 @@ func TestACPSubagentTailerPreservesAliasAndNameOnCompletion(t *testing.T) {
 		t.Fatalf("unexpected completion event: %+v", doneEv)
 	}
 }
+
+func TestACPSubagentTailerWorkflowParentTranscriptAndChildFinish(t *testing.T) {
+	if got := normalizeACPToolTitleName("Run run_workflow"); got != "run_workflow" {
+		t.Fatalf("normalizeACPToolTitleName(Run run_workflow) = %q, want run_workflow", got)
+	}
+
+	root := t.TempDir()
+	brainRoot := filepath.Join(root, "brain")
+	parentID := "3329a0a6-8d0b-4069-a7c0-e1cb76a8ac4d"
+	c1 := "de1af0ee-8fab-4eda-8a49-d04d95e7912d"
+	c2 := "ab0b3618-dae5-49a1-9457-85499d69c2c9"
+	c3 := "ca01ccc9-d805-4da8-ad08-f96ec7b02d2a"
+	cmdChild := "11111111-2222-3333-4444-555555555555"
+
+	parentLog := filepath.Join(brainRoot, parentID, ".system_generated", "logs", "transcript.jsonl")
+	tasksDir := filepath.Join(brainRoot, parentID, ".system_generated", "tasks")
+	cmdTaskLog := filepath.Join(tasksDir, "task-10.log")
+	wfTaskLog := filepath.Join(tasksDir, "task-11.log")
+	c1Log := filepath.Join(brainRoot, c1, ".system_generated", "logs", "transcript.jsonl")
+	c2Log := filepath.Join(brainRoot, c2, ".system_generated", "logs", "transcript.jsonl")
+	c3Log := filepath.Join(brainRoot, c3, ".system_generated", "logs", "transcript.jsonl")
+
+	for _, dir := range []string{
+		filepath.Dir(parentLog), tasksDir,
+		filepath.Dir(c1Log), filepath.Dir(c2Log), filepath.Dir(c3Log),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("MkdirAll %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(parentLog, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile parent: %v", err)
+	}
+	if err := os.WriteFile(cmdTaskLog, []byte("- [agent:self] Fake Cmd Agent: running ("+cmdChild+")\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile cmd task log: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	tailer := newACPSubagentTailer("", func() string { return parentID }, func(ev adapters.SessionEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	tailer.pollEvery = 15 * time.Millisecond
+	tailer.maxPollEvery = 40 * time.Millisecond
+	defer tailer.stopAll()
+	tailer.configureParentTranscript(func() string { return parentLog })
+
+	tailer.observeToolWithInput("call-wf-1", "run_workflow", json.RawMessage(`{"Description":"Delphi Idea-Spark"}`), nil)
+
+	cmdURI := "file:///" + filepath.ToSlash(cmdTaskLog)
+	wfURI := "file:///" + filepath.ToSlash(wfTaskLog)
+	cmdContent, _ := json.Marshal("Created At: 2027-01-02\nTool is running as a background task with task id: " +
+		parentID + "/task-10\nTask logs are available at: " + cmdURI)
+	wfContent, _ := json.Marshal("Created At: 2027-01-02\nTool is running as a background task with task id: " +
+		parentID + "/task-11\nTask Description: Delphi\nTask logs are available at: " + wfURI)
+	parentLines := strings.Join([]string{
+		`{"step_index":9,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[` +
+			`{"name":"run_command","args":{"CommandLine":"\"sleep 1\""}},` +
+			`{"name":"run_workflow","args":{"Description":"\"Delphi\""}}]}`,
+		`{"step_index":10,"type":"GENERIC","status":"RUNNING","content":` + string(cmdContent) + `}`,
+		`{"step_index":11,"type":"GENERIC","status":"RUNNING","content":` + string(wfContent) + `}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(parentLog, []byte(parentLines), 0o600); err != nil {
+		t.Fatalf("WriteFile parent launch: %v", err)
+	}
+
+	phase1Log := strings.Join([]string{
+		"- [phase] step2-ideate",
+		"- [agent:self] Ideator 1 (Track A): running (" + c1 + ")",
+		"- [agent:self] Ideator 2 (Track B): running (" + c2 + ")",
+	}, "\n") + "\n"
+	if err := os.WriteFile(wfTaskLog, []byte(phase1Log), 0o600); err != nil {
+		t.Fatalf("WriteFile wf phase1: %v", err)
+	}
+
+	c1Lines := strings.Join([]string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"Drafting Track A",` +
+			`"tool_calls":[{"name":"read_file","args":{"Path":"\"idea.md\""}}]}`,
+		`{"step_index":2,"type":"GENERIC","status":"DONE","content":"Created At: 2027-01-02\n# Idea"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"finish","args":{"summary":"\"ok\""}}]}`,
+		`{"step_index":4,"type":"GENERIC","status":"DONE","content":"Created At: 2027-01-02\nTask is complete."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(c1Log, []byte(c1Lines), 0o600); err != nil {
+		t.Fatalf("WriteFile c1: %v", err)
+	}
+	c2Lines := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"partial draft"}` + "\n"
+	if err := os.WriteFile(c2Log, []byte(c2Lines), 0o600); err != nil {
+		t.Fatalf("WriteFile c2: %v", err)
+	}
+
+	waitFor := func(cond func([]adapters.SessionEvent) bool, msg string) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			snap := append([]adapters.SessionEvent(nil), events...)
+			mu.Unlock()
+			if cond(snap) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("%s; got events=%+v", msg, events)
+	}
+
+	waitFor(func(evs []adapters.SessionEvent) bool {
+		var c1Start, c1Tool, c1Done, c2Start, c2Text bool
+		for _, ev := range evs {
+			switch ev.ProducerAgentID {
+			case c1:
+				if ev.Kind == adapters.EventTurnStarted && ev.Detail == "Ideator 1 (Track A)" {
+					c1Start = true
+				}
+				if ev.Kind == adapters.EventToolEnd && ev.ToolName == "read_file" {
+					c1Tool = true
+				}
+				if ev.Kind == adapters.EventTurnCompleted && ev.StopReason == "done" {
+					c1Done = true
+				}
+			case c2:
+				if ev.Kind == adapters.EventTurnStarted && ev.Detail == "Ideator 2 (Track B)" {
+					c2Start = true
+				}
+				if ev.Kind == adapters.EventTextDelta && strings.Contains(ev.Delta, "partial draft") {
+					c2Text = true
+				}
+			}
+		}
+		return c1Start && c1Tool && c1Done && c2Start && c2Text
+	}, "expected phase1 workflow agents and c1 finish completion")
+
+	phase2Log := strings.Join([]string{
+		"- [phase] step2-ideate",
+		`- [agent:self] Ideator 1 (Track A): done (` + c1 + `): {"summary":"ok"}`,
+		`- [agent:self] Ideator 2 (Track B): error (` + c2 + `): ended without calling finish`,
+		"- [phase] step3-review",
+		"- [agent:research] Phase 3: Reviewer: running (" + c3 + ")",
+	}, "\n") + "\n"
+	if err := os.WriteFile(wfTaskLog, []byte(phase2Log), 0o600); err != nil {
+		t.Fatalf("WriteFile wf phase2: %v", err)
+	}
+	if err := os.WriteFile(c3Log, []byte(`{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"Reviewing"}`+"\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile c3: %v", err)
+	}
+
+	waitFor(func(evs []adapters.SessionEvent) bool {
+		var c2Failed, c3Start, c3Think bool
+		for _, ev := range evs {
+			switch ev.ProducerAgentID {
+			case c2:
+				if ev.Kind == adapters.EventTurnCompleted && ev.StopReason == "failed" {
+					c2Failed = true
+				}
+			case c3:
+				if ev.Kind == adapters.EventTurnStarted && ev.Detail == "Phase 3: Reviewer" {
+					c3Start = true
+				}
+				if ev.Kind == adapters.EventThinkingDelta && strings.Contains(ev.Delta, "Reviewing") {
+					c3Think = true
+				}
+			}
+		}
+		return c2Failed && c3Start && c3Think
+	}, "expected c2 error upgrade and c3 start")
+
+	sysCancel := `{"step_index":12,"type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE> sender=` +
+		parentID + `/task-11 was cancelled"}` + "\n"
+	f, err := os.OpenFile(parentLog, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("OpenFile parent append: %v", err)
+	}
+	_, _ = f.WriteString(sysCancel)
+	_ = f.Close()
+
+	waitFor(func(evs []adapters.SessionEvent) bool {
+		for _, ev := range evs {
+			if ev.ProducerAgentID == c3 && ev.Kind == adapters.EventTurnCompleted && ev.StopReason == "stopped" {
+				return true
+			}
+		}
+		return false
+	}, "expected c3 stopped completion from workflow SYSTEM_MESSAGE")
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, ev := range events {
+		if ev.ProducerAgentID == cmdChild {
+			t.Fatalf("non-workflow run_command task log must not emit subagent events: %+v", ev)
+		}
+	}
+}
+
+func TestACPSubagentTailerWorkflowResumeFromParentTailAndWSL(t *testing.T) {
+	wslFakeRoot := t.TempDir()
+	origRootFn := acpWSLDistroRootFunc
+	acpWSLDistroRootFunc = func(distro string) string {
+		if distro == "Ubuntu-24.04-F" {
+			return wslFakeRoot
+		}
+		return origRootFn(distro)
+	}
+	defer func() { acpWSLDistroRootFunc = origRootFn }()
+
+	parentID := "4429a0a6-8d0b-4069-a7c0-e1cb76a8ac4d"
+	oldChild := "aaaaaaaa-1111-2222-3333-444444444444"
+	doneChild := "bbbbbbbb-1111-2222-3333-444444444444"
+	liveChild := "cccccccc-1111-2222-3333-444444444444"
+
+	brainRoot := filepath.Join(wslFakeRoot, "home", "xu", ".gemini", "antigravity-cli", "brain")
+	parentLog := filepath.Join(brainRoot, parentID, ".system_generated", "logs", "transcript.jsonl")
+	tasksDir := filepath.Join(brainRoot, parentID, ".system_generated", "tasks")
+	oldTaskLog := filepath.Join(tasksDir, "task-1.log")
+	liveTaskLog := filepath.Join(tasksDir, "task-2.log")
+	doneChildLog := filepath.Join(brainRoot, doneChild, ".system_generated", "logs", "transcript.jsonl")
+	liveChildLog := filepath.Join(brainRoot, liveChild, ".system_generated", "logs", "transcript.jsonl")
+
+	for _, dir := range []string{filepath.Dir(parentLog), tasksDir, filepath.Dir(doneChildLog), filepath.Dir(liveChildLog)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("MkdirAll %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(oldTaskLog, []byte("- [agent:self] Stale Worker: running ("+oldChild+")\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doneLine := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"Phase1 work"}` + "\n"
+	if err := os.WriteFile(doneChildLog, []byte(doneLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveLine := `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","thinking":"Phase2 work"}` + "\n"
+	if err := os.WriteFile(liveChildLog, []byte(liveLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveLogBody := strings.Join([]string{
+		"- [phase] step1",
+		`- [agent:self] Phase 1 Worker: done (` + doneChild + `): {"ok":true}`,
+		"- [phase] step2",
+		"- [agent:self] Phase 2 Worker: running (" + liveChild + ")",
+	}, "\n") + "\n"
+	if err := os.WriteFile(liveTaskLog, []byte(liveLogBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldURI := "file:///home/xu/.gemini/antigravity-cli/brain/" + parentID + "/.system_generated/tasks/task-1.log"
+	liveURI := "file:///home/xu/.gemini/antigravity-cli/brain/" + parentID + "/.system_generated/tasks/task-2.log"
+	oldGeneric, _ := json.Marshal("Tool is running as a background task with task id: " + parentID + "/task-1\nTask logs are available at: " + oldURI)
+	liveGeneric, _ := json.Marshal("Tool is running as a background task with task id: " + parentID + "/task-2\nTask logs are available at: " + liveURI)
+	parentBody := strings.Join([]string{
+		`{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_workflow","args":{}}]}`,
+		`{"step_index":1,"type":"GENERIC","status":"RUNNING","content":` + string(oldGeneric) + `}`,
+		`{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","content":"sender=` + parentID + `/task-1 finished"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_workflow","args":{}}]}`,
+		`{"step_index":4,"type":"GENERIC","status":"RUNNING","content":` + string(liveGeneric) + `}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(parentLog, []byte(parentBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if bad, _ := deriveWorkflowChildLogPath(liveTaskLog, wslFakeRoot, "../escape"); bad != "" {
+		t.Fatalf("expected traversal child ID rejected, got %q", bad)
+	}
+
+	var mu sync.Mutex
+	var events []adapters.SessionEvent
+	tailer := newACPSubagentTailer("Ubuntu-24.04-F", func() string { return parentID }, func(ev adapters.SessionEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	tailer.pollEvery = 15 * time.Millisecond
+	tailer.maxPollEvery = 40 * time.Millisecond
+	defer tailer.stopAll()
+	tailer.configureParentTranscript(func() string { return parentLog })
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		var doneThinkIdx, doneEndIdx, liveStart, liveThink int = -1, -1, -1, -1
+		for i, ev := range events {
+			switch ev.ProducerAgentID {
+			case oldChild:
+				mu.Unlock()
+				t.Fatalf("completed workflow task-1 must not be resumed: %+v", ev)
+			case doneChild:
+				if ev.Kind == adapters.EventThinkingDelta {
+					doneThinkIdx = i
+				}
+				if ev.Kind == adapters.EventTurnCompleted && ev.StopReason == "done" {
+					doneEndIdx = i
+				}
+			case liveChild:
+				if ev.Kind == adapters.EventTurnStarted && ev.Detail == "Phase 2 Worker" {
+					liveStart = i
+				}
+				if ev.Kind == adapters.EventThinkingDelta {
+					liveThink = i
+				}
+			}
+		}
+		mu.Unlock()
+		if doneThinkIdx >= 0 && doneEndIdx > doneThinkIdx && liveStart >= 0 && liveThink >= 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	finalBody := strings.Join([]string{
+		"- [phase] step1",
+		`- [agent:self] Phase 1 Worker: done (` + doneChild + `): {"ok":true}`,
+		"- [phase] step2",
+		`- [agent:self] Phase 2 Worker: done (` + liveChild + `): {"ok":true}`,
+		"Output:",
+		`{"ok":true}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(liveTaskLog, []byte(finalBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		var doneThinkIdx, doneEndIdx, liveEndIdx int = -1, -1, -1
+		for i, ev := range events {
+			if ev.ProducerAgentID == doneChild && ev.Kind == adapters.EventThinkingDelta {
+				doneThinkIdx = i
+			}
+			if ev.ProducerAgentID == doneChild && ev.Kind == adapters.EventTurnCompleted && ev.StopReason == "done" {
+				doneEndIdx = i
+			}
+			if ev.ProducerAgentID == liveChild && ev.Kind == adapters.EventTurnCompleted && ev.StopReason == "done" {
+				liveEndIdx = i
+			}
+		}
+		mu.Unlock()
+		if doneThinkIdx >= 0 && doneEndIdx > doneThinkIdx && liveEndIdx >= 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("expected resumed WSL workflow to drain doneChild before completion and finish liveChild; got %+v", events)
+}

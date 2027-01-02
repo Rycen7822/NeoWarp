@@ -258,3 +258,12 @@ func IsSubagentSpawnToolName(raw string) bool {
 	}
 	return false
 }
+
+func IsWorkflowToolName(raw string) bool {
+	switch NormalizeToolBaseName(raw) {
+	case "run_workflow", "runworkflow":
+		return true
+	default:
+		return false
+	}
+}

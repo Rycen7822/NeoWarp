@@ -39,6 +39,11 @@ type acpSubagentMeta struct {
 	name    string
 }
 
+type acpChildControl struct {
+	wakeCh     chan struct{}
+	doneReason string
+}
+
 type acpSubagentTailer struct {
 	watcher      *adapters.SubagentWatcher
 	wslDistro    string
@@ -54,8 +59,12 @@ type acpSubagentTailer struct {
 	parentInitDone  bool
 	pendingLaunches []acpPendingSubagentLaunch
 	trackedAgents   map[string]bool
-	completedAgents map[string]bool
+	completedAgents map[string]string
 	agentMeta       map[string]acpSubagentMeta
+	childControls   map[string]*acpChildControl
+	childOffsets    map[string]int64
+	workflows       map[string]*acpWorkflowWatch
+	workflowByPath  map[string]string
 }
 
 func newACPSubagentTailer(
@@ -70,8 +79,12 @@ func newACPSubagentTailer(
 		emit:            emit,
 		parentWakeCh:    make(chan struct{}, 1),
 		trackedAgents:   make(map[string]bool),
-		completedAgents: make(map[string]bool),
+		completedAgents: make(map[string]string),
 		agentMeta:       make(map[string]acpSubagentMeta),
+		childControls:   make(map[string]*acpChildControl),
+		childOffsets:    make(map[string]int64),
+		workflows:       make(map[string]*acpWorkflowWatch),
+		workflowByPath:  make(map[string]string),
 	}
 }
 
@@ -159,6 +172,7 @@ func (t *acpSubagentTailer) configureParentTranscript(pathFn func() string) {
 	if t == nil || pathFn == nil {
 		return
 	}
+	var scanPath string
 	t.mu.Lock()
 	t.parentPathFn = pathFn
 	if !t.parentInitDone {
@@ -166,10 +180,14 @@ func (t *acpSubagentTailer) configureParentTranscript(pathFn func() string) {
 			if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
 				t.parentInitOff = info.Size()
 				t.parentInitDone = true
+				scanPath = p
 			}
 		}
 	}
 	t.mu.Unlock()
+	if scanPath != "" {
+		t.resumeActiveWorkflowsFromParentTail(scanPath)
+	}
 }
 
 func (t *acpSubagentTailer) stopAll() {
@@ -184,6 +202,10 @@ func (t *acpSubagentTailer) observeTool(toolCallID, toolName string, rawOut json
 
 func (t *acpSubagentTailer) observeToolWithInput(toolCallID, toolName string, rawIn, rawOut json.RawMessage) {
 	if t == nil || t.emit == nil || strings.TrimSpace(toolCallID) == "" {
+		return
+	}
+	if adapters.IsWorkflowToolName(toolName) {
+		t.observeWorkflowTool(rawOut)
 		return
 	}
 	if !adapters.IsSubagentSpawnToolName(toolName) {
@@ -238,16 +260,94 @@ func (t *acpSubagentTailer) observeToolWithInput(toolCallID, toolName string, ra
 }
 
 func (t *acpSubagentTailer) startChildTail(agentID, logPath, checkRoot string) {
+	t.startChildTailWithDone(agentID, logPath, checkRoot, "")
+}
+
+func (t *acpSubagentTailer) startChildTailWithDone(agentID, logPath, checkRoot, initialDoneReason string) {
 	cleanID := strings.TrimSpace(agentID)
 	if cleanID == "" || strings.TrimSpace(logPath) == "" {
 		return
 	}
+	reason := strings.TrimSpace(initialDoneReason)
 	t.mu.Lock()
 	t.trackedAgents[cleanID] = true
+	if t.childControls == nil {
+		t.childControls = make(map[string]*acpChildControl)
+	}
+	if existing := t.childControls[cleanID]; existing != nil {
+		if reason != "" && existing.doneReason == "" {
+			existing.doneReason = reason
+			select {
+			case existing.wakeCh <- struct{}{}:
+			default:
+			}
+		}
+		t.mu.Unlock()
+		return
+	}
+	ctrl := &acpChildControl{
+		wakeCh:     make(chan struct{}, 1),
+		doneReason: reason,
+	}
+	t.childControls[cleanID] = ctrl
+	initOff := t.childOffsets[cleanID]
 	t.mu.Unlock()
-	t.watcher.Start(cleanID, func(ctx context.Context) {
-		t.runTail(ctx, cleanID, logPath, checkRoot)
+
+	started := t.watcher.Start(cleanID, func(ctx context.Context) {
+		defer t.cleanupChildControl(cleanID, ctrl)
+		t.runTail(ctx, cleanID, logPath, checkRoot, initOff, ctrl)
 	})
+	if !started {
+		t.cleanupChildControl(cleanID, ctrl)
+		if reason != "" {
+			t.emitSubagentCompleted(cleanID, reason)
+		}
+	}
+}
+
+func (t *acpSubagentTailer) cleanupChildControl(agentID string, ctrl *acpChildControl) {
+	t.mu.Lock()
+	if t.childControls[agentID] == ctrl {
+		delete(t.childControls, agentID)
+	}
+	t.mu.Unlock()
+}
+
+func (t *acpSubagentTailer) childExternalDoneReason(ctrl *acpChildControl) string {
+	if ctrl == nil {
+		return ""
+	}
+	t.mu.Lock()
+	reason := ctrl.doneReason
+	t.mu.Unlock()
+	return reason
+}
+
+func (t *acpSubagentTailer) completeChildAgent(agentID, stopReason string) {
+	cleanID := strings.TrimSpace(agentID)
+	if t == nil || cleanID == "" {
+		return
+	}
+	reason := strings.TrimSpace(stopReason)
+	if reason == "" {
+		reason = "done"
+	}
+	t.mu.Lock()
+	ctrl := t.childControls[cleanID]
+	if ctrl != nil {
+		if ctrl.doneReason == "" {
+			ctrl.doneReason = reason
+		}
+		wakeCh := ctrl.wakeCh
+		t.mu.Unlock()
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+		return
+	}
+	t.mu.Unlock()
+	t.emitSubagentCompleted(cleanID, reason)
 }
 
 func (t *acpSubagentTailer) sessionID() string {
@@ -293,24 +393,30 @@ func (t *acpSubagentTailer) emitSubagentCompleted(agentID, stopReason string) {
 	if t == nil || t.emit == nil || cleanID == "" {
 		return
 	}
-	t.mu.Lock()
-	if t.completedAgents[cleanID] {
-		t.mu.Unlock()
-		return
+	reason := strings.TrimSpace(stopReason)
+	if reason == "" {
+		reason = "done"
 	}
-	t.completedAgents[cleanID] = true
+	t.mu.Lock()
+	if prev, ok := t.completedAgents[cleanID]; ok {
+		if prev == reason || prev != "done" || reason == "done" {
+			t.mu.Unlock()
+			return
+		}
+	}
+	if t.completedAgents == nil {
+		t.completedAgents = make(map[string]string)
+	}
+	t.completedAgents[cleanID] = reason
 	meta := t.agentMeta[cleanID]
 	t.mu.Unlock()
-	if strings.TrimSpace(stopReason) == "" {
-		stopReason = "done"
-	}
 	t.emit(adapters.SessionEvent{
 		Kind:            adapters.EventTurnCompleted,
 		SessionID:       t.sessionID(),
 		ItemID:          meta.aliasID,
 		ProducerAgentID: cleanID,
 		Detail:          meta.name,
-		StopReason:      stopReason,
+		StopReason:      reason,
 	})
 }
 
@@ -395,6 +501,7 @@ func (t *acpSubagentTailer) runParentTail(ctx context.Context) {
 	base, maxDelay := t.pollBounds()
 	tailer := adapters.JSONLTailer{Offset: initOff, MaxLineBytes: acpSubagentMaxLineBytes}
 	var pendingInvokes []acpParentPendingInvoke
+	wfState := newACPParentWorkflowState()
 	var resolvedPath string
 	stat := acpFileStatCache{size: -1}
 
@@ -410,14 +517,18 @@ func (t *acpSubagentTailer) runParentTail(ctx context.Context) {
 			return true, false
 		}
 		progressed, _ := tailer.ReadNewLines(resolvedPath, func(_ int, trimmed []byte) {
-			t.parseParentTranscriptLine(trimmed, &pendingInvokes)
+			t.parseParentTranscriptLine(trimmed, &pendingInvokes, &wfState)
 		})
 		stat.update(info)
 		return true, progressed
 	})
 }
 
-func (t *acpSubagentTailer) parseParentTranscriptLine(line []byte, pendingInvokes *[]acpParentPendingInvoke) {
+func (t *acpSubagentTailer) parseParentTranscriptLine(
+	line []byte,
+	pendingInvokes *[]acpParentPendingInvoke,
+	wfState *acpParentWorkflowState,
+) {
 	var rec map[string]any
 	if json.Unmarshal(line, &rec) != nil {
 		return
@@ -426,12 +537,18 @@ func (t *acpSubagentTailer) parseParentTranscriptLine(line []byte, pendingInvoke
 	switch typ {
 	case "planner_response":
 		tcs, _ := rec["tool_calls"].([]any)
-		for _, rawTC := range tcs {
+		for tcIdx, rawTC := range tcs {
 			tc, _ := rawTC.(map[string]any)
 			if tc == nil {
 				continue
 			}
 			name := strings.TrimSpace(adapters.FirstStringField(tc, "name", "tool_name", "tool"))
+			if adapters.IsWorkflowToolName(name) {
+				if wfState != nil {
+					wfState.recordWorkflowCall(rec, tcIdx)
+				}
+				continue
+			}
 			if !adapters.IsSubagentSpawnToolName(name) {
 				continue
 			}
@@ -443,7 +560,18 @@ func (t *acpSubagentTailer) parseParentTranscriptLine(line []byte, pendingInvoke
 
 	case "generic":
 		content := adapters.FirstStringField(rec, "content", "text")
-		if content == "" || (!strings.Contains(content, "conversationId") && !strings.Contains(content, "logAbsoluteUri")) {
+		if content == "" {
+			return
+		}
+		if taskID, rawURI := extractACPWorkflowTaskInfo(content); rawURI != "" {
+			if wfState != nil && wfState.consumeWorkflowStep(rec) {
+				if logPath, checkRoot := resolveVerifiedACPLogPath(rawURI, t.wslDistro); logPath != "" {
+					t.startWorkflowTaskTail(taskID, logPath, checkRoot)
+				}
+				return
+			}
+		}
+		if !strings.Contains(content, "conversationId") && !strings.Contains(content, "logAbsoluteUri") {
 			return
 		}
 		sub := extractEmbeddedJSONMap(content)
@@ -473,7 +601,7 @@ func (t *acpSubagentTailer) parseParentTranscriptLine(line []byte, pendingInvoke
 
 	case "system_message":
 		content := adapters.FirstStringField(rec, "content", "text")
-		if !strings.Contains(content, "sender=") {
+		if !strings.Contains(content, "sender=") && !strings.Contains(content, "Task id \"") {
 			return
 		}
 		t.mu.Lock()
@@ -482,19 +610,25 @@ func (t *acpSubagentTailer) parseParentTranscriptLine(line []byte, pendingInvoke
 			agents = append(agents, id)
 		}
 		t.mu.Unlock()
-		low := strings.ToLower(content)
-		stopReason := "done"
-		if strings.Contains(low, "was canceled") || strings.Contains(low, "was cancelled") || strings.Contains(low, "killed") {
-			stopReason = "stopped"
-		} else if strings.Contains(low, "failed with error") || strings.Contains(low, "errored") {
-			stopReason = "failed"
-		}
+		stopReason := stopReasonFromSystemMessage(content)
 		for _, id := range agents {
 			if strings.Contains(content, "sender="+id) {
-				t.emitSubagentCompleted(id, stopReason)
+				t.completeChildAgent(id, stopReason)
 			}
 		}
+		t.finishMatchingWorkflows(content, stopReason)
 	}
+}
+
+func stopReasonFromSystemMessage(content string) string {
+	low := strings.ToLower(content)
+	if strings.Contains(low, "was canceled") || strings.Contains(low, "was cancelled") || strings.Contains(low, "killed") {
+		return "stopped"
+	}
+	if strings.Contains(low, "failed with error") || strings.Contains(low, "errored") {
+		return "failed"
+	}
+	return "done"
 }
 
 func findInACPJSON(raw json.RawMessage, keys []string, resolve func(string) string) string {
@@ -554,21 +688,47 @@ func extractEmbeddedJSONMap(s string) map[string]any {
 	return nil
 }
 
-func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, checkRoot string) {
+func (t *acpSubagentTailer) runTail(
+	ctx context.Context,
+	agentID, logPath, checkRoot string,
+	initOff int64,
+	ctrl *acpChildControl,
+) {
 	base, maxDelay := t.pollBounds()
 	createWaitLimit := time.Duration(acpSubagentCreateWaitTicks) * base
 	idleLimit := time.Duration(acpSubagentIdleTicks) * base
 	postDoneLimit := time.Duration(acpSubagentPostDoneWaitTicks) * base
 
-	tailer := adapters.JSONLTailer{MaxLineBytes: acpSubagentMaxLineBytes}
+	tailer := adapters.JSONLTailer{Offset: initOff, MaxLineBytes: acpSubagentMaxLineBytes}
+	defer func() {
+		t.mu.Lock()
+		if t.childOffsets == nil {
+			t.childOffsets = make(map[string]int64)
+		}
+		t.childOffsets[agentID] = tailer.Offset
+		t.mu.Unlock()
+	}()
 	var missingElapsed, idleElapsed, doneElapsed time.Duration
-	var errCount int
+	var errCount, extMisses int
 	stat := acpFileStatCache{size: -1}
 	var st acpSubagentTailState
+	var wakeCh <-chan struct{}
+	if ctrl != nil {
+		wakeCh = ctrl.wakeCh
+	}
 
-	runAdaptivePoll(ctx, base, maxDelay, nil, func(elapsed time.Duration) (bool, bool) {
+	runAdaptivePoll(ctx, base, maxDelay, wakeCh, func(elapsed time.Duration) (bool, bool) {
+		extReason := t.childExternalDoneReason(ctrl)
 		info, lerr := os.Lstat(logPath)
 		if lerr != nil {
+			if extReason != "" {
+				if os.IsNotExist(lerr) && tailer.Offset == 0 && extMisses == 0 {
+					extMisses++
+					return true, false
+				}
+				t.emitSubagentCompleted(agentID, extReason)
+				return false, false
+			}
 			if os.IsNotExist(lerr) {
 				missingElapsed += elapsed
 				return missingElapsed < createWaitLimit, false
@@ -577,6 +737,9 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, check
 			return errCount < 20, false
 		}
 		if !isSafeRegularLogFile(info, checkRoot, logPath) {
+			if extReason != "" {
+				t.emitSubagentCompleted(agentID, extReason)
+			}
 			return false, false
 		}
 		errCount = 0
@@ -587,10 +750,22 @@ func (t *acpSubagentTailer) runTail(ctx context.Context, agentID, logPath, check
 				t.parseTranscriptLine(agentID, idx, trimmed, &st)
 			})
 			if err != nil {
+				if extReason != "" {
+					t.emitSubagentCompleted(agentID, extReason)
+					return false, false
+				}
 				errCount++
 				return errCount < 20, false
 			}
 			stat.update(info)
+		}
+		if extReason != "" {
+			if progressed {
+				extMisses = 0
+				return true, true
+			}
+			t.emitSubagentCompleted(agentID, extReason)
+			return false, false
 		}
 		if progressed {
 			idleElapsed = 0
@@ -839,7 +1014,9 @@ func (t *acpSubagentTailer) parseGenericTranscriptLine(
 			ExitCode:        exitCode,
 		})
 	}
-	if strings.Contains(rawContent, "Message sent to \"") || strings.EqualFold(popped.toolName, "send_message") {
+	if strings.Contains(rawContent, "Message sent to \"") ||
+		strings.EqualFold(popped.toolName, "send_message") ||
+		(strings.EqualFold(popped.toolName, "finish") && !isErr) {
 		if st != nil {
 			st.sentToParent = true
 			st.emittedDone = true

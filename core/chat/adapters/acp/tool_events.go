@@ -429,6 +429,8 @@ func normalizeACPToolTitleName(title string) string {
 			return "update_steps"
 		case "manage_task":
 			return "manage_task"
+		case "run_workflow":
+			return "run_workflow"
 		case "todowrite", "todo_write":
 			return "todowrite"
 		case "update_plan":

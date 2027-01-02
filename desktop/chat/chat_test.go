@@ -3398,6 +3398,31 @@ func TestChatUIPerfInvariantsFoldToolsUsageThumbAndStepCap(t *testing.T) {
 		if mtPres.iconName != icons.Terminal || mtPres.displayVerb != "后台任务" {
 			t.Fatalf("manage_task presentation = %+v, want Terminal + 后台任务", mtPres)
 		}
+		wfRunBlk := ToolBlock{
+			ID:      "tb-wf-run",
+			Kind:    "tool",
+			Name:    "run_workflow",
+			Summary: "Delphi Idea-Spark",
+			Status:  ToolStatusRunning,
+		}
+		wfRunPres := resolveToolBlockPresentation(zhToks, wfRunBlk)
+		if wfRunPres.iconName != icons.Agent || wfRunPres.displayVerb != "正在运行工作流" {
+			t.Fatalf("run_workflow running presentation = %+v, want Agent + 正在运行工作流", wfRunPres)
+		}
+		wfDoneBlk := ToolBlock{
+			ID:      "tb-wf-done",
+			Kind:    "tool",
+			Name:    "run_workflow",
+			Summary: "Delphi Idea-Spark",
+			Status:  ToolStatusDone,
+		}
+		wfDonePres := resolveToolBlockPresentation(zhToks, wfDoneBlk)
+		if wfDonePres.iconName != icons.Agent || wfDonePres.displayVerb != "已运行工作流" {
+			t.Fatalf("run_workflow done presentation = %+v, want Agent + 已运行工作流", wfDonePres)
+		}
+		if stats := localizedToolRunStatsSummary(zhToks, []ToolBlock{wfDoneBlk}); stats != "1 次工具调用" {
+			t.Fatalf("run_workflow tool-run stats = %q, want %q", stats, "1 次工具调用")
+		}
 
 		st := NewSessionState("s-todo-ui", "Todo UI")
 		st.PlanSteps.Set([]PlanStep{

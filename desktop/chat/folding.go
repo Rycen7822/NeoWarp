@@ -200,6 +200,15 @@ func isBackgroundTaskManagerToolName(name string) bool {
 	}
 }
 
+func isWorkflowToolName(name string) bool {
+	switch stripToolNamespace(name) {
+	case "run_workflow", "runworkflow":
+		return true
+	default:
+		return false
+	}
+}
+
 func IsAskQuestionToolName(name string) bool {
 	switch stripToolNamespace(name) {
 	case "ask_question", "askuserquestion", "ask_user_question",
@@ -229,6 +238,9 @@ func toolBlockIcon(b ToolBlock) string {
 	}
 	if isBackgroundTaskManagerToolName(b.Name) {
 		return icons.Terminal
+	}
+	if isWorkflowToolName(b.Name) {
+		return icons.Agent
 	}
 	if isSwarmStepToolName(b.Name) {
 		return icons.SwarmView
@@ -393,6 +405,8 @@ func ToolVerb(name string, status ToolStatus) string {
 		return pickVerb(live, "Updating tasks", "Updated tasks")
 	case isBackgroundTaskManagerToolName(name):
 		return pickVerb(live, "Checking task", "Task")
+	case isWorkflowToolName(name):
+		return pickVerb(live, "Running workflow", "Ran workflow")
 	case IsMCPToolName(name):
 		return pickVerb(live, "Running MCP", "Ran MCP")
 	case IsAskQuestionToolName(name):
@@ -462,6 +476,8 @@ var toolVerbKeys = map[string]i18n.Key{
 	"Ran":                  i18n.KeyChatVerbRan,
 	"Running MCP":          i18n.KeyChatVerbRunningMCP,
 	"Ran MCP":              i18n.KeyChatVerbRanMCP,
+	"Running workflow":     i18n.KeyChatVerbRunningWorkflow,
+	"Ran workflow":         i18n.KeyChatVerbRanWorkflow,
 	"Spawning subagent":    i18n.KeyChatVerbSpawningSubagent,
 	"Spawned subagent":     i18n.KeyChatVerbSpawnedSubagent,
 	"Killing subagent":     i18n.KeyChatVerbKillingSubagent,

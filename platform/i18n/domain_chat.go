@@ -275,6 +275,7 @@ const (
 	KeyChatVerbFetching             Key = "chat.verb_fetching"
 	KeyChatVerbRan                  Key = "chat.verb_ran"
 	KeyChatVerbRanMCP               Key = "chat.verb_ran_mcp"
+	KeyChatVerbRanWorkflow          Key = "chat.verb_ran_workflow"
 	KeyChatVerbRead                 Key = "chat.verb_read"
 	KeyChatVerbReading              Key = "chat.verb_reading"
 	KeyChatVerbReadSkill            Key = "chat.verb_read_skill"
@@ -289,6 +290,7 @@ const (
 	KeyChatVerbWaitedSwarm          Key = "chat.verb_waited_swarm"
 	KeyChatVerbRunning              Key = "chat.verb_running"
 	KeyChatVerbRunningMCP           Key = "chat.verb_running_mcp"
+	KeyChatVerbRunningWorkflow      Key = "chat.verb_running_workflow"
 	KeyChatVerbSearched             Key = "chat.verb_searched"
 	KeyChatVerbSearching            Key = "chat.verb_searching"
 	KeyChatVerbSpawningSubagent     Key = "chat.verb_spawning_subagent"
@@ -708,6 +710,7 @@ func init() {
 		KeyChatVerbFetching:               {en: "Fetching", zh: "正在获取"},
 		KeyChatVerbRan:                    {en: "Ran", zh: "已运行"},
 		KeyChatVerbRanMCP:                 {en: "Ran MCP", zh: "已运行 MCP"},
+		KeyChatVerbRanWorkflow:            {en: "Ran workflow", zh: "已运行工作流"},
 		KeyChatVerbRead:                   {en: "Read", zh: "已读取"},
 		KeyChatVerbReading:                {en: "Reading", zh: "正在读取"},
 		KeyChatVerbReadSkill:              {en: "Read SKILL", zh: "已读取SKILL"},
@@ -722,6 +725,7 @@ func init() {
 		KeyChatVerbWaitedSwarm:            {en: "Waited on swarm", zh: "已等待集群"},
 		KeyChatVerbRunning:                {en: "Running", zh: "正在运行"},
 		KeyChatVerbRunningMCP:             {en: "Running MCP", zh: "正在运行 MCP"},
+		KeyChatVerbRunningWorkflow:        {en: "Running workflow", zh: "正在运行工作流"},
 		KeyChatVerbSearched:               {en: "Searched", zh: "已搜索"},
 		KeyChatVerbSearching:              {en: "Searching", zh: "正在搜索"},
 		KeyChatVerbSpawningSubagent:       {en: "Spawning subagent", zh: "正在启动子代理"},
