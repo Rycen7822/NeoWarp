@@ -212,6 +212,15 @@ func (h *ADEHost) bumpChatLocalOptGen(sess *chatui.SessionState, fields ...strin
 	h.chatSyncMu.Unlock()
 }
 
+func (h *ADEHost) bumpChatLiveBusy(sess *chatui.SessionState) {
+	if h == nil || sess == nil {
+		return
+	}
+	h.chatSyncMu.Lock()
+	h.getChatSyncMetaLocked(sess).liveFields.busy++
+	h.chatSyncMu.Unlock()
+}
+
 func (h *ADEHost) recordChatLiveWireFields(sess *chatui.SessionState, p preparedWireEvent) {
 	if h == nil || sess == nil {
 		return
@@ -526,19 +535,20 @@ type wireSessionSnapshot struct {
 		QueuePauseJSON   string `json:"queue_pause_json"`
 		ThreadGoalJSON   string `json:"thread_goal_json"`
 	} `json:"state"`
-	Busy             bool            `json:"busy"`
-	Compacting       bool            `json:"compacting,omitempty"`
-	ActiveTurnItemID string          `json:"active_turn_item_id"`
-	PermissionMode   string          `json:"permission_mode"`
-	Model            string          `json:"model"`
-	ModelLabel       string          `json:"model_label"`
-	Effort           string          `json:"effort"`
-	Fast             bool            `json:"fast"`
-	PlanMode         bool            `json:"plan_mode"`
-	ContextUsage     json.RawMessage `json:"context_usage"`
-	PlanSteps        json.RawMessage `json:"plan_steps"`
-	ThreadGoal       *wireThreadGoal `json:"thread_goal"`
-	QueuePause       *wireQueuePause `json:"queue_pause"`
+	Busy                bool            `json:"busy"`
+	Compacting          bool            `json:"compacting,omitempty"`
+	CompactingStartedAt string          `json:"compacting_started_at,omitempty"`
+	ActiveTurnItemID    string          `json:"active_turn_item_id"`
+	PermissionMode      string          `json:"permission_mode"`
+	Model               string          `json:"model"`
+	ModelLabel          string          `json:"model_label"`
+	Effort              string          `json:"effort"`
+	Fast                bool            `json:"fast"`
+	PlanMode            bool            `json:"plan_mode"`
+	ContextUsage        json.RawMessage `json:"context_usage"`
+	PlanSteps           json.RawMessage `json:"plan_steps"`
+	ThreadGoal          *wireThreadGoal `json:"thread_goal"`
+	QueuePause          *wireQueuePause `json:"queue_pause"`
 }
 
 type wireThreadGoal struct {
@@ -1031,7 +1041,9 @@ func (sh *Shell) hydrateChatHistoryForBotWithTailAsync(sess *chatui.SessionState
 			if !liveSawBusy {
 				sess.Busy.Set(snap.Busy || strings.TrimSpace(snap.ActiveTurnItemID) != "")
 				if snap.Compacting {
-					sess.SetCompacting(true)
+					sess.SetCompactingWithStart(true, parseWireTimestamp(snap.CompactingStartedAt))
+				} else {
+					sess.SetCompacting(false)
 				}
 			}
 			if !liveSawUsage {
@@ -1539,6 +1551,7 @@ func (sh *Shell) compactChatSessionAsync(sess *chatui.SessionState, instructions
 		return
 	}
 	sess.SetCompacting(true)
+	sh.wb.ade.bumpChatLiveBusy(sess)
 	sh.wb.ade.SetDrainingSessionCompacting(sess.SessionID, true)
 	go func() {
 		client := sh.wb.ade.DaemonClientForSession(sess.SessionID)

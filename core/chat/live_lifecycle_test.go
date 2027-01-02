@@ -3466,9 +3466,16 @@ func TestSubscribeWireWithSnapshotMidTurnAndActiveWorkStats(t *testing.T) {
 		t.Fatalf("ActiveWorkStats mid-turn = (turns=%d, subs=%d, prompts=%d), want (1, 1, 1)", turns, subs, prompts)
 	}
 	sessSnap, err := svc.GetSession(ctx, "s-snap")
-	if err != nil || !sessSnap.Busy || !sessSnap.Compacting {
-		t.Fatalf("GetSession mid-turn = (busy=%v, compacting=%v, err=%v), want (true, true, nil)",
-			sessSnap.Busy, sessSnap.Compacting, err)
+	if err != nil || !sessSnap.Busy || !sessSnap.Compacting || sessSnap.CompactingStartedAt == "" {
+		t.Fatalf("GetSession mid-turn = (busy=%v, compacting=%v, started=%q, err=%v), want active with start time",
+			sessSnap.Busy, sessSnap.Compacting, sessSnap.CompactingStartedAt, err)
+	}
+	origCompStart := sessSnap.CompactingStartedAt
+	time.Sleep(15 * time.Millisecond)
+	onEvent(adapters.SessionEvent{Kind: adapters.EventCompactionStart})
+	if dupSnap, derr := svc.GetSession(ctx, "s-snap"); derr != nil || dupSnap.CompactingStartedAt != origCompStart {
+		t.Fatalf("duplicate EventCompactionStart reset start time: got=%q want=%q err=%v",
+			dupSnap.CompactingStartedAt, origCompStart, derr)
 	}
 
 	var evMu sync.Mutex
@@ -3486,8 +3493,9 @@ func TestSubscribeWireWithSnapshotMidTurnAndActiveWorkStats(t *testing.T) {
 	if liveSnap.Type != chatjournal.WireEventSnapshot || !liveSnap.TurnRunning {
 		t.Fatalf("unexpected snapshot header: %+v", liveSnap)
 	}
-	if liveSnap.Compacting == nil || !*liveSnap.Compacting {
-		t.Fatalf("snapshot missing compacting=true: %+v", liveSnap.Compacting)
+	if liveSnap.Compacting == nil || !*liveSnap.Compacting || liveSnap.CompactingStartedAt != origCompStart {
+		t.Fatalf("snapshot compacting mismatch: flag=%v started=%q want=%q",
+			liveSnap.Compacting, liveSnap.CompactingStartedAt, origCompStart)
 	}
 	if liveSnap.ContextUsageJSON == "" || liveSnap.PlanJSON == "" || liveSnap.CommandsJSON == "" {
 		t.Fatalf("snapshot missing metadata: usage=%q plan=%q cmds=%q",
@@ -3593,6 +3601,10 @@ func TestSubscribeWireWithSnapshotMidTurnAndActiveWorkStats(t *testing.T) {
 	turns, subs, prompts = svc.ActiveWorkStats()
 	if turns != 0 || subs != 0 || prompts != 0 {
 		t.Fatalf("ActiveWorkStats after completion = (%d, %d, %d), want (0, 0, 0)", turns, subs, prompts)
+	}
+	if afterSnap, aerr := svc.GetSession(ctx, "s-snap"); aerr != nil || afterSnap.Compacting || afterSnap.CompactingStartedAt != "" {
+		t.Fatalf("compacting state must clear after completion: compacting=%v started=%q err=%v",
+			afterSnap.Compacting, afterSnap.CompactingStartedAt, aerr)
 	}
 }
 
@@ -4482,6 +4494,21 @@ func TestStaleAgentHostStartupEvictionBusyReattachAndPostTurnRollover(t *testing
 		t.Fatal("busy/buffered turns did not enter running state before hot-swap detach")
 	}
 
+	mu.Lock()
+	emitBusyPre := busyOnEvent
+	mu.Unlock()
+	emitBusyPre(adapters.SessionEvent{Kind: adapters.EventCompactionStart, TurnID: "t-busy-1"})
+	compDL := time.Now().Add(2 * time.Second)
+	for time.Now().Before(compDL) && !svc1.isLiveTurnCompacting("s-busy") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	preSnap, err := svc1.GetSession(ctx, "s-busy")
+	if err != nil || !preSnap.Compacting || preSnap.CompactingStartedAt == "" {
+		t.Fatalf("s-busy GetSession before handoff = (comp=%v started=%q err=%v)",
+			preSnap.Compacting, preSnap.CompactingStartedAt, err)
+	}
+	origCompStartedAt := preSnap.CompactingStartedAt
+
 	detached, err := svc1.DetachHostedSessionsForHotSwap(ctx)
 	if err != nil || detached != 3 {
 		t.Fatalf("DetachHostedSessionsForHotSwap = (%d, %v), want (3, nil)", detached, err)
@@ -4515,6 +4542,18 @@ func TestStaleAgentHostStartupEvictionBusyReattachAndPostTurnRollover(t *testing
 	}
 	if !svc2.hasHostedLiveSession("s-busy") {
 		t.Fatal("busy stale-hash session must be reattached seamlessly on startup")
+	}
+	postSnap, err := svc2.GetSession(ctx, "s-busy")
+	if err != nil || !postSnap.Compacting || postSnap.CompactingStartedAt != origCompStartedAt {
+		t.Fatalf("s-busy compacting start lost across daemon handoff: got=(%v, %q) want=(true, %q) err=%v",
+			postSnap.Compacting, postSnap.CompactingStartedAt, origCompStartedAt, err)
+	}
+	unsubBusy, busyWireSnap := svc2.SubscribeWireWithSnapshot("s-busy", "v2-handoff-sub", func(chatjournal.WireEvent) {})
+	unsubBusy()
+	if busyWireSnap == nil || busyWireSnap.Compacting == nil || !*busyWireSnap.Compacting ||
+		busyWireSnap.CompactingStartedAt != origCompStartedAt {
+		t.Fatalf("s-busy wire snapshot lost compacting start across daemon handoff: %+v want=%q",
+			busyWireSnap, origCompStartedAt)
 	}
 	waitAssistantContains(svc2, "s-buffered", "buf1 buf2!")
 	bufDL := time.Now().Add(4 * time.Second)

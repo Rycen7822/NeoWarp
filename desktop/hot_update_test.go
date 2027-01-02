@@ -3131,3 +3131,116 @@ func TestDesktopBridgeHotSwapTriggerAndSchedule(t *testing.T) {
 		t.Fatalf("spawnCalls = %d, want 1", got)
 	}
 }
+
+func TestHotSwapAndReconnectPreserveCompactingStartTimestamp(t *testing.T) {
+	origStart := time.Now().UTC().Add(-35 * time.Second).Truncate(time.Millisecond)
+	origStartWire := journal.FormatTime(origStart)
+
+	sessV1 := chatui.NewSessionState("sess-cmp-swap", "Compact Swap")
+	sessV1.SetCompactingWithStart(true, origStart)
+	snap := sessV1.ExportSessionSnapshot()
+
+	sessV2 := chatui.NewSessionState("sess-cmp-swap", "Compact Swap")
+	sessV2.ApplySessionSnapshot(snap)
+	if !sessV2.Compacting.Peek() || !sessV2.CompactingStartedAt.Peek().Equal(origStart) {
+		t.Fatalf("v2 handoff snapshot lost compacting start: active=%v got=%v want=%v",
+			sessV2.Compacting.Peek(), sessV2.CompactingStartedAt.Peek(), origStart)
+	}
+
+	compTrue := true
+	applyPreparedWireEventUI(sessV2, preparedWireEvent{
+		ev: journal.WireEvent{
+			Type:       journal.WireEventSnapshot,
+			Compacting: &compTrue,
+		},
+	})
+	if !sessV2.Compacting.Peek() || !sessV2.CompactingStartedAt.Peek().Equal(origStart) {
+		t.Fatalf("wire snapshot without timestamp reset compacting start: got=%v want=%v",
+			sessV2.CompactingStartedAt.Peek(), origStart)
+	}
+
+	sessFresh := chatui.NewSessionState("sess-cmp-fresh", "Compact Fresh")
+	applyPreparedWireEventUI(sessFresh, preparedWireEvent{
+		ev: journal.WireEvent{
+			Type:                journal.WireEventSnapshot,
+			Compacting:          &compTrue,
+			CompactingStartedAt: origStartWire,
+		},
+	})
+	if !sessFresh.Compacting.Peek() || !sessFresh.CompactingStartedAt.Peek().Equal(origStart) {
+		t.Fatalf("fresh reconnect did not adopt daemon compacting start: active=%v got=%v want=%v",
+			sessFresh.Compacting.Peek(), sessFresh.CompactingStartedAt.Peek(), origStart)
+	}
+
+	ctx := context.Background()
+	srv := ipc.NewServer(ipc.ServerConfig{})
+	srv.Register(rpcv1.MethodChatSubscribe, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	srv.Register(rpcv1.MethodChatHistoryPage, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"has_more_before": false, "items": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatPromptList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"prompts": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatQueueList, func(_ context.Context, _ json.RawMessage) (any, error) {
+		return map[string]any{"queue_revision": "1", "cards": []any{}}, nil
+	})
+	srv.Register(rpcv1.MethodChatSessionGet, func(_ context.Context, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if p.SessionID == "sess-rehydrate-active" {
+			return map[string]any{
+				"session":               map[string]any{"id": p.SessionID, "provider_kind": "agy"},
+				"state":                 map[string]any{},
+				"busy":                  true,
+				"compacting":            true,
+				"compacting_started_at": origStartWire,
+			}, nil
+		}
+		return map[string]any{
+			"session":    map[string]any{"id": p.SessionID, "provider_kind": "agy"},
+			"state":      map[string]any{},
+			"busy":       false,
+			"compacting": false,
+		}, nil
+	})
+
+	ade, err := NewADEHost(ADEHostConfig{
+		DataDir: t.TempDir(),
+		DaemonDialer: func(_ context.Context, _ ipc.Endpoint, cfg ipc.ClientConfig) (*ipc.Client, error) {
+			c1, c2 := net.Pipe()
+			go func() { _ = srv.ServeConn(ctx, c2) }()
+			return ipc.NewClient(c1, cfg), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewADEHost: %v", err)
+	}
+	defer func() { _ = ade.Close(ctx) }()
+
+	ep := ipc.Endpoint{Kind: ipc.TransportUnixSocket, Address: "inproc-cmp-rehydrate"}
+	if _, err := ade.ConnectDaemon(ctx, &ep); err != nil {
+		t.Fatalf("ConnectDaemon: %v", err)
+	}
+	sh := &Shell{wb: &workbench{ade: ade}}
+
+	activeSess := chatui.NewSessionState("sess-rehydrate-active", "Active")
+	sh.hydrateChatHistoryForBotWithTailAsync(activeSess, "", 0)
+	sh.flushPendingChatUI(activeSess)
+	if !activeSess.Compacting.Peek() || !activeSess.CompactingStartedAt.Peek().Equal(origStart) {
+		t.Fatalf("rehydrate active compacting mismatch: active=%v got=%v want=%v",
+			activeSess.Compacting.Peek(), activeSess.CompactingStartedAt.Peek(), origStart)
+	}
+
+	finishedSess := chatui.NewSessionState("sess-rehydrate-done", "Done")
+	finishedSess.SetCompactingWithStart(true, origStart)
+	sh.hydrateChatHistoryForBotWithTailAsync(finishedSess, "", 0)
+	sh.flushPendingChatUI(finishedSess)
+	if finishedSess.Compacting.Peek() || !finishedSess.CompactingStartedAt.Peek().IsZero() {
+		t.Fatalf("rehydrate must clear compacting finished during swap: active=%v started=%v",
+			finishedSess.Compacting.Peek(), finishedSess.CompactingStartedAt.Peek())
+	}
+}

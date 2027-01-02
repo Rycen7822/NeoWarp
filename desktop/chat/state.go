@@ -1568,22 +1568,35 @@ func (s *SessionState) syncUserRowOutline(row *MessageRow) {
 }
 
 func (s *SessionState) SetCompacting(active bool) {
+	s.SetCompactingWithStart(active, time.Time{})
+}
+
+func (s *SessionState) SetCompactingWithStart(active bool, startedAt time.Time) {
 	if s == nil {
 		return
 	}
 	if active {
-		if s.CompactingStartedAt != nil && (s.Compacting == nil || !s.Compacting.Peek() || s.CompactingStartedAt.Peek().IsZero()) {
-			s.CompactingStartedAt.Set(time.Now())
+		if s.CompactingStartedAt != nil {
+			cur := s.CompactingStartedAt.Peek()
+			wasActive := s.Compacting != nil && s.Compacting.Peek()
+			switch {
+			case !startedAt.IsZero():
+				if !wasActive || cur.IsZero() || !cur.Equal(startedAt) {
+					s.CompactingStartedAt.Set(startedAt)
+				}
+			case !wasActive || cur.IsZero():
+				s.CompactingStartedAt.Set(time.Now())
+			}
 		}
-		if s.Compacting != nil {
+		if s.Compacting != nil && !s.Compacting.Peek() {
 			s.Compacting.Set(true)
 		}
 		return
 	}
-	if s.Compacting != nil {
+	if s.Compacting != nil && s.Compacting.Peek() {
 		s.Compacting.Set(false)
 	}
-	if s.CompactingStartedAt != nil {
+	if s.CompactingStartedAt != nil && !s.CompactingStartedAt.Peek().IsZero() {
 		s.CompactingStartedAt.Set(time.Time{})
 	}
 }
@@ -3388,6 +3401,8 @@ type SessionHandoffSnapshot struct {
 	ExpandHeights           *ExpandHeights                            `json:"expand_heights,omitempty"`
 	FontScale               int                                       `json:"font_scale,omitempty"`
 	QueueFollowUps          bool                                      `json:"queue_follow_ups"`
+	Compacting              bool                                      `json:"compacting,omitempty"`
+	CompactingStartedAt     string                                    `json:"compacting_started_at,omitempty"`
 	CanvasOpen              bool                                      `json:"canvas_open,omitempty"`
 	CanvasID                string                                    `json:"canvas_id,omitempty"`
 	CanvasSurfaceID         string                                    `json:"canvas_surface_id,omitempty"`
@@ -3586,6 +3601,14 @@ func (s *SessionState) ExportSessionSnapshot() SessionHandoffSnapshot {
 	}
 	if s.QueueFollowUps != nil {
 		snap.QueueFollowUps = s.QueueFollowUps.Peek()
+	}
+	if s.Compacting != nil && s.Compacting.Peek() {
+		snap.Compacting = true
+		if s.CompactingStartedAt != nil {
+			if startedAt := s.CompactingStartedAt.Peek(); !startedAt.IsZero() {
+				snap.CompactingStartedAt = startedAt.UTC().Format(time.RFC3339Nano)
+			}
+		}
 	}
 
 	if s.CanvasOpen != nil {
@@ -3838,6 +3861,17 @@ func (s *SessionState) ApplySessionSnapshot(snap SessionHandoffSnapshot) {
 	}
 	if s.QueueFollowUps != nil {
 		s.QueueFollowUps.Set(snap.QueueFollowUps)
+	}
+	if snap.Compacting {
+		var startedAt time.Time
+		if raw := strings.TrimSpace(snap.CompactingStartedAt); raw != "" {
+			if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+				startedAt = ts.Local()
+			}
+		}
+		s.SetCompactingWithStart(true, startedAt)
+	} else {
+		s.SetCompacting(false)
 	}
 
 	if s.CanvasWidth != nil && snap.CanvasWidth > 0 {

@@ -673,31 +673,60 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 			return time.Now()
 		}
 		compactingElapsed := ui.NewSignal("")
-		var cancelTick func()
+		var (
+			cancelTick  func()
+			hasAnchor   bool
+			anchoredFor time.Time
+			clockStart  time.Time
+		)
 		stopTick := func() {
 			if cancelTick != nil {
 				cancelTick()
 				cancelTick = nil
 			}
 		}
+		resetAnchor := func() {
+			hasAnchor = false
+			anchoredFor = time.Time{}
+			clockStart = time.Time{}
+		}
+		resolveClockStart := func(now, startedAt time.Time) time.Time {
+			if startedAt.IsZero() {
+				if !hasAnchor {
+					clockStart = now
+					anchoredFor = time.Time{}
+					hasAnchor = true
+				}
+				return clockStart
+			}
+			if !hasAnchor || !anchoredFor.Equal(startedAt) {
+				anchoredFor = startedAt
+				hasAnchor = true
+				if wallElapsed := time.Since(startedAt); wallElapsed >= 0 && wallElapsed < 24*time.Hour {
+					clockStart = now.Add(-wallElapsed)
+				} else if d := now.Sub(startedAt); d >= 0 && d < 24*time.Hour {
+					clockStart = startedAt
+				} else {
+					clockStart = now
+				}
+			}
+			return clockStart
+		}
 		var tickCompacting func()
 		tickCompacting = func() {
 			stopTick()
 			if !isCompactingPeek() {
+				resetAnchor()
 				compactingElapsed.Set("")
 				return
 			}
-			start := time.Time{}
+			now := nowFn()
+			startedAt := time.Time{}
 			if state != nil && state.CompactingStartedAt != nil {
-				start = state.CompactingStartedAt.Peek()
+				startedAt = state.CompactingStartedAt.Peek()
 			}
-			if start.IsZero() {
-				start = nowFn()
-				if state != nil && state.CompactingStartedAt != nil {
-					state.CompactingStartedAt.Set(start)
-				}
-			}
-			elapsed := nowFn().Sub(start)
+			start := resolveClockStart(now, startedAt)
+			elapsed := now.Sub(start)
 			if elapsed < 0 {
 				elapsed = 0
 			}
@@ -721,7 +750,19 @@ func renderInStreamActivityLine(t kit.Tokens, state *SessionState, activityText 
 				tickCompacting()
 			} else {
 				stopTick()
+				resetAnchor()
 				compactingElapsed.Set("")
+			}
+		})
+		compactingStartedAt := func() time.Time {
+			if state == nil || state.CompactingStartedAt == nil {
+				return time.Time{}
+			}
+			return state.CompactingStartedAt.Get()
+		}
+		ui.Watch(compactingStartedAt, func(_, _ time.Time) {
+			if isCompactingPeek() {
+				tickCompacting()
 			}
 		})
 		if isCompactingPeek() {

@@ -46,21 +46,22 @@ type CreateSessionRequest struct {
 }
 
 type SessionSnapshot struct {
-	Session          chatjournal.Session  `json:"session"`
-	State            chatjournal.State    `json:"state"`
-	Busy             bool                 `json:"busy"`
-	Compacting       bool                 `json:"compacting,omitempty"`
-	ActiveTurnItemID string               `json:"active_turn_item_id,omitempty"`
-	PermissionMode   string               `json:"permission_mode,omitempty"`
-	Model            string               `json:"model,omitempty"`
-	ModelLabel       string               `json:"model_label,omitempty"`
-	Effort           string               `json:"effort,omitempty"`
-	Fast             bool                 `json:"fast,omitempty"`
-	PlanMode         bool                 `json:"plan_mode,omitempty"`
-	ContextUsage     *adapters.TokenUsage `json:"context_usage,omitempty"`
-	PlanSteps        []adapters.PlanStep  `json:"plan_steps,omitempty"`
-	ThreadGoal       *delivery.ThreadGoal `json:"thread_goal,omitempty"`
-	QueuePause       *delivery.PauseState `json:"queue_pause,omitempty"`
+	Session             chatjournal.Session  `json:"session"`
+	State               chatjournal.State    `json:"state"`
+	Busy                bool                 `json:"busy"`
+	Compacting          bool                 `json:"compacting,omitempty"`
+	CompactingStartedAt string               `json:"compacting_started_at,omitempty"`
+	ActiveTurnItemID    string               `json:"active_turn_item_id,omitempty"`
+	PermissionMode      string               `json:"permission_mode,omitempty"`
+	Model               string               `json:"model,omitempty"`
+	ModelLabel          string               `json:"model_label,omitempty"`
+	Effort              string               `json:"effort,omitempty"`
+	Fast                bool                 `json:"fast,omitempty"`
+	PlanMode            bool                 `json:"plan_mode,omitempty"`
+	ContextUsage        *adapters.TokenUsage `json:"context_usage,omitempty"`
+	PlanSteps           []adapters.PlanStep  `json:"plan_steps,omitempty"`
+	ThreadGoal          *delivery.ThreadGoal `json:"thread_goal,omitempty"`
+	QueuePause          *delivery.PauseState `json:"queue_pause,omitempty"`
 }
 
 type UpdateSessionOptionsRequest struct {
@@ -476,22 +477,24 @@ func (s *Service) loadSessionSnapshot(ctx context.Context, sessionID string) (Se
 			pause = &ps
 		}
 	}
+	compacting, compactingStartedAt := s.liveTurnCompactingState(sessionID)
 	return SessionSnapshot{
-		Session:          sess,
-		State:            state,
-		Busy:             busy,
-		Compacting:       s.isLiveTurnCompacting(sessionID),
-		ActiveTurnItemID: activeTurn,
-		PermissionMode:   permMode,
-		Model:            model,
-		ModelLabel:       modelLabel,
-		Effort:           effort,
-		Fast:             opts.Fast,
-		PlanMode:         strings.EqualFold(strings.TrimSpace(state.InteractionMode), "plan"),
-		ContextUsage:     usage,
-		PlanSteps:        planSteps,
-		ThreadGoal:       goal,
-		QueuePause:       pause,
+		Session:             sess,
+		State:               state,
+		Busy:                busy,
+		Compacting:          compacting,
+		CompactingStartedAt: chatjournal.FormatTime(compactingStartedAt),
+		ActiveTurnItemID:    activeTurn,
+		PermissionMode:      permMode,
+		Model:               model,
+		ModelLabel:          modelLabel,
+		Effort:              effort,
+		Fast:                opts.Fast,
+		PlanMode:            strings.EqualFold(strings.TrimSpace(state.InteractionMode), "plan"),
+		ContextUsage:        usage,
+		PlanSteps:           planSteps,
+		ThreadGoal:          goal,
+		QueuePause:          pause,
 	}, nil
 }
 

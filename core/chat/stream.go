@@ -606,9 +606,17 @@ func (s *Service) enrichWireEvent(sessionID string, ev chatjournal.WireEvent) ch
 	if ev.Type == chatjournal.WireEventEnd || ev.Type == chatjournal.WireEventSessionTitle {
 		return ev
 	}
-	if ev.Compacting == nil && s.isLiveTurnCompacting(sessionID) {
-		comp := true
-		ev.Compacting = &comp
+	if ev.Compacting == nil {
+		if comp, startedAt := s.liveTurnCompactingState(sessionID); comp {
+			ev.Compacting = &comp
+			if !startedAt.IsZero() {
+				ev.CompactingStartedAt = chatjournal.FormatTime(startedAt)
+			}
+		}
+	} else if *ev.Compacting && ev.CompactingStartedAt == "" {
+		if comp, startedAt := s.liveTurnCompactingState(sessionID); comp && !startedAt.IsZero() {
+			ev.CompactingStartedAt = chatjournal.FormatTime(startedAt)
+		}
 	}
 	if ev.PendingPrompts == 0 {
 		ev.PendingPrompts = s.pendingPromptCount(sessionID)

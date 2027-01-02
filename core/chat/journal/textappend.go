@@ -64,19 +64,20 @@ const (
 
 // WireEvent is a single subscription event processed symmetrically by sender and reader.
 type WireEvent struct {
-	Type             WireEventType `json:"type"`
-	Epoch            string        `json:"epoch"`
-	Items            []WireItem    `json:"items,omitempty"`
-	RemovedItemIDs   []string      `json:"removed_item_ids,omitempty"`
-	TurnRunning      bool          `json:"turn_running,omitempty"`
-	Compacting       *bool         `json:"compacting,omitempty"`
-	PendingPrompts   int           `json:"pending_prompts,omitempty"`
-	ContextUsageJSON string        `json:"context_usage_json,omitempty"`
-	PlanJSON         string        `json:"plan_json,omitempty"`
-	CommandsJSON     string        `json:"commands_json,omitempty"`
-	NoticeText       string        `json:"notice_text,omitempty"`
-	NoticeLevel      string        `json:"notice_level,omitempty"`
-	PayloadJSON      string        `json:"payload_json,omitempty"`
+	Type                WireEventType `json:"type"`
+	Epoch               string        `json:"epoch"`
+	Items               []WireItem    `json:"items,omitempty"`
+	RemovedItemIDs      []string      `json:"removed_item_ids,omitempty"`
+	TurnRunning         bool          `json:"turn_running,omitempty"`
+	Compacting          *bool         `json:"compacting,omitempty"`
+	CompactingStartedAt string        `json:"compacting_started_at,omitempty"`
+	PendingPrompts      int           `json:"pending_prompts,omitempty"`
+	ContextUsageJSON    string        `json:"context_usage_json,omitempty"`
+	PlanJSON            string        `json:"plan_json,omitempty"`
+	CommandsJSON        string        `json:"commands_json,omitempty"`
+	NoticeText          string        `json:"notice_text,omitempty"`
+	NoticeLevel         string        `json:"notice_level,omitempty"`
+	PayloadJSON         string        `json:"payload_json,omitempty"`
 }
 
 type baseEntry struct {

@@ -111,6 +111,7 @@ type liveTurnState struct {
 	stepSpeedCalibrated bool
 	lastUsage           *adapters.TokenUsage
 	compacting          bool
+	compactingStartedAt time.Time
 	active              bool
 	finished            bool
 	completed           bool
@@ -586,16 +587,25 @@ func (s *Service) activeLiveTurnInfo(sessionID string) (string, bool) {
 	return tid, running
 }
 
-func (s *Service) isLiveTurnCompacting(sessionID string) bool {
+func (s *Service) liveTurnCompactingState(sessionID string) (bool, time.Time) {
 	s.liveMu.Lock()
 	turn := s.liveTurns[sessionID]
 	s.liveMu.Unlock()
 	if turn == nil {
-		return false
+		return false, time.Time{}
 	}
 	turn.mu.Lock()
 	comp := turn.compacting
+	startedAt := turn.compactingStartedAt
 	turn.mu.Unlock()
+	if !comp {
+		return false, time.Time{}
+	}
+	return true, startedAt
+}
+
+func (s *Service) isLiveTurnCompacting(sessionID string) bool {
+	comp, _ := s.liveTurnCompactingState(sessionID)
 	return comp
 }
 
@@ -727,6 +737,10 @@ func buildLiveTurnSnapshotLocked(
 		epoch = fallbackEpoch
 	}
 	compacting := turn.compacting
+	compactingStartedAt := ""
+	if compacting && !turn.compactingStartedAt.IsZero() {
+		compactingStartedAt = chatjournal.FormatTime(turn.compactingStartedAt)
+	}
 	usageJSON := fallbackUsageJSON
 	if turn.lastUsage != nil {
 		if raw, err := json.Marshal(turn.lastUsage); err == nil {
@@ -826,15 +840,16 @@ func buildLiveTurnSnapshotLocked(
 		}
 	}
 	return chatjournal.WireEvent{
-		Type:             chatjournal.WireEventSnapshot,
-		Epoch:            epoch,
-		Items:            items,
-		TurnRunning:      turn.active && !turn.finished,
-		Compacting:       &compacting,
-		PendingPrompts:   pendingPrompts,
-		ContextUsageJSON: usageJSON,
-		PlanJSON:         planJSON,
-		CommandsJSON:     commandsJSON,
+		Type:                chatjournal.WireEventSnapshot,
+		Epoch:               epoch,
+		Items:               items,
+		TurnRunning:         turn.active && !turn.finished,
+		Compacting:          &compacting,
+		CompactingStartedAt: compactingStartedAt,
+		PendingPrompts:      pendingPrompts,
+		ContextUsageJSON:    usageJSON,
+		PlanJSON:            planJSON,
+		CommandsJSON:        commandsJSON,
 	}
 }
 
@@ -1940,6 +1955,7 @@ func (s *Service) handleLiveTurnStarted(ctx context.Context, sessionID string, t
 		}
 		turn.finished = false
 		turn.compacting = false
+		turn.compactingStartedAt = time.Time{}
 		s.liveMu.Lock()
 		turn.completed = false
 		s.liveMu.Unlock()
@@ -2963,7 +2979,11 @@ func (s *Service) handleLiveCompactionStartEvent(
 		return
 	}
 	turn.mu.Lock()
+	if !turn.compacting || turn.compactingStartedAt.IsZero() {
+		turn.compactingStartedAt = time.Now().UTC()
+	}
 	turn.compacting = true
+	startedAt := turn.compactingStartedAt
 	epoch := turn.epoch
 	running := turn.active && !turn.finished
 	turnClearGen := turn.clearGen
@@ -2977,10 +2997,11 @@ func (s *Service) handleLiveCompactionStartEvent(
 	}
 	compacting := true
 	s.emitWireEventAtClearGen(sessionID, turnClearGen, chatjournal.WireEvent{
-		Type:        chatjournal.WireEventBatch,
-		Epoch:       epoch,
-		TurnRunning: running,
-		Compacting:  &compacting,
+		Type:                chatjournal.WireEventBatch,
+		Epoch:               epoch,
+		TurnRunning:         running,
+		Compacting:          &compacting,
+		CompactingStartedAt: chatjournal.FormatTime(startedAt),
 	})
 }
 
@@ -3005,6 +3026,7 @@ func (s *Service) handleLiveCompactionEvent(
 	if ev.IsError || isCancelledCompactionReason(ev.StopReason) {
 		turn.mu.Lock()
 		turn.compacting = false
+		turn.compactingStartedAt = time.Time{}
 		epoch := turn.epoch
 		running := turn.active && !turn.finished
 		turnClearGen := turn.clearGen
@@ -3038,6 +3060,7 @@ func (s *Service) handleLiveCompactionEvent(
 	s.sealProducerTextSegmentUnderToolEmitMu(ctx, sessionID, turn, "")
 	turn.mu.Lock()
 	turn.compacting = false
+	turn.compactingStartedAt = time.Time{}
 	tid := turn.turnID
 	if turn.finished || !turn.active {
 		tid = ""
@@ -3679,6 +3702,7 @@ func (s *Service) finalizeLiveTurn(
 	turn.finished = true
 	turn.active = false
 	turn.compacting = false
+	turn.compactingStartedAt = time.Time{}
 	if outcome == "cancelled" {
 		turn.stopped = true
 	}
@@ -4841,21 +4865,22 @@ type agentHandoffSegment struct {
 }
 
 type agentHandoffSession struct {
-	SessionID          string                `json:"session_id"`
-	Epoch              string                `json:"epoch"`
-	TurnID             string                `json:"turn_id,omitempty"`
-	UserMessageID      string                `json:"user_message_id,omitempty"`
-	TurnRunning        bool                  `json:"turn_running,omitempty"`
-	TurnStartedEmitted bool                  `json:"turn_started_emitted,omitempty"`
-	Compacting         bool                  `json:"compacting,omitempty"`
-	ActiveSegments     []agentHandoffSegment `json:"active_segments,omitempty"`
-	ProviderKind       string                `json:"provider_kind"`
-	WSLDistro          string                `json:"wsl_distro,omitempty"`
-	Permission         string                `json:"permission,omitempty"`
-	Model              string                `json:"model,omitempty"`
-	Effort             string                `json:"effort,omitempty"`
-	AfterSeq           uint64                `json:"after_seq"`
-	Ref                agenthost.HostRef     `json:"ref"`
+	SessionID           string                `json:"session_id"`
+	Epoch               string                `json:"epoch"`
+	TurnID              string                `json:"turn_id,omitempty"`
+	UserMessageID       string                `json:"user_message_id,omitempty"`
+	TurnRunning         bool                  `json:"turn_running,omitempty"`
+	TurnStartedEmitted  bool                  `json:"turn_started_emitted,omitempty"`
+	Compacting          bool                  `json:"compacting,omitempty"`
+	CompactingStartedAt string                `json:"compacting_started_at,omitempty"`
+	ActiveSegments      []agentHandoffSegment `json:"active_segments,omitempty"`
+	ProviderKind        string                `json:"provider_kind"`
+	WSLDistro           string                `json:"wsl_distro,omitempty"`
+	Permission          string                `json:"permission,omitempty"`
+	Model               string                `json:"model,omitempty"`
+	Effort              string                `json:"effort,omitempty"`
+	AfterSeq            uint64                `json:"after_seq"`
+	Ref                 agenthost.HostRef     `json:"ref"`
 }
 
 type agentHandoffManifest struct {
@@ -5100,6 +5125,9 @@ func (s *Service) DetachHostedSessionsForHotSwap(ctx context.Context) (int, erro
 			rec.TurnRunning = it.turn.active && !it.turn.finished
 			rec.TurnStartedEmitted = it.turn.turnStartedEmitted
 			rec.Compacting = it.turn.compacting
+			if it.turn.compacting && !it.turn.compactingStartedAt.IsZero() {
+				rec.CompactingStartedAt = chatjournal.FormatTime(it.turn.compactingStartedAt)
+			}
 			if rec.TurnRunning && len(it.turn.activeText) > 0 {
 				keys := make([]string, 0, len(it.turn.activeText))
 				for k := range it.turn.activeText {
@@ -5351,17 +5379,22 @@ func (s *Service) reattachOneHostedSession(ctx context.Context, rec agentHandoff
 		if turnID == "" {
 			turnID = newChatID("turn")
 		}
+		compactingStartedAt := chatjournal.ParseTime(rec.CompactingStartedAt)
+		if rec.Compacting && compactingStartedAt.IsZero() {
+			compactingStartedAt = time.Now().UTC()
+		}
 		turn = &liveTurnState{
-			entry:              entry,
-			epoch:              epoch,
-			turnID:             turnID,
-			userMessageID:      strings.TrimSpace(rec.UserMessageID),
-			startedAt:          time.Now().UTC(),
-			turnStartedEmitted: rec.TurnStartedEmitted,
-			active:             rec.TurnRunning,
-			compacting:         rec.Compacting,
-			activeText:         make(map[string]*liveTextSegment, len(rec.ActiveSegments)),
-			tools:              make(map[string]*liveToolState),
+			entry:               entry,
+			epoch:               epoch,
+			turnID:              turnID,
+			userMessageID:       strings.TrimSpace(rec.UserMessageID),
+			startedAt:           time.Now().UTC(),
+			turnStartedEmitted:  rec.TurnStartedEmitted,
+			active:              rec.TurnRunning,
+			compacting:          rec.Compacting,
+			compactingStartedAt: compactingStartedAt,
+			activeText:          make(map[string]*liveTextSegment, len(rec.ActiveSegments)),
+			tools:               make(map[string]*liveToolState),
 		}
 		for _, seg := range rec.ActiveSegments {
 			ls := &liveTextSegment{

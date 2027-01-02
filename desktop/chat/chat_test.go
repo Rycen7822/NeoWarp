@@ -2004,6 +2004,35 @@ func TestCompactingActivityLineShowsStatusAndLiveTimer(t *testing.T) {
 		t.Fatalf("compacting status must clear after SetCompacting(false), texts=%v", tt.Texts())
 	}
 
+	priorStart := time.Now().Add(-25*time.Second - 250*time.Millisecond)
+	state.SetCompactingWithStart(true, priorStart)
+	tt.Frame()
+	if !tt.HasText("25s") {
+		t.Fatalf("expected restored compacting timer at 25s, texts=%v", tt.Texts())
+	}
+	for range 3 {
+		tt.Advance(time.Second)
+		tt.Frame()
+	}
+	if !tt.HasText("28s") {
+		t.Fatalf("expected restored compacting timer to advance to 28s, texts=%v", tt.Texts())
+	}
+
+	state.SetCompactingWithStart(true, time.Time{})
+	tt.Frame()
+	if !tt.HasText("28s") {
+		t.Fatalf("empty start timestamp must preserve existing compacting timer, texts=%v", tt.Texts())
+	}
+
+	serverStart := time.Now().Add(-42*time.Second - 250*time.Millisecond)
+	state.SetCompactingWithStart(true, serverStart)
+	tt.Frame()
+	if !tt.HasText("42s") {
+		t.Fatalf("authoritative start timestamp must immediately update timer to 42s, texts=%v", tt.Texts())
+	}
+	state.SetCompacting(false)
+	tt.Frame()
+
 	c0, o0, core0 := compactingPulseState(0)
 	cPeak, oPeak, corePeak := compactingPulseState(compactingPulseDurMS * 0.49)
 	if c0 != 0 || o0 < 0.44 || core0 != 0 {
@@ -2423,6 +2452,8 @@ func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
 	})
 	st1.FontScale.Set(115)
 	st1.QueueFollowUps.Set(false)
+	compStart := time.Date(2027, 1, 2, 10, 11, 12, 123456000, time.UTC)
+	st1.SetCompactingWithStart(true, compStart)
 
 	st1.SetActiveSecret(&SecretRequest{
 		ID:          "sec-1",
@@ -2509,6 +2540,10 @@ func TestSessionHandoffSnapshotRoundTripAndNoSecretLeak(t *testing.T) {
 		st2.ContentWidth.Peek() != ContentWidthWide || st2.ExpandHeights.Peek() != wantExpand ||
 		st2.FontScale.Peek() != 115 || st2.QueueFollowUps.Peek() {
 		t.Fatal("unsent local session options not restored")
+	}
+	if !st2.Compacting.Peek() || !st2.CompactingStartedAt.Peek().Equal(compStart) {
+		t.Fatalf("compacting handoff state mismatch: active=%v started=%v want=%v",
+			st2.Compacting.Peek(), st2.CompactingStartedAt.Peek(), compStart)
 	}
 	if !st2.CanvasOpen.Peek() || st2.CanvasID.Peek() != "canvas-1" || st2.CanvasBoardID.Peek() != "board-9" ||
 		st2.CanvasRevision.Peek() != 3 || st2.CanvasWidth.Peek() != 520 {

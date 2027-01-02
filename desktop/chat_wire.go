@@ -3325,7 +3325,7 @@ func applyPreparedWireEventUI(sess *chatui.SessionState, p preparedWireEvent) bo
 		}
 	}
 	if p.ev.Compacting != nil {
-		sess.SetCompacting(*p.ev.Compacting)
+		sess.SetCompactingWithStart(*p.ev.Compacting, parseWireTimestamp(p.ev.CompactingStartedAt))
 	}
 	if p.usage != nil {
 		sess.ContextUsage.Set(p.usage)
