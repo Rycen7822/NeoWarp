@@ -500,6 +500,32 @@ func TestFactoryPhase2BotBridgeFeishuApprovalBoardSyncAndSecrets(t *testing.T) {
 	if len(skillDirs) != 1 || skillDirs[0] != filepath.Clean(skillSubdir) {
 		t.Fatalf("unexpected Bot skill dirs: %v", skillDirs)
 	}
+	botSvc, err := d.ensureBotsService(ctx)
+	if err != nil {
+		t.Fatalf("ensureBotsService: %v", err)
+	}
+	createdBot, err := botSvc.CreateBot(ctx, rpcv1.BotCreateParams{
+		Name:  "Factory Supervisor",
+		Slug:  "factory-supervisor",
+		Agent: "codex",
+	})
+	if err != nil {
+		t.Fatalf("botSvc.CreateBot: %v", err)
+	}
+	listedSkills, err := botSvc.ListSkills(ctx, createdBot.ID)
+	if err != nil {
+		t.Fatalf("botSvc.ListSkills: %v", err)
+	}
+	foundFactorySkill := false
+	for _, sk := range listedSkills.Linked {
+		if sk.Name == "neowarp-factory" && sk.Source == "plugin" && sk.Enabled {
+			foundFactorySkill = true
+			break
+		}
+	}
+	if !foundFactorySkill {
+		t.Fatalf("expected neowarp-factory plugin skill in Bot ListSkills Linked, got %+v", listedSkills)
+	}
 
 	callBotMCP := func(payload string) string {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, botSpecs[0].URL, strings.NewReader(payload))

@@ -58,6 +58,11 @@ func SystemSkillFolders(rootDir string) ([]string, error) {
 	return scanSkillSubfolders(rootDir, filepath.Join("skills", SystemSkillsDirName))
 }
 
+// ExtraSkillFolders validates and returns sorted real paths for plugin-provided skill folders.
+func ExtraSkillFolders(dirs []string) []string {
+	return normalizeExtraSkillFolders(dirs)
+}
+
 func scanSkillSubfolders(rootDir, relSub string) ([]string, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return nil, nil

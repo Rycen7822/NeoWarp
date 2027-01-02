@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -458,16 +459,31 @@ func (s *Service) ListSkills(ctx context.Context, botID string) (rpcv1.BotSkills
 			Enabled:     true,
 		})
 	}
+	extraDirs := home.ExtraSkillFolders(s.manager.ExtraSkillDirs(ctx))
 	sysDirs, _ := home.SystemSkillFolders(s.dataDir)
 	if len(sysDirs) == 0 {
 		sysDirs, _ = home.SystemSkillFolders(bot.Folder)
 	}
-	linked := make([]rpcv1.BotSkillRecord, 0, len(sysDirs))
+	linked := make([]rpcv1.BotSkillRecord, 0, len(extraDirs)+len(sysDirs))
+	for _, dir := range extraDirs {
+		name := filepath.Base(dir)
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		linked = append(linked, rpcv1.BotSkillRecord{
+			Name:        name,
+			Description: readSkillDescription(filepath.Join(dir, "SKILL.md")),
+			Source:      "plugin",
+			Enabled:     true,
+		})
+	}
 	for _, dir := range sysDirs {
 		name := filepath.Base(dir)
 		if seen[name] {
 			continue
 		}
+		seen[name] = true
 		linked = append(linked, rpcv1.BotSkillRecord{
 			Name:        name,
 			Description: readSkillDescription(filepath.Join(dir, "SKILL.md")),
@@ -475,6 +491,9 @@ func (s *Service) ListSkills(ctx context.Context, botID string) (rpcv1.BotSkills
 			Enabled:     true,
 		})
 	}
+	slices.SortFunc(linked, func(a, b rpcv1.BotSkillRecord) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return rpcv1.BotSkillsListResult{
 		Own:    own,
 		Linked: linked,

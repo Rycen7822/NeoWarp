@@ -129,6 +129,10 @@ func (m *Manager) SetWSLRunningChecker(fn func(context.Context, string) (bool, e
 	m.mu.Unlock()
 }
 
+func (m *Manager) ExtraSkillDirs(ctx context.Context) []string {
+	return m.resolveExtraSkillDirs(ctx)
+}
+
 func (m *Manager) resolveExtraSkillDirs(ctx context.Context) []string {
 	m.mu.Lock()
 	fn := m.extraSkillDirsFn
