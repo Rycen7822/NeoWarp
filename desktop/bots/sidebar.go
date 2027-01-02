@@ -278,11 +278,11 @@ func renderBotTreeSection(
 		mod.actions().OpenBotSettings(bot.ID)
 	}
 	createNewSession := func() {
-		mod.State.CollapsedBots.Set(bot.ID, false)
+		mod.State.SetBotCollapsed(bot.ID, false)
 		mod.actions().CreateChat(bot.ID)
 	}
 	openMainChat := func() {
-		mod.State.CollapsedBots.Set(bot.ID, false)
+		mod.State.SetBotCollapsed(bot.ID, false)
 		openPrimaryBotChat(mod, bot.ID)
 	}
 	buildBotMenu := func(m *ui.Menu) {
@@ -364,7 +364,7 @@ func renderBotTreeSection(
 					s.NoShrink(true),
 				)
 			toggleBtn.OnClick(func() {
-				mod.State.CollapsedBots.Toggle(bot.ID)
+				mod.State.ToggleBotCollapsed(bot.ID)
 			})
 			toggleBtn.Children(func() {
 				ui.Box().Style(
@@ -403,11 +403,11 @@ func renderBotTreeSection(
 			nameBtn.OnClick(selectBot)
 			nameBtn.OnKey(func(ev ui.KeyEvent) bool {
 				if ev.Key == ui.KeyLeft && ev.Mods == 0 {
-					mod.State.CollapsedBots.Set(bot.ID, true)
+					mod.State.SetBotCollapsed(bot.ID, true)
 					return true
 				}
 				if ev.Key == ui.KeyRight && ev.Mods == 0 {
-					mod.State.CollapsedBots.Set(bot.ID, false)
+					mod.State.SetBotCollapsed(bot.ID, false)
 					return true
 				}
 				return false

@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -10816,4 +10817,188 @@ func TestHotSwapRestoresBranchComparisonAfterActiveChatTabSetsRepoRoot(t *testin
 		t.Fatalf("hot-swapped visible branch diff did not hydrate: cards=%+v", sh.ReviewState().WorktreeCards())
 	}
 	assertReactiveClean(t, tt)
+}
+
+func TestLeftSidebarCollapseStatesPersistAcrossReopenRestartAndHotSwap(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := config.NewFileStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	seed := config.DefaultSettings()
+	seed.BotsEnabled = true
+	seed.FactoryPlugin.Enabled = true
+	seed.Layout.SidebarOpen = true
+	if err := store.Save(ctx, seed); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	sh1, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh1: %v", err)
+	}
+	defer func() { _ = sh1.Close() }()
+
+	sh1.wb.projectsState.SetCatalog(rpcv1.CatalogSnapshot{
+		Projects: []rpcv1.Project{
+			{ID: "proj-1", DisplayName: "Alpha", Kind: "folder"},
+			{ID: "proj-2", DisplayName: "Beta", Kind: "folder"},
+		},
+		Workspaces: []rpcv1.Workspace{
+			{ID: "ws-1", ProjectID: "proj-1", EnvID: "local", Branch: "main", IsMain: true, Path: t.TempDir()},
+			{ID: "ws-2", ProjectID: "proj-2", EnvID: "local", Branch: "main", IsMain: true, Path: t.TempDir()},
+		},
+	})
+	mod1 := sh1.ensureBotsModule()
+	if mod1 == nil {
+		t.Fatal("expected bots module enabled on sh1")
+	}
+	mod1.State.Bots.Set([]botsui.BotSummary{
+		{ID: "bot-1", Name: "Monitor", Agent: "agy"},
+		{ID: "bot-2", Name: "Helper", Agent: "agy"},
+	})
+
+	tt1 := ui.NewTester(sh1.View, 1280, 760)
+	defer tt1.Close()
+	tt1.Frame()
+
+	if err := tt1.Click("Toggle bot Monitor"); err != nil {
+		t.Fatalf("click collapse bot-1: %v", err)
+	}
+	tt1.Frame()
+	if err := tt1.Click("Collapse Bots"); err != nil {
+		t.Fatalf("click Collapse Bots: %v", err)
+	}
+	tt1.Frame()
+	if err := tt1.Click(sh1.T(i18n.KeyFactoryCollapseSidebar)); err != nil {
+		t.Fatalf("click collapse Factory: %v", err)
+	}
+	tt1.Frame()
+	sh1.wb.projectsState.ToggleProjectCollapsed("proj-1")
+	if err := tt1.Click("Toggle Projects"); err != nil {
+		t.Fatalf("click Toggle Projects: %v", err)
+	}
+	tt1.Frame()
+
+	if err := tt1.Click("Sidebar Files"); err != nil {
+		t.Fatalf("switch to Files tab: %v", err)
+	}
+	tt1.Frame()
+	if err := tt1.Click("Sidebar Workspace"); err != nil {
+		t.Fatalf("switch back to Workspace tab: %v", err)
+	}
+	tt1.Frame()
+	sh1.ToggleSidebar()
+	tt1.Frame()
+	sh1.ToggleSidebar()
+	tt1.Frame()
+	sh1.OpenLeftPane(LeftWorkspace)
+	tt1.Frame()
+
+	if !sh1.wb.botsCollapsed.Peek() || !sh1.wb.factoriesCollapsed.Peek() ||
+		!sh1.wb.projectsState.SectionCollapsed.Peek() ||
+		!sh1.wb.projectsState.CollapsedProjects.PeekHas("proj-1") ||
+		!mod1.State.CollapsedBots.PeekHas("bot-1") {
+		t.Fatalf("reopening sidebar/workspace reset collapse states: bots=%v fac=%v proj=%v cProj=%v cBots=%v",
+			sh1.wb.botsCollapsed.Peek(), sh1.wb.factoriesCollapsed.Peek(),
+			sh1.wb.projectsState.SectionCollapsed.Peek(),
+			sh1.wb.projectsState.CollapsedProjects.PeekKeys(),
+			mod1.State.CollapsedBots.PeekKeys())
+	}
+
+	diskLayout, err := store.LoadLayout(ctx)
+	if err != nil {
+		t.Fatalf("LoadLayout before close: %v", err)
+	}
+	if !diskLayout.BotsCollapsed || !diskLayout.FactoriesCollapsed || !diskLayout.ProjectsCollapsed ||
+		!slices.Equal(diskLayout.CollapsedProjects, []string{"proj-1"}) ||
+		!slices.Equal(diskLayout.CollapsedBots, []string{"bot-1"}) {
+		t.Fatalf("layout.json did not persist immediately: %+v", diskLayout)
+	}
+
+	sh1.ToggleSidebar()
+	tt1.Frame()
+	if err := sh1.Close(); err != nil {
+		t.Fatalf("sh1.Close: %v", err)
+	}
+
+	sh2, err := NewShell(ShellConfig{
+		DataDir:     dataDir,
+		ConfigStore: store,
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh2: %v", err)
+	}
+	defer func() { _ = sh2.Close() }()
+
+	if sh2.wb.leftSidebar.IsOpen() {
+		t.Fatal("expected sh2 sidebar closed from saved layout")
+	}
+	if sh2.wb.ade.BotsModule() != nil {
+		t.Fatal("expected lazy BotsModule nil while sidebar starts closed")
+	}
+	sh2.setFactoriesCollapsed(false)
+	sh2.setFactoriesCollapsed(true)
+	afterLazySave, err := store.LoadLayout(ctx)
+	if err != nil {
+		t.Fatalf("LoadLayout after lazy save: %v", err)
+	}
+	if !slices.Equal(afterLazySave.CollapsedBots, []string{"bot-1"}) {
+		t.Fatalf("saving layout before BotsModule init wiped CollapsedBots: %+v", afterLazySave.CollapsedBots)
+	}
+
+	sh2.ToggleSidebar()
+	mod2 := sh2.ensureBotsModule()
+	if mod2 == nil {
+		t.Fatal("expected bots module on sh2 after sidebar reopen")
+	}
+	if !sh2.wb.botsCollapsed.Peek() || !sh2.wb.factoriesCollapsed.Peek() ||
+		!sh2.wb.projectsState.SectionCollapsed.Peek() ||
+		!sh2.wb.projectsState.CollapsedProjects.PeekHas("proj-1") ||
+		!mod2.State.CollapsedBots.PeekHas("bot-1") {
+		t.Fatalf("cold restart did not restore collapse states: bots=%v fac=%v proj=%v cProj=%v cBots=%v",
+			sh2.wb.botsCollapsed.Peek(), sh2.wb.factoriesCollapsed.Peek(),
+			sh2.wb.projectsState.SectionCollapsed.Peek(),
+			sh2.wb.projectsState.CollapsedProjects.PeekKeys(),
+			mod2.State.CollapsedBots.PeekKeys())
+	}
+
+	manifest := sh2.captureHotSwapManifest()
+	sh3, err := NewShell(ShellConfig{
+		DataDir:     t.TempDir(),
+		Settings:    &config.Settings{BotsEnabled: true, FactoryPlugin: config.FactoryPluginConfig{Enabled: true}},
+		ConnFactory: pipeConnFactory,
+	})
+	if err != nil {
+		t.Fatalf("NewShell sh3: %v", err)
+	}
+	defer func() { _ = sh3.Close() }()
+	sh3.applyHotSwapManifest(ctx, manifest)
+	mod3 := sh3.wb.ade.BotsModule()
+	if mod3 == nil || !sh3.wb.botsCollapsed.Peek() || !sh3.wb.factoriesCollapsed.Peek() ||
+		!sh3.wb.projectsState.SectionCollapsed.Peek() ||
+		!sh3.wb.projectsState.CollapsedProjects.PeekHas("proj-1") ||
+		!mod3.State.CollapsedBots.PeekHas("bot-1") {
+		t.Fatalf("hot-swap did not preserve collapse states: mod=%v bots=%v fac=%v proj=%v cProj=%v",
+			mod3 != nil, sh3.wb.botsCollapsed.Peek(), sh3.wb.factoriesCollapsed.Peek(),
+			sh3.wb.projectsState.SectionCollapsed.Peek(),
+			sh3.wb.projectsState.CollapsedProjects.PeekKeys())
+	}
+
+	mod2.State.ToggleBotCollapsed("bot-1")
+	sh2.wb.projectsState.ExpandAllProjects()
+	afterClear, err := store.LoadLayout(ctx)
+	if err != nil {
+		t.Fatalf("LoadLayout after clear: %v", err)
+	}
+	if len(afterClear.CollapsedBots) != 0 || len(afterClear.CollapsedProjects) != 0 {
+		t.Fatalf("expected cleared collapse sets persisted: bots=%v projects=%v",
+			afterClear.CollapsedBots, afterClear.CollapsedProjects)
+	}
 }

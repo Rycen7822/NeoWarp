@@ -140,6 +140,7 @@ type State struct {
 	GroupMode           *ui.Signal[string]
 	SortMode            *ui.Signal[string]
 	CollapsedProjects   *ui.Set[string]
+	OnCollapseChange    func()
 	Error               *ui.Signal[string]
 	Notice              *ui.Signal[string]
 
@@ -636,19 +637,40 @@ func (st *State) UpdateChatSessionTitle(sessionID, title string) bool {
 	return updated
 }
 
+func (st *State) notifyCollapseChange() {
+	if st != nil && st.OnCollapseChange != nil {
+		st.OnCollapseChange()
+	}
+}
+
+func (st *State) ToggleSectionCollapsed() {
+	if st == nil || st.SectionCollapsed == nil {
+		return
+	}
+	st.SectionCollapsed.Set(!st.SectionCollapsed.Peek())
+	st.notifyCollapseChange()
+}
+
 func (st *State) ToggleProjectCollapsed(projectID string) {
 	if st == nil || st.CollapsedProjects == nil || projectID == "" {
 		return
 	}
 	st.CollapsedProjects.Toggle(projectID)
+	st.notifyCollapseChange()
 }
 
 func (st *State) CollapseAllProjects() {
 	if st == nil || st.Catalog == nil || st.CollapsedProjects == nil {
 		return
 	}
+	changed := false
 	for _, p := range st.Catalog.Peek().Projects {
-		st.CollapsedProjects.Add(p.ID)
+		if st.CollapsedProjects.Set(p.ID, true) {
+			changed = true
+		}
+	}
+	if changed {
+		st.notifyCollapseChange()
 	}
 }
 
@@ -656,7 +678,9 @@ func (st *State) ExpandAllProjects() {
 	if st == nil || st.CollapsedProjects == nil {
 		return
 	}
-	st.CollapsedProjects.Clear()
+	if st.CollapsedProjects.Clear() {
+		st.notifyCollapseChange()
+	}
 }
 
 // AllProjectsCollapsed reports reactively whether every visible project is collapsed.

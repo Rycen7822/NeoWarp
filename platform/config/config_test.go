@@ -1223,3 +1223,92 @@ func TestFactoryPluginConfigDefaultsNormalizeAndRoundTrip(t *testing.T) {
 		t.Fatal("invalid safety preset must normalize to balanced")
 	}
 }
+
+func TestWindowLayoutSidebarCollapsePersistenceAndNormalization(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	base := DefaultSettings()
+	if err := store.Save(ctx, base); err != nil {
+		t.Fatalf("Save base: %v", err)
+	}
+	beforeSettings, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatalf("read settings.json: %v", err)
+	}
+
+	layout := base.Layout
+	layout.SidebarOpen = true
+	layout.BotsCollapsed = true
+	layout.FactoriesCollapsed = true
+	layout.ProjectsCollapsed = true
+	layout.CollapsedBots = []string{" bot-b ", "", "bot-a", "bot-b", "   "}
+	layout.CollapsedProjects = []string{"proj-z", " proj-a ", "proj-z", ""}
+	if err := store.SaveLayout(ctx, layout); err != nil {
+		t.Fatalf("SaveLayout: %v", err)
+	}
+
+	afterSettings, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatalf("reread settings.json: %v", err)
+	}
+	if string(afterSettings) != string(beforeSettings) {
+		t.Fatal("SaveLayout must not modify settings.json")
+	}
+
+	got, err := store.LoadLayout(ctx)
+	if err != nil {
+		t.Fatalf("LoadLayout: %v", err)
+	}
+	if !got.BotsCollapsed || !got.FactoriesCollapsed || !got.ProjectsCollapsed {
+		t.Fatalf("section collapse flags not preserved: %+v", got)
+	}
+	if !reflect.DeepEqual(got.CollapsedBots, []string{"bot-a", "bot-b"}) {
+		t.Fatalf("CollapsedBots = %#v, want [bot-a bot-b]", got.CollapsedBots)
+	}
+	if !reflect.DeepEqual(got.CollapsedProjects, []string{"proj-a", "proj-z"}) {
+		t.Fatalf("CollapsedProjects = %#v, want [proj-a proj-z]", got.CollapsedProjects)
+	}
+
+	loaded, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(loaded.Layout, got) {
+		t.Fatalf("Load().Layout mismatch:\n got: %+v\nwant: %+v", loaded.Layout, got)
+	}
+
+	got.CollapsedBots = []string{"   ", ""}
+	got.CollapsedProjects = []string{}
+	got.BotsCollapsed = false
+	got.FactoriesCollapsed = false
+	got.ProjectsCollapsed = false
+	if err := store.SaveLayout(ctx, got); err != nil {
+		t.Fatalf("SaveLayout cleared: %v", err)
+	}
+	cleared, err := store.LoadLayout(ctx)
+	if err != nil {
+		t.Fatalf("LoadLayout cleared: %v", err)
+	}
+	if cleared.CollapsedBots != nil || cleared.CollapsedProjects != nil {
+		t.Fatalf("blank slices must normalize to nil: bots=%#v projects=%#v",
+			cleared.CollapsedBots, cleared.CollapsedProjects)
+	}
+	rawLayout, err := os.ReadFile(store.LayoutPath())
+	if err != nil {
+		t.Fatalf("read layout.json: %v", err)
+	}
+	for _, omitted := range []string{
+		`"bots_collapsed"`,
+		`"factories_collapsed"`,
+		`"projects_collapsed"`,
+		`"collapsed_bots"`,
+		`"collapsed_projects"`,
+	} {
+		if strings.Contains(string(rawLayout), omitted) {
+			t.Fatalf("expected cleared layout.json to omit %s, got %s", omitted, string(rawLayout))
+		}
+	}
+}

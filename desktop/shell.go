@@ -1532,10 +1532,7 @@ func (sh *Shell) saveLayoutSnapshot(ctx context.Context) {
 	}
 	layout.Tabs = tabs
 	layout.ActiveTab = activeIdx
-	if sh.wb != nil && sh.wb.leftSidebar != nil {
-		layout.SidebarOpen = sh.wb.leftSidebar.IsOpen()
-		layout.SidebarWidth = int(sh.wb.leftSidebar.CurrentWidth())
-	}
+	sh.applySidebarLayoutFields(&layout)
 	if sh.rightBoardOpen != nil {
 		layout.RightBoardOpen = sh.rightBoardOpen.Peek()
 	}

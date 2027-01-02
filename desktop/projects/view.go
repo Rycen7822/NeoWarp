@@ -119,7 +119,7 @@ func renderProjectsHeader(t kit.Tokens, state *State, props Props) {
 						kit.FocusRingShadow(t),
 					).
 					OnClick(func() {
-						state.SectionCollapsed.Set(!state.SectionCollapsed.Peek())
+						state.ToggleSectionCollapsed()
 					}).
 					Children(func() {
 						ui.Box().Style(s.TextColor(kit.Color(p.TextSub)), s.NoShrink(true)).Children(func() {

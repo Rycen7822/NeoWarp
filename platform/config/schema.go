@@ -616,17 +616,22 @@ type TabLayout struct {
 }
 
 type WindowLayout struct {
-	X               int         `json:"x,omitempty"`
-	Y               int         `json:"y,omitempty"`
-	Width           int         `json:"width"`
-	Height          int         `json:"height"`
-	Maximized       bool        `json:"maximized,omitempty"`
-	SidebarOpen     bool        `json:"sidebar_open,omitempty"`
-	SidebarWidth    int         `json:"sidebar_width"`
-	RightBoardOpen  bool        `json:"right_board_open,omitempty"`
-	RightBoardWidth int         `json:"right_board_width,omitempty"`
-	ActiveTab       int         `json:"active_tab,omitempty"`
-	Tabs            []TabLayout `json:"tabs,omitempty"`
+	X                  int         `json:"x,omitempty"`
+	Y                  int         `json:"y,omitempty"`
+	Width              int         `json:"width"`
+	Height             int         `json:"height"`
+	Maximized          bool        `json:"maximized,omitempty"`
+	SidebarOpen        bool        `json:"sidebar_open,omitempty"`
+	SidebarWidth       int         `json:"sidebar_width"`
+	BotsCollapsed      bool        `json:"bots_collapsed,omitempty"`
+	FactoriesCollapsed bool        `json:"factories_collapsed,omitempty"`
+	ProjectsCollapsed  bool        `json:"projects_collapsed,omitempty"`
+	CollapsedBots      []string    `json:"collapsed_bots,omitempty"`
+	CollapsedProjects  []string    `json:"collapsed_projects,omitempty"`
+	RightBoardOpen     bool        `json:"right_board_open,omitempty"`
+	RightBoardWidth    int         `json:"right_board_width,omitempty"`
+	ActiveTab          int         `json:"active_tab,omitempty"`
+	Tabs               []TabLayout `json:"tabs,omitempty"`
 }
 
 // Settings is the root versioned local JSON config document; UIFont and TerminalFont are strictly independent.

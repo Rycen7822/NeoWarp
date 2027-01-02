@@ -214,6 +214,8 @@ type HotSwapManifest struct {
 	BotsSplitPercent      float32               `json:"bots_split_percent,omitempty"`
 	FactoriesCollapsed    bool                  `json:"factories_collapsed,omitempty"`
 	FactoriesSplitPercent float32               `json:"factories_split_percent,omitempty"`
+	ProjectsCollapsed     bool                  `json:"projects_collapsed,omitempty"`
+	CollapsedProjects     []string              `json:"collapsed_projects,omitempty"`
 	SelectedBotID         string                `json:"selected_bot_id,omitempty"`
 	Bots                  []botsui.BotSummary   `json:"bots,omitempty"`
 	CollapsedBots         []string              `json:"collapsed_bots,omitempty"`
@@ -2506,6 +2508,10 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 			}
 		}
 		if sh.wb.projectsState != nil {
+			if sh.wb.projectsState.SectionCollapsed != nil {
+				m.ProjectsCollapsed = sh.wb.projectsState.SectionCollapsed.Peek()
+			}
+			m.CollapsedProjects = sortedSetKeys(sh.wb.projectsState.CollapsedProjects)
 			if sh.wb.projectsState.ShowHidden != nil {
 				m.ProjectsShowHidden = sh.wb.projectsState.ShowHidden.Peek()
 			}
@@ -2526,15 +2532,11 @@ func (sh *Shell) captureHotSwapManifest() HotSwapManifest {
 					botsSnap := slices.Clone(mod.State.Bots.Peek())
 					if len(botsSnap) > 0 {
 						m.Bots = botsSnap
-						if mod.State.CollapsedBots != nil {
-							for _, b := range botsSnap {
-								if mod.State.CollapsedBots.Has(b.ID) {
-									m.CollapsedBots = append(m.CollapsedBots, b.ID)
-								}
-							}
-						}
 					}
 				}
+				m.CollapsedBots = sortedSetKeys(mod.State.CollapsedBots)
+			} else {
+				m.CollapsedBots = sh.savedCollapsedBots()
 			}
 			if sh.wb.ade.declHost != nil && sh.wb.ade.declHost.Active() {
 				env := sh.wb.ade.declHost.Controller().Envelope()
@@ -2823,6 +2825,21 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 		if m.FactoriesSplitPercent > 0 && sh.wb.factoriesSplitPercent != nil {
 			sh.wb.factoriesSplitPercent.Set(m.FactoriesSplitPercent)
 		}
+		if sh.wb.projectsState != nil {
+			if sh.wb.projectsState.SectionCollapsed != nil {
+				sh.wb.projectsState.SectionCollapsed.Set(m.ProjectsCollapsed)
+			}
+			if sh.wb.projectsState.CollapsedProjects != nil {
+				sh.wb.projectsState.CollapsedProjects.Replace(m.CollapsedProjects...)
+			}
+		}
+		sh.mu.Lock()
+		sh.settings.Layout.BotsCollapsed = m.BotsCollapsed
+		sh.settings.Layout.FactoriesCollapsed = m.FactoriesCollapsed
+		sh.settings.Layout.ProjectsCollapsed = m.ProjectsCollapsed
+		sh.settings.Layout.CollapsedBots = slices.Clone(m.CollapsedBots)
+		sh.settings.Layout.CollapsedProjects = slices.Clone(m.CollapsedProjects)
+		sh.mu.Unlock()
 		if sh.wb.rightPane != nil && m.RightPane != "" {
 			sh.wb.rightPane.Set(m.RightPane)
 		}
@@ -2885,10 +2902,8 @@ func (sh *Shell) applyHotSwapManifest(ctx context.Context, m HotSwapManifest) {
 						mod.State.BotsLoading.Set(false)
 					}
 				}
-				if len(m.CollapsedBots) > 0 && mod.State.CollapsedBots != nil {
-					for _, id := range m.CollapsedBots {
-						mod.State.CollapsedBots.Set(id, true)
-					}
+				if mod.State.CollapsedBots != nil {
+					mod.State.CollapsedBots.Replace(m.CollapsedBots...)
 				}
 				if m.SelectedBotID != "" && mod.State.SelectedBotID != nil {
 					mod.State.SelectedBotID.Set(m.SelectedBotID)

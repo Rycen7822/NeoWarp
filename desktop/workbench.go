@@ -277,15 +277,22 @@ func (sh *Shell) initWorkbench(ctx context.Context) error {
 		leftSidebar:           kit.NewSidebarState(tokens.Ruler, leftOpen, leftWidth),
 		leftPane:              ui.NewSignal(LeftWorkspace),
 		rightPane:             ui.NewSignal(initialRightPane),
-		botsCollapsed:         ui.NewSignal(false),
+		botsCollapsed:         ui.NewSignal(layout.BotsCollapsed),
 		botsSplitPercent:      ui.NewSignal[float32](38),
-		factoriesCollapsed:    ui.NewSignal(false),
+		factoriesCollapsed:    ui.NewSignal(layout.FactoriesCollapsed),
 		factoriesSplitPercent: ui.NewSignal[float32](34),
 		projectsState:         projects.NewState(),
 		toolbeltState:         toolbelt.NewState(),
 		onExternalOpen:        sh.cfg.ExternalOpener,
 		onCopyText:            sh.cfg.ClipboardCopy,
 	}
+	if wb.projectsState.SectionCollapsed != nil {
+		wb.projectsState.SectionCollapsed.Set(layout.ProjectsCollapsed)
+	}
+	if len(layout.CollapsedProjects) > 0 && wb.projectsState.CollapsedProjects != nil {
+		wb.projectsState.CollapsedProjects.Replace(layout.CollapsedProjects...)
+	}
+	wb.projectsState.OnCollapseChange = sh.persistSidebarLayout
 	if wb.projectsState.DefaultAgent != nil {
 		wb.projectsState.DefaultAgent.Set(stCopy.EffectiveChatDefaultAgent())
 	}
@@ -952,6 +959,119 @@ func (sh *Shell) LeftSidebarState() *kit.SidebarState { return sh.wb.leftSidebar
 
 func (sh *Shell) LeftPane() LeftPane { return sh.wb.leftPane.Peek() }
 
+func sortedSetKeys(set *ui.Set[string]) []string {
+	if set == nil {
+		return nil
+	}
+	keys := set.PeekKeys()
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func (sh *Shell) savedCollapsedBots() []string {
+	if sh == nil {
+		return nil
+	}
+	sh.mu.RLock()
+	saved := slices.Clone(sh.settings.Layout.CollapsedBots)
+	sh.mu.RUnlock()
+	return saved
+}
+
+func (sh *Shell) applySidebarLayoutFields(layout *config.WindowLayout) {
+	if sh == nil || sh.wb == nil || layout == nil {
+		return
+	}
+	if sh.wb.leftSidebar != nil {
+		layout.SidebarOpen = sh.wb.leftSidebar.IsOpen()
+		layout.SidebarWidth = int(sh.wb.leftSidebar.CurrentWidth())
+	}
+	if sh.wb.botsCollapsed != nil {
+		layout.BotsCollapsed = sh.wb.botsCollapsed.Peek()
+	}
+	if sh.wb.factoriesCollapsed != nil {
+		layout.FactoriesCollapsed = sh.wb.factoriesCollapsed.Peek()
+	}
+	if sh.wb.projectsState != nil {
+		if sh.wb.projectsState.SectionCollapsed != nil {
+			layout.ProjectsCollapsed = sh.wb.projectsState.SectionCollapsed.Peek()
+		}
+		layout.CollapsedProjects = sortedSetKeys(sh.wb.projectsState.CollapsedProjects)
+	}
+	if sh.wb.ade != nil {
+		if mod := sh.wb.ade.BotsModule(); mod != nil && mod.State != nil && mod.State.CollapsedBots != nil {
+			layout.CollapsedBots = sortedSetKeys(mod.State.CollapsedBots)
+		}
+	}
+}
+
+func (sh *Shell) persistSidebarLayout() {
+	if sh == nil || sh.closed.Load() || sh.wb == nil {
+		return
+	}
+	sh.mu.RLock()
+	snap := sh.settings.Layout
+	sh.mu.RUnlock()
+	sh.applySidebarLayoutFields(&snap)
+
+	sh.mu.Lock()
+	sh.settings.Layout.SidebarOpen = snap.SidebarOpen
+	sh.settings.Layout.SidebarWidth = snap.SidebarWidth
+	sh.settings.Layout.BotsCollapsed = snap.BotsCollapsed
+	sh.settings.Layout.FactoriesCollapsed = snap.FactoriesCollapsed
+	sh.settings.Layout.ProjectsCollapsed = snap.ProjectsCollapsed
+	sh.settings.Layout.CollapsedBots = slices.Clone(snap.CollapsedBots)
+	sh.settings.Layout.CollapsedProjects = slices.Clone(snap.CollapsedProjects)
+	layoutCopy := sh.settings.Layout
+	settingsCopy := sh.settings
+	store := sh.store
+	sh.mu.Unlock()
+	if store == nil {
+		return
+	}
+	if ls, ok := store.(interface {
+		SaveLayout(context.Context, config.WindowLayout) error
+	}); ok {
+		_ = ls.SaveLayout(context.Background(), layoutCopy)
+		return
+	}
+	_ = sh.saveSettings(context.Background(), settingsCopy)
+}
+
+func (sh *Shell) setBotsCollapsed(collapsed bool) {
+	if sh == nil || sh.wb == nil || sh.wb.botsCollapsed == nil {
+		return
+	}
+	if sh.wb.botsCollapsed.Peek() == collapsed {
+		return
+	}
+	sh.wb.botsCollapsed.Set(collapsed)
+	sh.persistSidebarLayout()
+}
+
+func (sh *Shell) setFactoriesCollapsed(collapsed bool) {
+	if sh == nil || sh.wb == nil || sh.wb.factoriesCollapsed == nil {
+		return
+	}
+	if sh.wb.factoriesCollapsed.Peek() == collapsed {
+		return
+	}
+	sh.wb.factoriesCollapsed.Set(collapsed)
+	sh.persistSidebarLayout()
+}
+
 func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 	switch pane {
 	case LeftBots:
@@ -961,9 +1081,7 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 		if sh.ensureBotsModule() != nil {
 			sh.bumpBots()
 		}
-		if sh.wb.botsCollapsed != nil {
-			sh.wb.botsCollapsed.Set(false)
-		}
+		sh.setBotsCollapsed(false)
 		sh.wb.leftPane.Set(LeftWorkspace)
 		sh.syncFilesAutoRefresh()
 		sh.maybeLoadProjectsCatalogAsync(false)
@@ -972,19 +1090,24 @@ func (sh *Shell) selectLeftPane(pane LeftPane) bool {
 		if !sh.FactoryVisible() {
 			return false
 		}
-		if sh.wb.factoriesCollapsed != nil {
-			sh.wb.factoriesCollapsed.Set(false)
-		}
+		sh.setFactoriesCollapsed(false)
 		sh.wb.leftPane.Set(LeftWorkspace)
 		sh.syncFilesAutoRefresh()
 		sh.maybeLoadProjectsCatalogAsync(false)
 		sh.ensureFactoryState()
 		sh.refreshFactoriesIfConnectedAsync()
 		return true
-	case LeftProjects, LeftWorkspace:
-		if sh.wb.projectsState != nil && sh.wb.projectsState.SectionCollapsed != nil {
+	case LeftProjects:
+		if sh.wb.projectsState != nil && sh.wb.projectsState.SectionCollapsed != nil &&
+			sh.wb.projectsState.SectionCollapsed.Peek() {
 			sh.wb.projectsState.SectionCollapsed.Set(false)
+			sh.persistSidebarLayout()
 		}
+		sh.wb.leftPane.Set(LeftWorkspace)
+		sh.syncFilesAutoRefresh()
+		sh.maybeLoadProjectsCatalogAsync(false)
+		return true
+	case LeftWorkspace:
 		sh.wb.leftPane.Set(LeftWorkspace)
 		sh.syncFilesAutoRefresh()
 		sh.maybeLoadProjectsCatalogAsync(false)
@@ -1144,6 +1267,7 @@ func (sh *Shell) OpenLeftPane(pane LeftPane) {
 	if sh.selectLeftPane(pane) {
 		sh.wb.leftSidebar.SetOpen(true)
 		sh.syncFilesAutoRefresh()
+		sh.persistSidebarLayout()
 	}
 }
 
@@ -1161,6 +1285,7 @@ func (sh *Shell) ToggleLeftPane(pane LeftPane) {
 	if sh.wb.leftSidebar.IsOpen() && sh.wb.leftPane.Peek() == target {
 		sh.wb.leftSidebar.SetOpen(false)
 		sh.syncFilesAutoRefresh()
+		sh.persistSidebarLayout()
 		return
 	}
 	sh.OpenLeftPane(pane)
@@ -1172,6 +1297,7 @@ func (sh *Shell) ToggleSidebar() {
 	}
 	next := !sh.wb.leftSidebar.IsOpen()
 	sh.wb.leftSidebar.SetOpen(next)
+	sh.persistSidebarLayout()
 	if next {
 		if sh.wb.leftPane != nil && sh.wb.leftPane.Peek() != LeftFiles {
 			sh.maybeLoadProjectsCatalogAsync(false)
@@ -1516,6 +1642,7 @@ func (sh *Shell) renderLeftSidebar(tokens kit.Tokens) {
 					kit.CloseButton(tokens, "Close sidebar", kit.IconButtonStandard, func() {
 						sh.wb.leftSidebar.SetOpen(false)
 						sh.syncFilesAutoRefresh()
+						sh.persistSidebarLayout()
 					})
 				})
 
@@ -1920,7 +2047,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn, factoryO
 										s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 									).Children(func() {
 										sh.renderBotsSidebarPanel(tokens, func() {
-											sh.wb.botsCollapsed.Set(true)
+											sh.setBotsCollapsed(true)
 										})
 									})
 								},
@@ -1952,7 +2079,7 @@ func (sh *Shell) renderWorkspaceSidebarPanel(tokens kit.Tokens, botsOn, factoryO
 										s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 									).Children(func() {
 										sh.renderFactorySidebarPanel(tokens, func() {
-											sh.wb.factoriesCollapsed.Set(true)
+											sh.setFactoriesCollapsed(true)
 										})
 									})
 								},
@@ -2012,7 +2139,7 @@ func (sh *Shell) renderCollapsedBotsBar(tokens kit.Tokens) {
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 	).Children(func() {
 		ui.ButtonBase().Label("Expand Bots").Expanded(false).OnClick(func() {
-			sh.wb.botsCollapsed.Set(false)
+			sh.setBotsCollapsed(false)
 		}).Style(
 			s.MinHeight(26),
 			s.Align(s.Center),
@@ -2103,7 +2230,7 @@ func (sh *Shell) renderCollapsibleBotsPane(tokens kit.Tokens) {
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 	).Children(func() {
 		sh.renderBotsSidebarPanel(tokens, func() {
-			sh.wb.botsCollapsed.Set(true)
+			sh.setBotsCollapsed(true)
 		})
 	})
 }
@@ -2122,7 +2249,7 @@ func (sh *Shell) renderCollapsedFactoriesBar(tokens kit.Tokens) {
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 	).Children(func() {
 		ui.ButtonBase().Label(sh.T(i18n.KeyFactorySidebarLabel)).Expanded(false).OnClick(func() {
-			sh.wb.factoriesCollapsed.Set(false)
+			sh.setFactoriesCollapsed(false)
 		}).Style(
 			s.MinHeight(26),
 			s.Align(s.Center),
@@ -2177,7 +2304,7 @@ func (sh *Shell) renderCollapsibleFactoriesPane(tokens kit.Tokens) {
 		s.BorderColor(kit.Color(p.Outline).Alpha(0.55)),
 	).Children(func() {
 		sh.renderFactorySidebarPanel(tokens, func() {
-			sh.wb.factoriesCollapsed.Set(true)
+			sh.setFactoriesCollapsed(true)
 		})
 	})
 }

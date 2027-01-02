@@ -2114,7 +2114,7 @@ func (a *shellDaemonBotActions) CreateChat(botID string) {
 			} else {
 				appendBotChatSummary(mod, created)
 			}
-			mod.State.CollapsedBots.Set(created.BotID, false)
+			mod.State.SetBotCollapsed(created.BotID, false)
 			a.sh.OpenBotChatTab(created.BotID, created.ChatID, created.Title, true)
 			a.sh.bumpBots()
 		})

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -524,7 +525,26 @@ func normalizeLayout(l WindowLayout, defaults WindowLayout) WindowLayout {
 	} else {
 		l.Tabs = append([]TabLayout(nil), l.Tabs...)
 	}
+	l.CollapsedBots = normalizeUniqueSortedStrings(l.CollapsedBots)
+	l.CollapsedProjects = normalizeUniqueSortedStrings(l.CollapsedProjects)
 	return l
+}
+
+func normalizeUniqueSortedStrings(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(src))
+	for _, raw := range src {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func cloneSlice[T any](src []T) []T {

@@ -962,6 +962,7 @@ type State struct {
 	BotsLoading        *ui.Signal[bool]
 	SelectedBotID      *ui.Signal[string]
 	CollapsedBots      *ui.Set[string]
+	OnCollapseChange   func()
 	NeedsYou           *ui.Signal[[]NeedRow]
 	NeedsExpanded      *ui.Signal[bool]
 	WorkItems          *ui.Signal[[]WorkItemView]
@@ -1132,6 +1133,25 @@ func (s *State) ensureWizardDraft(templates []BotTemplate) *wizardDraftState {
 		selectedSkills: ui.NewSet(initSkills...),
 	}
 	return s.wizardDraft
+}
+
+func (s *State) ToggleBotCollapsed(botID string) {
+	if s == nil || s.CollapsedBots == nil || botID == "" {
+		return
+	}
+	s.CollapsedBots.Toggle(botID)
+	if s.OnCollapseChange != nil {
+		s.OnCollapseChange()
+	}
+}
+
+func (s *State) SetBotCollapsed(botID string, collapsed bool) {
+	if s == nil || s.CollapsedBots == nil || botID == "" {
+		return
+	}
+	if s.CollapsedBots.Set(botID, collapsed) && s.OnCollapseChange != nil {
+		s.OnCollapseChange()
+	}
 }
 
 func (s *State) ResetWizardDraft() {

@@ -102,9 +102,19 @@ func (sh *Shell) ensureBotsModule() *botsui.Module {
 		return nil
 	}
 	if mod := sh.wb.ade.BotsModule(); mod != nil {
+		if mod.State != nil && mod.State.OnCollapseChange == nil {
+			mod.State.OnCollapseChange = sh.persistSidebarLayout
+		}
 		return mod
 	}
-	return sh.wb.ade.EnableBots(sh.buildBotActions())
+	mod := sh.wb.ade.EnableBots(sh.buildBotActions())
+	if mod != nil && mod.State != nil {
+		if saved := sh.savedCollapsedBots(); len(saved) > 0 && mod.State.CollapsedBots != nil {
+			mod.State.CollapsedBots.Replace(saved...)
+		}
+		mod.State.OnCollapseChange = sh.persistSidebarLayout
+	}
+	return mod
 }
 
 func (sh *Shell) clearProjectSidebarSelection() {
