@@ -1747,41 +1747,126 @@ func TestSkillReadPresentationAndIcon(t *testing.T) {
 		t.Fatalf("normal read icon = %q, want %q", got, icons.StepRead)
 	}
 
+	repoRefRead := ToolBlock{
+		ID:     "rd-ref",
+		Kind:   "tool",
+		Name:   "read_file",
+		Path:   `D:\dev\NeoWarp\references\bloub\README.md`,
+		Status: ToolStatusDone,
+	}
+	if pres := resolveToolBlockPresentation(zhToks, repoRefRead); pres.iconName != icons.StepRead || pres.linkLabel != "" {
+		t.Fatalf("non-skill references read misclassified as skill: icon=%q label=%q", pres.iconName, pres.linkLabel)
+	}
+
+	skillRefBlk := ToolBlock{
+		ID:      "sk-ref-1",
+		Kind:    "tool",
+		Name:    "read_file",
+		Path:    "/home/xu/project/autoscientist/Kvasir-agent/skills/delphi-idea-spark/references/manual-flow.md",
+		Summary: "read_file /home/xu/project/autoscientist/Kvasir-agent/skills/delphi-idea-spark/references/manual-flow.md",
+		Line:    1,
+		EndLine: 46,
+		Output:  "1: ---\n2: name: wrong-frontmatter-override\n3: ---\n",
+		Status:  ToolStatusDone,
+	}
+	refPres := resolveToolBlockPresentation(zhToks, skillRefBlk)
+	if refPres.iconName != icons.Skill {
+		t.Fatalf("skill reference icon = %q, want %q", refPres.iconName, icons.Skill)
+	}
+	if refPres.displayVerb != "已读取SKILL" {
+		t.Fatalf("zh skill reference verb = %q, want %q", refPres.displayVerb, "已读取SKILL")
+	}
+	if refPresEN := resolveToolBlockPresentation(enToks, skillRefBlk); refPresEN.displayVerb != "Read SKILL" {
+		t.Fatalf("en skill reference verb = %q, want %q", refPresEN.displayVerb, "Read SKILL")
+	}
+	wantRefLabel := "delphi-idea-spark: manual-flow.md"
+	if refPres.linkLabel != wantRefLabel || refPres.target != wantRefLabel {
+		t.Fatalf("skill reference label/target = (%q, %q), want (%q, %q)",
+			refPres.linkLabel, refPres.target, wantRefLabel, wantRefLabel)
+	}
+	if refPres.linkPath != skillRefBlk.Path {
+		t.Fatalf("skill reference linkPath = %q, want %q", refPres.linkPath, skillRefBlk.Path)
+	}
+
+	liveRefBlk := skillRefBlk
+	liveRefBlk.Status = ToolStatusRunning
+	if lbl, ic := formatLiveStepStatus(zhToks, liveRefBlk); lbl != "正在读取SKILL "+wantRefLabel || ic != icons.Skill {
+		t.Fatalf("live skill reference = (%q, %q), want (%q, %q)", lbl, ic, "正在读取SKILL "+wantRefLabel, icons.Skill)
+	}
+
+	nestedWinRef := ToolBlock{
+		ID:     "sk-ref-2",
+		Kind:   "tool",
+		Name:   "read_file",
+		Path:   `C:\Users\dev\.codex\skills\.system\debugging\references\guides\runtime.md`,
+		Status: ToolStatusDone,
+	}
+	nestedPres := resolveToolBlockPresentation(zhToks, nestedWinRef)
+	if nestedPres.iconName != icons.Skill || nestedPres.linkLabel != "debugging: guides/runtime.md" {
+		t.Fatalf("nested skill reference = (icon=%q, label=%q)", nestedPres.iconName, nestedPres.linkLabel)
+	}
+
+	editSkillRef := ToolBlock{ID: "ed-ref", Kind: "tool", Name: "edit_file", Path: skillRefBlk.Path, Status: ToolStatusDone}
+	if got := toolBlockIcon(editSkillRef); got != icons.StepEdit {
+		t.Fatalf("editing skill reference icon = %q, want %q", got, icons.StepEdit)
+	}
+
 	var opened string
+	var openedLine int
 	state := NewSessionState("s-skill-read", "Skill Read")
 	row := NewMessageRow("t-skill", "turn-1", RoleTool, "", false)
-	row.Tools.Set([]ToolBlock{skillBlk})
+	row.Tools.Set([]ToolBlock{skillBlk, skillRefBlk})
 	state.AppendRow(row)
 	tt := ui.NewTester(func() {
 		ChatView(ChatViewProps{
 			Tokens: zhToks,
 			State:  state,
 			Actions: &CallbackActions{
-				OnOpenFile: func(p string, _ int) { opened = p },
+				OnOpenFile: func(p string, ln int) {
+					opened = p
+					openedLine = ln
+				},
 			},
 		})
 	}, 900, 600)
 	defer tt.Close()
 	tt.Frame()
+	if err := tt.Click("Tool run Read 2 files"); err != nil {
+		t.Fatalf("expand skill tool run: %v", err)
+	}
+	tt.Advance(500 * time.Millisecond)
 
 	hasGithub := false
+	hasRefLabel := false
 	hasRawSkillMD := false
+	hasBareRefDoc := false
 	for _, txt := range tt.Texts() {
-		if txt == "github" {
+		switch txt {
+		case "github":
 			hasGithub = true
-		}
-		if txt == "SKILL.md" {
+		case wantRefLabel:
+			hasRefLabel = true
+		case "SKILL.md":
 			hasRawSkillMD = true
+		case "manual-flow.md":
+			hasBareRefDoc = true
 		}
 	}
-	if !hasGithub || hasRawSkillMD || !tt.HasText("已读取SKILL") {
-		t.Fatalf("expected rendered skill verb '已读取SKILL' and name 'github' without 'SKILL.md', texts=%v", tt.Texts())
+	if !hasGithub || !hasRefLabel || hasRawSkillMD || hasBareRefDoc || !tt.HasText("已读取SKILL") {
+		t.Fatalf("unexpected rendered skill texts (github=%v ref=%v rawSkill=%v bareRef=%v): %v",
+			hasGithub, hasRefLabel, hasRawSkillMD, hasBareRefDoc, tt.Texts())
 	}
 	if err := tt.Click("Open " + skillBlk.Path); err != nil {
 		t.Fatalf("click skill file link: %v", err)
 	}
 	if opened != skillBlk.Path {
 		t.Fatalf("opened path = %q, want %q", opened, skillBlk.Path)
+	}
+	if err := tt.Click("Open " + skillRefBlk.Path); err != nil {
+		t.Fatalf("click skill reference link: %v", err)
+	}
+	if opened != skillRefBlk.Path || openedLine != 1 {
+		t.Fatalf("opened ref = (%q, %d), want (%q, 1)", opened, openedLine, skillRefBlk.Path)
 	}
 	assertReactiveClean(t, tt)
 }

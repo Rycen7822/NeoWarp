@@ -2913,40 +2913,84 @@ func extractSkillFrontmatterName(output string) string {
 	return ""
 }
 
-func extractSkillNameFromPath(p string) (string, bool) {
+func normalizeSkillPathParts(p string) []string {
 	clean := strings.TrimSpace(p)
 	if clean == "" {
-		return "", false
+		return nil
 	}
 	if idx := strings.LastIndexByte(clean, ':'); idx > 1 {
 		tail := clean[idx+1:]
-		allDigits := len(tail) > 0
+		valid := len(tail) > 0
+		hasDigit := false
 		for i := 0; i < len(tail); i++ {
-			if tail[i] < '0' || tail[i] > '9' {
-				allDigits = false
+			c := tail[i]
+			if c >= '0' && c <= '9' {
+				hasDigit = true
+				continue
+			}
+			if c != '-' && c != '~' {
+				valid = false
 				break
 			}
 		}
-		if allDigits {
+		if valid && hasDigit {
 			clean = clean[:idx]
 		}
 	}
 	norm := strings.TrimRight(strings.ReplaceAll(clean, "\\", "/"), "/")
 	if norm == "" {
-		return "", false
+		return nil
 	}
-	parts := strings.Split(norm, "/")
-	if !strings.EqualFold(parts[len(parts)-1], "skill.md") {
-		return "", false
+	return strings.Split(norm, "/")
+}
+
+func isValidSkillDirSeg(seg string) bool {
+	s := strings.TrimSpace(seg)
+	return s != "" && s != "." && s != ".." && !(len(s) == 2 && s[1] == ':')
+}
+
+func isSkillsRootSeg(seg string) bool {
+	return strings.EqualFold(seg, "skills") || strings.EqualFold(seg, ".skills")
+}
+
+func extractSkillPathLabel(p string) (label string, isRef bool, ok bool) {
+	parts := normalizeSkillPathParts(p)
+	if len(parts) == 0 {
+		return "", false, false
 	}
-	for i := len(parts) - 2; i >= 0; i-- {
-		seg := strings.TrimSpace(parts[i])
-		if seg == "" || seg == "." || seg == ".." || (len(seg) == 2 && seg[1] == ':') {
+	if strings.EqualFold(parts[len(parts)-1], "skill.md") {
+		for i := len(parts) - 2; i >= 0; i-- {
+			if isValidSkillDirSeg(parts[i]) {
+				return strings.TrimSpace(parts[i]), false, true
+			}
+		}
+		return "", false, true
+	}
+	for i := len(parts) - 2; i >= 2; i-- {
+		if !strings.EqualFold(parts[i], "references") {
 			continue
 		}
-		return seg, true
+		skillDir := strings.TrimSpace(parts[i-1])
+		if !isValidSkillDirSeg(skillDir) {
+			continue
+		}
+		underSkills := isSkillsRootSeg(parts[i-2]) ||
+			(i >= 3 && strings.HasPrefix(parts[i-2], ".") && isSkillsRootSeg(parts[i-3]))
+		if !underSkills {
+			continue
+		}
+		docParts := make([]string, 0, len(parts)-i-1)
+		for _, seg := range parts[i+1:] {
+			if s := strings.TrimSpace(seg); s != "" {
+				docParts = append(docParts, s)
+			}
+		}
+		if len(docParts) == 0 {
+			continue
+		}
+		return skillDir + ": " + strings.Join(docParts, "/"), true, true
 	}
-	return "", true
+	return "", false, false
 }
 
 func skillReadInfo(blk ToolBlock, resolvedPath string) (string, bool) {
@@ -2967,11 +3011,13 @@ func skillReadInfo(blk ToolBlock, resolvedPath string) (string, bool) {
 		}
 	}
 	for _, cand := range candidates {
-		if dirName, ok := extractSkillNameFromPath(cand); ok {
-			if fm := extractSkillFrontmatterName(blk.Output); fm != "" {
-				return fm, true
+		if label, isRef, ok := extractSkillPathLabel(cand); ok {
+			if !isRef {
+				if fm := extractSkillFrontmatterName(blk.Output); fm != "" {
+					return fm, true
+				}
 			}
-			return dirName, true
+			return label, true
 		}
 	}
 	if strings.Contains(lower, "skill") {
